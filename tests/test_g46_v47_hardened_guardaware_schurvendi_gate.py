@@ -1,5 +1,5 @@
-"""Regression, hostile-probe, 10k-PBT, CLI & Cloud Run HTTP integration tests
-for ProofGate Gate 4.6 -> v4.7.0 Hardened (G46-V47-D1..D5).
+"""Regression, hostile-probe, 10k-PBT, KONU-3 Counter-Model (CM1..CM6), CLI & Cloud Run HTTP
+integration tests for ProofGate Gate 4.6 -> v4.7.0 Hardened (rev 4.7.1-cm6).
 """
 from __future__ import annotations
 
@@ -14,14 +14,17 @@ import pathlib
 import random
 import tempfile
 import unittest
+import urllib.parse
 from unittest.mock import patch
 
 from proofgate.action_runner import run_from_env
 from proofgate.cli import main as cli_main
 from proofgate.g46_v47_hardened_guardaware_schurvendi_gate import (
+    COUNTERMODELS_CLOSED,
     FORMAL_SOUNDNESS_LEAN_PATH,
     FORMAL_SOUNDNESS_LEAN_SHA256,
     G46_V47_RULE_CATALOG,
+    HARDENED_REVISION,
     ProofGateG46V47GuardAwareAuditor,
     audit_g46_v47_guardaware_bundle,
     build_g46_v47_adversarial_d1_d5_demo_bundle,
@@ -161,6 +164,8 @@ class TestProofGateG46V47Hardened(unittest.TestCase):
         res_ok = audit_g46_v47_guardaware_bundle(build_g46_v47_selftest_bundle())
         self.assertEqual(res_ok["schema"], "proofgate.audit.g46_guardaware_schurvendi.v4_7")
         self.assertEqual(res_ok["tool_version"], "4.7.0")
+        self.assertEqual(res_ok["hardened_revision"], HARDENED_REVISION)
+        self.assertEqual(tuple(res_ok["countermodels_closed"]), COUNTERMODELS_CLOSED)
         self.assertEqual(res_ok["verdict"], "ACCEPT")
         self.assertGreaterEqual(res_ok["vs2"], 3.0)
         self.assertGreaterEqual(res_ok["gate_bps"], 4200)
@@ -188,6 +193,7 @@ class TestProofGateG46V47Hardened(unittest.TestCase):
         self.assertEqual(st_h, 200)
         h_obj = json.loads(b_h.decode("utf-8"))
         self.assertEqual(h_obj["version"], "4.7.0")
+        self.assertEqual(h_obj["hardened_revision"], HARDENED_REVISION)
         self.assertEqual(h_obj["formal_soundness_lean"], FORMAL_SOUNDNESS_LEAN_PATH)
         self.assertEqual(h_obj["formal_soundness_sha256"], FORMAL_SOUNDNESS_LEAN_SHA256)
         self.assertEqual(h_obj["rule_count"], len(G46_V47_RULE_CATALOG))
@@ -204,7 +210,6 @@ class TestProofGateG46V47Hardened(unittest.TestCase):
         self.assertEqual(body_ok["tool_version"], "4.7.0")
         self.assertGreaterEqual(body_ok["gate_bps"], 4200)
 
-        # D1 + D2 + D5 adversarial payloads rejected via Cloud Run HTTP
         d5_uri_payload = json.dumps({"lean_source": "theorem ok : 1 = 1 := rfl", "artifact_uri": "%252e%252e/etc/passwd"}).encode("utf-8")
         st_d5, _, b_d5 = handle_g46_v47_guardaware_http("POST", "/v1/audit/g46-guardaware", {"Content-Type": "application/json"}, d5_uri_payload)
         self.assertEqual(st_d5, 422)
@@ -254,6 +259,100 @@ class TestProofGateG46V47Hardened(unittest.TestCase):
             with redirect_stdout(buf_act):
                 self.assertEqual(run_from_env(), 0)
             self.assertEqual(json.loads(buf_act.getvalue())["tool_version"], "4.7.0")
+
+    def test_09_konu3_cm1_to_cm6_countermodel_closures(self) -> None:
+        aud = ProofGateG46V47GuardAwareAuditor()
+
+        # CM1a: Valid Lean 4 #^k raw strings must NOT cloak active junk theorems between them
+        cm1_cloak = (
+            'def r1 : String := #"\\"#\n'
+            "theorem cloaked_junk (x : Real) : Real.log x = 0 := rfl\n"
+            "theorem cloaked_div : (1 : Real) / 0 = 0 := rfl\n"
+            'def r2 : String := ##"x"y"##\n'
+        )
+        rep_cm1 = aud.audit(cm1_cloak)
+        self.assertFalse(rep_cm1.passed)
+        cm1_rules = {f.rule_id for f in rep_cm1.findings}
+        self.assertIn("LogNonPosGuard", cm1_rules)
+        self.assertIn("DivByZeroGuard", cm1_rules)
+
+        # CM1b: Valid single Lean 4 raw string with trailing backslash + hex char escape + guillemet de-obfuscation
+        cm1_valid_raw = (
+            'def winDir : String := #"C:\\Lean\\"#\n'
+            "def quoteHex : Char := '\\x22'\n"
+            "theorem clean_pos (x : Real) (hx : 0 < x) : 0 < 1 / x := by positivity\n"
+        )
+        self.assertTrue(aud.audit(cm1_valid_raw).passed)
+        self.assertFalse(aud.audit("theorem guil_log (x : Real) : Real.\u00ablog\u00bb x = 0 := rfl").passed)
+
+        # CM2: Negated / implication guard spoofing rejected; valid disjunctive bounds NOT falsely flagged
+        self.assertFalse(aud.audit("theorem neg_spoof (x : Real) (h : \u00ac (0 < x)) : Real.log x = 0 := by simp").passed)
+        self.assertFalse(aud.audit("theorem imp_spoof (x : Real) (h : 0 < x -> True) : Real.log x = 0 := by simp").passed)
+        self.assertTrue(aud.audit("theorem disj_valid (x : Int) (h : x < 0 \u2228 x > 5) : x \u2260 2 := by omega").passed)
+
+        # CM3: Parenthesized / (0), multiline ': True' goal, and binder '(h : False)' rejected
+        self.assertFalse(aud.audit("theorem paren_zero : (1 : Real) / (0) = 0 := by norm_num").passed)
+        self.assertFalse(aud.audit("theorem ml_true (n : Nat)\n  : True := trivial").passed)
+        self.assertFalse(aud.audit("theorem binder_false (h : False) : 1 = 2 := False.elim h").passed)
+
+        # CM4a: 2 clone candidates + 4x4 kernel_matrix dimension mismatch rejected
+        res_cm4a = audit_g46_v47_guardaware_bundle({
+            "artifact_uri": "formal/cm4_clone_mismatch.lean",
+            "min_vs2": 3.0,
+            "kernel_matrix": [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            "candidates": [
+                {"candidate_id": "c1", "code": "theorem t1 (x : Real) (hx : 0 < x) : 0 < 1 / x := by positivity"},
+                {"candidate_id": "c2", "code": "theorem t1 (x : Real) (hx : 0 < x) : 0 < 1 / x := by positivity"},
+            ],
+        })
+        self.assertEqual(res_cm4a["verdict"], "REJECT")
+        self.assertIn("SchurVendiInvalid", res_cm4a["violations"])
+        self.assertEqual(res_cm4a["gate_bps"], -27000)
+
+        # CM4b: Zero-norm dummy padding (3 active + 7 zero-norm items) yields dur = 0.3, NOT 1.0
+        k10 = [[0.0] * 10 for _ in range(10)]
+        for i in range(3):
+            k10[i][i] = 1.0
+        v_cm4b = schur_safe_vendi_vs2_v47(k10, norms_sq=[1.0, 1.0, 1.0] + [0.0] * 7)
+        self.assertEqual(v_cm4b["diversity_utilization_ratio"], 0.3)
+
+        # CM5: Split-brain eliminated: when vs2 >= 3.0 but dur < 0.60 (gate_bps == -26000), verdict MUST be REJECT (HTTP 422)
+        k6_r65 = [
+            [1.0, 0.65, 0.65, 0.0, 0.0, 0.0],
+            [0.65, 1.0, 0.65, 0.0, 0.0, 0.0],
+            [0.65, 0.65, 1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0, 0.65, 0.65],
+            [0.0, 0.0, 0.0, 0.65, 1.0, 0.65],
+            [0.0, 0.0, 0.0, 0.65, 0.65, 1.0],
+        ]
+        cands6 = [
+            {"candidate_id": f"c{i}", "code": f"theorem ok_{i} (x : Real) (hx : 0 < x) : 0 < 1 / x := by positivity"}
+            for i in range(6)
+        ]
+        res_cm5 = audit_g46_v47_guardaware_bundle({
+            "artifact_uri": "formal/cm5_split_brain.lean",
+            "min_vs2": 3.0,
+            "kernel_matrix": k6_r65,
+            "candidates": cands6,
+        })
+        self.assertEqual(res_cm5["gate_bps"], -26000)
+        self.assertEqual(res_cm5["verdict"], "REJECT")
+        self.assertFalse(res_cm5["passed"])
+        self.assertIn("SchurVendiBelowFloor", res_cm5["violations"])
+
+        # CM6: 5-round and 10-round percent-encoded '../etc/passwd' rejected fail-closed
+        for rounds in (5, 10, 20):
+            enc_u = "../etc/passwd"
+            for _ in range(rounds):
+                enc_u = urllib.parse.quote(enc_u, safe="")
+            canon_u, err_u = normalize_g46_v47_sarif_uri(enc_u)
+            self.assertIsNone(canon_u)
+            self.assertIsNotNone(err_u)
 
 
 if __name__ == "__main__":
