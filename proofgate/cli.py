@@ -20,6 +20,19 @@ from .substance_linter import audit_lean_substance
 from .trajectory_difc_gate import evaluate_trajectory_difc, mint_macaroon
 
 
+
+def _strict_json_loads_cli(raw: str) -> Dict[str, Any]:
+    """Strict RFC 8259 JSON object parser for CLI inputs (closes D7 NameError & NaN/Infinity bypass)."""
+    if chr(36) in raw:
+        raise ValueError("Forbidden ASCII-36 byte in JSON input")
+    def _bad_const(tok: str) -> Any:
+        raise ValueError(f"Non-RFC-8259 float token rejected: {tok}")
+    obj = json.loads(raw, parse_constant=_bad_const)
+    if not isinstance(obj, dict):
+        raise ValueError(f"Expected JSON object root, got {type(obj).__name__}")
+    return obj
+
+
 def _emit_gate_output(
     result_dict: Dict[str, Any],
     *,
@@ -220,6 +233,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_ocemi63.add_argument("--sarif-out", type=pathlib.Path, default=None)
     p_ocemi63.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_ocemi64 = sub.add_parser(
+        "check-ocemi-v64",
+        aliases=["ocemi-v64"],
+        help="Audit Python/Lean via OC-EMI v6.4.0 (Tier-3.2 Arity/Partial SSA + SSA ContextVar + Char-Safe G73 + Schur cQVS_1)",
+    )
+    p_ocemi64.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_ocemi64.add_argument("--self-test", action="store_true", help="Run OC-EMI v6.4.0 40-case benchmark + Tier-3.2 PBT + 10-op cQVS_1")
+    p_ocemi64.add_argument("--pbt-trials", type=int, default=1000, help="Number of PBT trials in --self-test mode")
+    p_ocemi64.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
+    p_ocemi64.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     args = parser.parse_args(argv)
 
     if getattr(args, "cmd", None) in ("check-ocemi-v63", "ocemi-v63"):
@@ -238,7 +262,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             sarif_oc = export_ocemi_v63_sarif_210([])
         else:
             raw_oc = args.path.read_text(encoding="utf-8")
-            _, res_oc = handle_ocemi_v63_http_audit({"source": raw_oc, "artifact_uri": args.path.name})
+            if args.path.suffix.lower() == ".json":
+                try:
+                    payload_oc = _strict_json_loads_cli(raw_oc)
+                except ValueError as exc:
+                    err_j = {"verdict": "REJECT", "primary_code": "REJECT_OCEMI_INVALID_JSON", "error": str(exc), "currency": "USD"}
+                    print(json.dumps(err_j, indent=2))
+                    return 1
+                st_oc, res_oc = handle_ocemi_v63_http_audit(payload_oc)
+                if st_oc != 200:
+                    print(json.dumps(res_oc, indent=2))
+                    return 1
+            elif args.path.suffix.lower() == ".lean":
+                _, res_oc = handle_ocemi_v63_http_audit({"lean_sources": [{"source": raw_oc, "artifact_uri": args.path.name}]})
+            else:
+                _, res_oc = handle_ocemi_v63_http_audit({"source": raw_oc, "artifact_uri": args.path.name})
             sarif_oc = res_oc["sarif_v210"]
         if args.sarif_out is not None:
             args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
@@ -258,6 +296,53 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             assert_kural3_zero_chr36_v63(out_j)
             print(out_j)
         return 0 if res_oc.get("verdict") == "ACCEPT" else 1
+
+    if getattr(args, "cmd", None) in ("check-ocemi-v64", "ocemi-v64"):
+        from .ocemi_v64_arity_cqvs_charlex_gate import (
+            assert_kural3_zero_chr36_v63 as assert_kural3_v64,
+            export_ocemi_v64_sarif_210,
+            handle_ocemi_v64_http_audit,
+            run_full_ocemi_v64_self_test,
+        )
+        if args.self_test or args.path is None:
+            res_64 = run_full_ocemi_v64_self_test(pbt_trials=max(100, int(args.pbt_trials)))
+            sarif_64 = export_ocemi_v64_sarif_210([])
+        else:
+            raw_64 = args.path.read_text(encoding="utf-8")
+            if args.path.suffix.lower() == ".json":
+                try:
+                    payload_64 = _strict_json_loads_cli(raw_64)
+                except ValueError as exc:
+                    err64 = {"verdict": "REJECT", "primary_code": "REJECT_OCEMI_INVALID_JSON", "error": str(exc), "currency": "USD"}
+                    print(json.dumps(err64, indent=2))
+                    return 1
+                st_64, res_64 = handle_ocemi_v64_http_audit(payload_64)
+                if st_64 != 200:
+                    print(json.dumps(res_64, indent=2))
+                    return 1
+            elif args.path.suffix.lower() == ".lean":
+                _, res_64 = handle_ocemi_v64_http_audit({"lean_sources": [{"source": raw_64, "artifact_uri": args.path.name}]})
+            else:
+                _, res_64 = handle_ocemi_v64_http_audit({"source": raw_64, "artifact_uri": args.path.name})
+            sarif_64 = res_64["sarif_v210"]
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            s64 = json.dumps(sarif_64, indent=2, ensure_ascii=False)
+            assert_kural3_v64(s64)
+            args.sarif_out.write_text(s64 + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            s64 = json.dumps(sarif_64, indent=2, ensure_ascii=False)
+            assert_kural3_v64(s64)
+            print(s64)
+        elif args.format == "junit":
+            j64 = export_junit_xml(res_64, suite_name="ProofGate.OcEmiV64Gate")
+            assert_kural3_v64(j64)
+            print(j64)
+        else:
+            j64 = json.dumps(res_64, indent=2, ensure_ascii=False)
+            assert_kural3_v64(j64)
+            print(j64)
+        return 0 if res_64.get("verdict") == "ACCEPT" else 1
 
     if args.self_test:
         st = run_cli_self_test()

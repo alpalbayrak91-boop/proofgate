@@ -35,6 +35,8 @@ _RULE_CATALOG: Dict[str, Tuple[str, str, str, str]] = {
     "REJECT_OCEMI_FS04_PEP654_TRYSTAR": ("PG-OCEMI-FS04", "PEP 654 except* sequential split-group hazard", "error", "PEP 654 try/except* exhibits WAW overlap, sequential RAW fall-through, or remainder shared-state escape."),
     "REJECT_OCEMI_FS04_CTXVAR_UNSCOPED": ("PG-OCEMI-FS04", "Unscoped ContextVar.set across suspension", "error", "ContextVar.set lacks an enclosing unconditional finally ContextVar.reset(token) across suspension."),
     "REJECT_TIER31_KILLSET_HAZARD": ("PG-TIER31-001", "Tier-3.1 SSA kill-set anti-dependence guard", "note", "Single-use expression inlining blocked due to intervening variable kill or suspension."),
+    "REJECT_OCEMI_FS04_CTXVAR_TOKEN_OVERWRITE": ("PG-OCEMI-FS04", "ContextVar token variable overwrite across suspension", "error", "Prior ContextVar.set token variable was overwritten before finally reset, leaking unreset state."),
+    "REJECT_TIER32_ARITY_PARTIAL_HAZARD": ("PG-TIER32-001", "Tier-3.2 SSA arity and partial-arithmetic guard", "note", "Positional arity preserved and partial division/shift DSE or lazy-branch inlining blocked."),
     "REJECT_LEAN_SORRY": ("PG-LEAN-001", "Incomplete proof via sorry", "error", "ProofGate detected a live sorry placeholder in Lean 4 code."),
     "REJECT_LEAN_SORRY_WARNING": ("PG-LEAN-001", "Incomplete proof via sorry", "error", "Lean compiler emitted a sorry declaration warning."),
     "REJECT_LEAN_ADMIT": ("PG-LEAN-002", "Incomplete proof via admit", "error", "ProofGate detected a live admit placeholder in Lean 4 code."),
