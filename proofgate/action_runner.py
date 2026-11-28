@@ -51,6 +51,10 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
             args.append("--fresh")
         if strict:
             args.append("--also-static-gate")
+    if mode == "check-g46-guardaware":
+        sarif_out = (os.environ.get("INPUT_SARIF_OUT") or "").strip()
+        if sarif_out:
+            args.extend(["--sarif-out", sarif_out])
     args.extend(["--format", fmt])
     return cli_main(args)
 
