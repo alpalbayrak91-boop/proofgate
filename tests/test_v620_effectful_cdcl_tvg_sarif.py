@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mehmet Alp Albayrak & AlpLab Bulut v15 Research
 # SPDX-License-Identifier: MIT
 """Unit & property-based test suite for alplab-vendi-ast-synth v6.2.0 Effectful CDCL + TVG + SARIF
-(compatible with both unittest and pytest, zero external dependencies, 0 ASCII-36 bytes).
+(compatible with standalone proofgate, alplab-vendi-ast-synth, unittest and pytest, 0 ASCII-36 bytes).
 """
 from __future__ import annotations
 
@@ -11,16 +11,27 @@ import sys
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
-SRC_DIR = HERE.parent / "src"
-if SRC_DIR.exists() and str(SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(SRC_DIR))
+SRC_ROOT = next(
+    (
+        cand
+        for cand in (
+            HERE.parent / src / alplab_vendi_ast_synth,
+            HERE.parent / alplab_vendi_ast_synth,
+            HERE.parent / proofgate,
+        )
+        if (cand / v620_effectful_cdcl_tvg_sarif.py).exists()
+    ),
+    HERE.parent / src / alplab_vendi_ast_synth,
+)
+if str(SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(SRC_ROOT))
 
-from alplab_vendi_ast_synth._v620_effectful_tvg_singleton_gate import (
+from _v620_effectful_tvg_singleton_gate import (
     assert_kural3_zero_chr36_v62_eff,
     konu4_v62_effectful_cdcl_tvg_126op_gate_bps,
     verify_pure_ast_and_zero_dunder_gate_v62_eff,
 )
-from alplab_vendi_ast_synth.v620_effectful_cdcl_tvg_sarif import (
+from v620_effectful_cdcl_tvg_sarif import (
     EffectfulRegionDagExtractorV36,
     ExtractionGymZeroDepJsonAdapterV36,
     GitBlobSha1VsRawSha256DistinguisherV62,
