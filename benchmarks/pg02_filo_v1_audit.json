@@ -1,0 +1,20 @@
+{
+  "task_id": "IS-TAKIP-PG02-HASAT",
+  "episodes_scanned": 99,
+  "episodes_with_jsonl": 48,
+  "hub_jsonl_slices": 44,
+  "raw_jsonl_rows": 915,
+  "unique_normalized_sha256": 550,
+  "episode_only_unique_collisions": 50,
+  "combined_example_id_collisions": 108,
+  "label_distribution_550": {
+    "FAITHFUL": 276,
+    "UNFAITHFUL": 274
+  },
+  "lean_kapisi_core_lean_passed": 4,
+  "lean_kapisi_core_lean_verdict": "GECTI / KABUL_GERCEK_TRUST0 (3.4s, lean 4.37.0-rc1 --trust=0, 0 axioms)",
+  "lean_kapisi_mathlib_546_negative_result": "STATIK_GECTI (550/550), canli derlemede vmstat r=29 id=0% yuk altinda nice -n 15 nedeni ile 290.78 MB (1315 modul) Mathlib .olean tabani OLCULEMEDI / ZAMAN_ASIMI dondu; derlenmemis satirlar pg02_filo_v1.jsonl icine alinmadi, pg02_filo_aday_550_statik.jsonl olarak ayrildi.",
+  "pg02_filo_v1_sha256": "6b9e544bf08bda29e0a5d7d7230a289973816a8c47f5a8f8e05cd80307dbce31",
+  "pg02_filo_aday_550_sha256": "89f3d7b4474636f51ded11ad0768fe12fef21a0d7ceb706e2784f77fcabb2e73",
+  "currency_cost": "0.0000 USD"
+}

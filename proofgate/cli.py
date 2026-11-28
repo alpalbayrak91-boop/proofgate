@@ -80,6 +80,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_eval.add_argument("--cusum-threshold", type=float, default=1.5)
     p_eval.add_argument("--format", choices=("json", "sarif", "junit", "promptfoo"), default="json")
 
+    p_pg02 = sub.add_parser(
+        "check-eg-frontier-pg02",
+        help="Verify PG-02 550->150+200 unified 350-theorem corpus, manifest SHA-256 & CreativeDC/IaI Vendi gate (v2.3.1)",
+    )
+    p_pg02.add_argument("--manifest-only", action="store_true", help="Verify only pg02_filo_v23_manifest.json SHA-256 parity")
+    p_pg02.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output path")
+    p_pg02.add_argument("--format", choices=("json", "sarif"), default="json")
+
     args = parser.parse_args(argv)
 
     if args.cmd == "check-lean":
@@ -202,6 +210,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             _emit_gate_output(res, fmt=args.format, artifact_uri=str(args.input_json), suite_name="ProofGate.AgentEval")
         return 0 if res["verdict"] == "ACCEPT" else 1
+
+    if args.cmd == "check-eg-frontier-pg02":
+        from .eg_frontier_pg02_v230_corpus350 import (
+            evaluate_unified_pg02_350_corpus,
+            export_pg02_v230_sarif,
+            verify_pg02_filo_v23_manifest,
+        )
+        if args.manifest_only:
+            mf_res = verify_pg02_filo_v23_manifest()
+            print(json.dumps(mf_res, indent=2, ensure_ascii=False))
+            return 0 if mf_res["ok"] else 1
+        rep_pg02 = evaluate_unified_pg02_350_corpus(strict_manifest_verify=True)
+        sarif_pg02 = export_pg02_v230_sarif(rep_pg02)
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(json.dumps(sarif_pg02, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        if args.format == "sarif":
+            print(json.dumps(sarif_pg02, indent=2, ensure_ascii=False))
+        else:
+            print(json.dumps(rep_pg02, indent=2, ensure_ascii=False))
+        return 0 if rep_pg02["verdict"] == "ACCEPT" else 1
 
     return 2
 

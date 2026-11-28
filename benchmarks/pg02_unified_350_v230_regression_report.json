@@ -1,0 +1,144 @@
+{
+  "schema": "proofgate.eg_frontier_pg02.v2_3_1",
+  "verdict": "ACCEPT",
+  "primary_code": "PG02_UNIFIED_350_PASS",
+  "module_version": "2.3.1",
+  "closed_deadend": "DEADEND-K4-PG02-V230-D1D6-PY311SYNTAX-CORPUS150DROP-MANIFESTDRIFT-SETDIFFAST-GUILLEMETLEAK-CLOUDRUN404-20261128",
+  "cost_usd": "0.0000 USD",
+  "kural3_zero_chr36": true,
+  "identifier_blind_enforced": true,
+  "total_theorems": 350,
+  "faithful_total": 175,
+  "unfaithful_total": 175,
+  "confusion_matrix": {
+    "tp": 175,
+    "tn": 175,
+    "fp": 0,
+    "fn": 0
+  },
+  "accuracy_pct": 100.0,
+  "precision_pct": 100.0,
+  "recall_pct": 100.0,
+  "fpr_pct": 0.0,
+  "f1": 1.0,
+  "zero_sorry_traps_verified_hard200": 57,
+  "zero_sorry_traps_verified_pg02_filo": 35,
+  "zero_sorry_traps_total": 92,
+  "zero_sorry_traps_caught": 92,
+  "zero_sorry_trap_recall_pct": 100.0,
+  "split_breakdown": {
+    "pg02_filo_150": {
+      "total": 150,
+      "tp": 75,
+      "tn": 75,
+      "fp": 0,
+      "fn": 0
+    },
+    "hard200_v35": {
+      "total": 200,
+      "tp": 100,
+      "tn": 100,
+      "fp": 0,
+      "fn": 0
+    }
+  },
+  "reconciliation": {
+    "reconcile_mode": "canonical_150_distilled",
+    "part1_raw_rows": 75,
+    "part2_raw_rows": 75,
+    "part1_bytes": 82096,
+    "part2_bytes": 95426,
+    "part1_sha256": "0fa9c4fac62f7285e829f60645391f511c37d58e6d8deeb2e6f72f2d7bc39c96",
+    "part2_sha256": "239c7e96e437788bf09954b9c8e6045fbb74e62a2bad33acbc8a17dc544b02a0",
+    "full_filo_150_sha256": "dc014bc247a729708a160f7ff38d90861301dafea1994bd61f3b2e269e34ad6e",
+    "hard200_source": "benchmarks/proofgate_hard200_v35_canonical.jsonl",
+    "companion_hard200_manifest_sha256": "9d49a02cc1b4d5d5205501666f4092b7ac019a26bc8429e123226ceca731b393",
+    "distinct_filo_provenance_sources": 19,
+    "quarantined_syntax_rows": 0,
+    "intra_filo_alpha_duplicates_removed": [],
+    "intra_filo_universe_alpha_overlaps_flagged": [
+      "pg02-filo-0090"
+    ],
+    "cross_split_alpha_overlaps_flagged": [
+      "pg02-filo-0011",
+      "pg02-filo-0090",
+      "pg02-filo-0149",
+      "pg02-filo-0150"
+    ],
+    "manifest_verified": true,
+    "manifest_errors": []
+  },
+  "vendi_and_vas_q": {
+    "item_count": 350,
+    "feature_dim": 32,
+    "selected_q": 1.178454,
+    "lambda_max": 0.410773,
+    "vs_05": 19.537395,
+    "vs_1": 11.353115,
+    "vs_2": 5.172197,
+    "vs_inf": 2.434436,
+    "vs_q": 9.458302,
+    "qvs": 9.458302,
+    "vas_min": -1.238207,
+    "vas_max": 1.478041
+  },
+  "creativedc_iai_8op_portfolio": {
+    "operator_count": 8,
+    "operators": [
+      "Op01_IaI_PureAffineSubBoundSplice",
+      "Op02_IaI_GuillemetDottedDeclBlind",
+      "Op03_CreativeDC_TropicalBellmanFordNonVacuity",
+      "Op04_CreativeDC_QuantifierOrderPolarityProbe",
+      "Op05_IaI_MathlibJunkTotalizerGuard",
+      "Op06_CreativeDC_TypeclassHypothesisCompleteness",
+      "Op07_IaI_Inv10AxiomHygieneClosure",
+      "Op08_CreativeDC_Rfc6962ManifestPinVerifier"
+    ],
+    "naive_homogeneous_vs_1": 1.122802,
+    "naive_homogeneous_qvs": 2.649642,
+    "creativedc_iai_vs_05": 7.885344,
+    "creativedc_iai_vs_1": 7.755936,
+    "creativedc_iai_vs_2": 7.45563,
+    "creativedc_iai_vs_inf": 4.664956,
+    "creativedc_iai_qvs": 7.5906,
+    "vs_1_gain_ratio": 6.9077,
+    "qvs_gain_ratio": 2.8648,
+    "vendi_target_3_0_met": true,
+    "hill_monotonicity_ok": true
+  },
+  "odessy_verdict_cache": {
+    "cold_eval_ms": 1428.773,
+    "warm_cache_ms": 11.439,
+    "speedup_x": 124.91,
+    "cache_hits": 352,
+    "cache_misses": 348
+  },
+  "konu4_5ring_scores": [
+    100,
+    100,
+    100,
+    100,
+    100
+  ],
+  "gate_score_bps": 51000,
+  "rfc6962_merkle_root_sha256": "b77328cf39d3cbdda1ddf91a3ee6099a6327abf158e08e380979143ef9ea0ad4",
+  "top_discrepancy_codes": {
+    "BICONDITIONAL_COLLAPSED_TO_ONE_WAY": 5,
+    "OMITTED_BANACH_COMPLETENESS_ON_DOMAIN_OR_CODOMAIN": 4,
+    "OMITTED_DOMINATING_INTEGRABLE_BOUND_DCT": 3,
+    "OMITTED_NEGATIVE_SIGN_IN_CONCENTRATION_EXPONENT": 3,
+    "QUANTIFIER_SWAP_UNIFORM_TO_POINTWISE": 2,
+    "OMITTED_BOUNDEDNESS_BOLZANO_WEIERSTRASS": 2,
+    "OMITTED_COMMUTATIVITY_RING_HYPOTHESIS": 2,
+    "OMITTED_SURJECTIVITY_OPEN_MAPPING": 2,
+    "TAUTOLOGICAL_TRIVIAL_CONCLUSION": 2,
+    "OMITTED_PRODUCT_INTEGRABILITY_FUBINI": 2,
+    "WEAKENED_UNIFORM_CONTRACTION_TO_NONEXPANSIVE_OR_SHRINKING": 2,
+    "TRIVIAL_BOTTOM_OR_ZERO_LOWER_BOUND": 2,
+    "OMITTED_MODULAR_INVERTIBILITY_MASCHKE": 2,
+    "RELAXED_POSITIVE_DENOMINATOR_GUARD_Q_ZERO": 2,
+    "REFLEXIVE_OR_ZERO_OPERATOR_TAUTOLOGY": 2
+  },
+  "mismatches": [],
+  "violations": []
+}
