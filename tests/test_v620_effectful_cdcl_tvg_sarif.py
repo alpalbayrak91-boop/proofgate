@@ -15,13 +15,13 @@ SRC_ROOT = next(
     (
         cand
         for cand in (
-            HERE.parent / src / alplab_vendi_ast_synth,
-            HERE.parent / alplab_vendi_ast_synth,
-            HERE.parent / proofgate,
+            HERE.parent / "src" / "alplab_vendi_ast_synth",
+            HERE.parent / "alplab_vendi_ast_synth",
+            HERE.parent / "proofgate",
         )
-        if (cand / v620_effectful_cdcl_tvg_sarif.py).exists()
+        if (cand / "v620_effectful_cdcl_tvg_sarif.py").exists()
     ),
-    HERE.parent / src / alplab_vendi_ast_synth,
+    HERE.parent / "src" / "alplab_vendi_ast_synth",
 )
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
@@ -133,7 +133,7 @@ class TestV620EffectfulCdclTvgSarif(unittest.TestCase):
     def test_08_full_end_to_end_verification_and_zero_chr36_files(self) -> None:
         rep = run_full_v620_effectful_cdcl_verification()
         self.assertEqual(rep["module_version"], "6.2.0")
-        pkg_src = SRC_DIR / "alplab_vendi_ast_synth"
+        pkg_src = SRC_ROOT
         for p in [
             pkg_src / "_v620_effectful_tvg_singleton_gate.py",
             pkg_src / "v620_effectful_cdcl_tvg_sarif.py",
