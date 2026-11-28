@@ -1,6 +1,6 @@
 /-!
-ProofGate Triadic-IaI-Vendi-Gap (TVG) v3.0 Soundness, Breakdown & Open-Wedge Theorems
-(Pure-Init Lean 4.36.0, --trust=0 -DwarningAsError=true, 26/26 theorems, 0 sorryAx, 0 chr36)
+ProofGate Triadic-IaI-Vendi-Gap (TVG) v3.1 Soundness, Breakdown, Open-Wedge & VAS2-Paradox Theorems
+(Pure-Init Lean 4.36.0, --trust=0 -DwarningAsError=true, 30/30 theorems, 0 sorryAx, 0 chr36)
 
 Formally proves for any symmetric scaled similarity matrix K = S*I + A (S > 0):
 1-12. Core TVG v1.0 Star-Bridge vs Sybil Clique separation, GapScore gating, and 4x4 witnesses.
@@ -18,6 +18,11 @@ Formally proves for any symmetric scaled similarity matrix K = S*I + A (S > 0):
        clone attacks regardless of noise spokes (closing TVG-V3-D6).
 26. 5-ring supermodularity (Hessian = 2), Lock-80 = 30660 bps, and 69293 bps canonical witness
     for the zero-dunder zero-FloorDiv TVG v3.0 gate.
+27-29. Exact leave-one-out VAS_2 cross-numerator factorization
+       S^2 * ((2*N - 1)*F - N^2*(S^2 + 2*offSq)), exact necessary-and-sufficient criterion for the
+       Dyadic VAS_2 > 0 Positivity Paradox, and N=120 s=0.90 witness closing TVG-V31-D1.
+30. Normalized Vega-Barbas Ensemble Dissent monoculture/orthogonal extremes and strict monotonicity
+    closing TVG-V31-D4.
 -/
 
 namespace ProofGateTriadicIaI
@@ -58,6 +63,12 @@ def strongOpenWedgePair (S w_iu w_iv w_uv : Int) : Int :=
 def konu4TvgV30Gate5Ring (u1 u2 u3 u4 u5 : Int) : Int :=
   5600 + 163 * u1 + 167 * u2 + 171 * u3 + 173 * u4 + 179 * u5 +
   2 * (u1 * u2 + u1 * u3 + u1 * u4 + u1 * u5 + u2 * u3 + u2 * u4 + u2 * u5 + u3 * u4 + u3 * u5 + u4 * u5)
+
+def vas2CrossNum (N S F offSq : Int) : Int :=
+  (N * S) * (N * S) * (F - S * S - 2 * offSq) - ((N - 1) * S) * ((N - 1) * S) * F
+
+def dissentNumerScaled (vs1Scaled S : Int) : Int :=
+  vs1Scaled - S
 
 theorem degree_cannot_separate_bridge_and_clique (S r s : Int) :
     degBridge S r s = degClique S r s := by
@@ -254,12 +265,6 @@ theorem tvg_v20_gate_supermodular_hessian_and_witness (u1 u2 u3 : Int) :
   rw [h12, h13, h23, ha12, hb12, ha13, hb13, ha23, hb23]
   refine ⟨by omega, by omega, by omega, by decide, by decide⟩
 
--- ============================================================================
--- TVG v3.0 Extensions (Theorems 21..26): Global P85 U-Statistic Breakdown,
--- Rousseeuw-Croux 50%-Breakdown Local Median Immunity, Open-Wedge Conservation,
--- Diluted-Clone Blocking, and 5-Ring Supermodular 69293 bps Gate
--- ============================================================================
-
 theorem global_p85_contaminated_at_40pct_sybil_n120 :
     (2 * 48 < 120) /\
     (120 * 119 / 2 - 48 * 47 / 2 < (85 * (120 * 119 / 2)) / 100) := by
@@ -327,6 +332,65 @@ theorem tvg_v30_5ring_gate_supermodular_and_witness (u1 u2 u3 u4 u5 : Int) :
   rw [h45, hc45, hd45, hc14, hc24, hc34, hd15, hd25, hd35]
   refine ⟨by omega, by omega, by decide, by decide, by decide, by decide⟩
 
+-- ============================================================================
+-- TVG v3.1 Extensions (Theorems 27..30): Exact VAS_2 Cross-Numerator Identity,
+-- Dyadic VAS_2 > 0 Positivity Paradox Iff Criterion, N=120 s=0.90 Evasion
+-- Witness, and Vega-Barbas Normalized Dissent Extremes
+-- ============================================================================
+
+theorem vas2_cross_num_exact_factorization (N S F offSq : Int) :
+    vas2CrossNum N S F offSq =
+    (S * S) * ((2 * N - 1) * F - N * N * (S * S + 2 * offSq)) := by
+  unfold vas2CrossNum
+  have h1 : (N * S) * (N * S) * (F - S * S - 2 * offSq) =
+      (S * S) * ((N * N) * (F - S * S - 2 * offSq)) := by
+    simp [Int.mul_assoc, Int.mul_left_comm, Int.mul_comm]
+  have h2 : ((N - 1) * S) * ((N - 1) * S) * F =
+      (S * S) * (((N - 1) * (N - 1)) * F) := by
+    simp [Int.mul_assoc, Int.mul_left_comm, Int.mul_comm]
+  rw [h1, h2, ← Int.mul_sub]
+  apply congrArg ((S * S) * ·)
+  have hdiff : F - S * S - 2 * offSq = F - (S * S + 2 * offSq) := by omega
+  rw [hdiff, Int.mul_sub]
+  have hsq : (N - 1) * (N - 1) = N * N - (2 * N - 1) := by
+    have ha : (N - 1) * (N - 1) = (N - 1) * N - (N - 1) * 1 := Int.mul_sub (N - 1) N 1
+    have hb : (N - 1) * N = N * N - 1 * N := Int.sub_mul N 1 N
+    rw [ha, hb, Int.mul_one, Int.one_mul]
+    omega
+  rw [hsq, Int.sub_mul]
+  omega
+
+theorem vas2_dyadic_clone_positive_paradox_iff (N S F offSq : Int) (hS : 0 < S) :
+    0 < vas2CrossNum N S F offSq ↔ N * N * (S * S + 2 * offSq) < (2 * N - 1) * F := by
+  rw [vas2_cross_num_exact_factorization]
+  have hS2 : 0 < S * S := Int.mul_pos hS hS
+  constructor
+  · intro hpos
+    apply Classical.byContradiction
+    intro hle
+    have hnonpos : (2 * N - 1) * F - N * N * (S * S + 2 * offSq) <= 0 := by omega
+    have hmul : (S * S) * ((2 * N - 1) * F - N * N * (S * S + 2 * offSq)) <= (S * S) * 0 :=
+      Int.mul_le_mul_of_nonneg_left hnonpos (Int.le_of_lt hS2)
+    omega
+  · intro hlt
+    have hdiff : 0 < (2 * N - 1) * F - N * N * (S * S + 2 * offSq) := by omega
+    exact Int.mul_pos hS2 hdiff
+
+theorem vas2_moderate_clone_s90_n120_positive_witness :
+    (85 <= 90) /\ (90 < 95) /\
+    (0 < vas2CrossNum 120 100 6581000 (90 * 90)) := by
+  decide
+
+theorem dissent_monoculture_orthogonal_and_monotone (N S a b : Int) (hab : a < b) :
+    (dissentNumerScaled S S = 0) /\
+    (dissentNumerScaled (N * S) S = (N - 1) * S) /\
+    (dissentNumerScaled a S < dissentNumerScaled b S) := by
+  unfold dissentNumerScaled
+  have hns : N * S - S = (N - 1) * S := by
+    have h1 : (N - 1) * S = N * S - 1 * S := Int.sub_mul N 1 S
+    rw [h1, Int.one_mul]
+  refine ⟨by omega, hns, by omega⟩
+
 end ProofGateTriadicIaI
 
 #print axioms ProofGateTriadicIaI.degree_cannot_separate_bridge_and_clique
@@ -355,3 +419,7 @@ end ProofGateTriadicIaI
 #print axioms ProofGateTriadicIaI.strong_spoke_open_wedge_conservation
 #print axioms ProofGateTriadicIaI.diluted_clone_open_wedge_zero_blocked
 #print axioms ProofGateTriadicIaI.tvg_v30_5ring_gate_supermodular_and_witness
+#print axioms ProofGateTriadicIaI.vas2_cross_num_exact_factorization
+#print axioms ProofGateTriadicIaI.vas2_dyadic_clone_positive_paradox_iff
+#print axioms ProofGateTriadicIaI.vas2_moderate_clone_s90_n120_positive_witness
+#print axioms ProofGateTriadicIaI.dissent_monoculture_orthogonal_and_monotone

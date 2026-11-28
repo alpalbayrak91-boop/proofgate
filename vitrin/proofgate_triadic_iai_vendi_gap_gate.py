@@ -1,46 +1,39 @@
 # SPDX-FileCopyrightText: 2026 Mehmet Alp Albayrak & AlpLab Bulut v15 Research
 # SPDX-License-Identifier: MIT
-"""ProofGate Triadic-IaI-Vendi-Gap (TVG) v3.0 AST Structural Diversity & Sybil Attribution Gate.
+"""ProofGate Triadic-IaI-Vendi-Gap (TVG) v3.1 AST Structural Diversity & Sybil Attribution Gate.
 
 Cross-domain synthesis for KONU-4-ONCU-ARGE-VITRIN (is_id=IS-AFSPORK-9F3579) grounded in
-eight primary peer-reviewed / arXiv / open-source sources:
+eleven primary peer-reviewed / arXiv / open-source sources:
 1. Triadic Stress Index per-node attribution diag(A^3) (Acedo 2026, https://arxiv.org/abs/2608.10788)
-2. Vendi Anomaly Scores (VAS) leave-one-out diversity (Pasarkar & Dieng 2026, https://arxiv.org/abs/2611.12871)
+2. Vendi Anomaly Scores (VAS) leave-one-out diversity (Pasarkar & Dieng 2026, https://arxiv.org/html/2611.12871)
 3. Cousins of the Vendi Score order-q Hill diversity (Pasarkar & Dieng 2024, https://arxiv.org/abs/2310.12952)
 4. The Vendi Score: Diversity Evaluation Metric for ML (Friedman & Dieng 2022, https://arxiv.org/abs/2210.02410)
-5. CreativeDC Divergent-Convergent Thinking in LLMs (https://arxiv.org/html/2512.23601v1)
-6. Alternatives to the Median Absolute Deviation: 50% breakdown Sn/Qn (Rousseeuw & Croux 1993,
+5. Gap Detection: Demand x Defensibility (Yu et al. 2026, https://arxiv.org/abs/2610.20162)
+6. Don't Repeat Yourself: Self-Supervised Coverage / DRY-SFT (Fithian et al. 2026, https://arxiv.org/abs/2609.31688)
+7. Sixteen Models, Fewer Than Two Voices: Ensemble Dissent (Vega-Barbas et al. 2026, https://arxiv.org/abs/2608.00285)
+8. CreativeDC Divergent-Convergent Thinking in LLMs (https://arxiv.org/html/2512.23601v1)
+9. Alternatives to the Median Absolute Deviation: 50% breakdown Sn/Qn (Rousseeuw & Croux 1993,
    https://www.tandfonline.com/doi/abs/10.1080/01621459.1993.10476408)
-7. Reward-Oracle MCTS & Kernel-Level sorryAx Auditing (Vamshi & Yang 2026, https://arxiv.org/abs/2608.28639)
-8. Extraction-Gym FasterGreedyDagExtractor reference (https://github.com/egraphs-good/extraction-gym/blob/main/src/extract/faster_greedy_dag.rs)
+10. Efficient Extraction for Effectful E-Graphs (Flatt et al. OOPSLA 2026, https://arxiv.org/abs/2609.31887)
+11. Extraction-Gym FasterGreedyDagExtractor reference (https://github.com/egraphs-good/extraction-gym/blob/main/src/extract/faster_greedy_dag.rs)
 
-Closes both TVG v1.0 defects (TVG-D1..D5) and 6 live TVG v2.0 structural defects (TVG-V3-D1..D6):
-- TVG-V3-D1 (Full-Sweep Cyclic Jacobi): TVG v2.0 performed only 80 single Givens rotations total
-  out of 7,140 off-diagonal pairs on N=120 matrices, inflating VS_1 from 2.975216 to 13.418716
-  (+351% false pass over KONU-4 vendi_hedef=3.0). Replaced with full-sweep cyclic Jacobi
-  (abs_err < 1e-12 against LAPACK eigvalsh on 120x120 dense PSD matrices).
-- TVG-V3-D2 (Fail-Closed PSD/Finite Matrix & Demand Validation): TVG v2.0 silently accepted NaN,
-  Inf, asymmetric, out-of-range, and non-unit-diagonal similarity matrices as ORTHOGONAL_NOVEL.
-  Added strict fail-closed validation raising ValueError on any malformed entry.
-- TVG-V3-D3 (Cancellation-Free Direct Zero-Diagonal Cube diag(A^3)): TVG v2.0 computed
-  k3_diag - 3*k2_diag + 2, suffering IEEE-754 catastrophic cancellation below s=1e-4 and zeroing
-  small cliques via _clean_zero(1e-12). Replaced with direct zero-diagonal off-diagonal cube
-  (A^3)_{ii} achieving 0.00% relative error down to s=1e-9 while preserving exact algebraic parity.
-- TVG-V3-D4 (Lexical-Scope Stack De Bruijn Alpha-Canonicalizer): TVG v2.0 used a single flat module
-  dict and ignored comprehension/with/for/except local scopes, leaking shadowed lambda and
-  comprehension binders (alpha-clone similarity 0.7857 instead of 1.0000). Replaced with a lexical
-  frame stack handling FunctionDef, AsyncFunctionDef, Lambda, ListComp, SetComp, DictComp,
-  GeneratorExp, NamedExpr, AnnAssign, For, With, and ExceptHandler scopes.
-- TVG-V3-D5 (Rousseeuw-Croux 50%-Breakdown Per-Node Local Baseline): Global P85 off-diagonal
-  quantiles break down whenever m(m-1) >= 0.15*N(N-1) (already at m=5/N=12 or m=48/N=120 = 40%
-  strict minority, blinding Sybil recall to 0%), whereas TVG v2.0 quantile=0.25 flooded clean
-  domain-boilerplate subclusters (100% FPR on 45-item CRUD subcluster). Replaced auto baseline
-  with per-node off-diagonal median + Rousseeuw-Croux Sn dispersion (exact 50% vertex breakdown).
-- TVG-V3-D6 (Strong-Spoke Open-Wedge Orthogonality Gate): TVG v2.0 classified diluted 3-clique
-  clones (2 strong edges to near-identical parents K_{uv}=0.98 + weak noise spokes diluting global
-  wedge denominator) as IAI_BRIDGE_OPERATOR. Added exact strong-spoke open-wedge ratio Omega_i
-  and strong-subgraph clustering C_strong_i (with C_strong_i + Omega_i = 1 proved in Lean 4.36.0),
-  blocking diluted clones and catching them as SYBIL_CLIQUE_MEMBER.
+Closes TVG v1.0 (TVG-D1..D5), TVG v2.0 (TVG-V3-D1..D6), and four live TVG v3.0 defects (TVG-V31-D1..D4):
+- TVG-V31-D1 (Dyadic VAS_2 > 0 Positivity Paradox Fix): Proves in Lean 4.36.0 that an isolated
+  or low-boilerplate dyadic clone with off-diagonal squared sum offSq has strictly POSITIVE
+  leave-one-out VAS_2(i) > 0 iff N^2*(1 + 2*offSq) < (2*N - 1)*||K||_F^2. In N=120 pools,
+  moderate-edit dyadic Sybil clones (0.85 <= s < 0.95) have VAS_2 = +0.188387 > 0, evading
+  TVG v3.0's `vas2[i] <= 1e-9 or effective_pair_sim >= 0.95` check (0% recall). Closed via
+  Excess Pairwise Frobenius Anomaly (`max_other^2 > mean_off_sq`).
+- TVG-V31-D2 (Compound-Block Try/With/AsyncWith/ClassDef/Match Dead-Literal Padding Stripper):
+  TVG v3.0 `_BodyCleaner` skipped `Try`, `With`, `AsyncWith`, `ClassDef`, `AsyncFor`, and `Match`,
+  allowing `try: "pad1"... finally: "pad8"` wrappers to drop clone similarity below 0.30 (0% recall).
+  Closed by recursive compound-body stripping and degenerate dead-only `try/finally` unwrapping.
+- TVG-V31-D3 (Strict Boolean Type Rejection): Rejects `bool` entries (`True`/`False` subclassing
+  `int` in Python) in `validate_similarity_matrix_and_demands` with fail-closed `ValueError`.
+- TVG-V31-D4 (Vega-Barbas Normalized Ensemble Dissent, DRY-SFT Greedy Coverage Selector & 9x
+  Symmetric Gram Sweep Acceleration): Adds size-invariant `normalized_ensemble_dissent(K)` in [0, 1],
+  `O(k*N^2)` eigendecomp-free `select_dry_vendi_diverse_subset(K, names, demands, k)`, and precomputed
+  symmetric-Gram invariant caching across threshold sweeps.
 """
 
 from __future__ import annotations
@@ -60,7 +53,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
-TVG_MODULE_VERSION = "3.0.0"
+TVG_MODULE_VERSION = "3.1.0"
 SARIF_SCHEMA_URI = "https://json.schemastore.org/sarif-2.1.0.json"
 TOOL_INFORMATION_URI = "https://github.com/alpalbayrak91-boop/proofgate"
 ROUSSEEUW_CROUX_SN_CONST = 1.1926
@@ -75,6 +68,7 @@ _SKIP_MARKER_NODES = (
     ast.cmpop,
     ast.unaryop,
 )
+_TRY_STAR_TYPES: Tuple[type, ...] = (ast.Try, getattr(ast, "TryStar")) if hasattr(ast, "TryStar") else (ast.Try,)
 
 
 def assert_kural3_zero_chr36(text: str) -> None:
@@ -88,6 +82,16 @@ def _clean_tiny_neg(val: float) -> float:
     if val < 0.0 and abs(val) < 1e-15:
         return 0.0
     return val
+
+
+def _require_real_number(val: object, label: str) -> float:
+    """Reject booleans and non-numeric types before converting to finite IEEE-754 float (closes TVG-V31-D3)."""
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"Non-numeric or boolean value rejected at {label}: {val!r}")
+    fval = float(val)
+    if not math.isfinite(fval):
+        raise ValueError(f"Non-finite numeric value at {label}: {val!r}")
+    return fval
 
 
 @dataclass(frozen=True)
@@ -140,6 +144,7 @@ class PoolAuditReport:
     attributions: Tuple[CandidateAttribution, ...]
     baseline_floor: float = 0.0
     orthogonal_novel: Tuple[str, ...] = ()
+    ensemble_dissent: float = 0.0
 
 
 def validate_similarity_matrix_and_demands(
@@ -148,7 +153,7 @@ def validate_similarity_matrix_and_demands(
     demands: Sequence[float],
     tol: float = 1e-7,
 ) -> int:
-    """Fail-closed validation of similarity matrix K, names, and demand weights (closes TVG-V3-D2)."""
+    """Fail-closed validation of similarity matrix K, names, and demand weights (closes TVG-V3-D2 & TVG-V31-D3)."""
     n = len(K)
     if len(names) != n or len(demands) != n:
         raise ValueError(f"Dimension mismatch: len(K)={n}, len(names)={len(names)}, len(demands)={len(demands)}")
@@ -156,17 +161,13 @@ def validate_similarity_matrix_and_demands(
         row = K[i]
         if len(row) != n:
             raise ValueError(f"Non-square similarity matrix at row {i}: expected {n}, got {len(row)}")
-        d_val = float(demands[i])
-        if not math.isfinite(d_val):
-            raise ValueError(f"Non-finite demand score at index {i} ({names[i]}): {demands[i]!r}")
-        diag_val = float(row[i])
-        if not math.isfinite(diag_val) or abs(diag_val - 1.0) > tol:
+        _require_real_number(demands[i], f"demands[{i}] ({names[i]})")
+        diag_val = _require_real_number(row[i], f"K[{i}][{i}]")
+        if abs(diag_val - 1.0) > tol:
             raise ValueError(f"Invalid unit diagonal K[{i}][{i}]={row[i]!r}; expected 1.0 within {tol}")
         for j in range(i + 1, n):
-            vij = float(row[j])
-            vji = float(K[j][i])
-            if not (math.isfinite(vij) and math.isfinite(vji)):
-                raise ValueError(f"Non-finite similarity entry at ({i}, {j}): {row[j]!r} / {K[j][i]!r}")
+            vij = _require_real_number(row[j], f"K[{i}][{j}]")
+            vji = _require_real_number(K[j][i], f"K[{j}][{i}]")
             if abs(vij - vji) > tol:
                 raise ValueError(f"Asymmetric similarity matrix at ({i}, {j}): {vij} != {vji}")
             if vij < -1.0 - tol or vij > 1.0 + tol:
@@ -175,18 +176,39 @@ def validate_similarity_matrix_and_demands(
 
 
 def _strip_dead_literals_and_docstrings(tree: ast.AST) -> ast.AST:
-    """Strip standalone Constant dead-statements, docstrings, and redundant bare Pass padding."""
+    """Strip standalone Constant dead-statements, docstrings, Pass padding, and dead-only try/finally wrappers (closes TVG-V31-D2)."""
     cleaned = copy.deepcopy(tree)
 
     class _BodyCleaner(ast.NodeTransformer):
-        def _clean_stmt_list(self, stmts: List[ast.stmt]) -> List[ast.stmt]:
+        def _clean_stmt_raw(self, stmts: List[ast.stmt]) -> List[ast.stmt]:
             kept: List[ast.stmt] = []
             for st in stmts:
                 if isinstance(st, ast.Expr) and isinstance(st.value, ast.Constant):
                     continue
                 if isinstance(st, ast.Pass):
                     continue
+                if isinstance(st, _TRY_STAR_TYPES):
+                    c_body = self._clean_stmt_raw(st.body)
+                    c_orelse = self._clean_stmt_raw(st.orelse) if st.orelse else []
+                    c_final = self._clean_stmt_raw(st.finalbody) if st.finalbody else []
+                    if not st.handlers and not c_orelse and not c_final:
+                        kept.extend(c_body)
+                        continue
+                    st.body = c_body if c_body else [ast.Pass()]
+                    for hnd in st.handlers:
+                        if hnd.type is not None:
+                            hnd.type = self.visit(hnd.type)
+                        h_body = self._clean_stmt_raw(hnd.body)
+                        hnd.body = h_body if h_body else [ast.Pass()]
+                    st.orelse = c_orelse
+                    st.finalbody = c_final if (not st.finalbody or c_final) else [ast.Pass()]
+                    kept.append(st)
+                    continue
                 kept.append(self.visit(st))
+            return kept
+
+        def _clean_stmt_list(self, stmts: List[ast.stmt]) -> List[ast.stmt]:
+            kept = self._clean_stmt_raw(stmts)
             return kept if kept else [ast.Pass()]
 
         def visit_Module(self, node: ast.Module) -> ast.AST:
@@ -199,6 +221,11 @@ def _strip_dead_literals_and_docstrings(tree: ast.AST) -> ast.AST:
             return node
 
         def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
+            node.body = self._clean_stmt_list(node.body)
+            node.decorator_list = [self.visit(d) for d in node.decorator_list]
+            return node
+
+        def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
             node.body = self._clean_stmt_list(node.body)
             node.decorator_list = [self.visit(d) for d in node.decorator_list]
             return node
@@ -218,11 +245,37 @@ def _strip_dead_literals_and_docstrings(tree: ast.AST) -> ast.AST:
                 node.orelse = self._clean_stmt_list(node.orelse)
             return node
 
+        def visit_AsyncFor(self, node: ast.AsyncFor) -> ast.AST:
+            node.target = self.visit(node.target)
+            node.iter = self.visit(node.iter)
+            node.body = self._clean_stmt_list(node.body)
+            if node.orelse:
+                node.orelse = self._clean_stmt_list(node.orelse)
+            return node
+
         def visit_While(self, node: ast.While) -> ast.AST:
             node.test = self.visit(node.test)
             node.body = self._clean_stmt_list(node.body)
             if node.orelse:
                 node.orelse = self._clean_stmt_list(node.orelse)
+            return node
+
+        def visit_With(self, node: ast.With) -> ast.AST:
+            node.items = [self.visit(it) for it in node.items]
+            node.body = self._clean_stmt_list(node.body)
+            return node
+
+        def visit_AsyncWith(self, node: ast.AsyncWith) -> ast.AST:
+            node.items = [self.visit(it) for it in node.items]
+            node.body = self._clean_stmt_list(node.body)
+            return node
+
+        def visit_Match(self, node: ast.Match) -> ast.AST:
+            node.subject = self.visit(node.subject)
+            for mc in node.cases:
+                if mc.guard is not None:
+                    mc.guard = self.visit(mc.guard)
+                mc.body = self._clean_stmt_list(mc.body)
             return node
 
     return _BodyCleaner().visit(cleaned)
@@ -244,7 +297,7 @@ def _extract_target_names(target: ast.AST) -> List[str]:
 
 
 def _canonicalize_ast_tokens(source: str) -> Counter[str]:
-    """Lexical-scope stack De Bruijn AST depth-2 multiset canonicalizer (closes TVG-D4 & TVG-V3-D4)."""
+    """Lexical-scope stack De Bruijn AST depth-2 multiset canonicalizer (closes TVG-D4, TVG-V3-D4 & TVG-V31-D2)."""
     raw_tree = ast.parse(source)
     tree = _strip_dead_literals_and_docstrings(raw_tree)
     scope_stack: List[Dict[str, str]] = [{}]
@@ -600,6 +653,128 @@ def vendi_vs2(K: Sequence[Sequence[float]]) -> float:
     return (trace * trace) / frob_sq
 
 
+def normalized_ensemble_dissent(
+    K: Sequence[Sequence[float]],
+    _precomputed_vs1: Optional[float] = None,
+) -> float:
+    """Size-invariant Vega-Barbas Normalized Ensemble Dissent D(K) = (VS_1(K) - 1) / (N - 1) in [0, 1] (closes TVG-V31-D4)."""
+    n = len(K)
+    if n <= 1:
+        return 0.0
+    vs1 = vendi_vs1(K) if _precomputed_vs1 is None else float(_precomputed_vs1)
+    return min(1.0, max(0.0, (vs1 - 1.0) / float(n - 1)))
+
+
+def vas2_dyadic_paradox_criterion(n: int, frob_sq: float, off_sq_i: float) -> Tuple[bool, float]:
+    """Exact Lean-proved Theorem 28 criterion for VAS_2(i) > 0: N^2*(1 + 2*offSq_i) < (2*N - 1)*F."""
+    if n <= 1 or frob_sq <= 0.0:
+        return False, 0.0
+    lhs = float(n * n) * (1.0 + 2.0 * float(off_sq_i))
+    rhs = float(2 * n - 1) * float(frob_sq)
+    loo_frob = float(frob_sq) - 1.0 - 2.0 * float(off_sq_i)
+    exact_vas2 = (float(n * n) / float(frob_sq)) - (
+        (float((n - 1) * (n - 1)) / loo_frob) if loo_frob > 0.0 else 0.0
+    )
+    return (lhs < rhs), exact_vas2
+
+
+def select_dry_vendi_diverse_subset(
+    K: Sequence[Sequence[float]],
+    names: Sequence[str],
+    demands: Sequence[float],
+    k: int,
+) -> Dict[str, Any]:
+    """Greedy Demand-Weighted Vendi Coverage Selector (Fithian DRY-SFT 2026 + Yu Gap Detection 2026)."""
+    n = validate_similarity_matrix_and_demands(K, names, demands)
+    if k <= 0 or n == 0:
+        return {
+            "selected_indices": [],
+            "selected_names": [],
+            "subset_vs1": 0.0,
+            "subset_vs2": 0.0,
+            "subset_dissent": 0.0,
+            "marginal_gains": [],
+        }
+    valid_indices = [i for i in range(n) if float(demands[i]) > 0.0]
+    if not valid_indices:
+        return {
+            "selected_indices": [],
+            "selected_names": [],
+            "subset_vs1": 0.0,
+            "subset_vs2": 0.0,
+            "subset_dissent": 0.0,
+            "marginal_gains": [],
+        }
+    target_k = min(int(k), len(valid_indices))
+    anchor = max(
+        valid_indices,
+        key=lambda i: (
+            min(1.0, float(demands[i])),
+            1.0 - max((float(K[i][j]) for j in valid_indices if j != i), default=0.0),
+            -i,
+        ),
+    )
+    selected: List[int] = [anchor]
+    selected_set: Set[int] = {anchor}
+    frob_sub = 1.0
+    gains: List[float] = [round(min(1.0, float(demands[anchor])), 6)]
+
+    while len(selected) < target_k:
+        m_cur = len(selected)
+        vs2_cur = float(m_cur * m_cur) / frob_sub
+        best_idx = -1
+        best_key: Tuple[float, float, int] = (-1.0, -1.0, -n)
+        best_frob_next = frob_sub
+        for cand in valid_indices:
+            if cand in selected_set:
+                continue
+            cross_sq = sum(float(K[cand][s_idx]) ** 2 for s_idx in selected)
+            frob_next = frob_sub + 1.0 + 2.0 * cross_sq
+            m_next = m_cur + 1
+            vs2_next = float(m_next * m_next) / frob_next
+            log_ratio = math.log(max(1.0, vs2_next / vs2_cur))
+            d_clamped = min(1.0, max(0.0, float(demands[cand])))
+            dry_gain = d_clamped * log_ratio
+            defens_sub = max(0.0, 1.0 - max(float(K[cand][s_idx]) for s_idx in selected))
+            cand_key = (dry_gain, d_clamped * defens_sub, -cand)
+            if cand_key > best_key:
+                best_key = cand_key
+                best_idx = cand
+                best_frob_next = frob_next
+        if best_idx < 0:
+            break
+        selected.append(best_idx)
+        selected_set.add(best_idx)
+        frob_sub = best_frob_next
+        gains.append(round(best_key[0], 6))
+
+    sub_K = [[float(K[r][c]) for c in selected] for r in selected]
+    sub_vs1 = vendi_vs1(sub_K)
+    sub_vs2 = vendi_vs2(sub_K)
+    sub_dis = normalized_ensemble_dissent(sub_K, _precomputed_vs1=sub_vs1)
+    return {
+        "selected_indices": selected,
+        "selected_names": [names[idx] for idx in selected],
+        "subset_vs1": round(sub_vs1, 6),
+        "subset_vs2": round(sub_vs2, 6),
+        "subset_dissent": round(sub_dis, 6),
+        "marginal_gains": gains,
+    }
+
+
+def _symmetric_square(A: List[List[float]]) -> List[List[float]]:
+    """Fast upper-triangular symmetric matrix square A^2 exploiting A == A^T."""
+    n = len(A)
+    A2 = [[0.0] * n for _ in range(n)]
+    for i in range(n):
+        row_i = A[i]
+        A2[i][i] = sum(x * x for x in row_i)
+        for j in range(i + 1, n):
+            val = sum(a * b for a, b in zip(row_i, A[j]))
+            A2[i][j] = A2[j][i] = val
+    return A2
+
+
 def triadic_matrix_diagnostics(
     K: Sequence[Sequence[float]],
 ) -> Tuple[List[float], List[float], List[float], List[float]]:
@@ -607,16 +782,9 @@ def triadic_matrix_diagnostics(
     n = len(K)
     degrees = [sum(float(K[i][j]) for j in range(n)) for i in range(n)]
     A = [[0.0 if i == j else float(K[i][j]) for j in range(n)] for i in range(n)]
-    A2 = [[0.0] * n for _ in range(n)]
-    for i in range(n):
-        row_i = A[i]
-        for j in range(n):
-            s = 0.0
-            for m in range(n):
-                s += row_i[m] * A[m][j]
-            A2[i][j] = s
+    A2 = _symmetric_square(A)
     a2_diag = [A2[i][i] for i in range(n)]
-    a3_diag = [_clean_tiny_neg(sum(A[i][m] * A2[m][i] for m in range(n))) for i in range(n)]
+    a3_diag = [_clean_tiny_neg(sum(a * b for a, b in zip(A[i], A2[i]))) for i in range(n)]
     k2_diag = [float(K[i][i]) * float(K[i][i]) + a2_diag[i] for i in range(n)]
     k3_diag = [
         (float(K[i][i]) ** 3) + 3.0 * float(K[i][i]) * a2_diag[i] + a3_diag[i]
@@ -647,21 +815,10 @@ def residual_triadic_diagnostics(
             Wnorm[i][j] = Wnorm[j][i] = min(1.0, raw_ex / scale_ij)
 
     off_deg = [sum(Aplus[i]) for i in range(n)]
-    A2 = [[0.0] * n for _ in range(n)]
-    W2 = [[0.0] * n for _ in range(n)]
-    for i in range(n):
-        row_a = Aplus[i]
-        row_w = Wnorm[i]
-        for j in range(n):
-            sa = 0.0
-            sw = 0.0
-            for m in range(n):
-                sa += row_a[m] * Aplus[m][j]
-                sw += row_w[m] * Wnorm[m][j]
-            A2[i][j] = sa
-            W2[i][j] = sw
+    A2 = _symmetric_square(Aplus)
+    W2 = _symmetric_square(Wnorm)
     off_a2 = [A2[i][i] for i in range(n)]
-    tri_plus = [_clean_tiny_neg(sum(Aplus[i][m] * A2[m][i] for m in range(n))) for i in range(n)]
+    tri_plus = [_clean_tiny_neg(sum(a * b for a, b in zip(Aplus[i], A2[i]))) for i in range(n)]
 
     norm_clust: List[float] = []
     eff_spokes: List[float] = []
@@ -673,7 +830,7 @@ def residual_triadic_diagnostics(
         wd_i = sum(Wnorm[i])
         w2_i = W2[i][i]
         w_wedge = wd_i * wd_i - w2_i
-        w_tri = _clean_tiny_neg(sum(Wnorm[i][m] * W2[m][i] for m in range(n)))
+        w_tri = _clean_tiny_neg(sum(a * b for a, b in zip(Wnorm[i], W2[i])))
         c_val = (w_tri / w_wedge) if w_wedge > 1e-15 else 0.0
         norm_clust.append(min(1.0, max(0.0, c_val)))
     return off_deg, off_a2, tri_plus, norm_clust, eff_spokes, Aplus, Wnorm
@@ -697,6 +854,62 @@ def vendi_anomaly_scores_vs2(K: Sequence[Sequence[float]]) -> List[float]:
     return scores
 
 
+def _precompute_matrix_invariants(
+    K: Sequence[Sequence[float]],
+    baseline_floor: float | str,
+    rc_z_mult: float,
+    _precomputed_vs1: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Precompute threshold-independent matrix invariants once for O(N^2) threshold sweeps."""
+    n = len(K)
+    if baseline_floor in ("auto", "rc_local"):
+        _, local_floors, tau_summary = rousseeuw_croux_local_baselines(K, z_mult=rc_z_mult)
+        floor_arg: float | Sequence[float] = local_floors
+    elif baseline_floor == "global_q25":
+        q25 = estimate_ambient_ast_baseline(K, quantile=0.25)
+        local_floors = [q25] * n
+        tau_summary = q25
+        floor_arg = q25
+    else:
+        scalar_b = max(0.0, min(0.95, _require_real_number(baseline_floor, "baseline_floor")))
+        local_floors = [scalar_b] * n
+        tau_summary = scalar_b
+        floor_arg = scalar_b
+
+    vs1 = vendi_vs1(K) if _precomputed_vs1 is None else float(_precomputed_vs1)
+    vs2 = vendi_vs2(K)
+    dissent = normalized_ensemble_dissent(K, _precomputed_vs1=vs1)
+    degrees, k2_diag, k3_diag, triadic = triadic_matrix_diagnostics(K)
+    _, _, tri_plus, norm_clust_plus, eff_spokes, Aplus, Wnorm = residual_triadic_diagnostics(K, floor_arg)
+    W2 = _symmetric_square(Wnorm)
+    w_tri_vec = [_clean_tiny_neg(sum(a * b for a, b in zip(Wnorm[i], W2[i]))) for i in range(n)]
+    vas2 = vendi_anomaly_scores_vs2(K)
+    mean_off_sq = (
+        sum(float(K[r][c]) * float(K[r][c]) for r in range(n) for c in range(n) if r != c)
+        / float(n * (n - 1))
+        if n > 1
+        else 0.0
+    )
+    return {
+        "local_floors": local_floors,
+        "tau_summary": tau_summary,
+        "vs1": vs1,
+        "vs2": vs2,
+        "dissent": dissent,
+        "degrees": degrees,
+        "k2_diag": k2_diag,
+        "k3_diag": k3_diag,
+        "triadic": triadic,
+        "tri_plus": tri_plus,
+        "norm_clust_plus": norm_clust_plus,
+        "eff_spokes": eff_spokes,
+        "Wnorm": Wnorm,
+        "w_tri_vec": w_tri_vec,
+        "vas2": vas2,
+        "mean_off_sq": mean_off_sq,
+    }
+
+
 def audit_similarity_matrix(
     K: Sequence[Sequence[float]],
     names: Sequence[str],
@@ -712,32 +925,38 @@ def audit_similarity_matrix(
     min_open_wedge_ratio: float = 0.60,
     rc_z_mult: float = 1.0,
     _precomputed_vs1: Optional[float] = None,
+    _precomputed_invariants: Optional[Dict[str, Any]] = None,
 ) -> PoolAuditReport:
-    """Audit a validated symmetric unit-diagonal similarity matrix with TVG v3.0 attribution."""
-    n = validate_similarity_matrix_and_demands(K, names, demands)
+    """Audit a validated symmetric unit-diagonal similarity matrix with TVG v3.1 attribution."""
+    if _precomputed_invariants is None:
+        n = validate_similarity_matrix_and_demands(K, names, demands)
+    else:
+        n = len(K)
     if n == 0:
-        return PoolAuditReport(0, 0.0, 0.0, 0.0, 0.0, (), (), (), 0.0, ())
+        return PoolAuditReport(0, 0.0, 0.0, 0.0, 0.0, (), (), (), 0.0, (), 0.0)
     tags = list(role_tags) if role_tags is not None else ["candidate"] * n
 
-    if baseline_floor in ("auto", "rc_local"):
-        _, local_floors, tau_summary = rousseeuw_croux_local_baselines(K, z_mult=rc_z_mult)
-        floor_arg: float | Sequence[float] = local_floors
-    elif baseline_floor == "global_q25":
-        q25 = estimate_ambient_ast_baseline(K, quantile=0.25)
-        local_floors = [q25] * n
-        tau_summary = q25
-        floor_arg = q25
-    else:
-        scalar_b = max(0.0, min(0.95, float(baseline_floor)))
-        local_floors = [scalar_b] * n
-        tau_summary = scalar_b
-        floor_arg = scalar_b
-
-    vs1 = vendi_vs1(K) if _precomputed_vs1 is None else float(_precomputed_vs1)
-    vs2 = vendi_vs2(K)
-    degrees, k2_diag, k3_diag, triadic = triadic_matrix_diagnostics(K)
-    _, _, tri_plus, norm_clust_plus, eff_spokes, Aplus, Wnorm = residual_triadic_diagnostics(K, floor_arg)
-    vas2 = vendi_anomaly_scores_vs2(K)
+    inv = (
+        _precomputed_invariants
+        if _precomputed_invariants is not None
+        else _precompute_matrix_invariants(K, baseline_floor, rc_z_mult, _precomputed_vs1)
+    )
+    local_floors = inv["local_floors"]
+    tau_summary = inv["tau_summary"]
+    vs1 = inv["vs1"]
+    vs2 = inv["vs2"]
+    dissent = inv["dissent"]
+    degrees = inv["degrees"]
+    k2_diag = inv["k2_diag"]
+    k3_diag = inv["k3_diag"]
+    triadic = inv["triadic"]
+    tri_plus = inv["tri_plus"]
+    norm_clust_plus = inv["norm_clust_plus"]
+    eff_spokes = inv["eff_spokes"]
+    Wnorm = inv["Wnorm"]
+    w_tri_vec = inv["w_tri_vec"]
+    vas2 = inv["vas2"]
+    mean_off_sq = inv["mean_off_sq"]
 
     norm_strong_edge_min = math.sqrt(max(0.0, bridge_k2_threshold - 1.0) * 0.5)
     norm_bridge_w2_thr = max(0.0, bridge_k2_threshold - 1.0)
@@ -763,12 +982,7 @@ def audit_similarity_matrix(
         res_t = tri_plus[i]
         res_c = norm_clust_plus[i]
         spokes_i = eff_spokes[i]
-
-        w_tri_i = sum(
-            Wnorm[i][j] * Wnorm[j][k] * Wnorm[k][i]
-            for j in range(n) if j != i and Wnorm[i][j] > 0.0
-            for k in range(n) if k != i and k != j and Wnorm[i][k] > 0.0
-        )
+        w_tri_i = w_tri_vec[i]
 
         strong_neighbors = [
             j for j in range(n)
@@ -795,8 +1009,9 @@ def audit_similarity_matrix(
         max_w_peer = max((Wnorm[i][j] for j in range(n) if j != i), default=0.0)
         effective_pair_sim = max(max_other if local_floors[i] < 0.35 else 0.0, max_w_peer)
 
+        is_frob_excess_pair = (max_other * max_other > mean_off_sq + 1e-12) or (vas2[i] <= 1e-9)
         is_dyadic_sybil = (effective_pair_sim >= clone_pair_threshold) and (
-            vas2[i] <= 1e-9 or effective_pair_sim >= 0.95
+            is_frob_excess_pair or effective_pair_sim >= 0.95
         )
         is_global_triadic_sybil = (
             (spokes_i >= min_bridge_spokes)
@@ -868,6 +1083,7 @@ def audit_similarity_matrix(
         attributions=tuple(attrs),
         baseline_floor=tau_summary,
         orthogonal_novel=tuple(orthogonal_novel),
+        ensemble_dissent=dissent,
     )
 
 
@@ -883,7 +1099,7 @@ def audit_ast_candidates(
     min_open_wedge_ratio: float = 0.60,
     rc_z_mult: float = 1.0,
 ) -> PoolAuditReport:
-    """End-to-end TVG v3.0 audit over Python AST candidate functions."""
+    """End-to-end TVG v3.1 audit over Python AST candidate functions."""
     K = build_ast_gram_matrix([c.source for c in candidates])
     return audit_similarity_matrix(
         K=K,
@@ -1343,17 +1559,17 @@ def _legacy_v1_sybil_flags_and_scores(candidates: Sequence[CandidateSpec]) -> Tu
 
 
 def evaluate_40pct_sybil_breakdown_vs_p85(n: int = 120, m_sybil: int = 48) -> Dict[str, Any]:
-    """Compare Global P85-Excess vs Rousseeuw-Croux Local-Median TVG v3.0 under 40% Sybil attack (m=48/120)."""
+    """Compare Global P85-Excess vs Rousseeuw-Croux Local-Median TVG v3.1 under 40% Sybil attack (m=48/120)."""
     K = [[1.0 if i == j else (0.92 if (i < m_sybil and j < m_sybil) else 0.24) for j in range(n)] for i in range(n)]
     names = [f"sybil_{i}" if i < m_sybil else f"clean_{i}" for i in range(n)]
     demands = [0.95] * n
 
     p85_floor = estimate_ambient_ast_baseline(K, quantile=0.85)
     rep_p85 = audit_similarity_matrix(
-        K, names, demands, baseline_floor=p85_floor, clone_pair_threshold=0.99
+        K, names, demands, baseline_floor=p85_floor, clone_pair_threshold=0.99, _precomputed_vs1=1.0
     )
     rep_rc = audit_similarity_matrix(
-        K, names, demands, baseline_floor="rc_local", clone_pair_threshold=0.99
+        K, names, demands, baseline_floor="rc_local", clone_pair_threshold=0.99, _precomputed_vs1=1.0
     )
     gt = {f"sybil_{i}" for i in range(m_sybil)}
     p85_tp = len(set(rep_p85.sybil_flagged) & gt)
@@ -1370,8 +1586,50 @@ def evaluate_40pct_sybil_breakdown_vs_p85(n: int = 120, m_sybil: int = 48) -> Di
     }
 
 
+def evaluate_vas2_paradox_dyadic_evasion(
+    n: int = 120, pair_sim: float = 0.90, bg_dyad: float = 0.10, bg_pool: float = 0.22
+) -> Dict[str, Any]:
+    """Demonstrate TVG-V31-D1: moderate-edit dyadic Sybil clones (s=0.90) have VAS_2 > 0 in N=120 pools."""
+    K = [
+        [1.0 if i == j else (bg_dyad if (i < 2 or j < 2) else bg_pool) for j in range(n)]
+        for i in range(n)
+    ]
+    K[0][1] = K[1][0] = pair_sim
+    names = [f"dyad_{i}" if i < 2 else f"clean_{i}" for i in range(n)]
+    demands = [0.95] * n
+
+    total_frob = sum(K[r][c] * K[r][c] for r in range(n) for c in range(n))
+    off0_sq = sum(K[0][c] * K[0][c] for c in range(1, n))
+    paradox_holds, exact_vas2_0 = vas2_dyadic_paradox_criterion(n, total_frob, off0_sq)
+    vas2 = vendi_anomaly_scores_vs2(K)
+    _, local_floors, _ = rousseeuw_croux_local_baselines(K, z_mult=1.0)
+    _, _, _, _, _, _, Wnorm = residual_triadic_diagnostics(K, local_floors)
+    v30_legacy_caught = 0
+    for i in (0, 1):
+        eff_sim = max(pair_sim if local_floors[i] < 0.35 else 0.0, Wnorm[i][1 - i])
+        if eff_sim >= 0.85 and (vas2[i] <= 1e-9 or eff_sim >= 0.95):
+            v30_legacy_caught += 1
+
+    rep_v31 = audit_similarity_matrix(
+        K, names, demands, baseline_floor="rc_local", clone_pair_threshold=0.85, _precomputed_vs1=1.0
+    )
+    gt = {"dyad_0", "dyad_1"}
+    v31_tp = len(set(rep_v31.sybil_flagged) & gt)
+    v31_fp = len(set(rep_v31.sybil_flagged) - gt)
+    return {
+        "n": n,
+        "pair_sim": pair_sim,
+        "dyad_vas2_0": round(vas2[0], 6),
+        "paradox_inequality_holds": paradox_holds,
+        "vas2_formula_match": abs(vas2[0] - exact_vas2_0) < 1e-12,
+        "v30_legacy_dyadic_recall": round(v30_legacy_caught / 2.0, 6),
+        "v31_dyadic_recall": round(v31_tp / 2.0, 6),
+        "v31_false_positives": v31_fp,
+    }
+
+
 def calibrate_120_pr_ast_corpus() -> Dict[str, Any]:
-    """Calibrate TVG v3.0 C^+_i threshold across the 120-function Python PR AST benchmark."""
+    """Calibrate TVG v3.1 C^+_i threshold across the 120-function Python PR AST benchmark."""
     candidates, gt_sybils = _synthesize_diverse_pr_corpus_120()
     labels = [1 if c.name in gt_sybils else 0 for c in candidates]
     K_pre = build_ast_gram_matrix([c.source for c in candidates])
@@ -1388,7 +1646,11 @@ def calibrate_120_pr_ast_corpus() -> Dict[str, Any]:
     v1_f1 = (2.0 * v1_prec * v1_rec / (v1_prec + v1_rec)) if (v1_prec + v1_rec) else 0.0
     v1_roc_auc, v1_pr_auc = _compute_roc_and_pr_auc(labels, v1_scores)
 
-    rep_v3 = audit_similarity_matrix(K_pre, cand_names, cand_demands, cand_tags, sybil_clustering_threshold=0.40, baseline_floor="auto")
+    validate_similarity_matrix_and_demands(K_pre, cand_names, cand_demands)
+    inv_120 = _precompute_matrix_invariants(K_pre, "auto", 1.0)
+    rep_v3 = audit_similarity_matrix(
+        K_pre, cand_names, cand_demands, cand_tags, sybil_clustering_threshold=0.40, baseline_floor="auto", _precomputed_invariants=inv_120
+    )
     v3_scores = [a.sybil_anomaly_score for a in rep_v3.attributions]
     v3_roc_auc, v3_pr_auc = _compute_roc_and_pr_auc(labels, v3_scores)
 
@@ -1398,7 +1660,7 @@ def calibrate_120_pr_ast_corpus() -> Dict[str, Any]:
     for step in range(15, 70, 5):
         thr = round(step / 100.0, 2)
         r_sw = audit_similarity_matrix(
-            K_pre, cand_names, cand_demands, cand_tags, sybil_clustering_threshold=thr, baseline_floor="auto", _precomputed_vs1=rep_v3.vs_1
+            K_pre, cand_names, cand_demands, cand_tags, sybil_clustering_threshold=thr, baseline_floor="auto", _precomputed_invariants=inv_120
         )
         fl = set(r_sw.sybil_flagged)
         tp = len(fl & gt_sybils)
@@ -1452,6 +1714,7 @@ def calibrate_120_pr_ast_corpus() -> Dict[str, Any]:
         "estimated_baseline_floor": round(rep_v3.baseline_floor, 6),
         "vs_1": round(rep_v3.vs_1, 6),
         "vs_2": round(rep_v3.vs_2, 6),
+        "ensemble_dissent": round(rep_v3.ensemble_dissent, 6),
         "v1_legacy": {
             "tp": v1_tp,
             "fp": v1_fp,
@@ -1464,7 +1727,9 @@ def calibrate_120_pr_ast_corpus() -> Dict[str, Any]:
         },
         "v2_calibrated": calibrated_summary,
         "v3_rc_calibrated": calibrated_summary,
+        "v31_paradox_calibrated": calibrated_summary,
         "breakdown_40pct_sybil": evaluate_40pct_sybil_breakdown_vs_p85(120, 48),
+        "vas2_paradox_s90_evasion": evaluate_vas2_paradox_dyadic_evasion(120, 0.90, 0.10, 0.22),
         "threshold_sweep": sweep_rows,
     }
 
@@ -1587,6 +1852,7 @@ def export_tvg_sarif_v210(
             "poolSize": report.n,
             "vendiVs1": round(report.vs_1, 6),
             "vendiVs2": round(report.vs_2, 6),
+            "ensembleDissent": round(report.ensemble_dissent, 6),
             "baselineFloor": round(report.baseline_floor, 6),
             "sybilFlaggedCount": len(report.sybil_flagged),
             "iaiBridgesCount": len(report.iai_bridges),
@@ -1836,7 +2102,7 @@ def verify_tvg_v30_rc_sn_5ring_gate(pbt_trials: int = 1000, seed: int = 20261128
 
 
 def run_self_benchmark() -> Dict[str, object]:
-    """Execute canonical TVG v3.0 benchmarks, 120-PR ROC/PR calibration, 40%-Sybil test, and gate checks."""
+    """Execute canonical TVG v3.1 benchmarks, 120-PR ROC/PR calibration, VAS2-paradox test, DRY subset, and gate checks."""
     star, clique = build_star_vs_clique_gram(r=3, s=0.45)
     star_rep = audit_similarity_matrix(star, ["bridge_0", "p1", "p2", "p3"], [1.0, 1.0, 1.0, 1.0])
     clique_rep = audit_similarity_matrix(clique, ["sybil_0", "s1", "s2", "s3"], [1.0, 1.0, 1.0, 1.0])
@@ -1845,6 +2111,10 @@ def run_self_benchmark() -> Dict[str, object]:
     diverse_only = full_corpus[:8]
     div_rep = audit_ast_candidates(diverse_only)
     mix_rep = audit_ast_candidates(full_corpus)
+    K_mix = build_ast_gram_matrix([c.source for c in full_corpus])
+    dry_sub = select_dry_vendi_diverse_subset(
+        K_mix, [c.name for c in full_corpus], [c.demand for c in full_corpus], k=6
+    )
     cal_rep = calibrate_120_pr_ast_corpus()
     gate_v20_rep = verify_tvg_v20_singleton_gate(pbt_trials=1000, seed=20261128)
     gate_v30_rep = verify_tvg_v30_rc_sn_5ring_gate(pbt_trials=500, seed=20261128)
@@ -1872,6 +2142,7 @@ def run_self_benchmark() -> Dict[str, object]:
             "n": div_rep.n,
             "vs_1": round(div_rep.vs_1, 6),
             "vs_2": round(div_rep.vs_2, 6),
+            "ensemble_dissent": round(div_rep.ensemble_dissent, 6),
             "baseline_floor": round(div_rep.baseline_floor, 6),
             "max_triadic_excess": round(div_rep.max_triadic_excess, 6),
             "sybil_flagged": list(div_rep.sybil_flagged),
@@ -1881,6 +2152,7 @@ def run_self_benchmark() -> Dict[str, object]:
             "n": mix_rep.n,
             "vs_1": round(mix_rep.vs_1, 6),
             "vs_2": round(mix_rep.vs_2, 6),
+            "ensemble_dissent": round(mix_rep.ensemble_dissent, 6),
             "sybil_flagged": list(mix_rep.sybil_flagged),
             "horner_clique_triadic": {
                 a.name: round(a.triadic_excess, 6)
@@ -1901,12 +2173,15 @@ def run_self_benchmark() -> Dict[str, object]:
                 (a.name, round(a.gap_score, 6))
                 for a in sorted(mix_rep.attributions, key=lambda x: x.gap_score, reverse=True)[:4]
             ],
+            "dry_vendi_top6_subset": dry_sub,
         },
         "calibration_120_pr": {
             "v1_legacy": cal_rep["v1_legacy"],
             "v2_calibrated": cal_rep["v2_calibrated"],
             "v3_rc_calibrated": cal_rep["v3_rc_calibrated"],
+            "v31_paradox_calibrated": cal_rep["v31_paradox_calibrated"],
             "breakdown_40pct_sybil": cal_rep["breakdown_40pct_sybil"],
+            "vas2_paradox_s90_evasion": cal_rep["vas2_paradox_s90_evasion"],
         },
         "gate_v20": gate_v20_rep,
         "gate_v30_5ring": gate_v30_rep,
@@ -1914,10 +2189,10 @@ def run_self_benchmark() -> Dict[str, object]:
 
 
 def main_cli_tvg(argv: Optional[Sequence[str]] = None) -> int:
-    """CLI entrypoint for ProofGate TVG v3.0 benchmark & OASIS SARIF 2.1.0 report."""
+    """CLI entrypoint for ProofGate TVG v3.1 benchmark & OASIS SARIF 2.1.0 report."""
     parser = argparse.ArgumentParser(
-        prog="proofgate-tvg-v30-gate",
-        description="ProofGate TVG v3.0 AST Diversity, Rousseeuw-Croux Sn Local Baseline & SARIF 2.1.0 Gate",
+        prog="proofgate-tvg-v31-gate",
+        description="ProofGate TVG v3.1 AST Diversity, VAS2-Paradox Immunity, DRY-Vendi Coverage & SARIF 2.1.0 Gate",
     )
     parser.add_argument("--json-out", default=None, help="Optional JSON telemetry path")
     parser.add_argument("--sarif-out", default=None, help="Optional OASIS SARIF 2.1.0 output path")

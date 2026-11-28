@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Mehmet Alp Albayrak & AlpLab Bulut v15 Research
 # SPDX-License-Identifier: MIT
-"""Unit, adversarial regression, and PBT suite for vitrin/proofgate_triadic_iai_vendi_gap_gate.py (TVG v3.0)."""
+"""Unit, adversarial regression, and PBT suite for vitrin/proofgate_triadic_iai_vendi_gap_gate.py (TVG v3.1)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import json
 import math
 import pathlib
 import random
+import re
 import sys
 import unittest
 
@@ -24,14 +25,18 @@ from vitrin.proofgate_triadic_iai_vendi_gap_gate import (
     calibrate_120_pr_ast_corpus,
     canonical_showcase_corpus,
     evaluate_40pct_sybil_breakdown_vs_p85,
+    evaluate_vas2_paradox_dyadic_evasion,
     export_tvg_sarif_v210,
     konu4_tvg_v20_singleton_gate_bps,
     konu4_tvg_v30_rc_sn_5ring_gate_bps,
+    normalized_ensemble_dissent,
     rousseeuw_croux_local_baselines,
     run_self_benchmark,
     sanitize_tvg_sarif_uri,
+    select_dry_vendi_diverse_subset,
     triadic_matrix_diagnostics,
     validate_similarity_matrix_and_demands,
+    vas2_dyadic_paradox_criterion,
     vendi_anomaly_scores_vs2,
     vendi_vs1,
     vendi_vs2,
@@ -331,6 +336,130 @@ class TestProofGateTriadicIaIVendiGapGate(unittest.TestCase):
         self.assertEqual(konu4_tvg_v30_rc_sn_5ring_gate_bps(99, 99, 98, 99, 100), 69293)
         test_src = pathlib.Path(__file__).read_text(encoding="utf-8")
         self.assertNotIn(chr(36), test_src)
+
+    def test_21_closes_tvg_v31_d1_vas2_positivity_paradox_dyadic_sybil_evasion(self) -> None:
+        """Closes TVG-V31-D1: Moderate dyadic Sybil pair (s=0.90) has VAS_2 > 0 yet is caught with 100% recall."""
+        ev = evaluate_vas2_paradox_dyadic_evasion(n=120, pair_sim=0.90, bg_dyad=0.10, bg_pool=0.22)
+        self.assertGreater(ev["dyad_vas2_0"], 0.15)
+        self.assertTrue(ev["paradox_inequality_holds"])
+        self.assertTrue(ev["vas2_formula_match"])
+        self.assertEqual(ev["v30_legacy_dyadic_recall"], 0.0)
+        self.assertEqual(ev["v31_dyadic_recall"], 1.0)
+        self.assertEqual(ev["v31_false_positives"], 0)
+
+    def test_22_vas2_paradox_criterion_exact_iff_across_random_psd_gram_matrices(self) -> None:
+        """Verifies Lean Theorem 28 (vas2_dyadic_clone_positive_paradox_iff): VAS_2(i) > 0 iff N^2*(1+2*offSq) < (2N-1)*F."""
+        rng = random.Random(2026112831)
+        for _ in range(50):
+            n = rng.randint(4, 14)
+            dim = rng.randint(3, 7)
+            vecs = []
+            for _ in range(n):
+                raw = [rng.gauss(0.0, 1.0) for _ in range(dim)]
+                norm = math.sqrt(sum(x * x for x in raw))
+                vecs.append([x / norm for x in raw])
+            K = [[max(0.0, min(1.0, sum(vecs[i][d] * vecs[j][d] for d in range(dim)))) for j in range(n)] for i in range(n)]
+            for i in range(n):
+                K[i][i] = 1.0
+            frob_sq = sum(K[i][j] * K[i][j] for i in range(n) for j in range(n))
+            vas = vendi_anomaly_scores_vs2(K)
+            for i in range(n):
+                off_sq = sum(K[i][j] * K[i][j] for j in range(n) if j != i)
+                pred_pos, margin = vas2_dyadic_paradox_criterion(n, frob_sq, off_sq)
+                if abs(margin) > 1e-8:
+                    self.assertEqual(vas[i] > 0.0, pred_pos)
+
+    def test_23_closes_tvg_v31_d2_try_with_match_dead_literal_padding_unwrap(self) -> None:
+        """Closes TVG-V31-D2: Dead literals wrapped in Try/With/Match blocks are stripped to exact K=1.000000000000."""
+        clean_horner = (
+            "def f(coeffs, x):\n"
+            "    acc = 0.0\n"
+            "    for c in coeffs:\n"
+            "        acc = acc * x + c\n"
+            "    return acc\n"
+        )
+        try_padded_horner = (
+            "def g(w, z):\n"
+            "    try:\n"
+            "        'pad_a'\n"
+            "        'pad_b'\n"
+            "        123456\n"
+            "        pass\n"
+            "    finally:\n"
+            "        'fin_pad_1'\n"
+            "        999999\n"
+            "    acc = 0.0\n"
+            "    for c in w:\n"
+            "        acc = acc * z + c\n"
+            "    return acc\n"
+        )
+        K_try = build_ast_gram_matrix([clean_horner, try_padded_horner])
+        self.assertAlmostEqual(K_try[0][1], 1.0, places=12)
+
+        corpus = canonical_showcase_corpus()
+        evasion_spec = CandidateSpec(name="sybil_try_padded", demand=0.95, source=try_padded_horner)
+        rep = audit_ast_candidates(corpus[:8] + [evasion_spec])
+        self.assertEqual(set(rep.sybil_flagged), {"op_horner_poly", "sybil_try_padded"})
+
+    def test_24_closes_tvg_v31_d3_strict_boolean_matrix_and_demand_rejection(self) -> None:
+        """Closes TVG-V31-D3: Python bool (subclass of int) is rejected fail-closed in K, demands, and baseline_floor."""
+        K_bool = [[True, False], [False, True]]
+        with self.assertRaises(ValueError):
+            validate_similarity_matrix_and_demands(K_bool, ["a", "b"], [1.0, 1.0])
+
+        eye2 = [[1.0, 0.0], [0.0, 1.0]]
+        with self.assertRaises(ValueError):
+            validate_similarity_matrix_and_demands(eye2, ["a", "b"], [True, 1.0])
+
+        with self.assertRaises(ValueError):
+            audit_similarity_matrix(eye2, ["a", "b"], [1.0, 1.0], baseline_floor=False)
+
+    def test_25_closes_tvg_v31_d4_normalized_ensemble_dissent_monoculture_vs_diverse(self) -> None:
+        """Closes TVG-V31-D4a: Vega-Barbas normalized ensemble dissent in [0, 1] separates monoculture from diversity."""
+        ones6 = [[1.0 for _ in range(6)] for _ in range(6)]
+        eye6 = [[1.0 if i == j else 0.0 for j in range(6)] for i in range(6)]
+        self.assertAlmostEqual(normalized_ensemble_dissent(ones6), 0.0, places=10)
+        self.assertAlmostEqual(normalized_ensemble_dissent(eye6), 1.0, places=10)
+
+        corpus = canonical_showcase_corpus()
+        div_rep = audit_ast_candidates(corpus[:8])
+        mix_rep = audit_ast_candidates(corpus)
+        self.assertGreater(div_rep.ensemble_dissent, 0.85)
+        self.assertLess(mix_rep.ensemble_dissent, div_rep.ensemble_dissent - 0.30)
+
+    def test_26_closes_tvg_v31_d4_dry_vendi_diverse_subset_dedup_and_lean_kural3_guard(self) -> None:
+        """Closes TVG-V31-D4b: DRY-SFT demand-weighted Vendi selector drops all duplicate Horner clones and 0-demand items."""
+        corpus = canonical_showcase_corpus() + [
+            CandidateSpec(
+                name="zero_demand_outlier",
+                demand=0.0,
+                source="def z_fn(a, b, c):\n    while a > b:\n        a = (a ^ c) - 1\n    return a\n",
+            )
+        ]
+        K = build_ast_gram_matrix([c.source for c in corpus])
+        sel = select_dry_vendi_diverse_subset(
+            K,
+            [c.name for c in corpus],
+            [c.demand for c in corpus],
+            k=6,
+        )
+        selected = sel["selected_names"]
+        self.assertEqual(len(selected), 6)
+        self.assertNotIn("zero_demand_outlier", selected)
+        horner_selected = [nm for nm in selected if "horner" in nm]
+        self.assertLessEqual(len(horner_selected), 1)
+        self.assertGreater(sel["subset_vs1"], 5.2)
+        self.assertGreater(sel["subset_dissent"], 0.90)
+
+        lean_path = ROOT / "formal" / "ProofGateTriadicIaIBridgeSeparation.lean"
+        if lean_path.exists():
+            lean_text = lean_path.read_text(encoding="utf-8")
+            self.assertNotIn(chr(36), lean_text)
+            lean_no_block = re.sub(r"/-[\s\S]*?-/", "", lean_text)
+            lean_code = "\n".join(
+                ln.split("--", 1)[0] for ln in lean_no_block.splitlines()
+            )
+            self.assertNotIn("sorry", lean_code)
 
 
 if __name__ == "__main__":
