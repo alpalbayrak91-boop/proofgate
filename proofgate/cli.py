@@ -208,7 +208,56 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_traj.add_argument("--fail-fast", action="store_true", help="Stop evaluation on first rule violation")
     p_traj.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_ocemi63 = sub.add_parser(
+        "check-ocemi-v63",
+        aliases=["ocemi-v63"],
+        help="Audit Python 3.11+ PEP 654 except*, scoped ContextVar, structured Cell-DSE & Kill-Aware Tier-3.1 SSA (KURAL-3 SARIF v2.1.0)",
+    )
+    p_ocemi63.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_ocemi63.add_argument("--self-test", action="store_true")
+    p_ocemi63.add_argument("--adversarial-d1-d6-demo", action="store_true")
+    p_ocemi63.add_argument("--pbt-trials", type=int, default=1000)
+    p_ocemi63.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    p_ocemi63.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     args = parser.parse_args(argv)
+
+    if getattr(args, "cmd", None) in ("check-ocemi-v63", "ocemi-v63"):
+        from .ocemi_v63_pep654_killssa_sarif_gate import (
+            assert_kural3_zero_chr36_v63,
+            build_adversarial_d1_d6_demo_source,
+            export_ocemi_v63_sarif_210,
+            handle_ocemi_v63_http_audit,
+            run_full_ocemi_v63_self_test,
+        )
+        if args.adversarial_d1_d6_demo:
+            _, res_oc = handle_ocemi_v63_http_audit({"source": build_adversarial_d1_d6_demo_source(), "artifact_uri": "adversarial_ocemi_v63.py"})
+            sarif_oc = res_oc["sarif_v210"]
+        elif args.self_test or args.path is None:
+            res_oc = run_full_ocemi_v63_self_test(pbt_trials=max(100, int(args.pbt_trials)))
+            sarif_oc = export_ocemi_v63_sarif_210([])
+        else:
+            raw_oc = args.path.read_text(encoding="utf-8")
+            _, res_oc = handle_ocemi_v63_http_audit({"source": raw_oc, "artifact_uri": args.path.name})
+            sarif_oc = res_oc["sarif_v210"]
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            s_txt = json.dumps(sarif_oc, indent=2, ensure_ascii=False)
+            assert_kural3_zero_chr36_v63(s_txt)
+            args.sarif_out.write_text(s_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            out_s = json.dumps(sarif_oc, indent=2, ensure_ascii=False)
+            assert_kural3_zero_chr36_v63(out_s)
+            print(out_s)
+        elif args.format == "junit":
+            j_txt = export_junit_xml(res_oc, suite_name="ProofGate.OcEmiV63Gate")
+            assert_kural3_zero_chr36_v63(j_txt)
+            print(j_txt)
+        else:
+            out_j = json.dumps(res_oc, indent=2, ensure_ascii=False)
+            assert_kural3_zero_chr36_v63(out_j)
+            print(out_j)
+        return 0 if res_oc.get("verdict") == "ACCEPT" else 1
 
     if args.self_test:
         st = run_cli_self_test()

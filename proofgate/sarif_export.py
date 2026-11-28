@@ -27,6 +27,14 @@ class SarifFinding:
 
 
 _RULE_CATALOG: Dict[str, Tuple[str, str, str, str]] = {
+    "REJECT_OCEMI_FS01_YIELD_BARRIER": ("PG-OCEMI-FS01", "OC-EMI generator yield frame suspension without barrier", "error", "Generator yield or yield-from suspends across shared state without an executable AST barrier."),
+    "REJECT_OCEMI_FS02_AWAIT_BARRIER": ("PG-OCEMI-FS02", "OC-EMI async suspension without barrier", "error", "Coroutine await, async-for, or async-with suspends across shared state without an executable AST barrier."),
+    "REJECT_OCEMI_FS03_IFEXP_SUSPENSION": ("PG-OCEMI-FS03", "OC-EMI suspension inside IfExp", "error", "Yield or await inside conditional expression clobbers post-suspension mutations during context restore."),
+    "REJECT_OCEMI_FS03_CELL_DSE": ("PG-OCEMI-FS03", "OC-EMI structured closure-cell DSE hazard", "error", "Shared/closure variable written before and after call/suspension inside structured control flow."),
+    "REJECT_OCEMI_FS03_LAZY_GENEXP": ("PG-OCEMI-FS03", "OC-EMI lazy GeneratorExp shared capture", "error", "Lazy generator expression captures shared mutable state across suspension."),
+    "REJECT_OCEMI_FS04_PEP654_TRYSTAR": ("PG-OCEMI-FS04", "PEP 654 except* sequential split-group hazard", "error", "PEP 654 try/except* exhibits WAW overlap, sequential RAW fall-through, or remainder shared-state escape."),
+    "REJECT_OCEMI_FS04_CTXVAR_UNSCOPED": ("PG-OCEMI-FS04", "Unscoped ContextVar.set across suspension", "error", "ContextVar.set lacks an enclosing unconditional finally ContextVar.reset(token) across suspension."),
+    "REJECT_TIER31_KILLSET_HAZARD": ("PG-TIER31-001", "Tier-3.1 SSA kill-set anti-dependence guard", "note", "Single-use expression inlining blocked due to intervening variable kill or suspension."),
     "REJECT_LEAN_SORRY": ("PG-LEAN-001", "Incomplete proof via sorry", "error", "ProofGate detected a live sorry placeholder in Lean 4 code."),
     "REJECT_LEAN_SORRY_WARNING": ("PG-LEAN-001", "Incomplete proof via sorry", "error", "Lean compiler emitted a sorry declaration warning."),
     "REJECT_LEAN_ADMIT": ("PG-LEAN-002", "Incomplete proof via admit", "error", "ProofGate detected a live admit placeholder in Lean 4 code."),
@@ -149,6 +157,14 @@ def rule_id_for_violation(violation_code: str) -> str:
         return "PG-EVAL-999"
     if "TRAJ" in violation_code or "TRIFECTA" in violation_code or "MACAROON" in violation_code or "BIBA" in violation_code or "RUGPULL" in violation_code:
         return "PG-TRAJ-999"
+    if "OCEMI_FS01" in violation_code.upper():
+        return "PG-OCEMI-FS01"
+    if "OCEMI_FS02" in violation_code.upper():
+        return "PG-OCEMI-FS02"
+    if "OCEMI_FS03" in violation_code.upper():
+        return "PG-OCEMI-FS03"
+    if "OCEMI_FS04" in violation_code.upper():
+        return "PG-OCEMI-FS04"
     return "PG-LEAN-999"
 
 
