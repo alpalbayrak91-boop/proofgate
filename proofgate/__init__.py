@@ -13,6 +13,15 @@ from .agent_eval import (
     wilson_lcb_bps,
 )
 from .ast_gate import ASTGateResult, check_python_source
+from .decl_axiom_parity_v8_hardened_gate import (
+    MODULE_VERSION_DECL_AXIOM_PARITY_V8,
+    ParityAuditResultV8,
+    ParityInputsV8,
+    export_decl_axiom_parity_v8_sarif_v210,
+    is_parity_clean_v8,
+    score_decl_axiom_parity_v8,
+    verify_proof_decl_axiom_parity_v8,
+)
 from .diff_gate import LeanDiffResult, alpha_canonicalize_signature, diff_lean_sources, extract_theorem_specs
 from .lean_gate import LeanGateResult, check_lean_source, lex_lean_source, strip_lean_comments_and_strings
 from .leanchecker_bridge import KernelReplayResult, LeanToolchain, discover_lean_toolchain, replay_lean_kernel
@@ -114,6 +123,13 @@ __all__ = [
     "TrajectoryDIFCGate",
     "TrajectoryGateResult",
     "TrajectoryLatticeState",
+    "MODULE_VERSION_DECL_AXIOM_PARITY_V8",
+    "ParityAuditResultV8",
+    "ParityInputsV8",
+    "export_decl_axiom_parity_v8_sarif_v210",
+    "is_parity_clean_v8",
+    "score_decl_axiom_parity_v8",
+    "verify_proof_decl_axiom_parity_v8",
     "__version__",
     "alpha_canonicalize_signature",
     "audit_kernel_axioms",
