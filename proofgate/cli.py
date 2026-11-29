@@ -16,6 +16,7 @@ from .ast_v3_hardened_gate import (
     build_ast_v31_adversarial_demo_source,
     check_python_source_v3,
     run_ast_v31_self_test,
+    run_ast_v32_self_test,
 )
 from .diff_gate import diff_lean_sources
 from .lean_gate import check_lean_source
@@ -268,7 +269,8 @@ def _add_ast_arguments(p_ast: argparse.ArgumentParser, *, default_v3: bool = Fal
     p_ast.add_argument("--max-lshift", type=int, default=4_096)
     p_ast.add_argument("--max-seq-repeat", type=int, default=100_000)
     p_ast.add_argument("--no-trystar-contextvar", action="store_true")
-    p_ast.add_argument("--self-test", action="store_true", help="Run deterministic AST v3.1 + CreativeDC/IaI Vendi self-test")
+    p_ast.add_argument("--self-test", action="store_true", help="Run deterministic AST v3.1/v3.2 + CreativeDC/IaI Vendi self-test")
+    p_ast.add_argument("--showcase-v32", action="store_true", help="Run AST v3.2 D11..D16 + GapScore + Closed e-BH showcase suite")
     p_ast.add_argument("--adversarial-demo", action="store_true", help="Run D7..D10 adversarial exploit demo returning exit code 1")
     p_ast.add_argument("--vendi-pool", type=pathlib.Path, default=None, help="JSON file of candidate Python AST operators for qVS_2 diversity audit")
     p_ast.add_argument("--min-vs2", type=float, default=3.0, help="Minimum Quality-Weighted Vendi qVS_2 threshold (default: 3.0)")
@@ -409,6 +411,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 zero_chr36=True,
             )
             return 0 if adv_res.verdict == "ACCEPT" else 1
+
+        if getattr(args, "showcase_v32", False):
+            st32 = run_ast_v32_self_test()
+            _emit_gate_output(
+                st32,
+                fmt=args.format,
+                artifact_uri="proofgate/ast_v3_hardened_gate.py",
+                source="",
+                suite_name="ProofGate.ASTGateV32",
+                sarif_out=args.sarif_out,
+                zero_chr36=True,
+            )
+            return 0 if st32["verdict"] == "ACCEPT" else 1
 
         if args.self_test:
             st_v31 = run_ast_v31_self_test()

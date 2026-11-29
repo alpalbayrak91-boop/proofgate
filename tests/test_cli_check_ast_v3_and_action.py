@@ -28,7 +28,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 class TestCloakFemAstV31CliActionAndVendi(unittest.TestCase):
     def test_version_is_3_1_0(self) -> None:
-        self.assertEqual(CLOAKFEM_AST_V3_VERSION, "3.1.0")
+        self.assertEqual(CLOAKFEM_AST_V3_VERSION, "3.2.0")
 
     def test_d7_d10_all_eight_live_v30_bypasses_now_rejected(self) -> None:
         exploits = [
