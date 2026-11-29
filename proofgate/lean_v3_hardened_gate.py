@@ -108,7 +108,9 @@ _MULTILINE_DECL_RE = re.compile(
 
 _ALIAS_DECL_RE = re.compile(
     rf"(?m)^\s*(?:(?:private|protected|public|noncomputable|local|scoped)\s+)*"
-    rf"(?:abbrev|def)\s+(?P<name>{_IDENT_QUAL})(?:\.\{{[^}}]*\}})?\s*(?::\s*(?:Prop|Type(?:\s+\d+)?|Sort(?:\s+\d+)?))?\s*:=\s*(?P<rhs>[^\n]+)"
+    rf"(?:abbrev|def)\s+(?P<name>{_IDENT_QUAL})(?:\.\{{[^}}]*\}})?"
+    rf"(?P<binders>(?:\s*(?:\([^()\n]*\)|\{{[^{{}}\n]*\}}|\[[^\[\]\n]*\]))*)"
+    rf"\s*(?::\s*(?:Prop|Type(?:\s+\d+)?|Sort(?:\s+\d+)?))?\s*:=\s*(?P<rhs>[^\n]+)"
 )
 
 _METAPROG_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
@@ -128,8 +130,17 @@ _METAPROG_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
 )
 
 _PREFIX_DIV_FN_RE = re.compile(
-    r"\b(?P<fn>Nat\.div|Int\.ediv|Int\.tdiv|Int\.fdiv|Int\.div|HDiv\.hDiv|Nat\.mod|Int\.emod|Int\.tmod|Int\.fmod|Int\.mod|HMod\.hMod)\b"
+    r"\b(?P<fn>Nat\.div|Int\.ediv|Int\.tdiv|Int\.fdiv|Int\.div|HDiv\.hDiv|Div\.div|Nat\.mod|Int\.emod|Int\.tmod|Int\.fmod|HMod\.hMod|Mod\.mod)\b"
 )
+
+_DOT_DIV_MOD_RE = re.compile(
+    r"\.(?P<fn>div|mod|ediv|tdiv|fdiv|emod|tmod|fmod)\b"
+)
+
+_DIV_MOD_NS_PREFIXES = frozenset({
+    "Nat", "Int", "Rat", "Real", "Div", "HDiv", "Mod", "HMod", "_root_",
+    "Fin", "UInt8", "UInt16", "UInt32", "UInt64", "USize",
+})
 
 _PREFIX_INV_RE = re.compile(
     r"\b(?P<fn>Inv\.inv)\s+(?P<arg>\([^()\n]+\)|[A-Za-z_][A-Za-z0-9_']*|-?\d+)"
@@ -219,11 +230,15 @@ def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict
 def _extract_uninhabited_aliases(code_only: str) -> Dict[str, str]:
     """Compute transitive closure (depth <= 16) of abbrev/def aliases resolving to uninhabited domains."""
     raw_aliases: Dict[str, str] = {}
+    param_aliases: Set[str] = set()
     for m in _ALIAS_DECL_RE.finditer(code_only):
         name = _unwrap_guillemets(m.group("name")).strip()
         rhs = _normalize_prop(_unwrap_guillemets(m.group("rhs")))
+        binders = (m.group("binders") or "").strip()
         if name and rhs:
             raw_aliases[name] = rhs
+            if binders:
+                param_aliases.add(name)
 
     empty_inductives, struct_fields = _extract_empty_inductives_and_structure_fields(code_only)
     uninhabited_map: Dict[str, str] = dict(empty_inductives)
@@ -234,7 +249,7 @@ def _extract_uninhabited_aliases(code_only: str) -> Dict[str, str]:
                 break
     for name, rhs in raw_aliases.items():
         if _is_uninhabited_domain(rhs):
-            uninhabited_map[name] = rhs
+            uninhabited_map[name] = f"param_alias({rhs})" if name in param_aliases else rhs
 
     for _ in range(16):
         changed = False
@@ -268,12 +283,20 @@ def _extract_uninhabited_aliases(code_only: str) -> Dict[str, str]:
 
 
 def _substitute_aliases_in_sig(sig: str, uninhabited_aliases: Mapping[str, str]) -> str:
-    """Replace known uninhabited alias identifiers in a signature with `False` for vacuity analysis."""
+    """Replace known uninhabited alias identifiers (including D13 parameterized applications) with `False`."""
     if not uninhabited_aliases:
         return sig
     out = sig
     for alias_name in sorted(uninhabited_aliases.keys(), key=len, reverse=True):
-        out = re.sub(rf"(?<![.\w']){re.escape(alias_name)}(?![\w'])", "False", out)
+        val = uninhabited_aliases.get(alias_name, "")
+        if val.startswith("param_alias("):
+            out = re.sub(
+                rf"(?<![.\w']){re.escape(alias_name)}(?![\w'])(?:\s+(?:\([^()\n]*\)|[A-Za-z0-9_'.]+))*",
+                "False",
+                out,
+            )
+        else:
+            out = re.sub(rf"(?<![.\w']){re.escape(alias_name)}(?![\w'])", "False", out)
     return out
 
 
@@ -545,6 +568,34 @@ def _audit_g30_prefix_div_and_inv(decl_name: str, decl_src: str, start_line: int
 
     for m in _PREFIX_INV_RE.finditer(clean):
         h = _check_denom(m.group("arg"), m.start(), m.group("fn"))
+        if h is not None:
+            hits.append(h)
+
+    for m in _DOT_DIV_MOD_RE.finditer(clean):
+        dot_pos = m.start()
+        j = dot_pos - 1
+        while j >= 0 and (clean[j].isalnum() or clean[j] in "_'"):
+            j -= 1
+        prev_ident = clean[j + 1 : dot_pos]
+        if prev_ident in _DIV_MOD_NS_PREFIXES:
+            continue
+        i = m.end()
+        n_len = len(clean)
+        while i < n_len and clean[i].isspace():
+            i += 1
+        if i >= n_len:
+            continue
+        if clean[i] == "(":
+            close_i = _g30_find_matching_delim(clean, i)
+            denom = clean[i : close_i + 1]
+        else:
+            k = i
+            while k < n_len and (clean[k].isalnum() or clean[k] in "_'.-"):
+                k += 1
+            if k == i:
+                continue
+            denom = clean[i:k]
+        h = _check_denom(denom, dot_pos, f".{m.group('fn')}")
         if h is not None:
             hits.append(h)
 
