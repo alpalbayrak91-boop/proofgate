@@ -1,35 +1,78 @@
 {
+  "$schema": "https://fundingjson.org/schema/v1.1.0.json",
   "version": "v1.1.0",
   "entity": {
     "type": "individual",
-    "role": "maintainer",
+    "role": "owner",
     "name": "Alp Albayrak",
     "email": "alpalbayrak91@gmail.com",
-    "description": "Independent researcher and maintainer building open-source formal verification (Lean 4) and cryptographic audit tooling.",
+    "phone": "",
+    "description": "Independent open-source developer building ProofGate, a deterministic Lean 4.36.0 and Python AST formal verification and claim-auditing pipeline for open scientific and AI safety verification.",
     "webpageUrl": {
-      "url": "https://alpalbayrak91-boop.github.io/proofgate/",
-      "wellKnown": ""
+      "url": "https://github.com/alpalbayrak91-boop",
+      "wellKnown": "https://github.com/alpalbayrak91-boop/proofgate/blob/main/.well-known/funding-manifest-urls"
     }
   },
   "projects": [
     {
-      "guid": "proofgate-muhur-oss",
-      "name": "ProofGate & Muhur-Core",
-      "description": "Zero-dependency MIT Lean 4 Omni-Gate, Python AST verifier, SARIF/SLSA/DSSE, and RFC 6962 / RFC 8785 cryptographic receipt toolkit.",
+      "guid": "proofgate",
+      "name": "ProofGate",
+      "description": "Multi-gate formal verification and claim-checking pipeline for Lean 4.36.0 (--trust=0 -DwarningAsError=true) and Python AST auditing. Enforces strict #print axioms hygiene, quantifier-order drift detection, non-vacuity checks, and transitive Merkle sealing under MIT license.",
       "webpageUrl": {
         "url": "https://github.com/alpalbayrak91-boop/proofgate",
-        "wellKnown": ""
+        "wellKnown": "https://github.com/alpalbayrak91-boop/proofgate/blob/main/.well-known/funding-manifest-urls"
       },
       "repositoryUrl": {
         "url": "https://github.com/alpalbayrak91-boop/proofgate",
-        "wellKnown": ""
+        "wellKnown": "https://github.com/alpalbayrak91-boop/proofgate/blob/main/.well-known/funding-manifest-urls"
       },
-      "licenses": ["spdx:MIT"],
-      "tags": ["formal-verification", "lean4", "static-analysis", "merkle-tree", "slsa", "sarif", "security"]
+      "licenses": [
+        "spdx:MIT"
+      ],
+      "tags": [
+        "formal-verification",
+        "lean4",
+        "security",
+        "auditing",
+        "developer-tools",
+        "open-science"
+      ]
     }
   ],
   "funding": {
-    "channels": [],
-    "plans": []
+    "channels": [
+      {
+        "guid": "direct-bank-usd",
+        "type": "bank",
+        "address": "Contact alpalbayrak91@gmail.com for USD SWIFT/wire details",
+        "description": "Direct USD grant or fellowship bank transfer in owner name."
+      }
+    ],
+    "plans": [
+      {
+        "guid": "floss-fund-proofgate-25k",
+        "status": "active",
+        "name": "ProofGate Open Audit Infrastructure (FLOSS/fund Tier)",
+        "description": "Annual open-source maintenance, Lean 4.36+ CI runner hygiene, and public adversarial proof-checking benchmark suite.",
+        "amount": 25000,
+        "currency": "USD",
+        "frequency": "yearly",
+        "channels": [
+          "direct-bank-usd"
+        ]
+      },
+      {
+        "guid": "community-any-usd",
+        "status": "active",
+        "name": "Open Goodwill Support",
+        "description": "Any one-time USD contribution toward public CI and documentation.",
+        "amount": 0,
+        "currency": "USD",
+        "frequency": "one-time",
+        "channels": [
+          "direct-bank-usd"
+        ]
+      }
+    ]
   }
 }
