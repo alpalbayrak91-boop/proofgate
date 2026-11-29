@@ -115,20 +115,20 @@ _METAPROG_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     (
         "METAPROG_MACRO_ELAB_DECL",
         re.compile(
-            r"(?m)^\s*(?:(?:local|scoped|private|protected|noncomputable|meta)\s+)*"
+            r"(?m)^\s*(?:(?:local|scoped|private|protected|noncomputable|meta)\s+|open\s+[^\n]+?\s+in\s+|set_option\s+[^\n]+?\s+in\s+)*"
             r"(?:macro_rules|macro|elab_rules|elab|syntax|run_cmd|initialize|builtin_initialize)\b"
         ),
     ),
     (
         "METAPROG_TACTIC_KERNEL_API",
         re.compile(
-            r"\b(?:Lean\.Elab\.Tactic\.closeMainGoal|closeMainGoal|evalSorry|Lean\.Meta\.mkSorry|Environment\.addDecl)\b"
+            r"\b(?:Lean\.Elab\.Tactic\.closeMainGoal|closeMainGoal|evalSorry|Lean\.Meta\.mkSorry|Environment\.addDecl|run_tac)\b"
         ),
     ),
 )
 
 _PREFIX_DIV_FN_RE = re.compile(
-    r"\b(?P<fn>Nat\.div|Int\.ediv|Int\.tdiv|Int\.fdiv|Int\.div|HDiv\.hDiv|Nat\.mod|Int\.emod)\b"
+    r"\b(?P<fn>Nat\.div|Int\.ediv|Int\.tdiv|Int\.fdiv|Int\.div|HDiv\.hDiv|Nat\.mod|Int\.emod|Int\.tmod|Int\.fmod|Int\.mod|HMod\.hMod)\b"
 )
 
 _PREFIX_INV_RE = re.compile(
@@ -145,6 +145,77 @@ def _strip_guillemets_for_options(text: str) -> str:
     return _unwrap_guillemets(text)
 
 
+def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict[str, str], Dict[str, List[Tuple[str, str]]]]:
+    """D7+D8 closure: detect zero-constructor inductives and structure field types."""
+    empty_inductives: Dict[str, str] = {}
+    struct_fields: Dict[str, List[Tuple[str, str]]] = {}
+    lines = code_only.splitlines()
+    bs = chr(92)
+    ind_re = re.compile(
+        f"^{bs}s*(?:(?:private|protected|public|noncomputable){bs}s+)*inductive{bs}s+(?P<name>{_IDENT_QUAL}){bs}b"
+    )
+    str_re = re.compile(
+        f"^{bs}s*(?:(?:private|protected|public|noncomputable){bs}s+)*structure{bs}s+(?P<name>{_IDENT_QUAL}){bs}b"
+    )
+    top_cmd_re = re.compile(
+        f"^(?:theorem|lemma|def|abbrev|inductive|structure|class|instance|axiom|opaque|section|namespace|end|variable|include|open|set_option|#print|#check|#eval|example|private|protected|public|noncomputable|@{bs}[){bs}b"
+    )
+    field_re = re.compile(f"^{bs}s+(?P<fname>{_IDENT_SEG}){bs}s*:{bs}s*(?P<ftype>.+){bs}Z")
+
+    i = 0
+    n = len(lines)
+    while i < n:
+        ln = lines[i]
+        m_ind = ind_re.match(ln)
+        if m_ind:
+            iname = _unwrap_guillemets(m_ind.group("name")).strip()
+            has_ctor = False
+            j = i + 1
+            while j < n:
+                nxt = lines[j]
+                stripped = nxt.strip()
+                if not stripped:
+                    j += 1
+                    continue
+                if top_cmd_re.match(nxt):
+                    break
+                if stripped.startswith("|"):
+                    has_ctor = True
+                    break
+                j += 1
+            if iname and not has_ctor:
+                empty_inductives[iname] = "empty_inductive"
+            i = j
+            continue
+
+        m_str = str_re.match(ln)
+        if m_str:
+            sname = _unwrap_guillemets(m_str.group("name")).strip()
+            fields: List[Tuple[str, str]] = []
+            j = i + 1
+            while j < n:
+                nxt = lines[j]
+                stripped = nxt.strip()
+                if not stripped:
+                    j += 1
+                    continue
+                if top_cmd_re.match(nxt) or (not nxt[0].isspace()):
+                    break
+                mf = field_re.match(nxt)
+                if mf:
+                    fname = _unwrap_guillemets(mf.group("fname")).strip()
+                    ftype = _normalize_prop(_unwrap_guillemets(mf.group("ftype")))
+                    if fname and ftype:
+                        fields.append((fname, ftype))
+                j += 1
+            if sname and fields:
+                struct_fields[sname] = fields
+            i = j
+            continue
+        i += 1
+    return empty_inductives, struct_fields
+
+
 def _extract_uninhabited_aliases(code_only: str) -> Dict[str, str]:
     """Compute transitive closure (depth <= 16) of abbrev/def aliases resolving to uninhabited domains."""
     raw_aliases: Dict[str, str] = {}
@@ -154,7 +225,13 @@ def _extract_uninhabited_aliases(code_only: str) -> Dict[str, str]:
         if name and rhs:
             raw_aliases[name] = rhs
 
-    uninhabited_map: Dict[str, str] = {}
+    empty_inductives, struct_fields = _extract_empty_inductives_and_structure_fields(code_only)
+    uninhabited_map: Dict[str, str] = dict(empty_inductives)
+    for sname, fields in struct_fields.items():
+        for fname, ftype in fields:
+            if _is_uninhabited_domain(ftype):
+                uninhabited_map[sname] = f"structure_uninhabited_field({fname}: {ftype})"
+                break
     for name, rhs in raw_aliases.items():
         if _is_uninhabited_domain(rhs):
             uninhabited_map[name] = rhs
@@ -175,6 +252,14 @@ def _extract_uninhabited_aliases(code_only: str) -> Dict[str, str]:
                     break
                 if re.search(rf"(?:\b{re.escape(alias_k)}\b\s*×|×\s*\b{re.escape(alias_k)}\b)", rhs):
                     uninhabited_map[name] = f"{rhs} (via {alias_k} -> {alias_root})"
+                    changed = True
+                    break
+        for sname, fields in struct_fields.items():
+            if sname in uninhabited_map:
+                continue
+            for fname, ftype in fields:
+                if ftype in uninhabited_map:
+                    uninhabited_map[sname] = f"structure_uninhabited_field({fname}: {ftype} -> {uninhabited_map[ftype]})"
                     changed = True
                     break
         if not changed:
@@ -213,7 +298,8 @@ def _scan_multiline_declarations_and_scopes(
     ns_re = re.compile(rf"^\s*namespace\s+({_IDENT_QUAL})\s*\Z")
     sec_re = re.compile(rf"^\s*(?:(?:public|meta|noncomputable)\s+)?(?:section|mutual)(?:\s+({_IDENT_QUAL}))?\s*\Z")
     end_re = re.compile(rf"^\s*end(?:\s+({_IDENT_QUAL}))?\s*\Z")
-    var_re = re.compile(r"^\s*variable\s+(.+)\Z")
+    var_re = re.compile(r"^\s*variable(?:\s+(.*))?\Z")
+    var_cont_re = re.compile(r"^\s+[\(\{\[]")
     inc_re = re.compile(r"^\s*include\s+(.+)\Z")
     pa_re = re.compile(rf"^\s*#print\s+axioms\s+({_IDENT_QUAL})")
 
@@ -239,6 +325,7 @@ def _scan_multiline_declarations_and_scopes(
             out_i.update(s)
         return out_i
 
+    in_var_block = False
     for raw_ln in lines:
         ln = raw_ln.rstrip("\r\n")
         m_ns = ns_re.match(ln)
@@ -258,13 +345,23 @@ def _scan_multiline_declarations_and_scopes(
                     scope_stack.pop()
                     included_stack.pop()
         elif (m_var := var_re.match(ln)) is not None:
-            binders, _ = _extract_binder_groups(m_var.group(1) + " :")
+            in_var_block = True
+            rest_v = (m_var.group(1) or "").strip()
+            if rest_v:
+                binders, _ = _extract_binder_groups(rest_v + " :")
+                scope_stack[-1]["vars"].extend(binders)
+        elif in_var_block and var_cont_re.match(ln):
+            binders, _ = _extract_binder_groups(ln.strip() + " :")
             scope_stack[-1]["vars"].extend(binders)
         elif (m_inc := inc_re.match(ln)) is not None:
+            in_var_block = False
             for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", m_inc.group(1)):
                 included_stack[-1].add(tok)
         elif (m_pa := pa_re.match(ln)) is not None:
+            in_var_block = False
             print_calls.append((_cur_ns(), _unwrap_guillemets(m_pa.group(1))))
+        elif ln.strip():
+            in_var_block = False
 
         line_active_vars.append(_cur_vars())
         line_included_names.append(_cur_included())
