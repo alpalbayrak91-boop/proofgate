@@ -118,23 +118,25 @@ def _emit_gate_output(
     suite_name: str = "ProofGate.OmniGate",
     sarif_out: Optional[pathlib.Path] = None,
     zero_chr36: bool = False,
+    strip_chr36: bool = False,
 ) -> None:
+    do_strip = bool(zero_chr36 or strip_chr36)
     if fmt == "sarif" or sarif_out is not None:
         findings = findings_from_gate_result(result_dict, artifact_uri=artifact_uri, source=source, source_by_uri=source_by_uri)
         sarif_raw = json.dumps(export_sarif(findings), indent=2, ensure_ascii=False)
-        sarif_txt = _strip_chr36(sarif_raw) if (zero_chr36 or sarif_out is not None) else sarif_raw
+        sarif_txt = _strip_chr36(sarif_raw) if (do_strip or sarif_out is not None) else sarif_raw
         if sarif_out is not None:
             sarif_out.parent.mkdir(parents=True, exist_ok=True)
-            sarif_out.write_text(_strip_chr36(sarif_raw) + "\n", encoding="utf-8")
+            sarif_out.write_text(_strip_chr36(sarif_raw) + chr(10), encoding="utf-8")
         if fmt == "sarif":
             print(sarif_txt)
             return
     if fmt == "junit":
         out_xml = export_junit_xml(result_dict, suite_name=suite_name)
-        print(_strip_chr36(out_xml) if zero_chr36 else out_xml)
+        print(_strip_chr36(out_xml) if do_strip else out_xml)
     else:
         out_json = json.dumps(result_dict, indent=2, ensure_ascii=False)
-        print(_strip_chr36(out_json) if zero_chr36 else out_json)
+        print(_strip_chr36(out_json) if do_strip else out_json)
 
 
 def _emit_cli_error(
@@ -145,6 +147,7 @@ def _emit_cli_error(
     artifact_uri: str = "unknown",
     suite_name: str = "ProofGate.OmniGate",
     sarif_out: Optional[pathlib.Path] = None,
+    strip_chr36: bool = True,
 ) -> int:
     err_dict: Dict[str, Any] = {
         "verdict": "REJECT",
@@ -153,7 +156,7 @@ def _emit_cli_error(
         "findings": [
             {
                 "code": code,
-                "message": _strip_chr36(message),
+                "message": _strip_chr36(message) if strip_chr36 else message,
                 "line": 1,
                 "column": 1,
                 "level": "error",
@@ -167,7 +170,8 @@ def _emit_cli_error(
         source="",
         suite_name=suite_name,
         sarif_out=sarif_out,
-        zero_chr36=True,
+        zero_chr36=strip_chr36,
+        strip_chr36=strip_chr36,
     )
     return 1
 
@@ -304,8 +308,9 @@ def _add_ast_arguments(p_ast: argparse.ArgumentParser, *, default_v3: bool = Fal
     p_ast.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="proofgate", description="ProofGate v2.1.0 Omni-Gate Verifier")
+
     parser.add_argument("--self-test", action="store_true", help="Run built-in deterministic self-test")
     sub = parser.add_subparsers(dest="cmd", required=False)
 
@@ -317,6 +322,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_lean.add_argument("--no-vacuity", action="store_true")
     p_lean.add_argument("--sarif-out", type=pathlib.Path, default=None)
     p_lean.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_lean_v3 = sub.add_parser(
+        "check-lean-v3",
+        aliases=["lean-v3"],
+        help="Audit a Lean 4 file via LeanGate v3.0.0 Hardened (D1-D6 closure + 6-ring supermodular gate)",
+    )
+    p_lean_v3.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_lean_v3.add_argument("--self-test", action="store_true", help="Run canonical clean LeanGate v3.0.0 self-test")
+    p_lean_v3.add_argument("--adversarial-demo", action="store_true", help="Run adversarial D1..D6 demo returning exit code 1")
+    p_lean_v3.add_argument("--no-print-axioms", action="store_true")
+    p_lean_v3.add_argument("--all-print-axioms", action="store_true")
+    p_lean_v3.add_argument("--strict", action="store_true")
+    p_lean_v3.add_argument("--auto-implicit-false", action="store_true")
+    p_lean_v3.add_argument("--no-vacuity", action="store_true")
+    p_lean_v3.add_argument("--g30-junk-guards", action="store_true")
+    p_lean_v3.add_argument("--g30-polarity-junk", action="store_true")
+    p_lean_v3.add_argument("--allow-metaprog", action="store_true")
+    p_lean_v3.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path")
+    p_lean_v3.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     p_ast = sub.add_parser("check-ast", help="Audit a Python file statically (supports --ast-v3 CloakFEM v3.1)")
     _add_ast_arguments(p_ast, default_v3=False)
@@ -432,6 +456,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_repor.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 SARIF v2.1.0 output file path")
     p_repor.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+
     p_g77 = sub.add_parser(
         "check-g77",
         aliases=["g77"],
@@ -482,6 +507,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_clique.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
     p_clique.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_g46 = sub.add_parser(
+        "check-g46-guardaware",
+        help="Audit Lean 4 source or portfolio via Gate 4.6 v4.7.0 Hardened Guard-Aware + Exact Interval + Schur-Safe Vendi VS_2 + SARIF v2.1.0",
+    )
+    p_g46.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_g46.add_argument("--self-test", dest="g46_self_test", action="store_true", help="Run canonical clean 5-candidate Gate 4.6 v4.7.0 portfolio self-test")
+    p_g46.add_argument("--spectral-mirage-demo", action="store_true", help="Run adversarial D1/D2/D4 spectral-mirage demo returning exit code 1")
+    p_g46.add_argument("--adversarial-d1-d5-demo", action="store_true", help="Run adversarial G46-V47-D1..D5 demo returning exit code 1")
+    p_g46.add_argument("--min-vs2", type=float, default=3.0, help="Minimum Schur-Safe anti-inflationary Vendi VS_2 floor for portfolios")
+    p_g46.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path")
+    p_g46.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_cli_parser()
+
     args = parser.parse_args(argv)
 
     if args.cmd is None and args.self_test:
@@ -491,6 +534,98 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if not args.cmd:
         parser.error("the following arguments are required: cmd")
+
+    if args.cmd in ("check-lean-v3", "lean-v3"):
+        from .lean_v3_hardened_gate import check_lean_source_v3
+
+        if args.adversarial_demo:
+            v3_src = chr(10).join([
+                "set_option autoImplicit false",
+                "set_option «warningAsError» false",
+                "abbrev MyBot := False",
+                'macro "sneaky_t" : tactic => `(tactic| rfl)',
+                "section",
+                "variable (hsec : False)",
+                "include hsec",
+                "theorem",
+                "  adv_v3 (h : MyBot) (x : Nat) : Nat.div x 0 = 0 := by",
+                "    exact False.elim h",
+                "end",
+                "#print axioms adv_v3",
+            ]) + chr(10)
+            v3_uri = "formal/lean_v3_adversarial_demo.lean"
+            res_v3 = check_lean_source_v3(
+                v3_src,
+                strict=True,
+                check_g30_junk_guards=True,
+                check_g30_polarity_junk=True,
+            )
+        elif args.self_test or args.path is None:
+            v3_src = chr(10).join([
+                "set_option autoImplicit false",
+                "abbrev MyNat := Nat",
+                "section",
+                "variable (k : MyNat)",
+                "theorem",
+                "  clean_add_zero (n : Nat) : n + 0 = n := Nat.add_zero n",
+                "theorem clean_guarded_div (x y : Nat) (hy : y ≠ 0) : Nat.div x y ≤ x := Nat.div_le_self x y",
+                "end",
+                "#print axioms clean_add_zero",
+                "#print axioms clean_guarded_div",
+            ]) + chr(10)
+            v3_uri = "formal/ProofGateLeanV3HardenedSoundness.lean"
+            res_v3 = check_lean_source_v3(
+                v3_src,
+                strict=True,
+                check_g30_junk_guards=True,
+                check_g30_polarity_junk=True,
+            )
+        else:
+            try:
+                v3_src = args.path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    f"Cannot read Lean file {args.path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.LeanGateV3",
+                    sarif_out=args.sarif_out,
+                    strip_chr36=True,
+                )
+            v3_uri = str(args.path)
+            res_v3 = check_lean_source_v3(
+                v3_src,
+                require_print_axioms=not args.no_print_axioms,
+                require_all_print_axioms=args.all_print_axioms,
+                require_auto_implicit_false=args.auto_implicit_false,
+                check_vacuity=not args.no_vacuity,
+                check_g30_junk_guards=args.g30_junk_guards,
+                check_g30_polarity_junk=args.g30_polarity_junk,
+                forbid_metaprog=not args.allow_metaprog,
+                strict=args.strict,
+            )
+        res_v3_dict = res_v3.to_dict()
+        if chr(36) in json.dumps(res_v3_dict, ensure_ascii=False):
+            return _emit_cli_error(
+                "REJECT_CHR36_POLICY",
+                "Forbidden currency symbol chr(36) detected in LeanGate v3 output",
+                fmt=args.format,
+                artifact_uri=v3_uri,
+                suite_name="ProofGate.LeanGateV3",
+                sarif_out=args.sarif_out,
+                strip_chr36=True,
+            )
+        _emit_gate_output(
+            res_v3_dict,
+            fmt=args.format,
+            artifact_uri=v3_uri,
+            source=v3_src,
+            suite_name="ProofGate.LeanGateV3",
+            sarif_out=args.sarif_out,
+            strip_chr36=True,
+        )
+        return 0 if res_v3.verdict == "ACCEPT" else 1
 
     if args.cmd == "check-lean":
         src = args.path.read_text(encoding="utf-8")
@@ -1368,6 +1503,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 0 if rep_rr.verdict == "ACCEPT" else 1
 
+
     if args.cmd in ("check-g77", "g77"):
         from .g77_semanteq_auxspec_eg_vendi_gate import (
             FORMAL_SOUNDNESS_LEAN_PATH,
@@ -1576,6 +1712,51 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(json.dumps(res_c.to_dict(), indent=2, ensure_ascii=False))
         return 0 if res_c.verdict == "ACCEPT" else 1
+    if args.cmd == "check-g46-guardaware":
+        from .g46_v47_hardened_guardaware_schurvendi_gate import (
+            audit_g46_v47_guardaware_bundle,
+            build_g46_v47_adversarial_d1_d5_demo_bundle,
+            build_g46_v47_selftest_bundle,
+            build_g46_v47_spectral_mirage_demo_bundle,
+            export_g46_v47_guardaware_sarif_v210,
+            strict_json_loads_g46_v47,
+        )
+
+        if args.adversarial_d1_d5_demo:
+            g46_obj: Dict[str, Any] = build_g46_v47_adversarial_d1_d5_demo_bundle()
+            g46_uri = "formal/g46_v47_d1_d5_demo.lean"
+        elif args.spectral_mirage_demo:
+            g46_obj = build_g46_v47_spectral_mirage_demo_bundle()
+            g46_uri = "formal/g46_v47_spectral_mirage_demo.lean"
+        elif args.g46_self_test or args.path is None:
+            g46_obj = build_g46_v47_selftest_bundle()
+            g46_uri = "formal/g46_v47_selftest_portfolio.lean"
+        else:
+            raw_g46 = args.path.read_text(encoding="utf-8")
+            if args.path.suffix.lower() == ".json":
+                g46_obj = strict_json_loads_g46_v47(raw_g46)
+                g46_uri = str(g46_obj.get("artifact_uri", args.path.name))
+            else:
+                g46_obj = {"lean_source": raw_g46, "artifact_uri": args.path.name}
+                g46_uri = args.path.name
+        res_g46 = audit_g46_v47_guardaware_bundle(
+            g46_obj,
+            default_uri=g46_uri,
+            min_vs2=args.min_vs2,
+        )
+        sarif_g46 = export_g46_v47_guardaware_sarif_v210(res_g46, artifact_uri=g46_uri)
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            sarif_txt = json.dumps(sarif_g46, indent=2, ensure_ascii=False)
+            args.sarif_out.write_text(sarif_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(json.dumps(sarif_g46, indent=2, ensure_ascii=False))
+        elif args.format == "junit":
+            print(export_junit_xml(res_g46, suite_name="ProofGate.G46GuardAwareSchurVendiGate"))
+        else:
+            print(json.dumps(res_g46, indent=2, ensure_ascii=False))
+        return 0 if res_g46.get("verdict") == "ACCEPT" else 1
+
 
     return 2
 

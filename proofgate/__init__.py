@@ -31,6 +31,18 @@ from .ast_v3_hardened_gate import (
     run_ast_v32_self_test,
 )
 from .diff_gate import LeanDiffResult, alpha_canonicalize_signature, diff_lean_sources, extract_theorem_specs
+from .g46_v47_hardened_guardaware_schurvendi_gate import (
+    FORMAL_SOUNDNESS_LEAN_PATH as G46_V47_FORMAL_SOUNDNESS_LEAN_PATH,
+    FORMAL_SOUNDNESS_LEAN_SHA256 as G46_V47_FORMAL_SOUNDNESS_LEAN_SHA256,
+    G46_V47_RULE_CATALOG,
+    audit_g46_v47_guardaware_bundle,
+    build_g46_v47_adversarial_d1_d5_demo_bundle,
+    build_g46_v47_selftest_bundle,
+    build_g46_v47_spectral_mirage_demo_bundle,
+    export_g46_v47_guardaware_sarif_v210,
+    handle_g46_v47_guardaware_http,
+    strict_json_loads_g46_v47,
+)
 from .lean_gate import LeanGateResult, check_lean_source, lex_lean_source, strip_lean_comments_and_strings
 from .leanchecker_bridge import KernelReplayResult, LeanToolchain, discover_lean_toolchain, replay_lean_kernel
 from .pg34_ci_v2_olean_replay_vendi_gate import (
@@ -187,6 +199,9 @@ __all__ = [
     "HIGH_INTEGRITY_MUTATION_ACTIONS",
     "IntegrityLevel",
     "KernelReplayResult",
+    "G46_V47_FORMAL_SOUNDNESS_LEAN_PATH",
+    "G46_V47_FORMAL_SOUNDNESS_LEAN_SHA256",
+    "G46_V47_RULE_CATALOG",
     "LeanDecl",
     "LeanDiffResult",
     "LeanGateResult",
@@ -209,6 +224,13 @@ __all__ = [
     "TrajectoryLatticeState",
     "__version__",
     "alpha_canonicalize_signature",
+    "audit_g46_v47_guardaware_bundle",
+    "build_g46_v47_adversarial_d1_d5_demo_bundle",
+    "build_g46_v47_selftest_bundle",
+    "build_g46_v47_spectral_mirage_demo_bundle",
+    "export_g46_v47_guardaware_sarif_v210",
+    "handle_g46_v47_guardaware_http",
+    "strict_json_loads_g46_v47",
     "audit_ast_operator_vendi_portfolio_v31",
     "audit_kernel_axioms",
     "audit_lean_substance",

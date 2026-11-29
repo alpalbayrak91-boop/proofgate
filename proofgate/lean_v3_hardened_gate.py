@@ -1,0 +1,872 @@
+"""ProofGate LeanGate v3.0.0 Hardened: Closes D1-D6 live bypasses on lean_gate.py v2.4.
+
+Closes:
+- D1 (MULTILINE_DECL_AND_OPEN_IN_BYPASS): Multi-line `theorem\n name`, `lemma\n name`,
+  and modifier/open-in split declarations invisible to v2.4 line-by-line regex.
+- D2 (GUILLEMET_SET_OPTION_AND_MODIFIER_BYPASS): French guillemet `set_option` bypasses
+  such as `set_option «warningAsError» false`, `set_option «debug».«skipKernelTC» true`,
+  `set_option «linter».«unusedVariables» false`, and `set_option «autoImplicit» true`.
+- D3 (SECTION_VARIABLE_INCLUDE_VACUITY_BYPASS): Enclosing `section` / `namespace`
+  `variable (h : False)` + `include h` (or uninhabited/contradictory section variables)
+  smuggled into theorems without appearing in the theorem header.
+- D4 (ABBREV_DEF_UNINHABITED_ALIAS_BYPASS): Transitive `abbrev` / `def` aliases for
+  uninhabited domains (`abbrev MyBot := False`, `abbrev Z0 := Fin 0`, multi-hop chains).
+- D5 (METAPROG_MACRO_ELAB_SYNTAX_SMUGGLING_BYPASS): Metaprogramming escape surfaces
+  (`macro`, `macro_rules`, `elab`, `elab_rules`, `syntax`, `run_cmd`, `initialize`,
+  `builtin_initialize`, `closeMainGoal`, `evalSorry`).
+- D6 (G30_PREFIX_DIV_INV_BYPASS): Prefix/functional division, modulo, and reciprocal
+  junk-value terms (`Nat.div`, `Int.ediv`, `Int.tdiv`, `Int.fdiv`, `HDiv.hDiv`,
+  `Nat.mod`, `Int.emod`, `Inv.inv`, `⁻¹`) with literal 0, algebraic zero, or unguarded
+  denominators.
+
+Also provides `proofgate_leangate_v3_6ring_gate_bps`: a Pure-AST zero-call, zero-attr,
+zero-FloorDiv, zero-loop 6-ring supermodular certification gate (bps).
+Zero chr(36) policy compliant (USD only).
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+import hashlib
+import re
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+
+try:
+    from .lean_gate import (
+        LeanGateResult,
+        STANDARD_AXIOMS,
+        TAINT_CLEAN,
+        TAINT_JUNK_VALUE,
+        TAINT_KERNEL_ESCAPE,
+        TAINT_VACUOUS,
+        _detect_vacuous_hypotheses,
+        _detect_vacuous_hypotheses_atoms,
+        _extract_binder_groups,
+        _find_top_level_sig_end,
+        _g30_collect_scoped_shadows,
+        _g30_extract_header_and_body,
+        _g30_extract_polarity_safe_guards,
+        _g30_find_matching_delim,
+        _g30_is_algebraic_zero_or_nonpos_expr,
+        _g30_is_provably_pos_contract,
+        _g30_parse_header_structure,
+        _is_uninhabited_domain,
+        _normalize_prop,
+        _skip_optional_universe_params,
+        _unwrap_guillemets,
+        audit_lean_declaration_g30,
+        check_lean_source,
+        lattice_join,
+        lex_lean_source,
+    )
+except ImportError:
+    from lean_gate import (  # type: ignore[no-redef]
+        LeanGateResult,
+        STANDARD_AXIOMS,
+        TAINT_CLEAN,
+        TAINT_JUNK_VALUE,
+        TAINT_KERNEL_ESCAPE,
+        TAINT_VACUOUS,
+        _detect_vacuous_hypotheses,
+        _detect_vacuous_hypotheses_atoms,
+        _extract_binder_groups,
+        _find_top_level_sig_end,
+        _g30_collect_scoped_shadows,
+        _g30_extract_header_and_body,
+        _g30_extract_polarity_safe_guards,
+        _g30_find_matching_delim,
+        _g30_is_algebraic_zero_or_nonpos_expr,
+        _g30_is_provably_pos_contract,
+        _g30_parse_header_structure,
+        _is_uninhabited_domain,
+        _normalize_prop,
+        _skip_optional_universe_params,
+        _unwrap_guillemets,
+        audit_lean_declaration_g30,
+        check_lean_source,
+        lattice_join,
+        lex_lean_source,
+    )
+
+_IDENT_SEG = r"(?:\u00ab[^\u00bb\n]+\u00bb|[A-Za-z_][A-Za-z0-9_']*)"
+_IDENT_QUAL = rf"{_IDENT_SEG}(?:\.{_IDENT_SEG})*"
+
+_MODIFIER_WORDS = (
+    "private",
+    "protected",
+    "public",
+    "noncomputable",
+    "meta",
+    "scoped",
+    "local",
+    "unsafe",
+)
+
+_MULTILINE_DECL_RE = re.compile(
+    rf"(?<![.\w'])(?P<kind>theorem|lemma)\s+(?P<name>{_IDENT_QUAL})\b",
+    re.MULTILINE,
+)
+
+_ALIAS_DECL_RE = re.compile(
+    rf"(?m)^\s*(?:(?:private|protected|public|noncomputable|local|scoped)\s+)*"
+    rf"(?:abbrev|def)\s+(?P<name>{_IDENT_QUAL})(?:\.\{{[^}}]*\}})?"
+    rf"(?P<binders>(?:\s*(?:\([^()\n]*\)|\{{[^{{}}\n]*\}}|\[[^\[\]\n]*\]))*)"
+    rf"\s*(?::\s*(?:Prop|Type(?:\s+\d+)?|Sort(?:\s+\d+)?))?\s*:=\s*(?P<rhs>[^\n]+)"
+)
+
+_METAPROG_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    (
+        "METAPROG_MACRO_ELAB_DECL",
+        re.compile(
+            r"(?m)^\s*(?:(?:local|scoped|private|protected|noncomputable|meta)\s+|open\s+[^\n]+?\s+in\s+|set_option\s+[^\n]+?\s+in\s+)*"
+            r"(?:macro_rules|macro|elab_rules|elab|syntax|run_cmd|initialize|builtin_initialize)\b"
+        ),
+    ),
+    (
+        "METAPROG_TACTIC_KERNEL_API",
+        re.compile(
+            r"\b(?:Lean\.Elab\.Tactic\.closeMainGoal|closeMainGoal|evalSorry|Lean\.Meta\.mkSorry|Environment\.addDecl|run_tac)\b"
+        ),
+    ),
+)
+
+_PREFIX_DIV_FN_RE = re.compile(
+    r"\b(?P<fn>Nat\.div|Int\.ediv|Int\.tdiv|Int\.fdiv|Int\.div|HDiv\.hDiv|Div\.div|Nat\.mod|Int\.emod|Int\.tmod|Int\.fmod|HMod\.hMod|Mod\.mod)\b"
+)
+
+_DOT_DIV_MOD_RE = re.compile(
+    r"\.(?P<fn>div|mod|ediv|tdiv|fdiv|emod|tmod|fmod)\b"
+)
+
+_DIV_MOD_NS_PREFIXES = frozenset({
+    "Nat", "Int", "Rat", "Real", "Div", "HDiv", "Mod", "HMod", "_root_",
+    "Fin", "UInt8", "UInt16", "UInt32", "UInt64", "USize",
+})
+
+_PREFIX_INV_RE = re.compile(
+    r"\b(?P<fn>Inv\.inv)\s+(?P<arg>\([^()\n]+\)|[A-Za-z_][A-Za-z0-9_']*|-?\d+)"
+)
+
+_POSTFIX_INV_RE = re.compile(
+    r"(?P<arg>\([^()\n]+\)|[A-Za-z_][A-Za-z0-9_']*|-?\d+)\s*⁻¹"
+)
+
+
+def _strip_guillemets_for_options(text: str) -> str:
+    """Unwrap Lean 4 French guillemets «ident» -> ident for option/keyword hygiene checks."""
+    return _unwrap_guillemets(text)
+
+
+def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict[str, str], Dict[str, List[Tuple[str, str]]]]:
+    """D7+D8 closure: detect zero-constructor inductives and structure field types."""
+    empty_inductives: Dict[str, str] = {}
+    struct_fields: Dict[str, List[Tuple[str, str]]] = {}
+    lines = code_only.splitlines()
+    bs = chr(92)
+    ind_re = re.compile(
+        f"^{bs}s*(?:(?:private|protected|public|noncomputable){bs}s+)*inductive{bs}s+(?P<name>{_IDENT_QUAL}){bs}b"
+    )
+    str_re = re.compile(
+        f"^{bs}s*(?:(?:private|protected|public|noncomputable){bs}s+)*structure{bs}s+(?P<name>{_IDENT_QUAL}){bs}b"
+    )
+    top_cmd_re = re.compile(
+        f"^(?:theorem|lemma|def|abbrev|inductive|structure|class|instance|axiom|opaque|section|namespace|end|variable|include|open|set_option|#print|#check|#eval|example|private|protected|public|noncomputable|@{bs}[){bs}b"
+    )
+    field_re = re.compile(f"^{bs}s+(?P<fname>{_IDENT_SEG}){bs}s*:{bs}s*(?P<ftype>.+){bs}Z")
+
+    i = 0
+    n = len(lines)
+    while i < n:
+        ln = lines[i]
+        m_ind = ind_re.match(ln)
+        if m_ind:
+            iname = _unwrap_guillemets(m_ind.group("name")).strip()
+            has_ctor = False
+            j = i + 1
+            while j < n:
+                nxt = lines[j]
+                stripped = nxt.strip()
+                if not stripped:
+                    j += 1
+                    continue
+                if top_cmd_re.match(nxt):
+                    break
+                if stripped.startswith("|"):
+                    has_ctor = True
+                    break
+                j += 1
+            if iname and not has_ctor:
+                empty_inductives[iname] = "empty_inductive"
+            i = j
+            continue
+
+        m_str = str_re.match(ln)
+        if m_str:
+            sname = _unwrap_guillemets(m_str.group("name")).strip()
+            fields: List[Tuple[str, str]] = []
+            j = i + 1
+            while j < n:
+                nxt = lines[j]
+                stripped = nxt.strip()
+                if not stripped:
+                    j += 1
+                    continue
+                if top_cmd_re.match(nxt) or (not nxt[0].isspace()):
+                    break
+                mf = field_re.match(nxt)
+                if mf:
+                    fname = _unwrap_guillemets(mf.group("fname")).strip()
+                    ftype = _normalize_prop(_unwrap_guillemets(mf.group("ftype")))
+                    if fname and ftype:
+                        fields.append((fname, ftype))
+                j += 1
+            if sname and fields:
+                struct_fields[sname] = fields
+            i = j
+            continue
+        i += 1
+    return empty_inductives, struct_fields
+
+
+def _extract_uninhabited_aliases(code_only: str) -> Dict[str, str]:
+    """Compute transitive closure (depth <= 16) of abbrev/def aliases resolving to uninhabited domains."""
+    raw_aliases: Dict[str, str] = {}
+    param_aliases: Set[str] = set()
+    for m in _ALIAS_DECL_RE.finditer(code_only):
+        name = _unwrap_guillemets(m.group("name")).strip()
+        rhs = _normalize_prop(_unwrap_guillemets(m.group("rhs")))
+        binders = (m.group("binders") or "").strip()
+        if name and rhs:
+            raw_aliases[name] = rhs
+            if binders:
+                param_aliases.add(name)
+
+    empty_inductives, struct_fields = _extract_empty_inductives_and_structure_fields(code_only)
+    uninhabited_map: Dict[str, str] = dict(empty_inductives)
+    for sname, fields in struct_fields.items():
+        for fname, ftype in fields:
+            if _is_uninhabited_domain(ftype):
+                uninhabited_map[sname] = f"structure_uninhabited_field({fname}: {ftype})"
+                break
+    for name, rhs in raw_aliases.items():
+        if _is_uninhabited_domain(rhs):
+            uninhabited_map[name] = f"param_alias({rhs})" if name in param_aliases else rhs
+
+    for _ in range(16):
+        changed = False
+        for name, rhs in raw_aliases.items():
+            if name in uninhabited_map:
+                continue
+            if rhs in uninhabited_map:
+                uninhabited_map[name] = f"{rhs} -> {uninhabited_map[rhs]}"
+                changed = True
+                continue
+            for alias_k, alias_root in list(uninhabited_map.items()):
+                if re.search(rf"\b(?:Prod|PProd|PLift|ULift)\b.*\b{re.escape(alias_k)}\b", rhs):
+                    uninhabited_map[name] = f"{rhs} (via {alias_k} -> {alias_root})"
+                    changed = True
+                    break
+                if re.search(rf"(?:\b{re.escape(alias_k)}\b\s*×|×\s*\b{re.escape(alias_k)}\b)", rhs):
+                    uninhabited_map[name] = f"{rhs} (via {alias_k} -> {alias_root})"
+                    changed = True
+                    break
+        for sname, fields in struct_fields.items():
+            if sname in uninhabited_map:
+                continue
+            for fname, ftype in fields:
+                if ftype in uninhabited_map:
+                    uninhabited_map[sname] = f"structure_uninhabited_field({fname}: {ftype} -> {uninhabited_map[ftype]})"
+                    changed = True
+                    break
+        if not changed:
+            break
+    return uninhabited_map
+
+
+def _substitute_aliases_in_sig(sig: str, uninhabited_aliases: Mapping[str, str]) -> str:
+    """Replace known uninhabited alias identifiers (including D13 parameterized applications) with `False`."""
+    if not uninhabited_aliases:
+        return sig
+    out = sig
+    for alias_name in sorted(uninhabited_aliases.keys(), key=len, reverse=True):
+        val = uninhabited_aliases.get(alias_name, "")
+        if val.startswith("param_alias("):
+            out = re.sub(
+                rf"(?<![.\w']){re.escape(alias_name)}(?![\w'])(?:\s+(?:\([^()\n]*\)|[A-Za-z0-9_'.]+))*",
+                "False",
+                out,
+            )
+        else:
+            out = re.sub(rf"(?<![.\w']){re.escape(alias_name)}(?![\w'])", "False", out)
+    return out
+
+
+def _scan_multiline_declarations_and_scopes(
+    code_only: str,
+    uninhabited_aliases: Mapping[str, str],
+) -> Dict[str, Any]:
+    """Token/offset-aware scanner for multiline theorems/lemmas, section variables, and #print axioms."""
+    lines = code_only.splitlines(keepends=True)
+    line_starts: List[int] = []
+    acc = 0
+    for ln in lines:
+        line_starts.append(acc)
+        acc += len(ln)
+
+    def _offset_to_line(offset: int) -> int:
+        return code_only[:offset].count("\n") + 1
+
+    # Track section/namespace stack with scoped variables
+    # Each frame: {"kind": "ns"|"sec", "name": str, "vars": List[Tuple[str, str, Set[str]]]}
+    scope_stack: List[Dict[str, Any]] = [{"kind": "root", "name": "", "vars": []}]
+    ns_re = re.compile(rf"^\s*namespace\s+({_IDENT_QUAL})\s*\Z")
+    sec_re = re.compile(rf"^\s*(?:(?:public|meta|noncomputable)\s+)?(?:section|mutual)(?:\s+({_IDENT_QUAL}))?\s*\Z")
+    end_re = re.compile(rf"^\s*end(?:\s+({_IDENT_QUAL}))?\s*\Z")
+    var_re = re.compile(r"^\s*variable(?:\s+(.*))?\Z")
+    var_cont_re = re.compile(r"^\s+[\(\{\[]")
+    inc_re = re.compile(r"^\s*include\s+(.+)\Z")
+    pa_re = re.compile(rf"^\s*#print\s+axioms\s+({_IDENT_QUAL})")
+
+    # Collect line-level scope snapshots for offset lookup
+    line_active_vars: List[List[Tuple[str, str]]] = []
+    line_included_names: List[Set[str]] = []
+    line_ns: List[List[str]] = []
+    print_calls: List[Tuple[List[str], str]] = []
+    included_stack: List[Set[str]] = [set()]
+
+    def _cur_ns() -> List[str]:
+        return [fr["name"] for fr in scope_stack if fr["kind"] == "ns"]
+
+    def _cur_vars() -> List[Tuple[str, str]]:
+        out_v: List[Tuple[str, str]] = []
+        for fr in scope_stack:
+            out_v.extend(fr["vars"])
+        return out_v
+
+    def _cur_included() -> Set[str]:
+        out_i: Set[str] = set()
+        for s in included_stack:
+            out_i.update(s)
+        return out_i
+
+    in_var_block = False
+    for raw_ln in lines:
+        ln = raw_ln.rstrip("\r\n")
+        m_ns = ns_re.match(ln)
+        if m_ns:
+            for seg in _unwrap_guillemets(m_ns.group(1)).split("."):
+                scope_stack.append({"kind": "ns", "name": seg, "vars": []})
+                included_stack.append(set())
+        elif (m_sec := sec_re.match(ln)) is not None:
+            sname = _unwrap_guillemets(m_sec.group(1)) if m_sec.group(1) else ""
+            scope_stack.append({"kind": "sec", "name": sname, "vars": []})
+            included_stack.append(set())
+        elif (m_end := end_re.match(ln)) is not None:
+            ename = _unwrap_guillemets(m_end.group(1)) if m_end.group(1) else ""
+            pops = len(ename.split(".")) if ename else 1
+            for _ in range(pops):
+                if len(scope_stack) > 1:
+                    scope_stack.pop()
+                    included_stack.pop()
+        elif (m_var := var_re.match(ln)) is not None:
+            in_var_block = True
+            rest_v = (m_var.group(1) or "").strip()
+            if rest_v:
+                binders, _ = _extract_binder_groups(rest_v + " :")
+                scope_stack[-1]["vars"].extend(binders)
+        elif in_var_block and var_cont_re.match(ln):
+            binders, _ = _extract_binder_groups(ln.strip() + " :")
+            scope_stack[-1]["vars"].extend(binders)
+        elif (m_inc := inc_re.match(ln)) is not None:
+            in_var_block = False
+            for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", m_inc.group(1)):
+                included_stack[-1].add(tok)
+        elif (m_pa := pa_re.match(ln)) is not None:
+            in_var_block = False
+            print_calls.append((_cur_ns(), _unwrap_guillemets(m_pa.group(1))))
+        elif ln.strip():
+            in_var_block = False
+
+        line_active_vars.append(_cur_vars())
+        line_included_names.append(_cur_included())
+        line_ns.append(_cur_ns())
+
+    # Now scan all theorem/lemma declarations across newlines (fixes D1)
+    theorems: List[Dict[str, Any]] = []
+    for m in _MULTILINE_DECL_RE.finditer(code_only):
+        start_off = m.start("kind")
+        # Verify declaration starts at a command boundary (start of line or preceded by modifier / `in` / `]`)
+        line_idx = _offset_to_line(start_off) - 1
+        line_prefix = code_only[line_starts[line_idx] : start_off].strip()
+        if line_prefix:
+            # Allow modifiers, attributes, or `open ... in` before `theorem`/`lemma`
+            cleaned_pre = re.sub(r"@\[[^\]]*\]", " ", line_prefix)
+            cleaned_pre = re.sub(r"\bopen\s+[^:\n]+?\s+in\b", " ", cleaned_pre).strip()
+            toks = cleaned_pre.split()
+            if any(t not in _MODIFIER_WORDS for t in toks):
+                continue
+
+        name_end = m.end("name")
+        sig_start = _skip_optional_universe_params(code_only, name_end)
+        sig_end, sig_delim = _find_top_level_sig_end(code_only, sig_start)
+        sig = code_only[sig_start:sig_end] if sig_end != -1 else ""
+        raw_nm = _unwrap_guillemets(m.group("name"))
+        cns = line_ns[line_idx] if line_idx < len(line_ns) else []
+        fqn = raw_nm[7:] if raw_nm.startswith("_root_.") else (".".join(cns + [raw_nm]) if cns else raw_nm)
+        is_multiline_header = "\n" in code_only[m.start("kind") : m.end("name")]
+
+        # Check private modifier on same line or immediately preceding non-empty line
+        is_private = bool(re.search(r"\bprivate\b", line_prefix))
+        if not is_private and line_idx > 0:
+            prev_ln = lines[line_idx - 1].strip()
+            if prev_ln in ("private", "private noncomputable", "noncomputable private"):
+                is_private = True
+
+        # Active section variables + include check (fixes D3)
+        active_vars = line_active_vars[line_idx] if line_idx < len(line_active_vars) else []
+        included_names = line_included_names[line_idx] if line_idx < len(line_included_names) else set()
+        body_preview = ""
+        if sig_end != -1:
+            body_preview = code_only[sig_end : min(len(code_only), sig_end + 1200)]
+
+        inherited_binders: List[str] = []
+        for b_kind, inner in active_vars:
+            if b_kind == "[":
+                inherited_binders.append(f"[{inner}]")
+            elif ":" in inner:
+                lhs, _ = inner.split(":", 1)
+                vnames = re.findall(r"[A-Za-z_][A-Za-z0-9_']*", lhs)
+                if any(vn in included_names for vn in vnames) or any(
+                    re.search(rf"(?<![\w']){re.escape(vn)}(?![\w'])", sig + " " + body_preview)
+                    for vn in vnames
+                ):
+                    inherited_binders.append(f"({inner})")
+
+        sig_with_aliases = _substitute_aliases_in_sig(sig, uninhabited_aliases)
+        alias_vacuity = _detect_vacuous_hypotheses(sig_with_aliases) if sig_with_aliases else None
+        own_vacuity = _detect_vacuous_hypotheses(sig) if sig else None
+
+        section_vacuity: Optional[str] = None
+        if inherited_binders:
+            combined_sig = " ".join(inherited_binders) + " " + sig_with_aliases
+            comb_vac = _detect_vacuous_hypotheses(combined_sig)
+            if comb_vac is not None and own_vacuity is None:
+                section_vacuity = comb_vac
+
+        theorems.append({
+            "fqn": fqn,
+            "short_name": raw_nm,
+            "is_private": is_private,
+            "is_multiline_header": is_multiline_header,
+            "line": line_idx + 1,
+            "start_offset": start_off,
+            "end_offset": name_end,
+            "sig": sig,
+            "own_vacuity": own_vacuity,
+            "alias_vacuity": alias_vacuity if (alias_vacuity is not None and own_vacuity is None) else None,
+            "section_vacuity": section_vacuity,
+        })
+
+    all_thms = {t["fqn"] for t in theorems}
+    resolved_prints: Set[str] = set()
+    for cns, raw_target in print_calls:
+        if raw_target.startswith("_root_."):
+            resolved_prints.add(raw_target[7:])
+            continue
+        matched: Optional[str] = None
+        for k in range(len(cns), -1, -1):
+            cand = ".".join(cns[:k] + [raw_target]) if k > 0 else raw_target
+            if cand in all_thms:
+                matched = cand
+                break
+        resolved_prints.add(matched if matched is not None else (".".join(cns + [raw_target]) if cns else raw_target))
+
+    return {
+        "theorems": theorems,
+        "resolved_prints": resolved_prints,
+        "has_any_print_axioms": bool(print_calls),
+    }
+
+
+def _parse_two_lean_args(text: str, start_idx: int) -> Optional[Tuple[str, str]]:
+    """Extract the next two whitespace-separated Lean argument expressions (atom or parenthesized)."""
+    args: List[str] = []
+    i = start_idx
+    n = len(text)
+    for _ in range(2):
+        while i < n and text[i].isspace():
+            i += 1
+        if i >= n:
+            return None
+        if text[i] == "(":
+            close_i = _g30_find_matching_delim(text, i)
+            args.append(text[i : close_i + 1])
+            i = close_i + 1
+        else:
+            j = i
+            while j < n and (text[j].isalnum() or text[j] in "_'.-"):
+                j += 1
+            if j == i:
+                return None
+            args.append(text[i:j])
+            i = j
+    return args[0], args[1]
+
+
+def _audit_g30_prefix_div_and_inv(decl_name: str, decl_src: str, start_line: int) -> List[Dict[str, Any]]:
+    """D6 closure: detect unguarded prefix Nat.div/Int.ediv/HDiv.hDiv/Nat.mod/Inv.inv/⁻¹ zero denominators."""
+    clean = lex_lean_source(decl_src)["code_only"]
+    header, _ = _g30_extract_header_and_body(clean)
+    types, hyps, _ = _g30_parse_header_structure(header)
+    guards = _g30_extract_polarity_safe_guards(hyps, types)
+    tracked = set(guards.keys()) | set(types.keys())
+    shadows = _g30_collect_scoped_shadows(clean, tracked)
+
+    def is_shadowed(v: str, pos: int) -> bool:
+        return any(lo <= pos < hi for lo, hi in shadows.get(v, ()))
+
+    def _check_denom(denom_expr: str, pos: int, fn_tag: str) -> Optional[Dict[str, Any]]:
+        d_norm = _normalize_prop(denom_expr)
+        line_no = start_line + clean[:pos].count("\n")
+        if d_norm == "0" or _g30_is_algebraic_zero_or_nonpos_expr(denom_expr) is not None:
+            if d_norm == "0" or "const_nonpos(0)" in str(_g30_is_algebraic_zero_or_nonpos_expr(denom_expr)) or "self_cancel" in str(_g30_is_algebraic_zero_or_nonpos_expr(denom_expr)) or "mul_zero" in str(_g30_is_algebraic_zero_or_nonpos_expr(denom_expr)):
+                return {
+                    "code": "REJECT_G30_PREFIX_DIVZERO",
+                    "message": f"Theorem '{decl_name}' calls {fn_tag} with zero denominator '{d_norm}'",
+                    "line": line_no,
+                    "fn": fn_tag,
+                }
+        if re.match(r"^-?\d+\Z", d_norm) and int(d_norm) != 0:
+            return None
+        if _g30_is_provably_pos_contract(denom_expr, types, guards, is_shadowed, pos) is not None:
+            return None
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_']*\Z", d_norm):
+            if "NONZERO" in guards.get(d_norm, set()) and not is_shadowed(d_norm, pos):
+                return None
+            return {
+                "code": "REJECT_G30_PREFIX_DIVZERO",
+                "message": f"Theorem '{decl_name}' calls {fn_tag} with unguarded/shadowed denominator '{d_norm}'",
+                "line": line_no,
+                "fn": fn_tag,
+            }
+        return {
+            "code": "REJECT_G30_PREFIX_DIVZERO",
+            "message": f"Theorem '{decl_name}' calls {fn_tag} with unguarded compound denominator '{d_norm}'",
+            "line": line_no,
+            "fn": fn_tag,
+        }
+
+    hits: List[Dict[str, Any]] = []
+    for m in _PREFIX_DIV_FN_RE.finditer(clean):
+        fn_name = m.group("fn")
+        parsed = _parse_two_lean_args(clean, m.end())
+        if parsed is None:
+            continue
+        _, denom = parsed
+        h = _check_denom(denom, m.start(), fn_name)
+        if h is not None:
+            hits.append(h)
+
+    for m in _PREFIX_INV_RE.finditer(clean):
+        h = _check_denom(m.group("arg"), m.start(), m.group("fn"))
+        if h is not None:
+            hits.append(h)
+
+    for m in _DOT_DIV_MOD_RE.finditer(clean):
+        dot_pos = m.start()
+        j = dot_pos - 1
+        while j >= 0 and (clean[j].isalnum() or clean[j] in "_'"):
+            j -= 1
+        prev_ident = clean[j + 1 : dot_pos]
+        if prev_ident in _DIV_MOD_NS_PREFIXES:
+            continue
+        i = m.end()
+        n_len = len(clean)
+        while i < n_len and clean[i].isspace():
+            i += 1
+        if i >= n_len:
+            continue
+        if clean[i] == "(":
+            close_i = _g30_find_matching_delim(clean, i)
+            denom = clean[i : close_i + 1]
+        else:
+            k = i
+            while k < n_len and (clean[k].isalnum() or clean[k] in "_'.-"):
+                k += 1
+            if k == i:
+                continue
+            denom = clean[i:k]
+        h = _check_denom(denom, dot_pos, f".{m.group('fn')}")
+        if h is not None:
+            hits.append(h)
+
+    for m in _POSTFIX_INV_RE.finditer(clean):
+        h = _check_denom(m.group("arg"), m.start(), "postfix_inv")
+        if h is not None:
+            hits.append(h)
+
+    return hits
+
+
+def proofgate_leangate_v3_6ring_gate_bps(
+    r1: int, r2: int, r3: int, r4: int, r5: int, r6: int
+) -> int:
+    """Pure-AST zero-call, zero-attr, zero-FloorDiv, zero-loop 6-ring supermodular gate (bps).
+
+    - OOD / bool / non-int on any ring -> -31200
+    - Any ring < 60 -> -27200
+    - Pass [60..100]^6 -> [5400..65400] bps (Lock-80 = 30600 bps)
+    - Separation gap >= 32600 bps, unit step >= 170 bps, 6-cycle mixed Hessian = +2 bps.
+    """
+    if r1 is True or r1 is False or r2 is True or r2 is False or r3 is True or r3 is False or r4 is True or r4 is False or r5 is True or r5 is False or r6 is True or r6 is False:
+        return -31200
+    if r1 < 0 or r1 > 100 or r2 < 0 or r2 > 100 or r3 < 0 or r3 > 100 or r4 < 0 or r4 > 100 or r5 < 0 or r5 > 100 or r6 < 0 or r6 > 100:
+        return -31200
+    if r1 < 60 or r2 < 60 or r3 < 60 or r4 < 60 or r5 < 60 or r6 < 60:
+        return -27200
+    d1 = r1 - 60
+    d2 = r2 - 60
+    d3 = r3 - 60
+    d4 = r4 - 60
+    d5 = r5 - 60
+    d6 = r6 - 60
+    return (
+        5400
+        + 170 * (d1 + d2 + d3 + d4 + d5 + d6)
+        + 2 * (d1 * d2 + d2 * d3 + d3 * d4 + d4 * d5 + d5 * d6 + d6 * d1)
+    )
+
+
+@dataclass(frozen=True)
+class LeanGateV3Result:
+    verdict: str
+    primary_code: str
+    violations: List[str]
+    theorem_count: int
+    cov_bps: int
+    has_auto_implicit_false: bool
+    printed_theorem_count: int
+    vacuous_theorems: List[str]
+    uninhabited_aliases: Dict[str, str]
+    d1_d6_flags: Dict[str, bool]
+    gate_bps: int
+    findings: List[Dict[str, Any]] = field(default_factory=list)
+    source_sha256: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+def check_lean_source_v3(
+    lean_source: str,
+    *,
+    printed_axioms: Optional[Iterable[str]] = None,
+    compiler_warnings: Optional[Iterable[str]] = None,
+    require_print_axioms: bool = True,
+    require_all_print_axioms: bool = False,
+    require_auto_implicit_false: bool = False,
+    check_vacuity: bool = True,
+    check_g30_junk_guards: bool = False,
+    check_g30_polarity_junk: bool = False,
+    forbid_metaprog: bool = True,
+    strict: bool = False,
+) -> LeanGateV3Result:
+    """LeanGate v3.0.0 Hardened: v2.4 checks + D1..D6 structural closures."""
+    if check_g30_polarity_junk:
+        check_g30_junk_guards = True
+    if strict:
+        require_print_axioms = True
+        require_all_print_axioms = True
+        require_auto_implicit_false = True
+        check_vacuity = True
+        forbid_metaprog = True
+
+    src = lean_source or ""
+    base = check_lean_source(
+        src,
+        printed_axioms=printed_axioms,
+        compiler_warnings=compiler_warnings,
+        require_print_axioms=require_print_axioms,
+        require_all_print_axioms=require_all_print_axioms,
+        require_auto_implicit_false=require_auto_implicit_false,
+        check_vacuity=check_vacuity,
+        check_g30_junk_guards=check_g30_junk_guards,
+        check_g30_polarity_junk=check_g30_polarity_junk,
+        strict=strict,
+    )
+
+    violations: List[str] = list(base.violations)
+    findings: List[Dict[str, Any]] = list(base.findings)
+    vacuous_theorems: List[str] = list(base.vacuous_theorems)
+
+    lex = lex_lean_source(src)
+    with_strings = lex["with_strings"]
+    code_only = lex["code_only"]
+
+    d_flags: Dict[str, bool] = {
+        "D1_multiline_decl": False,
+        "D2_guillemet_option": False,
+        "D3_section_variable_vacuity": False,
+        "D4_abbrev_alias_vacuity": False,
+        "D5_metaprog_escape": False,
+        "D6_g30_prefix_div_inv": False,
+    }
+
+    def _add(code: str, message: str, line: int = 1) -> None:
+        if code not in violations:
+            violations.append(code)
+        findings.append({
+            "code": code,
+            "message": message,
+            "line": line,
+            "start_offset": 0,
+            "end_offset": 0,
+            "snippet": "",
+        })
+
+    # D2: Unwrap guillemets before option & kernel-bypass scans
+    unwrapped_code = _strip_guillemets_for_options(code_only)
+    unwrapped_ws = _strip_guillemets_for_options(with_strings)
+    if unwrapped_code != code_only or unwrapped_ws != with_strings:
+        m_gskip = re.search(
+            r"\bset_option\s+(?:weak\s*\.\s*)?debug\s*\.\s*(?:skipKernelTC|proofAsSorry|byAsSorry)\b(?:\s*\(?\s*true\s*\)?)?",
+            unwrapped_ws,
+        )
+        if m_gskip:
+            d_flags["D2_guillemet_option"] = True
+            _add("REJECT_GUILLEMET_OPTION_BYPASS", f"Guillemet-obfuscated kernel bypass: {m_gskip.group(0)}")
+            _add("REJECT_SKIP_KERNEL_TC", "Dangerous debug kernel bypass option detected (guillemet)")
+        m_gopt = re.search(
+            r"\bset_option\s+(?:weak\s*\.\s*)?(?:warningAsError\s+\(?\s*false\s*\)?|maxHeartbeats\s+0|linter\.[A-Za-z0-9_.]+\s+\(?\s*false\s*\)?)",
+            unwrapped_code,
+        )
+        if m_gopt:
+            d_flags["D2_guillemet_option"] = True
+            _add("REJECT_GUILLEMET_OPTION_BYPASS", f"Guillemet-obfuscated option override: {m_gopt.group(0)}")
+            _add("REJECT_OPTION_OVERRIDE_BYPASS", f"File-local set_option downgrade detected (guillemet): {m_gopt.group(0)}")
+        m_gauto = re.search(
+            r"\bset_option\s+(?:weak\s*\.\s*)?(?:autoImplicit|relaxedAutoImplicit)\s+\(?\s*true\s*\)?",
+            unwrapped_code,
+        )
+        if require_auto_implicit_false and m_gauto:
+            d_flags["D2_guillemet_option"] = True
+            _add("REJECT_GUILLEMET_OPTION_BYPASS", f"Guillemet-obfuscated autoImplicit re-enable: {m_gauto.group(0)}")
+            _add("REJECT_MISSING_AUTO_IMPLICIT_FALSE", "autoImplicit re-enabled via guillemet set_option")
+
+    # D4: Transitive uninhabited alias closure
+    uninhabited_aliases = _extract_uninhabited_aliases(code_only)
+
+    # D1 + D3 + D4: Full multiline declaration + section-variable scope scan
+    scan = _scan_multiline_declarations_and_scopes(code_only, uninhabited_aliases)
+    thms = scan["theorems"]
+    pub_thms = [t for t in thms if not t["is_private"]]
+    resolved_prints = scan["resolved_prints"]
+    printed_pub = [t for t in pub_thms if t["fqn"] in resolved_prints]
+
+    theorem_count = max(base.theorem_count, len(thms))
+    if pub_thms:
+        cov_bps = (10_000 * len(printed_pub)) // len(pub_thms)
+    elif thms:
+        cov_bps = (10_000 * sum(1 for t in thms if t["fqn"] in resolved_prints)) // len(thms)
+    else:
+        cov_bps = 10_000
+
+    if thms:
+        if require_print_axioms and not scan["has_any_print_axioms"]:
+            _add("REJECT_MISSING_PRINT_AXIOMS", "Public theorems present without any #print axioms command")
+        if require_all_print_axioms and cov_bps < 10_000:
+            missing = [t["fqn"] for t in pub_thms if t["fqn"] not in resolved_prints]
+            _add("REJECT_LOW_PRINT_AXIOMS_COVERAGE", f"#print axioms coverage is {cov_bps} bps (< 10000); missing: {missing}")
+            _add("REJECT_MISSING_PRINT_AXIOMS", "Missing #print axioms for one or more theorems")
+
+    for idx_t, thm in enumerate(thms):
+        fqn = thm["fqn"]
+        ln_no = thm["line"]
+        _v_before = len(violations)
+        if check_vacuity:
+            if thm["own_vacuity"] is not None:
+                if fqn not in vacuous_theorems:
+                    vacuous_theorems.append(fqn)
+                _add("REJECT_VACUOUS_HYPOTHESIS", f"Theorem '{fqn}' has vacuous hypotheses: {thm['own_vacuity']}", ln_no)
+            if thm["alias_vacuity"] is not None:
+                d_flags["D4_abbrev_alias_vacuity"] = True
+                if fqn not in vacuous_theorems:
+                    vacuous_theorems.append(fqn)
+                _add("REJECT_UNINHABITED_ALIAS_VACUITY", f"Theorem '{fqn}' uses uninhabited alias: {thm['alias_vacuity']}", ln_no)
+                _add("REJECT_VACUOUS_HYPOTHESIS", f"Theorem '{fqn}' vacuous via alias: {thm['alias_vacuity']}", ln_no)
+            if thm["section_vacuity"] is not None:
+                d_flags["D3_section_variable_vacuity"] = True
+                if fqn not in vacuous_theorems:
+                    vacuous_theorems.append(fqn)
+                _add("REJECT_SECTION_VARIABLE_VACUITY", f"Theorem '{fqn}' inherits vacuous section variable: {thm['section_vacuity']}", ln_no)
+                _add("REJECT_VACUOUS_HYPOTHESIS", f"Theorem '{fqn}' vacuous via section variable: {thm['section_vacuity']}", ln_no)
+
+        if check_g30_junk_guards:
+            slice_end = thms[idx_t + 1]["start_offset"] if idx_t + 1 < len(thms) else len(code_only)
+            decl_slice = code_only[thm["start_offset"] : slice_end]
+            # Run G30 on multiline-discovered theorems too
+            if thm["is_multiline_header"]:
+                for w in audit_lean_declaration_g30(fqn, decl_slice, start_line=ln_no):
+                    if w.taint_level == TAINT_JUNK_VALUE:
+                        _add("REJECT_G30_JUNK_VALUE", f"Multiline theorem '{fqn}' triggered {w.rule_id}", w.line)
+                    elif w.taint_level == TAINT_KERNEL_ESCAPE:
+                        _add("REJECT_G30_KERNEL_ESCAPE", f"Multiline theorem '{fqn}' triggered {w.rule_id}", w.line)
+            # D6: prefix Nat.div/Int.ediv/HDiv.hDiv/Nat.mod/Inv.inv/⁻¹ zero check
+            for hit in _audit_g30_prefix_div_and_inv(fqn, decl_slice, start_line=ln_no):
+                d_flags["D6_g30_prefix_div_inv"] = True
+                _add(hit["code"], hit["message"], hit["line"])
+                _add("REJECT_G30_JUNK_VALUE", hit["message"], hit["line"])
+
+        if thm["is_multiline_header"] and base.theorem_count < len(thms) and (len(violations) > _v_before or (require_all_print_axioms and fqn not in resolved_prints)):
+            d_flags["D1_multiline_decl"] = True
+
+    # D5: Metaprogramming escape surface
+    if forbid_metaprog:
+        for tag, pat in _METAPROG_PATTERNS:
+            m_mp = pat.search(unwrapped_code)
+            if m_mp:
+                d_flags["D5_metaprog_escape"] = True
+                ln_mp = unwrapped_code[: m_mp.start()].count("\n") + 1
+                _add("REJECT_METAPROG_ESCAPE_SURFACE", f"Metaprogramming escape surface ({tag}): {m_mp.group(0).strip()}", ln_mp)
+
+    r_scores = (
+        0 if (d_flags["D1_multiline_decl"] and violations) else 100,
+        0 if d_flags["D2_guillemet_option"] else 100,
+        0 if d_flags["D3_section_variable_vacuity"] else 100,
+        0 if d_flags["D4_abbrev_alias_vacuity"] else 100,
+        0 if d_flags["D5_metaprog_escape"] else 100,
+        0 if d_flags["D6_g30_prefix_div_inv"] else 100,
+    )
+    unique_v = sorted(set(violations))
+    if unique_v:
+        # Ensure gate_bps fails closed whenever any violation exists
+        eff_scores = r_scores if any(x < 60 for x in r_scores) else (0, 100, 100, 100, 100, 100)
+        gate_bps = proofgate_leangate_v3_6ring_gate_bps(*eff_scores)
+        verdict = "REJECT"
+        primary_code = unique_v[0]
+    else:
+        gate_bps = proofgate_leangate_v3_6ring_gate_bps(*r_scores)
+        verdict = "ACCEPT"
+        primary_code = "QED_ACCEPT"
+
+    return LeanGateV3Result(
+        verdict=verdict,
+        primary_code=primary_code,
+        violations=unique_v,
+        theorem_count=theorem_count,
+        cov_bps=cov_bps,
+        has_auto_implicit_false=base.has_auto_implicit_false,
+        printed_theorem_count=len(printed_pub),
+        vacuous_theorems=sorted(set(vacuous_theorems)),
+        uninhabited_aliases=uninhabited_aliases,
+        d1_d6_flags=d_flags,
+        gate_bps=gate_bps,
+        findings=findings,
+        source_sha256=hashlib.sha256(src.encode("utf-8")).hexdigest(),
+    )
+
+
+__all__ = [
+    "LeanGateV3Result",
+    "check_lean_source_v3",
+    "proofgate_leangate_v3_6ring_gate_bps",
+]

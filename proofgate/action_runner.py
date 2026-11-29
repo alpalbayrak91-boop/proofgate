@@ -11,6 +11,7 @@ from .spec_diff_reward_hack_gate import audit_spec_vs_candidate_submission
 
 ALLOWED_ACTION_MODES = frozenset({
     "check-lean",
+    "check-lean-v3",
     "check-ast",
     "check-ast-v3",
     "check-reporeuse",
@@ -26,12 +27,16 @@ ALLOWED_ACTION_MODES = frozenset({
     "check-kernel",
     "check-substance",
     "check-trajectory",
+    "check-g77",
+    "check-harness-rpc-durable",
+    "check-g46-guardaware",
 })
 
 ALLOWED_ACTION_FORMATS = frozenset({"json", "sarif", "junit", "promptfoo"})
 
 SARIF_OUT_MODES = frozenset({
     "check-lean",
+    "check-lean-v3",
     "check-ast",
     "check-ast-v3",
     "check-reporeuse",
@@ -39,6 +44,8 @@ SARIF_OUT_MODES = frozenset({
     "check-sfdr-v210",
     "check-pg34-ci-v2",
     "diff-lean",
+    "check-harness-rpc-durable",
+    "check-g46-guardaware",
 })
 
 
@@ -137,6 +144,12 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         if sarif_out:
             repor_st_args.extend(["--sarif-out", sarif_out])
         return _invoke_cli_safe(repor_st_args)
+    if mode in ("check-g46-guardaware", "check-lean-v3") and target == "--self-test":
+        st_args: List[str] = [mode, "--self-test", "--format", fmt]
+        if sarif_out:
+            st_args.extend(["--sarif-out", sarif_out])
+        return _invoke_cli_safe(st_args)
+
 
     if not target:
         return _reject_json("REJECT_MISSING_TARGET", "INPUT_TARGET is required")

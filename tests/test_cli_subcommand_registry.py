@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import pathlib
+import re
 import unittest
 
 from proofgate.action_runner import ALLOWED_ACTION_MODES
@@ -15,6 +16,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 REQUIRED_CLI_SUBCOMMANDS = (
     "check-lean",
+    "check-lean-v3",
     "check-ast",
     "check-ast-v3",
     "check-reporeuse",
@@ -28,12 +30,23 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "eval-agents",
     "check-kernel",
     "check-pg34-ci-v2",
+    "pg34-v4",
     "check-substance",
     "check-trajectory",
+    "check-g77",
+    "check-harness-rpc-durable",
+    "check-g46-guardaware",
 )
 
 
 class TestCliSubcommandRegistry(unittest.TestCase):
+    def test_required_subcommands_registered_in_cli(self) -> None:
+        cli_src = (REPO_ROOT / "proofgate" / "cli.py").read_text(encoding="utf-8")
+        registered = set(re.findall(r'sub\.add_parser\(\s*"([a-z0-9-]+)"', cli_src))
+        missing = sorted(set(REQUIRED_CLI_SUBCOMMANDS) - registered)
+        self.assertEqual(missing, [], f"Missing CLI subcommands in proofgate/cli.py: {missing}")
+        self.assertNotIn(chr(36), cli_src)
+
     def test_help_lists_all_required_subcommands_without_regression(self) -> None:
         buf = io.StringIO()
         with self.assertRaises(SystemExit) as ctx:
@@ -63,6 +76,28 @@ class TestCliSubcommandRegistry(unittest.TestCase):
         self.assertEqual(sub_obj["primary_code"], "AST_V31_SELFTEST_PASS")
         self.assertEqual(sub_obj["d7_d10_closed"], 8)
 
+    def test_disjoint_check_g77_and_check_harness_rpc_durable_self_tests(self) -> None:
+        buf_v077 = io.StringIO()
+        with contextlib.redirect_stdout(buf_v077):
+            rc0 = cli_main(["check-g77", "--self-test", "--format", "json"])
+        self.assertEqual(rc0, 0)
+        self.assertEqual(json.loads(buf_v077.getvalue())["verdict"], "ACCEPT")
+
+        buf_v2 = io.StringIO()
+        with contextlib.redirect_stdout(buf_v2):
+            rc2 = cli_main(["check-g77", "--v2", "--self-test", "--format", "json"])
+        self.assertEqual(rc2, 0)
+        v2_obj = json.loads(buf_v2.getvalue())
+        self.assertEqual(v2_obj["verdict"], "ACCEPT")
+        self.assertEqual(v2_obj["gate_bps"], 65_400)
+
+        buf_hrd = io.StringIO()
+        with contextlib.redirect_stdout(buf_hrd):
+            rc_hrd = cli_main(["check-harness-rpc-durable", "--self-test", "--format", "json"])
+        self.assertEqual(rc_hrd, 0)
+        hrd_obj = json.loads(buf_hrd.getvalue())
+        self.assertEqual(hrd_obj["verdict"], "ACCEPT")
+
     def test_action_modes_cover_core_cli_subcommands(self) -> None:
         for mode in (
             "check-lean",
@@ -78,9 +113,13 @@ class TestCliSubcommandRegistry(unittest.TestCase):
             "slsa-attest",
             "eval-agents",
             "check-kernel",
-    "check-pg34-ci-v2",
+            "check-pg34-ci-v2",
             "check-substance",
             "check-trajectory",
+            "check-lean-v3",
+            "check-g77",
+            "check-harness-rpc-durable",
+            "check-g46-guardaware",
         ):
             self.assertIn(mode, ALLOWED_ACTION_MODES)
 
@@ -96,7 +135,9 @@ class TestCliSubcommandRegistry(unittest.TestCase):
         ok_auto = validate_unique_feat_branch_slug("feat/FLEX-202611290236-38B4D0-cloak-v31")
         self.assertEqual(ok_auto["verdict"], "ACCEPT")
 
-        # Reject bare paket_kodu branch without descriptive lowercase slug
+        ok_pglive = validate_unique_feat_branch_slug("feat/SAAT-fsporkulubu9-202611290335-pglive-g77v2-hrdv211-exgym")
+        self.assertEqual(ok_pglive["verdict"], "ACCEPT")
+
         bad_bare = validate_unique_feat_branch_slug(
             "feat/SAAT-fsporkulubu9-202611290020",
             paket_kodu="SAAT-fsporkulubu9-202611290020",
@@ -104,7 +145,6 @@ class TestCliSubcommandRegistry(unittest.TestCase):
         self.assertEqual(bad_bare["verdict"], "REJECT")
         self.assertEqual(bad_bare["code"], "REJECT_MISSING_PAKET_KODU_PREFIX")
 
-        # Reject wrong prefix, spaces, path traversal, uppercase slug, and chr(36)
         for bad in (
             "main",
             "fix/SAAT-fsporkulubu9-202611290020-ast-v3",
