@@ -1,0 +1,353 @@
+{
+  "schema_version": "alplab.edgeguard.attestation.v3.0.0",
+  "package_code": "HIBRIT-KESIF-202611290743-2FAD65",
+  "topic_id": "KONU-4-ONCU-ARGE-VITRIN",
+  "task_id": "IS-K4-PROOFGATE-RFC9162-CONSISTENCY-ATTEST-V3-20261129",
+  "timestamp": "2026-11-29T08:46:00Z",
+  "runtime_node_version": "v26.13.0",
+  "crypto_profile": {
+    "hash_algorithm": "SHA-256 (WebCrypto subtle.digest, FIPS 180-4)",
+    "merkle_domain_separation": "RFC 9162 Section 2.1 (0x00 leaf prefix, 0x01 internal node prefix)",
+    "signature_algorithm": "Ed25519 (WebCrypto subtle.sign / subtle.verify, RFC 8032)",
+    "public_key_hex": "ae07b87ee617e12648937d563b14f266d42d90b71f1b0abcd7804bf2647d3a17",
+    "signature_hex": "9a701596f9520e398e1770f63e056cd4f3b28a45fb8828acd85e280b5a327ceca0d8476abd378cbc1c82f24f54d3462603c644e8fce48ced2dfee3c59625f609",
+    "signature_bytes": 64
+  },
+  "merkle_root": "3286533b704f7d7eb1ffef29b29fb416160fd741b248bc394bc56dc65031876f",
+  "consistency_rollover_4_to_8": {
+    "epoch_4_root": "c597ff9c446a3af612f41492c34ba4aee772ed837fb2023c40f601af6d664e82",
+    "consistency_sibling_hash": "d65d9f25ceb5167cf3db84cddb016d13dfeafaf9dd621381ff4a0452dd9f0343",
+    "consistency_proof_bytes": 32,
+    "verified": true
+  },
+  "artifacts": [
+    {
+      "index": 0,
+      "artifact_id": "GH-01",
+      "forge": "github",
+      "repository_or_record": "alpalbayrak91-boop/proofgate",
+      "artifact_kind": "git_commit_sha",
+      "identifier": "ee95935c310f0ab9397d7550cd26619cac4fbf67",
+      "upstream_digest": "sha1:ee95935c310f0ab9397d7550cd26619cac4fbf67",
+      "recorded_at": "2026-11-29T08:19:39Z",
+      "source_url": "https://github.com/alpalbayrak91-boop/proofgate/commit/ee95935c310f0ab9397d7550cd26619cac4fbf67",
+      "canonical_descriptor": "GH-01|github|git_commit_sha|alpalbayrak91-boop/proofgate|ee95935c310f0ab9397d7550cd26619cac4fbf67|sha1:ee95935c310f0ab9397d7550cd26619cac4fbf67",
+      "artifact_sha256": "f0521069872ad91080b2919175ac93ba558c3e9351adcc1ebfbe7fcb48b3ddc3",
+      "leaf_hash": "d321f71bc40be2ca8e187310620c7aa90b282762d87e24d400ea04b3a9baf1d0"
+    },
+    {
+      "index": 1,
+      "artifact_id": "GH-02",
+      "forge": "github",
+      "repository_or_record": "leanprover/lean4",
+      "artifact_kind": "git_commit_sha",
+      "identifier": "80362eeeada90bd5e5b0aae9d1d15dd95978a6d4",
+      "upstream_digest": "sha1:80362eeeada90bd5e5b0aae9d1d15dd95978a6d4",
+      "recorded_at": "2026-11-28T09:13:12Z",
+      "source_url": "https://github.com/leanprover/lean4/commit/80362eeeada90bd5e5b0aae9d1d15dd95978a6d4",
+      "canonical_descriptor": "GH-02|github|git_commit_sha|leanprover/lean4|80362eeeada90bd5e5b0aae9d1d15dd95978a6d4|sha1:80362eeeada90bd5e5b0aae9d1d15dd95978a6d4",
+      "artifact_sha256": "3ffb9bc413dfa6ac71095eaa0afc4345818848d8371146ab62b16919c143fb29",
+      "leaf_hash": "1b493bd19e0b5e2a52444a5013012fbe64c59743e52027fbf26d5391eee0a796"
+    },
+    {
+      "index": 2,
+      "artifact_id": "GL-01",
+      "forge": "gitlab",
+      "repository_or_record": "gitlab-org/gitlab-runner",
+      "artifact_kind": "git_commit_sha",
+      "identifier": "7d1e5b0591a69ec55ed9af7bd7d216aaba73718e",
+      "upstream_digest": "sha1:7d1e5b0591a69ec55ed9af7bd7d216aaba73718e",
+      "recorded_at": "2026-11-28T04:31:17.000+11:00",
+      "source_url": "https://gitlab.com/gitlab-org/gitlab-runner/-/commit/7d1e5b0591a69ec55ed9af7bd7d216aaba73718e",
+      "canonical_descriptor": "GL-01|gitlab|git_commit_sha|gitlab-org/gitlab-runner|7d1e5b0591a69ec55ed9af7bd7d216aaba73718e|sha1:7d1e5b0591a69ec55ed9af7bd7d216aaba73718e",
+      "artifact_sha256": "fefce4886f5c95eab183406aed2a2f9c9e0d7194167c7a6933c40af457e3373f",
+      "leaf_hash": "d0a500650d8c230b22d910dbc9a7dc896b7b33089a3d546f88adbfadaba4ab2f"
+    },
+    {
+      "index": 3,
+      "artifact_id": "GL-02",
+      "forge": "gitlab",
+      "repository_or_record": "gnuwget/wget2",
+      "artifact_kind": "git_commit_sha",
+      "identifier": "43fecef1faff0878f3d8bd1419f7fd111cd1ae10",
+      "upstream_digest": "sha1:43fecef1faff0878f3d8bd1419f7fd111cd1ae10",
+      "recorded_at": "2026-11-05T21:04:27.000+01:00",
+      "source_url": "https://gitlab.com/gnuwget/wget2/-/commit/43fecef1faff0878f3d8bd1419f7fd111cd1ae10",
+      "canonical_descriptor": "GL-02|gitlab|git_commit_sha|gnuwget/wget2|43fecef1faff0878f3d8bd1419f7fd111cd1ae10|sha1:43fecef1faff0878f3d8bd1419f7fd111cd1ae10",
+      "artifact_sha256": "1fd1f8bfc4e3688f46b73fa9d7b9fb81008d14fac9d7b087105a7f4d8e7d1531",
+      "leaf_hash": "107c4d8f6ffff2a4e03c85dbdb0d59a23ca0d30205c4dd42408346c88bb85912"
+    },
+    {
+      "index": 4,
+      "artifact_id": "HF-01",
+      "forge": "huggingface",
+      "repository_or_record": "intfloat/multilingual-e5-small",
+      "artifact_kind": "model_card_hash",
+      "identifier": "614241f622f53c4eeff9890bdc4f31cfecc418b3/README.md",
+      "upstream_digest": "gitblob:e56327af55e9742caf76bff9ba83b6904cd2003d;sha256:0038de97aee16258cecbad7ffda4b4febd6953e747a00e0ddbc8e6ed241e9c1c",
+      "recorded_at": "2026-04-02T02:16:05.000Z",
+      "source_url": "https://huggingface.co/intfloat/multilingual-e5-small/blob/614241f622f53c4eeff9890bdc4f31cfecc418b3/README.md",
+      "canonical_descriptor": "HF-01|huggingface|model_card_hash|intfloat/multilingual-e5-small|614241f622f53c4eeff9890bdc4f31cfecc418b3/README.md|gitblob:e56327af55e9742caf76bff9ba83b6904cd2003d;sha256:0038de97aee16258cecbad7ffda4b4febd6953e747a00e0ddbc8e6ed241e9c1c",
+      "artifact_sha256": "b74a46c5de173d3e856f71b675b26b7383624828e7d068571a743e49a4084d08",
+      "leaf_hash": "24f1f1fa207393a828ade895027d2d05bdba7a6c117ce2d88411a72dac2418b8"
+    },
+    {
+      "index": 5,
+      "artifact_id": "HF-02",
+      "forge": "huggingface",
+      "repository_or_record": "Qwen/Qwen2.5-Coder-7B-Instruct",
+      "artifact_kind": "model_card_hash",
+      "identifier": "c03e6d358207e414f1eca0bb1891e29f1db0e242/README.md",
+      "upstream_digest": "gitblob:f29baca4ff38a69df22ec441e22f7ac8dfac277b;sha256:3c090be37f829adc1e4cdb78733667437732541470430ab2cd785d7f0d460077",
+      "recorded_at": "2025-01-12T02:03:41.000Z",
+      "source_url": "https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct/blob/c03e6d358207e414f1eca0bb1891e29f1db0e242/README.md",
+      "canonical_descriptor": "HF-02|huggingface|model_card_hash|Qwen/Qwen2.5-Coder-7B-Instruct|c03e6d358207e414f1eca0bb1891e29f1db0e242/README.md|gitblob:f29baca4ff38a69df22ec441e22f7ac8dfac277b;sha256:3c090be37f829adc1e4cdb78733667437732541470430ab2cd785d7f0d460077",
+      "artifact_sha256": "faa42346dfd8b830d3f4e5df3dd68269c3bf7a0bbca963746e9be9c1dbb43622",
+      "leaf_hash": "40ddae29a46b85a6fb9244c5d23732c4cfd94facaa9817446fd3f28ec65735ae"
+    },
+    {
+      "index": 6,
+      "artifact_id": "ZN-01",
+      "forge": "zenodo",
+      "repository_or_record": "Generalized Confluence in Lean 4",
+      "artifact_kind": "zenodo_doi",
+      "identifier": "10.5281/zenodo.24368904",
+      "upstream_digest": "md5:e449fdd790be260630de4081ed79aacf",
+      "recorded_at": "2026-11-19",
+      "source_url": "https://zenodo.org/records/24368904",
+      "canonical_descriptor": "ZN-01|zenodo|zenodo_doi|Generalized Confluence in Lean 4|10.5281/zenodo.24368904|md5:e449fdd790be260630de4081ed79aacf",
+      "artifact_sha256": "dfb4ac784f13acf0e8dc607465724b9223b1c3e74c5da30377c120af4787b3b6",
+      "leaf_hash": "dedc806fb5a15e87dfb49972523a740e894dc4db9cdcc106ae5c46daa840439f"
+    },
+    {
+      "index": 7,
+      "artifact_id": "ZN-02",
+      "forge": "zenodo",
+      "repository_or_record": "Tusnady problem in Lean 4",
+      "artifact_kind": "zenodo_doi",
+      "identifier": "10.5281/zenodo.24000482",
+      "upstream_digest": "md5:6b0952803fc193d0f72bf16470a999e0",
+      "recorded_at": "2026-11-06",
+      "source_url": "https://zenodo.org/records/24000482",
+      "canonical_descriptor": "ZN-02|zenodo|zenodo_doi|Tusnady problem in Lean 4|10.5281/zenodo.24000482|md5:6b0952803fc193d0f72bf16470a999e0",
+      "artifact_sha256": "cd0976eda69f25ac505218c92083b1ad6c55bcf947cf227c9acbea96f8d9c573",
+      "leaf_hash": "1ac76a062c2c125364b142e31be9ec887711b6a12673f3506e96ffcfaa38b9d5"
+    }
+  ],
+  "proofs": [
+    {
+      "leaf_index": 0,
+      "leaf_hash": "d321f71bc40be2ca8e187310620c7aa90b282762d87e24d400ea04b3a9baf1d0",
+      "audit_path": [
+        {
+          "level": 0,
+          "sibling_position": "right",
+          "sibling_hash": "1b493bd19e0b5e2a52444a5013012fbe64c59743e52027fbf26d5391eee0a796"
+        },
+        {
+          "level": 1,
+          "sibling_position": "right",
+          "sibling_hash": "370e22121b173181ac3969487c3ef5b102567e01c6a1868a0b3b9ffb79faacd8"
+        },
+        {
+          "level": 2,
+          "sibling_position": "right",
+          "sibling_hash": "d65d9f25ceb5167cf3db84cddb016d13dfeafaf9dd621381ff4a0452dd9f0343"
+        }
+      ],
+      "compact_proof_hex": "001b493bd19e0b5e2a52444a5013012fbe64c59743e52027fbf26d5391eee0a796370e22121b173181ac3969487c3ef5b102567e01c6a1868a0b3b9ffb79faacd8d65d9f25ceb5167cf3db84cddb016d13dfeafaf9dd621381ff4a0452dd9f0343",
+      "compact_proof_bytes": 97,
+      "json_proof_bytes": 364
+    },
+    {
+      "leaf_index": 1,
+      "leaf_hash": "1b493bd19e0b5e2a52444a5013012fbe64c59743e52027fbf26d5391eee0a796",
+      "audit_path": [
+        {
+          "level": 0,
+          "sibling_position": "left",
+          "sibling_hash": "d321f71bc40be2ca8e187310620c7aa90b282762d87e24d400ea04b3a9baf1d0"
+        },
+        {
+          "level": 1,
+          "sibling_position": "right",
+          "sibling_hash": "370e22121b173181ac3969487c3ef5b102567e01c6a1868a0b3b9ffb79faacd8"
+        },
+        {
+          "level": 2,
+          "sibling_position": "right",
+          "sibling_hash": "d65d9f25ceb5167cf3db84cddb016d13dfeafaf9dd621381ff4a0452dd9f0343"
+        }
+      ],
+      "compact_proof_hex": "01d321f71bc40be2ca8e187310620c7aa90b282762d87e24d400ea04b3a9baf1d0370e22121b173181ac3969487c3ef5b102567e01c6a1868a0b3b9ffb79faacd8d65d9f25ceb5167cf3db84cddb016d13dfeafaf9dd621381ff4a0452dd9f0343",
+      "compact_proof_bytes": 97,
+      "json_proof_bytes": 363
+    },
+    {
+      "leaf_index": 2,
+      "leaf_hash": "d0a500650d8c230b22d910dbc9a7dc896b7b33089a3d546f88adbfadaba4ab2f",
+      "audit_path": [
+        {
+          "level": 0,
+          "sibling_position": "right",
+          "sibling_hash": "107c4d8f6ffff2a4e03c85dbdb0d59a23ca0d30205c4dd42408346c88bb85912"
+        },
+        {
+          "level": 1,
+          "sibling_position": "left",
+          "sibling_hash": "f2f3e36c5a38f11fa56af42f32714474fdd9174cf6712bac160086c631366084"
+        },
+        {
+          "level": 2,
+          "sibling_position": "right",
+          "sibling_hash": "d65d9f25ceb5167cf3db84cddb016d13dfeafaf9dd621381ff4a0452dd9f0343"
+        }
+      ],
+      "compact_proof_hex": "02107c4d8f6ffff2a4e03c85dbdb0d59a23ca0d30205c4dd42408346c88bb85912f2f3e36c5a38f11fa56af42f32714474fdd9174cf6712bac160086c631366084d65d9f25ceb5167cf3db84cddb016d13dfeafaf9dd621381ff4a0452dd9f0343",
+      "compact_proof_bytes": 97,
+      "json_proof_bytes": 363
+    },
+    {
+      "leaf_index": 3,
+      "leaf_hash": "107c4d8f6ffff2a4e03c85dbdb0d59a23ca0d30205c4dd42408346c88bb85912",
+      "audit_path": [
+        {
+          "level": 0,
+          "sibling_position": "left",
+          "sibling_hash": "d0a500650d8c230b22d910dbc9a7dc896b7b33089a3d546f88adbfadaba4ab2f"
+        },
+        {
+          "level": 1,
+          "sibling_position": "left",
+          "sibling_hash": "f2f3e36c5a38f11fa56af42f32714474fdd9174cf6712bac160086c631366084"
+        },
+        {
+          "level": 2,
+          "sibling_position": "right",
+          "sibling_hash": "d65d9f25ceb5167cf3db84cddb016d13dfeafaf9dd621381ff4a0452dd9f0343"
+        }
+      ],
+      "compact_proof_hex": "03d0a500650d8c230b22d910dbc9a7dc896b7b33089a3d546f88adbfadaba4ab2ff2f3e36c5a38f11fa56af42f32714474fdd9174cf6712bac160086c631366084d65d9f25ceb5167cf3db84cddb016d13dfeafaf9dd621381ff4a0452dd9f0343",
+      "compact_proof_bytes": 97,
+      "json_proof_bytes": 362
+    },
+    {
+      "leaf_index": 4,
+      "leaf_hash": "24f1f1fa207393a828ade895027d2d05bdba7a6c117ce2d88411a72dac2418b8",
+      "audit_path": [
+        {
+          "level": 0,
+          "sibling_position": "right",
+          "sibling_hash": "40ddae29a46b85a6fb9244c5d23732c4cfd94facaa9817446fd3f28ec65735ae"
+        },
+        {
+          "level": 1,
+          "sibling_position": "right",
+          "sibling_hash": "4f5965bbacab7ebed186326c43601cdb1cbd3e3837b24747aab941cca536412b"
+        },
+        {
+          "level": 2,
+          "sibling_position": "left",
+          "sibling_hash": "c597ff9c446a3af612f41492c34ba4aee772ed837fb2023c40f601af6d664e82"
+        }
+      ],
+      "compact_proof_hex": "0440ddae29a46b85a6fb9244c5d23732c4cfd94facaa9817446fd3f28ec65735ae4f5965bbacab7ebed186326c43601cdb1cbd3e3837b24747aab941cca536412bc597ff9c446a3af612f41492c34ba4aee772ed837fb2023c40f601af6d664e82",
+      "compact_proof_bytes": 97,
+      "json_proof_bytes": 363
+    },
+    {
+      "leaf_index": 5,
+      "leaf_hash": "40ddae29a46b85a6fb9244c5d23732c4cfd94facaa9817446fd3f28ec65735ae",
+      "audit_path": [
+        {
+          "level": 0,
+          "sibling_position": "left",
+          "sibling_hash": "24f1f1fa207393a828ade895027d2d05bdba7a6c117ce2d88411a72dac2418b8"
+        },
+        {
+          "level": 1,
+          "sibling_position": "right",
+          "sibling_hash": "4f5965bbacab7ebed186326c43601cdb1cbd3e3837b24747aab941cca536412b"
+        },
+        {
+          "level": 2,
+          "sibling_position": "left",
+          "sibling_hash": "c597ff9c446a3af612f41492c34ba4aee772ed837fb2023c40f601af6d664e82"
+        }
+      ],
+      "compact_proof_hex": "0524f1f1fa207393a828ade895027d2d05bdba7a6c117ce2d88411a72dac2418b84f5965bbacab7ebed186326c43601cdb1cbd3e3837b24747aab941cca536412bc597ff9c446a3af612f41492c34ba4aee772ed837fb2023c40f601af6d664e82",
+      "compact_proof_bytes": 97,
+      "json_proof_bytes": 362
+    },
+    {
+      "leaf_index": 6,
+      "leaf_hash": "dedc806fb5a15e87dfb49972523a740e894dc4db9cdcc106ae5c46daa840439f",
+      "audit_path": [
+        {
+          "level": 0,
+          "sibling_position": "right",
+          "sibling_hash": "1ac76a062c2c125364b142e31be9ec887711b6a12673f3506e96ffcfaa38b9d5"
+        },
+        {
+          "level": 1,
+          "sibling_position": "left",
+          "sibling_hash": "8c9dfc3cba7cba3158a939dcf3a55374a8481ee76290babd796630c02fb036b7"
+        },
+        {
+          "level": 2,
+          "sibling_position": "left",
+          "sibling_hash": "c597ff9c446a3af612f41492c34ba4aee772ed837fb2023c40f601af6d664e82"
+        }
+      ],
+      "compact_proof_hex": "061ac76a062c2c125364b142e31be9ec887711b6a12673f3506e96ffcfaa38b9d58c9dfc3cba7cba3158a939dcf3a55374a8481ee76290babd796630c02fb036b7c597ff9c446a3af612f41492c34ba4aee772ed837fb2023c40f601af6d664e82",
+      "compact_proof_bytes": 97,
+      "json_proof_bytes": 362
+    },
+    {
+      "leaf_index": 7,
+      "leaf_hash": "1ac76a062c2c125364b142e31be9ec887711b6a12673f3506e96ffcfaa38b9d5",
+      "audit_path": [
+        {
+          "level": 0,
+          "sibling_position": "left",
+          "sibling_hash": "dedc806fb5a15e87dfb49972523a740e894dc4db9cdcc106ae5c46daa840439f"
+        },
+        {
+          "level": 1,
+          "sibling_position": "left",
+          "sibling_hash": "8c9dfc3cba7cba3158a939dcf3a55374a8481ee76290babd796630c02fb036b7"
+        },
+        {
+          "level": 2,
+          "sibling_position": "left",
+          "sibling_hash": "c597ff9c446a3af612f41492c34ba4aee772ed837fb2023c40f601af6d664e82"
+        }
+      ],
+      "compact_proof_hex": "07dedc806fb5a15e87dfb49972523a740e894dc4db9cdcc106ae5c46daa840439f8c9dfc3cba7cba3158a939dcf3a55374a8481ee76290babd796630c02fb036b7c597ff9c446a3af612f41492c34ba4aee772ed837fb2023c40f601af6d664e82",
+      "compact_proof_bytes": 97,
+      "json_proof_bytes": 361
+    }
+  ],
+  "metrics": {
+    "artifact_count": 8,
+    "forge_diversity_count": 4,
+    "cold_sign_pipeline_ms": 71.6691,
+    "cold_verify_pipeline_ms": 30.1422,
+    "warm_200_mean_sign_ms": 7.7117,
+    "warm_200_p50_sign_ms": 3.2669,
+    "warm_200_p95_sign_ms": 19.0812,
+    "warm_200_mean_verify_ms": 12.7949,
+    "warm_200_p50_verify_ms": 8.4032,
+    "warm_200_p95_verify_ms": 40.6048,
+    "raw_sibling_path_bytes_per_leaf": 96,
+    "compact_binary_proof_bytes_per_leaf": 97,
+    "total_compact_proofs_bytes_8_leaves": 776,
+    "json_serialized_proof_bytes_per_leaf": 364,
+    "total_json_proofs_bytes_8_leaves": 2900,
+    "verified_artifacts": 8,
+    "success_rate_percent": 100,
+    "tamper_rejection_rate_percent": 100,
+    "estimated_cloud_cost_usd": "0.00 USD",
+    "attestation_file_bytes": 16603
+  }
+}
