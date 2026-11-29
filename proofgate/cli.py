@@ -91,14 +91,17 @@ def validate_unique_feat_branch_slug(branch_name: str, paket_kodu: Optional[str]
 
 
 def _strict_json_loads_cli(raw: str) -> Any:
-    if chr(36) in raw:
-        raise ValueError("Forbidden ASCII-36 byte in JSON input")
-
-    def _bad_const(tok: str) -> Any:
-        raise ValueError(f"Non-RFC-8259 float token rejected: {tok}")
-
-    return json.loads(raw, parse_constant=_bad_const)
-
+    """RFC 8259 strict JSON loader rejecting NaN/Infinity and duplicate object keys (PG-CLI-D2)."""
+    def _reject_constant(token: str) -> Any:
+        raise ValueError(f"Non-finite JSON constant rejected: {token}")
+    def _reject_dup_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        obj: Dict[str, Any] = {}
+        for k, v in pairs:
+            if k in obj:
+                raise ValueError(f"Duplicate JSON object key rejected: {k!r}")
+            obj[k] = v
+        return obj
+    return json.loads(raw, parse_constant=_reject_constant, object_pairs_hook=_reject_dup_keys)
 
 def _emit_gate_output(
     result_dict: Dict[str, Any],
@@ -593,13 +596,39 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         for p in args.paths:
             raw = p.read_bytes()
             if p.suffix.lower() == ".json":
-                raw = canonical_json_bytes(json.loads(raw.decode("utf-8")))
+                try:
+                    parsed_j = _strict_json_loads_cli(raw.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError) as exc:
+                    return _emit_cli_error(
+                        "REJECT_STRICT_JSON_PARSE",
+                        f"Strict JSON parse failed for {p}: {exc}",
+                        fmt=args.format,
+                        artifact_uri=str(p),
+                        suite_name="ProofGate.Merkle",
+                    )
+                raw = canonical_json_bytes(parsed_j)
             payloads.append(raw)
         tree = MerkleTree(payloads)
         out: Dict[str, Any] = {"tree_size": tree.size, "root": tree.root_hex}
         if args.proof_index is not None:
+            if args.proof_index < 0 or args.proof_index >= tree.size:
+                return _emit_cli_error(
+                    "REJECT_MERKLE_PROOF_INDEX_OOB",
+                    f"proof-index {args.proof_index} out of range [0, {tree.size - 1}]",
+                    fmt=args.format,
+                    artifact_uri=str(args.paths[0]),
+                    suite_name="ProofGate.Merkle",
+                )
             out["inclusion_proof"] = tree.inclusion_proof(args.proof_index)
         if args.consistency_old is not None:
+            if args.consistency_old < 0 or args.consistency_old > tree.size:
+                return _emit_cli_error(
+                    "REJECT_MERKLE_CONSISTENCY_OOB",
+                    f"consistency-old {args.consistency_old} out of range [0, {tree.size}]",
+                    fmt=args.format,
+                    artifact_uri=str(args.paths[0]),
+                    suite_name="ProofGate.Merkle",
+                )
             out["consistency_proof"] = tree.consistency_proof(args.consistency_old)
         if args.format == "junit":
             print(export_junit_xml({"verdict": "ACCEPT", "primary_code": "MERKLE_ROOT", "violations": []}, suite_name="ProofGate.Merkle"))
@@ -612,11 +641,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.cmd == "slsa-attest":
         subjects: List[Dict[str, Any]] = []
         raw_payloads: List[bytes] = []
+        seen_names: Dict[str, int] = {}
         for p in args.paths:
             raw = p.read_bytes()
             raw_payloads.append(raw)
+            base_nm = p.name
+            if base_nm in seen_names:
+                seen_names[base_nm] += 1
+                subj_name = f"{p.parent.name}/{base_nm}" if p.parent.name else f"{base_nm}#{seen_names[base_nm]}"
+            else:
+                seen_names[base_nm] = 1
+                subj_name = base_nm
             subjects.append({
-                "name": p.name,
+                "name": subj_name,
                 "digest": {"sha256": hashlib.sha256(raw).hexdigest()},
             })
         ext_params: Dict[str, Any] = {"inputs": [str(p) for p in args.paths]}
@@ -630,6 +667,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         key_bytes: Optional[bytes] = None
         if args.hmac_key is not None:
+            if not args.hmac_key:
+                return _emit_cli_error(
+                    "REJECT_EMPTY_HMAC_KEY",
+                    "--hmac-key cannot be empty (fail-closed)",
+                    fmt=args.format,
+                    artifact_uri=str(args.paths[0]),
+                    suite_name="ProofGate.SLSA",
+                )
             key_bytes = args.hmac_key.encode("utf-8")
         elif args.hmac_key_env and os.environ.get(args.hmac_key_env):
             key_bytes = os.environ[args.hmac_key_env].encode("utf-8")
