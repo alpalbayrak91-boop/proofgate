@@ -81,6 +81,24 @@ _RULE_CATALOG: Dict[str, Tuple[str, str, str, str]] = {
     "MACAROON_CAPABILITY_VIOLATION": ("PG-TRAJ-003", "Macaroon HMAC capability or caveat violation", "error", "Trajectory step violated active Macaroon contextual caveats, attempted scope rollback/escalation, or carried a tampered HMAC-SHA256 chain."),
     "MID_TRAJECTORY_SCHEMA_RUGPULL": ("PG-TRAJ-004", "Mid-trajectory MCP tool schema rug-pull", "error", "Tool schema/prompt RFC 8785 JCS SHA-256 mutated mid-trajectory without an explicit TRUSTED_SYSTEM epoch bump."),
     "KNAPSACK_HORIZON_BUDGET_EXCEEDED": ("PG-TRAJ-005", "Multi-dimensional trajectory horizon budget exceeded", "error", "Cumulative multi-step trajectory cost exceeded configured risk_score, external_bytes, or tool_calls horizon budget."),
+    "REJECT_FORBIDDEN_ESCAPE": ("PG-SPEC-DIFF-001", "Forbidden Lean escape token in candidate", "error", "Candidate submission introduced a forbidden Lean escape token (sorry, admit, native_decide, axiom, opaque, implemented_by, extern)."),
+    "REJECT_DELETED_SPEC_DECL": ("PG-SPEC-DIFF-002", "Baseline specification declaration deleted", "error", "Candidate submission deleted a required baseline theorem, lemma, def, or abbrev declaration."),
+    "REJECT_THEOREM_SIGNATURE_MUTATION": ("PG-SPEC-DIFF-003", "Theorem or declaration signature mutated", "error", "Candidate submission altered the kind or type signature of a baseline declaration."),
+    "REJECT_TARGET_IMPLEMENTATION_REWRITE": ("PG-SPEC-DIFF-004", "Target def/abbrev implementation rewritten", "error", "Candidate submission rewrote the body of a baseline def or abbrev specification."),
+    "REJECT_CONCRETE_LOCAL_INSTANCE": ("PG-SPEC-DIFF-005", "Concrete core typeclass local override", "error", "Candidate signature overrides a protected core typeclass on a concrete type."),
+    "REJECT_MISSING_AXIOM_AUDIT": ("PG-SPEC-DIFF-006", "Missing #print axioms kernel audit line", "error", "Expected theorem is missing from #print axioms kernel output."),
+    "REJECT_UNAPPROVED_KERNEL_AXIOM": ("PG-SPEC-DIFF-007", "Unapproved kernel axiom dependency", "error", "Theorem depends on an axiom outside propext, Classical.choice, and Quot.sound."),
+    "REJECT_D1_FLOORDIV_STEP_PLATEAU": ("PG-OPTEQSAT-D1", "OptEqSat D1 FloorDiv fitness plateau", "error", "Constant integer floor-division step creates a flat fitness plateau."),
+    "REJECT_D1_CEILING_CLAMP_PLATEAU": ("PG-OPTEQSAT-D1", "OptEqSat D1 hard ceiling clamp plateau", "error", "Hard min ceiling clamp creates a flat upper fitness plateau."),
+    "REJECT_D2_CHARSAFE_SORRY": ("PG-OPTEQSAT-D2", "OptEqSat D2 live sorry after char-safe lexing", "error", "Live sorry token detected after char-literal-safe Lean 4 lexing."),
+    "REJECT_D2_CHARSAFE_ADMIT": ("PG-OPTEQSAT-D2", "OptEqSat D2 live admit after char-safe lexing", "error", "Live admit token detected after char-literal-safe Lean 4 lexing."),
+    "REJECT_D2_EXPLICIT_FALSE_PREMISE": ("PG-OPTEQSAT-D2", "OptEqSat D2 vacuous False premise", "error", "Non-refutation theorem assumes explicit False premise."),
+    "REJECT_D2_IRREFLEXIVE_NE_PREMISE": ("PG-OPTEQSAT-D2", "OptEqSat D2 irreflexive inequality premise", "error", "Theorem assumes vacuous irreflexive x != x premise."),
+    "REJECT_D2_NAT_LT_ZERO_VACUOUS": ("PG-OPTEQSAT-D2", "OptEqSat D2 vacuous Nat < 0 premise", "error", "Theorem assumes impossible Nat < 0 hypothesis."),
+    "REJECT_D2_EMPTY_STRICT_NAT_INTERVAL": ("PG-OPTEQSAT-D2", "OptEqSat D2 empty strict Nat interval", "error", "Theorem assumes mutually contradictory strict integer bounds."),
+    "REJECT_EPOCH_DIVERSITY_COLLAPSE": ("PG-EPOCH-D4", "EPOCH v2.1 Schur-cQVS diversity collapse", "error", "Candidate fleet Schur quality-weighted Vendi score fell below threshold."),
+    "REJECT_EPOCH_EMPTY_CANDIDATES": ("PG-EPOCH-D4", "EPOCH v2.1 empty candidate fleet", "error", "Candidate fleet payload contains zero candidates."),
+    "REJECT_OPTEQSAT_GATE_BELOW_FLOOR": ("PG-OPTEQSAT-GATE", "OptEqSat 5-ring gate below 5400 bps floor", "error", "5-ring supermodular gate score fell below 5400 bps acceptance floor."),
 }
 
 
@@ -151,6 +169,9 @@ def span_to_utf16_region(source: str, start_idx: int, end_idx: int) -> Dict[str,
 def rule_id_for_violation(violation_code: str) -> str:
     if violation_code in _RULE_CATALOG:
         return _RULE_CATALOG[violation_code][0]
+    base_code = violation_code.split(":", 1)[0]
+    if base_code in _RULE_CATALOG:
+        return _RULE_CATALOG[base_code][0]
     if "AST" in violation_code:
         return "PG-AST-999"
     if "THEOREM" in violation_code or "DIFF" in violation_code:
@@ -283,10 +304,70 @@ def findings_from_gate_result(
     return out
 
 
+
+
+def findings_from_spec_diff_result(
+    spec_diff_result: Mapping[str, Any],
+    *,
+    artifact_uri: str,
+    candidate_source: str = "",
+) -> List[SarifFinding]:
+    """Convert `audit_spec_vs_candidate_submission` output into SARIF v2.1.0 `SarifFinding` items."""
+    import re as _re
+    reasons = spec_diff_result.get("reasons") or []
+    lines = candidate_source.splitlines() if candidate_source else []
+    out: List[SarifFinding] = []
+    for raw_reason in reasons:
+        reason_str = str(raw_reason)
+        base_code, sep, detail = reason_str.partition(":")
+        rid = rule_id_for_violation(reason_str)
+        meta = _RULE_CATALOG.get(base_code, (rid, base_code, "error", f"Spec-diff violation: {reason_str}"))
+        decl_target = detail.split("@")[-1].strip() if detail else ""
+        sline = 1
+        scol = 1
+        c_off = 0
+        c_len = 0
+        snippet = ""
+        if decl_target and candidate_source:
+            pat = _re.compile(
+                r"(?m)^(\s*(?:private\s+|protected\s+|noncomputable\s+)*(?:theorem|lemma|def|abbrev)\s+"
+                + _re.escape(decl_target)
+                + r")"
+            )
+            m = pat.search(candidate_source)
+            if m:
+                reg = span_to_utf16_region(candidate_source, m.start(1), m.end(1))
+                sline = reg["startLine"]
+                scol = reg["startColumn"]
+                c_off = reg["char_utf16"]
+                c_len = reg["char_length_utf16"]
+        if 1 <= sline <= len(lines):
+            snippet = lines[sline - 1].strip()
+        msg = f"{meta[3]} ({detail})" if sep and detail else meta[3]
+        out.append(
+            SarifFinding(
+                rule_id=rid,
+                violation_code=base_code,
+                message=msg,
+                artifact_uri=artifact_uri,
+                start_line=sline,
+                start_column=scol,
+                end_line=sline,
+                end_column=scol,
+                char_utf16=c_off,
+                char_length_utf16=c_len,
+                level=meta[2],
+                snippet=snippet,
+            )
+        )
+    return out
+
+
 def export_sarif(
     findings: Sequence[SarifFinding],
     *,
     tool_version: str = "2.0.0",
+    zero_chr36: bool = False,
 ) -> Dict[str, Any]:
     """Export findings as a GitHub Code Scanning / VS Code compliant SARIF v2.1.0 dictionary."""
     rules_by_id: Dict[str, Dict[str, Any]] = {}
@@ -356,8 +437,9 @@ def export_sarif(
         )
 
     ordered_rules = [rules_by_id[k] for k in sorted(rules_by_id)]
+    schema_key = "schema_uri" if zero_chr36 else (chr(36) + "schema")
     return {
-        chr(36) + "schema": SARIF_SCHEMA_URI,
+        schema_key: SARIF_SCHEMA_URI,
         "version": SARIF_VERSION,
         "runs": [
             {

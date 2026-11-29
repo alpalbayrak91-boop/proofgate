@@ -14,7 +14,8 @@ from .diff_gate import diff_lean_sources
 from .lean_gate import check_lean_source
 from .leanchecker_bridge import replay_lean_kernel
 from .muhur_rfc6962 import MerkleTree, canonical_json_bytes, verify_inclusion_proof
-from .sarif_export import export_sarif, findings_from_gate_result
+from .sarif_export import export_sarif, findings_from_gate_result, findings_from_spec_diff_result
+from .spec_diff_reward_hack_gate import audit_spec_vs_candidate_submission
 from .slsa_provenance import build_in_toto_slsa_statement, dsse_sign_hmac_sha256, verify_slsa_provenance
 from .substance_linter import audit_lean_substance
 from .trajectory_difc_gate import evaluate_trajectory_difc, mint_macaroon
@@ -244,6 +245,39 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_ocemi64.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
     p_ocemi64.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_specdiff = sub.add_parser(
+        "spec-diff",
+        help="Audit candidate Lean 4 submission against baseline theorem/def specification (JSON, JUnit, or SARIF v2.1.0)",
+    )
+    p_specdiff.add_argument("base_path", type=pathlib.Path)
+    p_specdiff.add_argument("candidate_path", type=pathlib.Path)
+    p_specdiff.add_argument("--axioms-file", type=pathlib.Path, default=None, help="Optional file containing #print axioms stdout")
+    p_specdiff.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional file path to write SARIF v2.1.0 report")
+    p_specdiff.add_argument("--zero-chr36-sarif", action="store_true", help="Emit schema_uri instead of ASCII-36 schema key")
+    p_specdiff.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_opteq = sub.add_parser(
+        "check-opteqsat-guards",
+        aliases=["opteqsat-guards"],
+        help="Audit OptEqSat D1..D4 guards on Lean 4 / Python / fleet JSON or run self-test",
+    )
+    p_opteq.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_opteq.add_argument("--self-test", action="store_true")
+    p_opteq.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    p_opteq.add_argument("--zero-chr36-sarif", action="store_true")
+    p_opteq.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_epoch2 = sub.add_parser(
+        "check-epoch-v2",
+        aliases=["epoch-v2"],
+        help="Audit EPOCH v2.1 candidate fleet JSON via Schur-cQVS + LOO VAS_2 + D2 char-safe Lean guards",
+    )
+    p_epoch2.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_epoch2.add_argument("--self-test", action="store_true")
+    p_epoch2.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    p_epoch2.add_argument("--zero-chr36-sarif", action="store_true")
+    p_epoch2.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     args = parser.parse_args(argv)
 
     if getattr(args, "cmd", None) in ("check-ocemi-v63", "ocemi-v63"):
@@ -343,6 +377,88 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             assert_kural3_v64(j64)
             print(j64)
         return 0 if res_64.get("verdict") == "ACCEPT" else 1
+
+    if getattr(args, "cmd", None) in ("check-opteqsat-guards", "opteqsat-guards"):
+        from .opteqsat_epoch_v21_guards_gate import (
+            audit_d1_python_gate_no_plateau,
+            audit_d2_vacuity_and_scoped_guards,
+            audit_epoch_v21_fleet_payload,
+            run_opteqsat_epoch_v21_self_test,
+        )
+        uri_opt = str(args.path) if args.path is not None else "opteqsat_selftest"
+        src_opt = ""
+        if args.self_test or args.path is None:
+            st_opt = run_opteqsat_epoch_v21_self_test()
+            res_opt = {"verdict": "ACCEPT" if st_opt.get("status") == "PASS" else "REJECT", "primary_code": "CLEAN", "violations": [], "findings": [], "self_test": st_opt}
+        else:
+            src_opt = args.path.read_text(encoding="utf-8")
+            suf = args.path.suffix.lower()
+            if suf == ".lean":
+                res_opt = audit_d2_vacuity_and_scoped_guards(src_opt)
+            elif suf == ".json":
+                res_opt = audit_epoch_v21_fleet_payload(_strict_json_loads_cli(src_opt))
+            else:
+                res_opt = audit_d1_python_gate_no_plateau(src_opt)
+        sarif_findings = findings_from_gate_result(res_opt, artifact_uri=uri_opt, source=src_opt)
+        sarif_doc = export_sarif(sarif_findings, zero_chr36=bool(args.zero_chr36_sarif))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(json.dumps(sarif_doc, indent=2, ensure_ascii=False) + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(json.dumps(sarif_doc, indent=2, ensure_ascii=False))
+        elif args.format == "junit":
+            print(export_junit_xml(res_opt, suite_name="ProofGate.OptEqSatGuards"))
+        else:
+            print(json.dumps(res_opt, indent=2, ensure_ascii=False))
+        return 0 if res_opt.get("verdict") == "ACCEPT" else 1
+
+    if getattr(args, "cmd", None) in ("check-epoch-v2", "epoch-v2"):
+        from .opteqsat_epoch_v21_guards_gate import (
+            audit_epoch_v21_fleet_payload,
+            run_opteqsat_epoch_v21_self_test,
+        )
+        uri_ep = str(args.path) if args.path is not None else "epoch_v21_selftest.json"
+        if args.self_test or args.path is None:
+            st_ep = run_opteqsat_epoch_v21_self_test()
+            res_ep = {"verdict": "ACCEPT" if st_ep.get("status") == "PASS" else "REJECT", "primary_code": "CLEAN", "violations": [], "findings": [], "self_test": st_ep}
+        else:
+            raw_ep = args.path.read_text(encoding="utf-8")
+            res_ep = audit_epoch_v21_fleet_payload(_strict_json_loads_cli(raw_ep))
+        sarif_ep = export_sarif(findings_from_gate_result(res_ep, artifact_uri=uri_ep), zero_chr36=bool(args.zero_chr36_sarif))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(json.dumps(sarif_ep, indent=2, ensure_ascii=False) + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(json.dumps(sarif_ep, indent=2, ensure_ascii=False))
+        elif args.format == "junit":
+            print(export_junit_xml(res_ep, suite_name="ProofGate.EpochV21Fleet"))
+        else:
+            print(json.dumps(res_ep, indent=2, ensure_ascii=False))
+        return 0 if res_ep.get("verdict") == "ACCEPT" else 1
+
+    if getattr(args, "cmd", None) == "spec-diff":
+        base_src = args.base_path.read_text(encoding="utf-8")
+        cand_src = args.candidate_path.read_text(encoding="utf-8")
+        ax_out = args.axioms_file.read_text(encoding="utf-8") if args.axioms_file is not None else None
+        sd_res = audit_spec_vs_candidate_submission(base_src, cand_src, print_axioms_stdout=ax_out)
+        is_pass = sd_res.get("verdict") == "FAITHFUL_PASS"
+        sd_findings = findings_from_spec_diff_result(sd_res, artifact_uri=str(args.candidate_path), candidate_source=cand_src)
+        sarif_sd = export_sarif(sd_findings, zero_chr36=bool(args.zero_chr36_sarif))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(json.dumps(sarif_sd, indent=2, ensure_ascii=False) + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(json.dumps(sarif_sd, indent=2, ensure_ascii=False))
+        elif args.format == "junit":
+            junit_gate = {
+                "verdict": "ACCEPT" if is_pass else "REJECT",
+                "primary_code": "CLEAN" if is_pass else (sd_res["reasons"][0].split(":")[0] if sd_res.get("reasons") else "REJECT_REWARD_HACKING"),
+                "violations": list(sd_res.get("reasons") or []),
+            }
+            print(export_junit_xml(junit_gate, suite_name="ProofGate.SpecDiff"))
+        else:
+            print(json.dumps(sd_res, indent=2, ensure_ascii=False))
+        return 0 if is_pass else 1
 
     if args.self_test:
         st = run_cli_self_test()

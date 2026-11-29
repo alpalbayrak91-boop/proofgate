@@ -3,12 +3,9 @@ from __future__ import annotations
 
 import json
 import os
-import pathlib
-import sys
 from typing import List, Optional, Sequence
 
 from .cli import main as cli_main
-from .spec_diff_reward_hack_gate import audit_spec_vs_candidate_submission
 
 
 def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
@@ -19,6 +16,9 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
     target = (os.environ.get("INPUT_TARGET") or "").strip()
     base_path = (os.environ.get("INPUT_BASE_PATH") or "").strip()
     fmt = (os.environ.get("INPUT_FORMAT") or "json").strip()
+    sarif_out = (os.environ.get("INPUT_SARIF_OUT") or "").strip()
+    axioms_file = (os.environ.get("INPUT_AXIOMS_FILE") or "").strip()
+    zero_chr36 = (os.environ.get("INPUT_ZERO_CHR36_SARIF") or "").strip().lower() in ("1", "true", "yes")
     strict = (os.environ.get("INPUT_STRICT") or "true").strip().lower() in ("1", "true", "yes")
 
     if not target:
@@ -29,11 +29,14 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         if not base_path:
             print(json.dumps({"verdict": "REJECT", "error": "INPUT_BASE_PATH is required for spec-diff"}))
             return 1
-        base_src = pathlib.Path(base_path).read_text(encoding="utf-8")
-        cand_src = pathlib.Path(target).read_text(encoding="utf-8")
-        res = audit_spec_vs_candidate_submission(base_src, cand_src)
-        print(json.dumps(res, indent=2, ensure_ascii=False))
-        return 0 if res.get("verdict") == "FAITHFUL_PASS" else 1
+        sd_args: List[str] = ["spec-diff", base_path, target, "--format", fmt]
+        if axioms_file:
+            sd_args.extend(["--axioms-file", axioms_file])
+        if sarif_out:
+            sd_args.extend(["--sarif-out", sarif_out])
+        if zero_chr36:
+            sd_args.append("--zero-chr36-sarif")
+        return cli_main(sd_args)
 
     args: List[str] = [mode]
     if mode in ("diff-lean",):
@@ -51,6 +54,18 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
             args.append("--fresh")
         if strict:
             args.append("--also-static-gate")
+    if sarif_out:
+        if mode == "check-trajectory":
+            args.extend(["--sarif", sarif_out])
+        elif mode in (
+            "check-ocemi-v63", "ocemi-v63",
+            "check-ocemi-v64", "ocemi-v64",
+            "check-opteqsat-guards", "opteqsat-guards",
+            "check-epoch-v2", "epoch-v2",
+        ):
+            args.extend(["--sarif-out", sarif_out])
+    if zero_chr36 and mode in ("check-opteqsat-guards", "opteqsat-guards", "check-epoch-v2", "epoch-v2"):
+        args.append("--zero-chr36-sarif")
     args.extend(["--format", fmt])
     return cli_main(args)
 
