@@ -507,6 +507,21 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_clique.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
     p_clique.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_g69 = sub.add_parser(
+        "check-g69",
+        help="Audit Python AST synthesis pool via Gate 6.9 v2.0 Incumbent-Residual Schur-PSD Vendi + Alpess/BorsaLab probes + SARIF v2.1.0",
+    )
+    p_g69.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_g69.add_argument("--self-test", dest="g69_self_test", action="store_true", help="Run embedded Gate 6.9 v2.0 G69-D1..D7 + Alpess/BorsaLab self-test")
+    p_g69.add_argument("--tau-q1", type=float, default=3.00)
+    p_g69.add_argument("--tau-q2", type=float, default=2.50)
+    p_g69.add_argument("--rho-min", type=float, default=0.35)
+    p_g69.add_argument("--strict", action="store_true")
+    p_g69.add_argument("--gh-annotations", action="store_true")
+    p_g69.add_argument("--step-summary-out", type=str, default=None)
+    p_g69.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    p_g69.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     p_g46 = sub.add_parser(
         "check-g46-guardaware",
         help="Audit Lean 4 source or portfolio via Gate 4.6 v4.7.0 Hardened Guard-Aware + Exact Interval + Schur-Safe Vendi VS_2 + SARIF v2.1.0",
@@ -1712,6 +1727,64 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(json.dumps(res_c.to_dict(), indent=2, ensure_ascii=False))
         return 0 if res_c.verdict == "ACCEPT" else 1
+    if args.cmd == "check-g69":
+        from .g69_vendi_ast_synth_engine import (
+            ALPESS_BORSALAB_CANDIDATE_POOL,
+            ALPESS_BORSALAB_INCUMBENT_CODE,
+            _write_github_ci_integrations,
+            evaluate_gate69,
+            run_self_test as run_g69_self_test,
+        )
+
+        if args.g69_self_test or args.path is None:
+            st_g69 = run_g69_self_test()
+            rep_g69 = evaluate_gate69(
+                incumbent_code=ALPESS_BORSALAB_INCUMBENT_CODE,
+                candidate_items=ALPESS_BORSALAB_CANDIDATE_POOL,
+                tau_q1=args.tau_q1,
+                tau_q2=args.tau_q2,
+                rho_min=args.rho_min,
+                strict_warnings=args.strict,
+            )
+            st_ok = bool(st_g69.get("self_test") == "PASSED" or st_g69.get("all_pass"))
+            st_g69["verdict"] = "ACCEPT" if st_ok else "REJECT"
+            st_g69["violations"] = [] if st_ok else ["PG-G69-SELFTEST-FAIL"]
+            if args.sarif_out is not None:
+                args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+                args.sarif_out.write_text(json.dumps(rep_g69["sarif"], indent=2, ensure_ascii=False) + chr(10), encoding="utf-8")
+            _write_github_ci_integrations(rep_g69, emit_gh_annotations=args.gh_annotations, summary_out=args.step_summary_out)
+            if args.format == "sarif":
+                print(json.dumps(rep_g69["sarif"], indent=2, ensure_ascii=False))
+            elif args.format == "junit":
+                print(export_junit_xml(st_g69, suite_name="ProofGate.Gate69VendiAstPool"))
+            else:
+                print(json.dumps(st_g69, indent=2, ensure_ascii=False))
+            return 0 if st_g69["verdict"] == "ACCEPT" else 1
+
+        raw_g69 = args.path.read_text(encoding="utf-8")
+        payload_g69 = json.loads(raw_g69)
+        rep_g69 = evaluate_gate69(
+            incumbent_code=payload_g69["incumbent_code"],
+            candidate_items=payload_g69["candidates"],
+            tau_q1=args.tau_q1,
+            tau_q2=args.tau_q2,
+            rho_min=args.rho_min,
+            strict_warnings=args.strict,
+            incumbent_uri=payload_g69.get("incumbent_uri", "alpess/veron_continuous_pricing_reference.py"),
+        )
+        rep_g69["violations"] = [r["ruleId"] for r in rep_g69["sarif"]["runs"][0]["results"]]
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(json.dumps(rep_g69["sarif"], indent=2, ensure_ascii=False) + chr(10), encoding="utf-8")
+        _write_github_ci_integrations(rep_g69, emit_gh_annotations=args.gh_annotations, summary_out=args.step_summary_out)
+        if args.format == "sarif":
+            print(json.dumps(rep_g69["sarif"], indent=2, ensure_ascii=False))
+        elif args.format == "junit":
+            print(export_junit_xml(rep_g69, suite_name="ProofGate.Gate69VendiAstPool"))
+        else:
+            print(json.dumps(rep_g69, indent=2, ensure_ascii=False))
+        return 0 if int(rep_g69["exit_code"]) == 0 else 1
+
     if args.cmd == "check-g46-guardaware":
         from .g46_v47_hardened_guardaware_schurvendi_gate import (
             audit_g46_v47_guardaware_bundle,

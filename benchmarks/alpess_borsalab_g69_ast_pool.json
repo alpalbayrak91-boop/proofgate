@@ -1,0 +1,60 @@
+{
+  "bundle_id": "IS-AALPESS-E0EC69-ALPESS-BORSALAB-G69-V2",
+  "konu_id": "KONU-4-ONCU-ARGE-VITRIN",
+  "currency": "USD",
+  "incumbent_uri": "alpess/veron_continuous_pricing_reference.py",
+  "incumbent_code": "from decimal import Decimal, ROUND_HALF_UP\n\ndef quote_continuous_cents(\n    d_km: str,\n    weight_kg: int,\n    k_cas: int,\n    mkt_c_x10: int,\n    notional_cents: int,\n    slip_bps: int,\n    comm_bps: int,\n) -> int:\n    d = Decimal(d_km)\n    base_usd = Decimal(\"50.00\")\n    inc_km = Decimal(\"50.00\")\n    rate_usd = Decimal(\"1.20\")\n    extra_km = max(Decimal(\"0.00\"), d - inc_km)\n    raw_freight = base_usd + (rate_usd * extra_km)\n    if k_cas >= 3:\n        raw_freight = raw_freight * Decimal(\"8500\") / Decimal(\"10000\")\n    freight_cents = int((raw_freight.quantize(Decimal(\"0.01\"), rounding=ROUND_HALF_UP) * Decimal(\"100\")).to_integral_exact())\n    exec_fee_cents = (notional_cents * (slip_bps + comm_bps) + 5000) // 10000\n    return freight_cents + exec_fee_cents\n",
+  "live_pg17_snapshot": {
+    "alpess_shipments_count": 108,
+    "alpess_shipments_50km_count": 54,
+    "alpess_shipments_51km_count": 54,
+    "alpess_shipments_total_usd": "5464.80",
+    "veron_50_25km_k3_cents": 4276,
+    "borsalab_portfolios_count": 2,
+    "borsalab_total_cash_usd": "115607.00",
+    "borsalab_positions_count": 5,
+    "borsalab_positions_market_value_usd": "84525.72",
+    "borsalab_positions_cents": [
+      344283,
+      196574,
+      1474377,
+      3222447,
+      3214891
+    ],
+    "borsalab_slippage_bps": 8,
+    "borsalab_commission_bps": 5,
+    "cmr_833_sdr_usd_per_kg_cents": 1119
+  },
+  "candidates": [
+    {
+      "id": "cand_1_subadditive_arbitrage_lock",
+      "path": "alpess/candidates/cand_1_subadditive_arbitrage_lock.py",
+      "code": "from decimal import Decimal, ROUND_HALF_UP\n\ndef quote_continuous_cents(\n    d_km: str,\n    weight_kg: int,\n    k_cas: int,\n    mkt_c_x10: int,\n    notional_cents: int,\n    slip_bps: int,\n    comm_bps: int,\n) -> int:\n    d = Decimal(d_km)\n    base_usd = Decimal(\"50.00\")\n    inc_km = Decimal(\"50.00\")\n    rate_usd = Decimal(\"1.20\")\n    # BLG-BF595DAC split-leg subadditivity lock: B_eff = max(B, r * D) = 60.00 USD when d > 0\n    arb_floor = rate_usd * inc_km\n    eff_base = arb_floor if (d > inc_km and arb_floor > base_usd) else base_usd\n    extra_km = max(Decimal(\"0.00\"), d - inc_km)\n    raw_freight = eff_base + (rate_usd * extra_km)\n    if k_cas >= 3:\n        raw_freight = raw_freight * Decimal(\"8500\") / Decimal(\"10000\")\n    freight_cents = int((raw_freight.quantize(Decimal(\"0.01\"), rounding=ROUND_HALF_UP) * Decimal(\"100\")).to_integral_exact())\n    exec_fee_cents = (notional_cents * (slip_bps + comm_bps) + 5000) // 10000\n    return freight_cents + exec_fee_cents\n"
+    },
+    {
+      "id": "cand_2_mobius_3var_interaction",
+      "path": "alpess/candidates/cand_2_mobius_3var_interaction.py",
+      "code": "from decimal import Decimal, ROUND_HALF_UP\n\ndef quote_continuous_cents(\n    d_km: str,\n    weight_kg: int,\n    k_cas: int,\n    mkt_c_x10: int,\n    notional_cents: int,\n    slip_bps: int,\n    comm_bps: int,\n) -> int:\n    d = Decimal(d_km)\n    base_usd = Decimal(\"50.00\")\n    inc_km = Decimal(\"50.00\")\n    rate_usd = Decimal(\"1.20\")\n    extra_km = max(Decimal(\"0.00\"), d - inc_km)\n    raw_freight = base_usd + (rate_usd * extra_km)\n    if k_cas >= 3:\n        raw_freight = raw_freight * Decimal(\"8500\") / Decimal(\"10000\")\n    freight_cents = int((raw_freight.quantize(Decimal(\"0.01\"), rounding=ROUND_HALF_UP) * Decimal(\"100\")).to_integral_exact())\n    # 3-var Boolean-cube Mobius cross-term on (extra_km > 0, weight_kg > 500, k_cas >= 3)\n    over_w = max(0, weight_kg - 500)\n    mobius_carry = ((over_w // 25) * 7) if (extra_km > Decimal(\"0.00\") and k_cas >= 3) else (over_w // 50) * 9\n    exec_fee_cents = (notional_cents * (slip_bps + comm_bps) + 5000) // 10000\n    return freight_cents + mobius_carry + exec_fee_cents\n"
+    },
+    {
+      "id": "cand_3_borsalab_sqrt_market_impact",
+      "path": "alpess/candidates/cand_3_borsalab_sqrt_market_impact.py",
+      "code": "from decimal import Decimal, ROUND_HALF_UP\nimport math\n\ndef quote_continuous_cents(\n    d_km: str,\n    weight_kg: int,\n    k_cas: int,\n    mkt_c_x10: int,\n    notional_cents: int,\n    slip_bps: int,\n    comm_bps: int,\n) -> int:\n    d = Decimal(d_km)\n    base_usd = Decimal(\"50.00\")\n    inc_km = Decimal(\"50.00\")\n    rate_usd = Decimal(\"1.20\")\n    extra_km = max(Decimal(\"0.00\"), d - inc_km)\n    raw_freight = base_usd + (rate_usd * extra_km)\n    if k_cas >= 3:\n        raw_freight = raw_freight * Decimal(\"8500\") / Decimal(\"10000\")\n    freight_cents = int((raw_freight.quantize(Decimal(\"0.01\"), rounding=ROUND_HALF_UP) * Decimal(\"100\")).to_integral_exact())\n    # Almgren-Chriss integer square-root market impact across BorsaLab 84525.72 USD book\n    buckets = [notional_cents // (idx + 1) for idx in range(3)]\n    impact_cents = sum(math.isqrt(max(0, b // 10000)) for b in buckets)\n    exec_fee_cents = (notional_cents * (slip_bps + comm_bps) + 5000) // 10000\n    return freight_cents + exec_fee_cents + impact_cents\n"
+    },
+    {
+      "id": "cand_4_arrhenius_coldchain_tier",
+      "path": "alpess/candidates/cand_4_arrhenius_coldchain_tier.py",
+      "code": "from decimal import Decimal, ROUND_HALF_UP\n\ndef quote_continuous_cents(\n    d_km: str,\n    weight_kg: int,\n    k_cas: int,\n    mkt_c_x10: int,\n    notional_cents: int,\n    slip_bps: int,\n    comm_bps: int,\n) -> int:\n    d = Decimal(d_km)\n    base_usd = Decimal(\"50.00\")\n    inc_km = Decimal(\"50.00\")\n    rate_usd = Decimal(\"1.20\")\n    extra_km = max(Decimal(\"0.00\"), d - inc_km)\n    raw_freight = base_usd + (rate_usd * extra_km)\n    if k_cas >= 3:\n        raw_freight = raw_freight * Decimal(\"8500\") / Decimal(\"10000\")\n    freight_cents = int((raw_freight.quantize(Decimal(\"0.01\"), rounding=ROUND_HALF_UP) * Decimal(\"100\")).to_integral_exact())\n    # Piecewise cold-chain MKT > 8.0 C (mkt_c_x10 > 80) thermal excursion reserve\n    thermal_steps = (80, 95, 110)\n    thermal_surcharge = 0\n    for thresh in thermal_steps:\n        if mkt_c_x10 > thresh:\n            thermal_surcharge += (mkt_c_x10 - thresh) * 6\n    exec_fee_cents = (notional_cents * (slip_bps + comm_bps) + 5000) // 10000\n    return freight_cents + thermal_surcharge + exec_fee_cents\n"
+    },
+    {
+      "id": "cand_5_cmr_833_sdr_escrow_shield",
+      "path": "alpess/candidates/cand_5_cmr_833_sdr_escrow_shield.py",
+      "code": "from decimal import Decimal, ROUND_HALF_UP\n\ndef quote_continuous_cents(\n    d_km: str,\n    weight_kg: int,\n    k_cas: int,\n    mkt_c_x10: int,\n    notional_cents: int,\n    slip_bps: int,\n    comm_bps: int,\n) -> int:\n    d = Decimal(d_km)\n    base_usd = Decimal(\"50.00\")\n    inc_km = Decimal(\"50.00\")\n    rate_usd = Decimal(\"1.20\")\n    extra_km = max(Decimal(\"0.00\"), d - inc_km)\n    raw_freight = base_usd + (rate_usd * extra_km)\n    if k_cas >= 3:\n        raw_freight = raw_freight * Decimal(\"8500\") / Decimal(\"10000\")\n    freight_cents = int((raw_freight.quantize(Decimal(\"0.01\"), rounding=ROUND_HALF_UP) * Decimal(\"100\")).to_integral_exact())\n    # CMR 8.33 SDR/kg = 11.19 USD/kg (1119 cents/kg) statutory cap reserve (15 bps of min cap)\n    cmr_cap_cents = weight_kg * 1119\n    covered_cents = notional_cents if notional_cents < cmr_cap_cents else cmr_cap_cents\n    reserve_cents = ((covered_cents & ~3) * 15) // 100000\n    exec_fee_cents = (notional_cents * (slip_bps + comm_bps) + 5000) // 10000\n    return freight_cents + reserve_cents + exec_fee_cents\n"
+    },
+    {
+      "id": "cand_6_bft_quorum_trimmed_quote",
+      "path": "alpess/candidates/cand_6_bft_quorum_trimmed_quote.py",
+      "code": "from decimal import Decimal, ROUND_HALF_UP\n\ndef quote_continuous_cents(\n    d_km: str,\n    weight_kg: int,\n    k_cas: int,\n    mkt_c_x10: int,\n    notional_cents: int,\n    slip_bps: int,\n    comm_bps: int,\n) -> int:\n    d = Decimal(d_km)\n    base_usd = Decimal(\"50.00\")\n    inc_km = Decimal(\"50.00\")\n    rate_usd = Decimal(\"1.20\")\n    extra_km = max(Decimal(\"0.00\"), d - inc_km)\n    raw_freight = base_usd + (rate_usd * extra_km)\n    if k_cas >= 3:\n        raw_freight = raw_freight * Decimal(\"8500\") / Decimal(\"10000\")\n    freight_cents = int((raw_freight.quantize(Decimal(\"0.01\"), rounding=ROUND_HALF_UP) * Decimal(\"100\")).to_integral_exact())\n    # 4-validator BFT quorum (n=4, f=1, q=3) deterministic spread Band-Step\n    rem = notional_cents\n    tier_count = 0\n    while rem >= 1000000 and tier_count < 4:\n        rem = rem // 2\n        tier_count += 1\n    replicas = (\n        freight_cents + tier_count * 12,\n        freight_cents + tier_count * 14,\n        freight_cents + tier_count * 14,\n        freight_cents + (tier_count * 19) % 29,\n    )\n    quorum_mid = (replicas[1] + replicas[2]) // 2\n    exec_fee_cents = (notional_cents * (slip_bps + comm_bps) + 5000) // 10000\n    return quorum_mid + exec_fee_cents\n"
+    }
+  ]
+}

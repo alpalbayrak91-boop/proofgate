@@ -1,0 +1,63 @@
+name: proofgate-g69-sarif-pr-gate
+
+on:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main", "feat/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+  security-events: write
+
+jobs:
+  gate69-vendi-sarif-and-pr-annotations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Enforce KURAL-3 zero-chr36 repository hygiene
+        run: python3 -c "import pathlib; root = pathlib.Path('.'); bad = [p.as_posix() for p in root.rglob('*') if p.is_file() and '.git' not in p.parts and '__pycache__' not in p.parts and '.pytest_cache' not in p.parts and p.read_bytes().count(36) > 0]; assert not bad, bad"
+
+      - name: Run ProofGate Gate 6.9 v2.0 Self-Test & Alpess/BorsaLab Continuous Pool Audit
+        id: g69_audit
+        run: |
+          python3 -W error tools/alplab_vendi_ast_synth_g69_cli_fastapi.py gate69-verify --self-test
+          python3 -W error tools/alplab_vendi_ast_synth_g69_cli_fastapi.py gate69-verify \
+            --bundle-json benchmarks/alpess_borsalab_g69_ast_pool.json \
+            --tau-q1 3.00 \
+            --tau-q2 2.50 \
+            --rho-min 0.35 \
+            --sarif-out g69.sarif \
+            --step-summary-out g69_step_summary.md \
+            --gh-annotations
+
+      - name: Run Gate 6.9 v2.0 Unit & 1200-Trial PBT Suite
+        run: python3 -W error -m unittest discover -s tests -p "test_*g69*.py" -v
+
+      - name: Upload Gate 6.9 OASIS SARIF v2.1.0 to GitHub Code Scanning
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: g69.sarif
+          category: proofgate-gate69-vendi-ast-pool
+
+      - name: Archive Gate 6.9 SARIF & Step Summary Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proofgate-g69-sarif-report
+          path: |
+            g69.sarif
+            g69_step_summary.md

@@ -30,6 +30,7 @@ ALLOWED_ACTION_MODES = frozenset({
     "check-g77",
     "check-harness-rpc-durable",
     "check-g46-guardaware",
+    "check-g69",
 })
 
 ALLOWED_ACTION_FORMATS = frozenset({"json", "sarif", "junit", "promptfoo"})
@@ -46,6 +47,7 @@ SARIF_OUT_MODES = frozenset({
     "diff-lean",
     "check-harness-rpc-durable",
     "check-g46-guardaware",
+    "check-g69",
 })
 
 
@@ -144,7 +146,7 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         if sarif_out:
             repor_st_args.extend(["--sarif-out", sarif_out])
         return _invoke_cli_safe(repor_st_args)
-    if mode in ("check-g46-guardaware", "check-lean-v3") and target == "--self-test":
+    if mode in ("check-g46-guardaware", "check-lean-v3", "check-g69") and target in ("--self-test", "") and (target == "--self-test" or mode == "check-g69"):
         st_args: List[str] = [mode, "--self-test", "--format", fmt]
         if sarif_out:
             st_args.extend(["--sarif-out", sarif_out])
@@ -184,7 +186,7 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
 
     if mode == "check-ast-v3" or (mode == "check-ast" and ast_v3):
         args.append("--ast-v3")
-    if mode == "check-lean" and strict:
+    if mode in ("check-lean", "check-g69") and strict:
         args.append("--strict")
     if mode == "check-kernel":
         if fresh:
