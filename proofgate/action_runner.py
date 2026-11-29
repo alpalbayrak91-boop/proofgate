@@ -13,6 +13,7 @@ ALLOWED_ACTION_MODES = frozenset({
     "check-lean",
     "check-ast",
     "check-ast-v3",
+    "check-reporeuse",
     "diff-lean",
     "spec-diff",
     "merkle-root",
@@ -29,6 +30,7 @@ SARIF_OUT_MODES = frozenset({
     "check-lean",
     "check-ast",
     "check-ast-v3",
+    "check-reporeuse",
     "diff-lean",
 })
 
@@ -103,6 +105,12 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
             cmd_args.extend(["--sarif-out", sarif_out])
         return _invoke_cli_safe(cmd_args)
 
+    if mode == "check-reporeuse" and target == "--self-test":
+        repor_st_args: List[str] = ["check-reporeuse", "--self-test", "--format", fmt]
+        if sarif_out:
+            repor_st_args.extend(["--sarif-out", sarif_out])
+        return _invoke_cli_safe(repor_st_args)
+
     if not target:
         return _reject_json("REJECT_MISSING_TARGET", "INPUT_TARGET is required")
     if target.startswith("-"):
@@ -127,6 +135,10 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         if not base_path:
             return _reject_json("REJECT_MISSING_BASE_PATH", "INPUT_BASE_PATH is required for diff-lean")
         args.extend([base_path, target])
+    elif mode == "check-reporeuse":
+        if base_path:
+            args.extend(["--incumbent", base_path])
+        args.append(target)
     else:
         args.append(target)
 

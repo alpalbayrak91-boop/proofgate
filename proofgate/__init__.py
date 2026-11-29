@@ -27,6 +27,15 @@ from .cli import validate_unique_feat_branch_slug
 from .diff_gate import LeanDiffResult, alpha_canonicalize_signature, diff_lean_sources, extract_theorem_specs
 from .lean_gate import LeanGateResult, check_lean_source, lex_lean_source, strip_lean_comments_and_strings
 from .leanchecker_bridge import KernelReplayResult, LeanToolchain, discover_lean_toolchain, replay_lean_kernel
+from .reporeuse_iai_vendi_gate import (
+    RepoReuseAuditReport,
+    RepoReuseFinding,
+    audit_reporeuse_pr,
+    iai_refactor_clone_to_delegation,
+    proofgate_reporeuse_v2_6ring_gate_bps,
+    reporeuse_supermodular_gate_bps,
+    verify_iai_differential_equivalence,
+)
 from .muhur_rfc6962 import (
     MerkleTree,
     build_consistency_proof,
@@ -118,6 +127,8 @@ __all__ = [
     "MerkleTree",
     "PROTECTED_TYPECLASSES",
     "PageCusumDetector",
+    "RepoReuseAuditReport",
+    "RepoReuseFinding",
     "SLSAVerificationResult",
     "STANDARD_LEAN_AXIOMS",
     "STANDARD_SECRECY_TAGS",
@@ -132,6 +143,7 @@ __all__ = [
     "audit_ast_operator_vendi_portfolio_v31",
     "audit_kernel_axioms",
     "audit_lean_substance",
+    "audit_reporeuse_pr",
     "audit_spec_vs_candidate_submission",
     "build_ast_v31_creativedc_iai_showcase_pool",
     "build_consistency_proof",
@@ -173,7 +185,11 @@ __all__ = [
     "parse_lean_declarations",
     "parse_print_axioms_output",
     "proofgate_ast_v3_hardened_gate_bps",
+    "iai_refactor_clone_to_delegation",
     "proofgate_cli_ast_v31_action_gate_bps",
+    "proofgate_reporeuse_v2_6ring_gate_bps",
+    "reporeuse_supermodular_gate_bps",
+    "verify_iai_differential_equivalence",
     "replay_lean_kernel",
     "secrecy_join",
     "span_to_utf16_region",

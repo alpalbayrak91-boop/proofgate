@@ -82,6 +82,10 @@ _RULE_CATALOG: Dict[str, Tuple[str, str, str, str]] = {
     "MACAROON_CAPABILITY_VIOLATION": ("PG-TRAJ-003", "Macaroon HMAC capability or caveat violation", "error", "Trajectory step violated active Macaroon contextual caveats, attempted scope rollback/escalation, or carried a tampered HMAC-SHA256 chain."),
     "MID_TRAJECTORY_SCHEMA_RUGPULL": ("PG-TRAJ-004", "Mid-trajectory MCP tool schema rug-pull", "error", "Tool schema/prompt RFC 8785 JCS SHA-256 mutated mid-trajectory without an explicit TRUSTED_SYSTEM epoch bump."),
     "KNAPSACK_HORIZON_BUDGET_EXCEEDED": ("PG-TRAJ-005", "Multi-dimensional trajectory horizon budget exceeded", "error", "Cumulative multi-step trajectory cost exceeded configured risk_score, external_bytes, or tool_calls horizon budget."),
+    "REJECT_REPOR_EXACT_ALPHA_REINVENTION": ("PG-REPOR-001", "Exact alpha-equivalent wheel reinvention of existing repository helper", "error", "Candidate function is alpha-equivalent (identical normalized AST) to an existing repository incumbent helper without delegating to it."),
+    "REJECT_REPOR_STRUCTURAL_CLONE_REINVENTION": ("PG-REPOR-002", "High-similarity structural clone without Incumbent-as-Ingredient reuse", "error", "Candidate function re-implements an existing repository helper (WL-AST cosine >= threshold) without live-calling that incumbent."),
+    "REJECT_REPOR_INTRA_PR_DUPLICATION": ("PG-REPOR-003", "Cross-turn / intra-PR duplicated helper logic", "error", "Multiple newly introduced candidate functions duplicate the same structural logic within the PR without delegating to one another."),
+    "REJECT_REPOR_LOW_QUALITY_GATED_VENDI": ("PG-REPOR-004", "Quality-gated deduplicated Vendi Score below threshold", "error", "Deduplicated candidate operator pool fell below minimum VS_1 or VS_2 diversity floor."),
 }
 
 
@@ -152,6 +156,8 @@ def span_to_utf16_region(source: str, start_idx: int, end_idx: int) -> Dict[str,
 def rule_id_for_violation(violation_code: str) -> str:
     if violation_code in _RULE_CATALOG:
         return _RULE_CATALOG[violation_code][0]
+    if "REPOR" in violation_code:
+        return "PG-REPOR-999"
     if "AST" in violation_code or "CLOAK" in violation_code:
         return "PG-AST-999"
     if "THEOREM" in violation_code or "DIFF" in violation_code:
@@ -196,11 +202,19 @@ def findings_from_gate_result(
 
     out: List[SarifFinding] = []
     if raw_findings:
-        for item in raw_findings:
+        for raw_item in raw_findings:
+            if isinstance(raw_item, Mapping):
+                item: Mapping[str, Any] = raw_item
+            elif hasattr(raw_item, "to_dict"):
+                item = raw_item.to_dict()
+            else:
+                item = {"code": "REJECT_UNKNOWN", "message": str(raw_item)}
             code = str(item.get("code", "REJECT_UNKNOWN"))
             rid = rule_id_for_violation(code)
             msg = str(item.get("message") or _RULE_CATALOG.get(code, (rid, code, "error", code))[3])
-            line = int(item.get("line", 1) or 1)
+            line = int(item.get("line") or item.get("lineno") or 1)
+            raw_end_line = item.get("end_line") if item.get("end_line") is not None else item.get("end_lineno")
+            item_uri = str(item.get("artifact_uri") or item.get("source_file") or artifact_uri)
             if "start_offset" in item and source:
                 reg = span_to_utf16_region(
                     source,
@@ -216,7 +230,7 @@ def findings_from_gate_result(
             elif "col_offset_utf8" in item and source:
                 c_off, scol = utf16_offset_from_utf8_col(source, line, int(item["col_offset_utf8"]))
                 sline = line
-                eline = int(item.get("end_line") or line)
+                eline = int(raw_end_line or line)
                 if "end_col_offset_utf8" in item:
                     end_c_off, ecol = utf16_offset_from_utf8_col(source, eline, int(item["end_col_offset_utf8"]))
                     c_len = max(0, end_c_off - c_off)
@@ -227,7 +241,7 @@ def findings_from_gate_result(
                 col_cp = int(item.get("column", 1) or 1)
                 c_off, scol = utf16_offset_for_line_col(source, line, col_cp)
                 sline = line
-                eline = int(item.get("end_line") or line)
+                eline = int(raw_end_line or line)
                 end_col_cp = int(item.get("end_column") or col_cp)
                 end_off, ecol = utf16_offset_for_line_col(source, eline, end_col_cp)
                 c_len = max(0, end_off - c_off)
@@ -241,7 +255,7 @@ def findings_from_gate_result(
                     rule_id=rid,
                     violation_code=code,
                     message=msg,
-                    artifact_uri=artifact_uri,
+                    artifact_uri=item_uri,
                     start_line=sline,
                     start_column=scol,
                     end_line=eline,

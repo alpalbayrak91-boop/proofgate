@@ -20,7 +20,15 @@ from .ast_v3_hardened_gate import (
 from .diff_gate import diff_lean_sources
 from .lean_gate import check_lean_source
 from .leanchecker_bridge import replay_lean_kernel
+import math
+
 from .muhur_rfc6962 import MerkleTree, canonical_json_bytes, verify_inclusion_proof
+from .reporeuse_iai_vendi_gate import (
+    audit_reporeuse_pr,
+    build_reporeuse_adversarial_demo_bundle,
+    iai_refactor_clone_to_delegation,
+    run_reporeuse_benchmark,
+)
 from .sarif_export import export_sarif, findings_from_gate_result
 from .slsa_provenance import build_in_toto_slsa_statement, dsse_sign_hmac_sha256, verify_slsa_provenance
 from .substance_linter import audit_lean_substance
@@ -238,6 +246,7 @@ def run_cli_self_test() -> Dict[str, Any]:
         "lean_gate": lean_ok.verdict == "ACCEPT" and lean_bad.verdict == "REJECT",
         "ast_gate": ast_ok.verdict == "ACCEPT" and ast_bad.verdict == "REJECT",
         "ast_v3_gate": ast_v3_ok.verdict == "ACCEPT" and ast_v3_bad.verdict == "REJECT",
+        "reporeuse_gate": run_reporeuse_benchmark()["verdict"] == "ACCEPT",
         "diff_gate": diff_ok.verdict == "ACCEPT",
         "substance_gate": sub_ok["verdict"] == "ACCEPT",
         "trajectory_difc_accept": traj_clean.verdict == "ACCEPT",
@@ -342,6 +351,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_sub.add_argument("--min-substance-bps", type=int, default=5000)
     p_sub.add_argument("--strict-substance", action="store_true")
     p_sub.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_repor = sub.add_parser(
+        "check-reporeuse",
+        aliases=["reporeuse"],
+        help="Audit Python PR functions against repository incumbents for PG-REPOR-001..004 wheel reinvention & Vendi diversity",
+    )
+    p_repor.add_argument("paths", nargs="*", type=pathlib.Path, help="Optional candidate Python file(s) or a single .json bundle")
+    p_repor.add_argument("--incumbent", action="append", type=pathlib.Path, default=None, help="Repository incumbent Python file(s)")
+    p_repor.add_argument("--candidate", action="append", type=pathlib.Path, default=None, help="Candidate PR Python file(s)")
+    p_repor.add_argument("--bundle-json", type=pathlib.Path, default=None, help="JSON file containing incumbent_sources and candidate_sources dicts")
+    p_repor.add_argument("--self-test", action="store_true", help="Run deterministic RepoReuse v2.2.0 D1..D7 + Vendi + 6-ring self-test")
+    p_repor.add_argument("--adversarial-demo", action="store_true", help="Run adversarial wheel-reinvention demo triggering PG-REPOR-001..004")
+    p_repor.add_argument("--refactor-clone", default=None, help="Rewrite reinvented clone via IaI AST operator formatted as candidate_fn:incumbent_fn")
+    p_repor.add_argument("--clone-threshold", type=float, default=0.85, help="WL-AST cosine similarity threshold for PG-REPOR-002/003 (default: 0.85)")
+    p_repor.add_argument("--min-ast-nodes", type=int, default=8, help="Minimum normalized AST node count to audit (default: 8)")
+    p_repor.add_argument("--min-vs1", type=float, default=2.50, help="Minimum deduplicated Vendi Score VS_1 floor (default: 2.50)")
+    p_repor.add_argument("--min-vs2", type=float, default=2.00, help="Minimum deduplicated Vendi Score VS_2 floor (default: 2.00)")
+    p_repor.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 SARIF v2.1.0 output file path")
+    p_repor.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     p_traj = sub.add_parser(
         "check-trajectory",
@@ -708,6 +736,226 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             suite_name="ProofGate.TrajectoryDIFC",
         )
         return 0 if t_res.verdict == "ACCEPT" else 1
+
+    if args.cmd in ("check-reporeuse", "reporeuse"):
+        if (
+            not math.isfinite(args.clone_threshold)
+            or args.clone_threshold <= 0.0
+            or args.clone_threshold > 1.0
+            or type(args.min_ast_nodes) is not int
+            or args.min_ast_nodes < 1
+            or not math.isfinite(args.min_vs1)
+            or args.min_vs1 < 0.0
+            or not math.isfinite(args.min_vs2)
+            or args.min_vs2 < 0.0
+        ):
+            return _emit_cli_error(
+                "REJECT_INVALID_REPOREUSE_PARAM",
+                "Invalid RepoReuse threshold parameter (clone_threshold in (0,1], min_ast_nodes >= 1, min_vs1/vs2 >= 0)",
+                fmt=args.format,
+                artifact_uri="unknown.py",
+                suite_name="ProofGate.RepoReuseGate",
+                sarif_out=args.sarif_out,
+            )
+
+        if args.adversarial_demo:
+            adv_inc, adv_cand = build_reporeuse_adversarial_demo_bundle()
+            adv_rep = audit_reporeuse_pr(
+                adv_inc,
+                adv_cand,
+                clone_similarity_threshold=args.clone_threshold,
+                min_ast_nodes=args.min_ast_nodes,
+                min_vendi_vs1=2.20,
+                min_vendi_vs2=1.80,
+            )
+            adv_uri = next(iter(adv_cand.keys()))
+            adv_src = adv_cand[adv_uri]
+            _emit_gate_output(
+                adv_rep.to_dict(),
+                fmt=args.format,
+                artifact_uri=adv_uri,
+                source=adv_src,
+                suite_name="ProofGate.RepoReuseGate",
+                sarif_out=args.sarif_out,
+                zero_chr36=True,
+            )
+            return 0 if adv_rep.verdict == "ACCEPT" else 1
+
+        if args.self_test:
+            st_rep = run_reporeuse_benchmark()
+            _emit_gate_output(
+                st_rep,
+                fmt=args.format,
+                artifact_uri="proofgate/reporeuse_iai_vendi_gate.py",
+                source="",
+                suite_name="ProofGate.RepoReuseGate",
+                sarif_out=args.sarif_out,
+                zero_chr36=True,
+            )
+            return 0 if st_rep["verdict"] == "ACCEPT" else 1
+
+        inc_map: Dict[str, str] = {}
+        cand_map: Dict[str, str] = {}
+        cand_paths: List[pathlib.Path] = list(args.candidate or []) + list(args.paths or [])
+        bundle_path: Optional[pathlib.Path] = args.bundle_json
+        if bundle_path is None and len(cand_paths) == 1 and not args.incumbent and cand_paths[0].suffix.lower() == ".json":
+            bundle_path = cand_paths.pop(0)
+
+        if bundle_path is not None:
+            try:
+                raw_b = _strict_json_loads_cli(bundle_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                return _emit_cli_error(
+                    "REJECT_INVALID_REPOREUSE_BUNDLE",
+                    f"Cannot parse RepoReuse JSON bundle {bundle_path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(bundle_path),
+                    suite_name="ProofGate.RepoReuseGate",
+                    sarif_out=args.sarif_out,
+                )
+            if not isinstance(raw_b, dict):
+                return _emit_cli_error(
+                    "REJECT_INVALID_REPOREUSE_BUNDLE",
+                    "RepoReuse JSON bundle root must be an object",
+                    fmt=args.format,
+                    artifact_uri=str(bundle_path),
+                    suite_name="ProofGate.RepoReuseGate",
+                    sarif_out=args.sarif_out,
+                )
+            raw_inc = raw_b.get("incumbent_sources", {})
+            raw_cand = raw_b.get("candidate_sources", {})
+            if not isinstance(raw_inc, dict) or not isinstance(raw_cand, dict):
+                return _emit_cli_error(
+                    "REJECT_INVALID_REPOREUSE_BUNDLE",
+                    "incumbent_sources and candidate_sources must be JSON objects",
+                    fmt=args.format,
+                    artifact_uri=str(bundle_path),
+                    suite_name="ProofGate.RepoReuseGate",
+                    sarif_out=args.sarif_out,
+                )
+            for k, v in raw_inc.items():
+                inc_map[str(k)] = str(v)
+            for k, v in raw_cand.items():
+                cand_map[str(k)] = str(v)
+
+        for inc_p in (args.incumbent or []):
+            try:
+                inc_map[str(inc_p)] = inc_p.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    f"Cannot read incumbent file {inc_p}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(inc_p),
+                    suite_name="ProofGate.RepoReuseGate",
+                    sarif_out=args.sarif_out,
+                )
+
+        for cand_p in cand_paths:
+            try:
+                cand_map[str(cand_p)] = cand_p.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    f"Cannot read candidate file {cand_p}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(cand_p),
+                    suite_name="ProofGate.RepoReuseGate",
+                    sarif_out=args.sarif_out,
+                )
+
+        if not cand_map:
+            return _emit_cli_error(
+                "REJECT_MISSING_CANDIDATE_SOURCE",
+                "Missing candidate Python source for check-reporeuse (pass --candidate / path / --bundle-json / --self-test)",
+                fmt=args.format,
+                artifact_uri="unknown.py",
+                suite_name="ProofGate.RepoReuseGate",
+                sarif_out=args.sarif_out,
+            )
+
+        primary_uri = next(iter(cand_map.keys()))
+        primary_src = cand_map[primary_uri] if len(cand_map) == 1 else ""
+
+        if args.refactor_clone is not None:
+            spec = str(args.refactor_clone).strip()
+            if ":" not in spec:
+                return _emit_cli_error(
+                    "REJECT_INVALID_REFACTOR_SPEC",
+                    "--refactor-clone must be formatted as candidate_fn:incumbent_fn",
+                    fmt=args.format,
+                    artifact_uri=primary_uri,
+                    suite_name="ProofGate.RepoReuseGate",
+                    sarif_out=args.sarif_out,
+                )
+            cand_fn_name, inc_fn_name = [part.strip() for part in spec.split(":", 1)]
+            inc_combined = (chr(10) * 2).join(inc_map.values()) if inc_map else None
+            try:
+                rewritten_src = iai_refactor_clone_to_delegation(
+                    cand_map[primary_uri],
+                    cand_fn_name,
+                    inc_fn_name,
+                    incumbent_source=inc_combined,
+                )
+            except (SyntaxError, ValueError) as exc:
+                return _emit_cli_error(
+                    "REJECT_IAI_REFACTOR_FAILED",
+                    str(exc),
+                    fmt=args.format,
+                    artifact_uri=primary_uri,
+                    suite_name="ProofGate.RepoReuseGate",
+                    sarif_out=args.sarif_out,
+                )
+            ref_dict: Dict[str, Any] = {
+                "verdict": "ACCEPT",
+                "primary_code": "IAI_REFACTOR_OK",
+                "violations": [],
+                "findings": [],
+                "candidate_function": cand_fn_name,
+                "incumbent_function": inc_fn_name,
+                "artifact_uri": primary_uri,
+                "refactored_source": rewritten_src,
+            }
+            _emit_gate_output(
+                ref_dict,
+                fmt=args.format,
+                artifact_uri=primary_uri,
+                source=rewritten_src,
+                suite_name="ProofGate.RepoReuseGate",
+                sarif_out=args.sarif_out,
+                zero_chr36=True,
+            )
+            return 0
+
+        try:
+            rep_rr = audit_reporeuse_pr(
+                inc_map,
+                cand_map,
+                clone_similarity_threshold=args.clone_threshold,
+                min_ast_nodes=args.min_ast_nodes,
+                min_vendi_vs1=args.min_vs1,
+                min_vendi_vs2=args.min_vs2,
+            )
+        except SyntaxError as exc:
+            return _emit_cli_error(
+                "REJECT_AST_SYNTAX_ERROR",
+                f"Python syntax error in check-reporeuse input: {exc}",
+                fmt=args.format,
+                artifact_uri=primary_uri,
+                suite_name="ProofGate.RepoReuseGate",
+                sarif_out=args.sarif_out,
+            )
+
+        _emit_gate_output(
+            rep_rr.to_dict(),
+            fmt=args.format,
+            artifact_uri=primary_uri,
+            source=primary_src,
+            suite_name="ProofGate.RepoReuseGate",
+            sarif_out=args.sarif_out,
+            zero_chr36=True,
+        )
+        return 0 if rep_rr.verdict == "ACCEPT" else 1
 
     return 2
 
