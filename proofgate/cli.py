@@ -44,6 +44,10 @@ from .sarif_export import export_sarif, findings_from_gate_result
 from .slsa_provenance import build_in_toto_slsa_statement, dsse_sign_hmac_sha256, verify_slsa_provenance
 from .substance_linter import audit_lean_substance
 from .trajectory_difc_gate import evaluate_trajectory_difc, mint_macaroon
+from .decl_axiom_parity_v8_hardened_gate import (
+    export_decl_axiom_parity_v8_sarif_v210,
+    verify_proof_decl_axiom_parity_v8,
+)
 
 _BRANCH_SLUG_RE = re.compile(r"^feat/([A-Za-z0-9][A-Za-z0-9_-]*)-([a-z0-9][a-z0-9-]{2,})\Z")
 
@@ -193,6 +197,17 @@ def run_cli_self_test() -> Dict[str, Any]:
     )
     sub_ok = audit_lean_substance("theorem t (n : Nat) (h : n > 0) : n >= 1 := by omega\n", strict=True)
 
+    parity_v8_ok = verify_proof_decl_axiom_parity_v8(
+        "namespace ST\ntheorem t_ok : True := trivial\nend ST\n",
+        "'ST.t_ok' does not depend on any axioms\n",
+        1,
+    )
+    parity_v8_d35_bad = verify_proof_decl_axiom_parity_v8(
+        'namespace D35\ndef s : String := r"\\"\ntheorem hidden_sorry : False := sorry\n-- "\ntheorem t_ok : True := trivial\nend D35\n',
+        "'D35.t_ok' does not depend on any axioms\n",
+        1,
+    )
+
     mac_key = b"proofgate-selftest-macaroon-key"
     root_mac = mint_macaroon(
         mac_key,
@@ -276,6 +291,12 @@ def run_cli_self_test() -> Dict[str, Any]:
             and audit_pg34_proof_and_ci_vendi_pool(build_pg34_ci_v2_showcase_operator_pool())["verdict"] == "ACCEPT"
             and audit_pg34_ci_v2_bundle(build_pg34_ci_v2_adversarial_demo_bundle()).verdict == "REJECT"
             and pg34_ci_v2_6ring_gate_bps(100, 100, 100, 100, 100, 100) == 66080
+        ),
+        "decl_axiom_parity_v8": (
+            parity_v8_ok.passed
+            and parity_v8_ok.score_bps == 20000
+            and (not parity_v8_d35_bad.passed)
+            and parity_v8_d35_bad.score_bps == 4
         ),
     }
     return {
@@ -518,6 +539,20 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_g46.add_argument("--min-vs2", type=float, default=3.0, help="Minimum Schur-Safe anti-inflationary Vendi VS_2 floor for portfolios")
     p_g46.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path")
     p_g46.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_par8 = sub.add_parser(
+        "check-parity-v8",
+        aliases=["check-decl-axiom-parity-v8", "decl-axiom-parity-v8"],
+        help="Audit Lean 4 declaration-to-#print-axioms parity via DeclAxiomParity v8.0.0 (D1-D40)",
+    )
+    p_par8.add_argument("path", type=pathlib.Path, help="Path to Lean 4 source file")
+    p_par8.add_argument("--axioms-stdout", type=pathlib.Path, default=None, help="Path to captured Lean #print axioms stdout")
+    p_par8.add_argument("--expected-count", type=int, default=0, help="Expected number of declared theorems/lemmas")
+    p_par8.add_argument("--disallow-classical", action="store_true", help="Reject Classical.choice / propext / Quot.sound")
+    p_par8.add_argument("--lenient-phantom-receipts", action="store_true", help="Allow clean phantom #print axioms receipts (sorryAx/trust still rejected via D40)")
+    p_par8.add_argument("--lenient-duplicate-receipts", action="store_true", help="Allow duplicate #print axioms receipts")
+    p_par8.add_argument("--sarif", "--sarif-out", dest="sarif", type=pathlib.Path, default=None, help="Optional path to write SARIF v2.1.0 output")
+    p_par8.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     return parser
 
@@ -1757,6 +1792,35 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(res_g46, indent=2, ensure_ascii=False))
         return 0 if res_g46.get("verdict") == "ACCEPT" else 1
 
+
+    if args.cmd in ("check-parity-v8", "check-decl-axiom-parity-v8", "decl-axiom-parity-v8"):
+        lean_src = args.path.read_text(encoding="utf-8")
+        axioms_out = args.axioms_stdout.read_text(encoding="utf-8") if args.axioms_stdout is not None else ""
+        p_res = verify_proof_decl_axiom_parity_v8(
+            lean_src,
+            axioms_out,
+            args.expected_count,
+            allow_classical=not args.disallow_classical,
+            strict_phantom_receipts=not args.lenient_phantom_receipts,
+            strict_duplicate_receipts=not args.lenient_duplicate_receipts,
+        )
+        if args.sarif is not None:
+            sarif_obj = export_decl_axiom_parity_v8_sarif_v210(p_res, artifact_uri=str(args.path))
+            args.sarif.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif.write_text(json.dumps(sarif_obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        if args.format == "sarif":
+            print(json.dumps(export_decl_axiom_parity_v8_sarif_v210(p_res, artifact_uri=str(args.path)), indent=2, ensure_ascii=False))
+        elif args.format == "junit":
+            primary_code = p_res.findings[0]["code"] if p_res.findings else "PARITY_V8_CLEAN"
+            junit_payload = {
+                "verdict": p_res.verdict,
+                "primary_code": primary_code,
+                "violations": [f["code"] for f in p_res.findings],
+            }
+            print(export_junit_xml(junit_payload, suite_name="ProofGate.DeclAxiomParityV8"))
+        else:
+            print(json.dumps(p_res.to_dict(), indent=2, ensure_ascii=False))
+        return 0 if p_res.passed else 1
 
     return 2
 
