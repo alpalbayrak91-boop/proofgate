@@ -1,0 +1,404 @@
+{
+  "schema_version": "2.0.0-rfc9162-edgeguard-vendi",
+  "package_code": "HIBRIT-KESIF-202611290743-2FAD65",
+  "task_id": "IS-K4-PROOFGATE-VENDI-MERKLE-ATTEST-V2-20261129",
+  "topic_id": "KONU-4-ONCU-ARGE-VITRIN",
+  "timestamp_utc": "2026-11-29T08:15:00Z",
+  "hash_algorithm": "SHA-256 (WebCrypto subtle.digest + RFC 9162 0x00/0x01 domain separation)",
+  "signature_algorithm": "Ed25519 (WebCrypto subtle.sign/verify + EdgeGuard RFC 8032 S < L gate)",
+  "edge_guard": {
+    "public_key_hex": "dd0dcf0fa8faa3dba2a60aaa804338a109f4cc6c9567bd7999a4d13164753796",
+    "public_key_jwk_x": "3Q3PD6j6o9uipgqqgEM4oQn0zGyVZ715maTRMWR1N5Y",
+    "signature_hex": "f7c28e611998e42f9888a129546eac193aebd59be32887a76bd22f0d4e434b4344b04a7681f65a64dfe8dc2db54a7ad879c1131877a45178f934b8670688e90f",
+    "signature_r_hex": "f7c28e611998e42f9888a129546eac193aebd59be32887a76bd22f0d4e434b43",
+    "signature_s_hex": "44b04a7681f65a64dfe8dc2db54a7ad879c1131877a45178f934b8670688e90f",
+    "signature_s_scalar_dec": "7197306905028147272196711132806824183691394309694727651666928038590896844868",
+    "ed25519_group_order_l_dec": "7237005577332262213973186563042994240857116359379907606001950938285454250989",
+    "canonical_s_lt_l": true,
+    "malleable_s_plus_l_rejected": true
+  },
+  "merkle_tree": {
+    "leaf_count": 8,
+    "tree_depth": 3,
+    "domain_separation": {
+      "leaf_prefix_hex": "00",
+      "node_prefix_hex": "01"
+    },
+    "merkle_root_hex": "fdc88e6fdbd2978c83f2a6afbc6bb63ef6b34f6e4777f2abfdc86e187f004c47",
+    "levels_hex": [
+      [
+        "f7ca74d26c3795848145bec42c6f8c4f37aae32b853db3071e83dc00deafc281",
+        "7562d2e8912ec151d2fb92a66bd06ac0487320ae9b8bd2b4911edc6b98292170",
+        "f13dbef91119d21a96d5421ffed8f6884c1651111fd4ef864ee97337e9428e0c",
+        "13bdf4c3652f2904f6788076edf5337ca4f0d724de1d08695839c498609e3e5b",
+        "b71e46f1f6243f31d755288e4022887a95b2c3de4ccf99c6f5627cd533f8c268",
+        "5ec2f5494bb2e2593d34e52a3b2730ae2b929de4a4ac1045b1528a4a2ea494ed",
+        "3d5e6955c6fd7a68e57e15a496f0db80e7a1ab4eb006ba3b8f129c0b09c990f8",
+        "76d8a8ccf187c8d6febe17ef9cf2c0966863b0833e7b6d92568868a37a657c15"
+      ],
+      [
+        "ac3e710dd9404ae4afa3e819ea8edc852cc58b100c08fc1562545cfda02abfdd",
+        "22e2cbcbbb4b54ca254ea182c0a607bd30e2f8858700f2a417d1ad4ae3cb4bfb",
+        "81568e9ca29122d5e662d0d665cd3d739bb866569fe144d6c06a9e23a8f5a03c",
+        "8a5d73ac7313c8cdff04849cbfdcaf70f5868a2569c4b324724eeb03bad48893"
+      ],
+      [
+        "c7f1fc2274368a1533300f218c76505636cd2563859e4e0494e64eec08a4f62e",
+        "a259bc9312a7972f2123d420200b80531a431a5e763f1f1726996e8d0256f5cf"
+      ],
+      [
+        "fdc88e6fdbd2978c83f2a6afbc6bb63ef6b34f6e4777f2abfdc86e187f004c47"
+      ]
+    ]
+  },
+  "vendi_provenance_diversity": {
+    "vendi_q1_ecosystem_diversity": 4,
+    "eigenvalues": [
+      0.25,
+      0.25,
+      0.25,
+      0.25
+    ],
+    "monoculture_baseline_vendi_q1": 1,
+    "minimum_diversity_gate_threshold": 3.5,
+    "gate_passed": true
+  },
+  "artifacts": [
+    {
+      "index": 0,
+      "id": "GH-01-VENDI-SCORE",
+      "ecosystem": "github",
+      "artifact_type": "commit_sha",
+      "name": "vertaix/Vendi-Score",
+      "locator": "ff1dfdbe6356b98a6087540f215b9a9db6db7c11",
+      "published_at": "2025-07-27T11:18:24Z",
+      "source_url": "https://github.com/vertaix/Vendi-Score/commit/ff1dfdbe6356b98a6087540f215b9a9db6db7c11"
+    },
+    {
+      "index": 1,
+      "id": "GH-02-EXTRACTION-GYM",
+      "ecosystem": "github",
+      "artifact_type": "commit_sha",
+      "name": "egraphs-good/extraction-gym",
+      "locator": "903ba0f818b50608fe20ae9e0f03c35cb27bc50a",
+      "published_at": "2026-02-02T04:59:05Z",
+      "source_url": "https://github.com/egraphs-good/extraction-gym/commit/903ba0f818b50608fe20ae9e0f03c35cb27bc50a"
+    },
+    {
+      "index": 2,
+      "id": "GL-01-LIBEIGEN",
+      "ecosystem": "gitlab",
+      "artifact_type": "commit_sha",
+      "name": "libeigen/eigen",
+      "locator": "811a18cca6d2c9b66036ed38d2b7a0cbdeaa1a42",
+      "published_at": "2026-11-27T16:12:09.000-08:00",
+      "source_url": "https://gitlab.com/libeigen/eigen/-/commit/811a18cca6d2c9b66036ed38d2b7a0cbdeaa1a42"
+    },
+    {
+      "index": 3,
+      "id": "GL-02-GRAPHVIZ",
+      "ecosystem": "gitlab",
+      "artifact_type": "commit_sha",
+      "name": "graphviz/graphviz",
+      "locator": "f75ca736c913a0ba40cb51e10a85e0f57db53acc",
+      "published_at": "2026-11-28T15:56:53.000+00:00",
+      "source_url": "https://gitlab.com/graphviz/graphviz/-/commit/f75ca736c913a0ba40cb51e10a85e0f57db53acc"
+    },
+    {
+      "index": 4,
+      "id": "HF-01-DEEPSEEK-PROVER-V15-RL",
+      "ecosystem": "huggingface",
+      "artifact_type": "model_card_hash",
+      "name": "deepseek-ai/DeepSeek-Prover-V1.5-RL",
+      "locator": "sha256:9992d89864c81172fd4d244e046ad200c598fc820f55ccaa9a04869d78933aae|oid:ebde580bdcba261941d5b0851dd68175569f9692",
+      "published_at": "2024-08-16T00:00:00Z",
+      "source_url": "https://huggingface.co/deepseek-ai/DeepSeek-Prover-V1.5-RL/blob/main/README.md"
+    },
+    {
+      "index": 5,
+      "id": "HF-02-LEANDOJO-TACGEN-BYT5",
+      "ecosystem": "huggingface",
+      "artifact_type": "model_card_hash",
+      "name": "kaiyuy/leandojo-lean4-tacgen-byt5-small",
+      "locator": "sha256:a510b601c1a1f33aa0a973dff8c4788e66b4225b332459430921e950259ff423|oid:7457190c29e27afceec2cc6525d2c7c1f7890c13",
+      "published_at": "2023-09-25T00:00:00Z",
+      "source_url": "https://huggingface.co/kaiyuy/leandojo-lean4-tacgen-byt5-small/blob/main/README.md"
+    },
+    {
+      "index": 6,
+      "id": "ZN-01-CONFLUENCE-LEAN4",
+      "ecosystem": "zenodo",
+      "artifact_type": "zenodo_doi",
+      "name": "Generalized Confluence in Lean 4",
+      "locator": "doi:10.5281/zenodo.24368904|md5:e449fdd790be260630de4081ed79aacf",
+      "published_at": "2026-11-19",
+      "source_url": "https://zenodo.org/records/24368904"
+    },
+    {
+      "index": 7,
+      "id": "ZN-02-CONSISTENT-HISTORIES-LEAN4",
+      "ecosystem": "zenodo",
+      "artifact_type": "zenodo_doi",
+      "name": "Consistent Histories in Lean 4",
+      "locator": "doi:10.5281/zenodo.21074395|md5:63dc5d5d4001f1863d5b36b1a65c61da",
+      "published_at": "2026-07-15",
+      "source_url": "https://zenodo.org/records/21074395"
+    }
+  ],
+  "proofs": [
+    {
+      "leaf_index": 0,
+      "artifact_id": "GH-01-VENDI-SCORE",
+      "canonical_descriptor": "github|commit_sha|vertaix/Vendi-Score|ff1dfdbe6356b98a6087540f215b9a9db6db7c11",
+      "artifact_sha256": "9099582bbf4f7f531b9d7835f648c9c1b4ae61ac75f40109ca70a0543228db85",
+      "leaf_hash_rfc9162": "f7ca74d26c3795848145bec42c6f8c4f37aae32b853db3071e83dc00deafc281",
+      "wire_proof_bytes_len": 99,
+      "json_proof_bytes_len": 418,
+      "steps": [
+        {
+          "level": 0,
+          "sibling_position": "right",
+          "direction_bit": 0,
+          "sibling_hash": "7562d2e8912ec151d2fb92a66bd06ac0487320ae9b8bd2b4911edc6b98292170"
+        },
+        {
+          "level": 1,
+          "sibling_position": "right",
+          "direction_bit": 0,
+          "sibling_hash": "22e2cbcbbb4b54ca254ea182c0a607bd30e2f8858700f2a417d1ad4ae3cb4bfb"
+        },
+        {
+          "level": 2,
+          "sibling_position": "right",
+          "direction_bit": 0,
+          "sibling_hash": "a259bc9312a7972f2123d420200b80531a431a5e763f1f1726996e8d0256f5cf"
+        }
+      ]
+    },
+    {
+      "leaf_index": 1,
+      "artifact_id": "GH-02-EXTRACTION-GYM",
+      "canonical_descriptor": "github|commit_sha|egraphs-good/extraction-gym|903ba0f818b50608fe20ae9e0f03c35cb27bc50a",
+      "artifact_sha256": "53a875fceb0c9c0eef0cf68ed78c2182c89f831dc34177e058fd398d88bc2e44",
+      "leaf_hash_rfc9162": "7562d2e8912ec151d2fb92a66bd06ac0487320ae9b8bd2b4911edc6b98292170",
+      "wire_proof_bytes_len": 99,
+      "json_proof_bytes_len": 417,
+      "steps": [
+        {
+          "level": 0,
+          "sibling_position": "left",
+          "direction_bit": 1,
+          "sibling_hash": "f7ca74d26c3795848145bec42c6f8c4f37aae32b853db3071e83dc00deafc281"
+        },
+        {
+          "level": 1,
+          "sibling_position": "right",
+          "direction_bit": 0,
+          "sibling_hash": "22e2cbcbbb4b54ca254ea182c0a607bd30e2f8858700f2a417d1ad4ae3cb4bfb"
+        },
+        {
+          "level": 2,
+          "sibling_position": "right",
+          "direction_bit": 0,
+          "sibling_hash": "a259bc9312a7972f2123d420200b80531a431a5e763f1f1726996e8d0256f5cf"
+        }
+      ]
+    },
+    {
+      "leaf_index": 2,
+      "artifact_id": "GL-01-LIBEIGEN",
+      "canonical_descriptor": "gitlab|commit_sha|libeigen/eigen|811a18cca6d2c9b66036ed38d2b7a0cbdeaa1a42",
+      "artifact_sha256": "b8b9f6c35a45990402e8807399ddb84ad4d5208504921ead03adf88f4031cb0f",
+      "leaf_hash_rfc9162": "f13dbef91119d21a96d5421ffed8f6884c1651111fd4ef864ee97337e9428e0c",
+      "wire_proof_bytes_len": 99,
+      "json_proof_bytes_len": 417,
+      "steps": [
+        {
+          "level": 0,
+          "sibling_position": "right",
+          "direction_bit": 0,
+          "sibling_hash": "13bdf4c3652f2904f6788076edf5337ca4f0d724de1d08695839c498609e3e5b"
+        },
+        {
+          "level": 1,
+          "sibling_position": "left",
+          "direction_bit": 1,
+          "sibling_hash": "ac3e710dd9404ae4afa3e819ea8edc852cc58b100c08fc1562545cfda02abfdd"
+        },
+        {
+          "level": 2,
+          "sibling_position": "right",
+          "direction_bit": 0,
+          "sibling_hash": "a259bc9312a7972f2123d420200b80531a431a5e763f1f1726996e8d0256f5cf"
+        }
+      ]
+    },
+    {
+      "leaf_index": 3,
+      "artifact_id": "GL-02-GRAPHVIZ",
+      "canonical_descriptor": "gitlab|commit_sha|graphviz/graphviz|f75ca736c913a0ba40cb51e10a85e0f57db53acc",
+      "artifact_sha256": "da96c252083ca0dbe1c47d82a60ca6568b28c5d8ad476109983ed932c8b858ec",
+      "leaf_hash_rfc9162": "13bdf4c3652f2904f6788076edf5337ca4f0d724de1d08695839c498609e3e5b",
+      "wire_proof_bytes_len": 99,
+      "json_proof_bytes_len": 416,
+      "steps": [
+        {
+          "level": 0,
+          "sibling_position": "left",
+          "direction_bit": 1,
+          "sibling_hash": "f13dbef91119d21a96d5421ffed8f6884c1651111fd4ef864ee97337e9428e0c"
+        },
+        {
+          "level": 1,
+          "sibling_position": "left",
+          "direction_bit": 1,
+          "sibling_hash": "ac3e710dd9404ae4afa3e819ea8edc852cc58b100c08fc1562545cfda02abfdd"
+        },
+        {
+          "level": 2,
+          "sibling_position": "right",
+          "direction_bit": 0,
+          "sibling_hash": "a259bc9312a7972f2123d420200b80531a431a5e763f1f1726996e8d0256f5cf"
+        }
+      ]
+    },
+    {
+      "leaf_index": 4,
+      "artifact_id": "HF-01-DEEPSEEK-PROVER-V15-RL",
+      "canonical_descriptor": "huggingface|model_card_hash|deepseek-ai/DeepSeek-Prover-V1.5-RL|sha256:9992d89864c81172fd4d244e046ad200c598fc820f55ccaa9a04869d78933aae|oid:ebde580bdcba261941d5b0851dd68175569f9692",
+      "artifact_sha256": "cc9c967be708bf5f1bbef9410edbb7d85ea7da7f1182b8fed2a96b616b2f1025",
+      "leaf_hash_rfc9162": "b71e46f1f6243f31d755288e4022887a95b2c3de4ccf99c6f5627cd533f8c268",
+      "wire_proof_bytes_len": 99,
+      "json_proof_bytes_len": 417,
+      "steps": [
+        {
+          "level": 0,
+          "sibling_position": "right",
+          "direction_bit": 0,
+          "sibling_hash": "5ec2f5494bb2e2593d34e52a3b2730ae2b929de4a4ac1045b1528a4a2ea494ed"
+        },
+        {
+          "level": 1,
+          "sibling_position": "right",
+          "direction_bit": 0,
+          "sibling_hash": "8a5d73ac7313c8cdff04849cbfdcaf70f5868a2569c4b324724eeb03bad48893"
+        },
+        {
+          "level": 2,
+          "sibling_position": "left",
+          "direction_bit": 1,
+          "sibling_hash": "c7f1fc2274368a1533300f218c76505636cd2563859e4e0494e64eec08a4f62e"
+        }
+      ]
+    },
+    {
+      "leaf_index": 5,
+      "artifact_id": "HF-02-LEANDOJO-TACGEN-BYT5",
+      "canonical_descriptor": "huggingface|model_card_hash|kaiyuy/leandojo-lean4-tacgen-byt5-small|sha256:a510b601c1a1f33aa0a973dff8c4788e66b4225b332459430921e950259ff423|oid:7457190c29e27afceec2cc6525d2c7c1f7890c13",
+      "artifact_sha256": "c19e3cc547a3ee37e462b2cb6412d5f8b112449590b264717073b1738397f336",
+      "leaf_hash_rfc9162": "5ec2f5494bb2e2593d34e52a3b2730ae2b929de4a4ac1045b1528a4a2ea494ed",
+      "wire_proof_bytes_len": 99,
+      "json_proof_bytes_len": 416,
+      "steps": [
+        {
+          "level": 0,
+          "sibling_position": "left",
+          "direction_bit": 1,
+          "sibling_hash": "b71e46f1f6243f31d755288e4022887a95b2c3de4ccf99c6f5627cd533f8c268"
+        },
+        {
+          "level": 1,
+          "sibling_position": "right",
+          "direction_bit": 0,
+          "sibling_hash": "8a5d73ac7313c8cdff04849cbfdcaf70f5868a2569c4b324724eeb03bad48893"
+        },
+        {
+          "level": 2,
+          "sibling_position": "left",
+          "direction_bit": 1,
+          "sibling_hash": "c7f1fc2274368a1533300f218c76505636cd2563859e4e0494e64eec08a4f62e"
+        }
+      ]
+    },
+    {
+      "leaf_index": 6,
+      "artifact_id": "ZN-01-CONFLUENCE-LEAN4",
+      "canonical_descriptor": "zenodo|zenodo_doi|Generalized Confluence in Lean 4|doi:10.5281/zenodo.24368904|md5:e449fdd790be260630de4081ed79aacf",
+      "artifact_sha256": "8440e7aae75bf8068a9d48d6cf823277cd2925ffcddc64b463ec762b4244fd49",
+      "leaf_hash_rfc9162": "3d5e6955c6fd7a68e57e15a496f0db80e7a1ab4eb006ba3b8f129c0b09c990f8",
+      "wire_proof_bytes_len": 99,
+      "json_proof_bytes_len": 416,
+      "steps": [
+        {
+          "level": 0,
+          "sibling_position": "right",
+          "direction_bit": 0,
+          "sibling_hash": "76d8a8ccf187c8d6febe17ef9cf2c0966863b0833e7b6d92568868a37a657c15"
+        },
+        {
+          "level": 1,
+          "sibling_position": "left",
+          "direction_bit": 1,
+          "sibling_hash": "81568e9ca29122d5e662d0d665cd3d739bb866569fe144d6c06a9e23a8f5a03c"
+        },
+        {
+          "level": 2,
+          "sibling_position": "left",
+          "direction_bit": 1,
+          "sibling_hash": "c7f1fc2274368a1533300f218c76505636cd2563859e4e0494e64eec08a4f62e"
+        }
+      ]
+    },
+    {
+      "leaf_index": 7,
+      "artifact_id": "ZN-02-CONSISTENT-HISTORIES-LEAN4",
+      "canonical_descriptor": "zenodo|zenodo_doi|Consistent Histories in Lean 4|doi:10.5281/zenodo.21074395|md5:63dc5d5d4001f1863d5b36b1a65c61da",
+      "artifact_sha256": "fc2e334f4b66904ee28c0f2a706403cbb0b0df65359ef6ecac93c7d38e865f91",
+      "leaf_hash_rfc9162": "76d8a8ccf187c8d6febe17ef9cf2c0966863b0833e7b6d92568868a37a657c15",
+      "wire_proof_bytes_len": 99,
+      "json_proof_bytes_len": 415,
+      "steps": [
+        {
+          "level": 0,
+          "sibling_position": "left",
+          "direction_bit": 1,
+          "sibling_hash": "3d5e6955c6fd7a68e57e15a496f0db80e7a1ab4eb006ba3b8f129c0b09c990f8"
+        },
+        {
+          "level": 1,
+          "sibling_position": "left",
+          "direction_bit": 1,
+          "sibling_hash": "81568e9ca29122d5e662d0d665cd3d739bb866569fe144d6c06a9e23a8f5a03c"
+        },
+        {
+          "level": 2,
+          "sibling_position": "left",
+          "direction_bit": 1,
+          "sibling_hash": "c7f1fc2274368a1533300f218c76505636cd2563859e4e0494e64eec08a4f62e"
+        }
+      ]
+    }
+  ],
+  "benchmarks": {
+    "runtime": "Node.js v26.13.0 WebCrypto (SubtleCrypto)",
+    "iterations": 200,
+    "batch_size_artifacts": 8,
+    "sign_8_artifacts_mean_ms": 9.072,
+    "sign_8_artifacts_median_ms": 3.5125,
+    "sign_8_artifacts_p95_ms": 34.0319,
+    "verify_8_artifacts_mean_ms": 16.0053,
+    "verify_8_artifacts_median_ms": 13.858,
+    "verify_8_artifacts_p95_ms": 38.7433,
+    "single_proof_wire_bytes": 99,
+    "total_8_proofs_wire_bytes": 792,
+    "single_proof_json_bytes_avg": 416.5,
+    "total_8_proofs_json_bytes": 3332,
+    "valid_proofs_passed": 8,
+    "valid_proofs_total": 8,
+    "verification_success_rate_pct": 100,
+    "adversarial_tamper_rejected": 8,
+    "adversarial_tamper_total": 8,
+    "adversarial_rejection_rate_pct": 100,
+    "cost_usd": "0.00 USD"
+  }
+}
