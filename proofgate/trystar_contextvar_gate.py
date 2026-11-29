@@ -1,52 +1,158 @@
 # SPDX-FileCopyrightText: 2026 AlpLab Research
 # SPDX-License-Identifier: MIT
-"""Flow- and scope-sensitive PEP 654 ast.TryStar (except*) ContextVar isolation gate (PG-OCEMI-TRYSTAR-CTX-01 v2.1).
+"""Flow- and scope-sensitive PEP 654 ast.TryStar (except*) ContextVar isolation gate (PG-OCEMI-TRYSTAR-CTX-01 v2.2.0).
 
-Closes v1 defects (D1a..D4) and v2.0 CPython 3.11+ runtime soundness gaps (D5..D7):
-  - D1a: Bare `copy_context()` no-op statement escape.
-  - D1b: Late `copy_context().run(...)` after unguarded prior handler ambient write.
-  - D2:  Attribute (`self.ctx`), constant subscript (`CTX['k']`), and transitive local alias receivers.
-  - D3:  Uncalled inner `def`/`lambda` scope isolation vs direct call propagation.
-  - D4:  PEP 567 `tok = var.set(v); try ... finally: var.reset(tok)` restoration vs missing-`finally` leak.
-  - D5:  Unreachable `var.reset(tok)` in `finally` after early `return`/`raise`/`break`/`continue` or call.
-  - D6:  Shared mutable `c = copy_context()` variable reused across consecutive `except*` handlers.
-  - D7:  `del tok` (`ast.Del`), receiver base reassignment, or `match`/`case` pattern overwrite inside `try`.
+Closes v1 defects (D1a..D4), v2.0 runtime gaps (D5..D7), BLG-3CF73DA7 bypasses (D8..D12),
+and v2.2 deep CPython 3.11+ soundness & TaskGroup precision gaps (SG-1..SG-11):
+  - D1a..D4: Bare `copy_context()` no-op, late `copy_context().run(...)`, qualified/subscript/alias receivers,
+             uncalled inner `def`/`lambda` isolation, and `try ... finally: reset(tok)` restoration.
+  - D5..D7:  Early-exit `finally`, shared `c = copy_context()` across clauses, `del tok`, base reassignment, `match`/`case`.
+  - D8a/D8b: Fail-closed `finally:` prefix whitelist (`assert False`, `[][0]`, attribute/name errors before `reset`).
+  - D9:      `import ... as tok` / `from ... import ... as tok` token or receiver shadowing inside `try:`.
+  - D10a/b:  Bound method aliases (`setter = ROLE.set; setter('admin')`) and `getattr(ROLE, 'set')('admin')`.
+  - D12a/b:  Container subscript (`box[0] = OTHER`) and attribute (`h.var = OTHER`) target mutations inside `try:`.
+  - SG-1/2:  Nested-block `if True: def f(): nonlocal tok` and pre-`try` closure `nonlocal`/`global` clobber calls.
+  - SG-3/4:  In-place container mutators (`box.pop()`, `box.clear()`) and `setattr(h, 'var', ...)` / `delattr(...)`.
+  - SG-5/6:  Expression-position bound methods (`(s := ROLE.set)('admin')`, ternary/list) and `c.run(setter, ...)` callbacks.
+  - SG-7:    Unbound descriptor calls (`ContextVar.set(ROLE, 'admin')`) and `operator.methodcaller('set', ...)(ROLE)`.
+  - SG-8:    Static container & attribute element aliasing (`box = [ROLE]`, `d = {'k': ROLE}`, `h.var = ROLE`).
+  - SG-9/10: Python 3.11+ `asyncio.TaskGroup.create_task` / `loop.call_soon(..., context=...)` & external `shared_ctx.run(...)`.
+  - SG-11:   Multi-clause ambient-to-named relay & sub-block `rebound_ctx` propagation inside `with`/`async with`/`if`.
 """
 from __future__ import annotations
 
 import ast
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-TRYSTAR_V2_VERSION: str = "2.1.0"
+TRYSTAR_V2_VERSION: str = "2.2.0"
 _NAMED_CTX_SEP: str = "::"
+
+_CONTAINER_MUTATOR_METHODS: Set[str] = {
+    "append",
+    "clear",
+    "extend",
+    "insert",
+    "pop",
+    "popitem",
+    "remove",
+    "reverse",
+    "setdefault",
+    "sort",
+    "update",
+    "__delattr__",
+    "__delitem__",
+    "__iadd__",
+    "__imul__",
+    "__setattr__",
+    "__setitem__",
+}
+
+_TASK_SPAWN_NAMES: Set[str] = {"create_task", "Task"}
+_LOOP_CALLBACK_NAMES: Dict[str, int] = {
+    "call_soon": 0,
+    "call_soon_threadsafe": 0,
+    "call_later": 1,
+    "call_at": 1,
+}
+
+
+def _is_contextvar_class_expr(expr: ast.AST) -> bool:
+    if isinstance(expr, ast.Name) and expr.id == "ContextVar":
+        return True
+    if (
+        isinstance(expr, ast.Attribute)
+        and expr.attr == "ContextVar"
+        and isinstance(expr.value, ast.Name)
+        and expr.value.id == "contextvars"
+    ):
+        return True
+    return False
+
+
+def _chase_alias_key(raw_key: str, aliases: Mapping[str, str], deps: Set[str]) -> str:
+    cur = raw_key
+    seen: Set[str] = set()
+    while cur in aliases and cur not in seen:
+        seen.add(cur)
+        cur = aliases[cur]
+        root = cur.split(".")[0].split("[")[0]
+        if root:
+            deps.add(root)
+    return cur
 
 
 def canonical_ctxvar_receiver_with_deps(expr: ast.AST, aliases: Mapping[str, str]) -> Tuple[str, Set[str]]:
-    """Resolve Name (with transitive local aliases), Attribute, or constant Subscript receiver and its base Name deps."""
+    """Resolve Name, Attribute, or constant Subscript receiver (chasing container/attr/name aliases) and base Name deps."""
+    if _is_contextvar_class_expr(expr):
+        return "", set()
     if isinstance(expr, ast.Name):
-        cur = expr.id
-        deps: Set[str] = {cur}
-        seen: Set[str] = set()
-        while cur in aliases and cur not in seen:
-            seen.add(cur)
-            cur = aliases[cur]
-            deps.add(cur.split(".")[0].split("[")[0])
-        return cur, deps
+        deps: Set[str] = {expr.id}
+        resolved = _chase_alias_key(expr.id, aliases, deps)
+        return resolved, deps
     if isinstance(expr, ast.Attribute):
         base, deps = canonical_ctxvar_receiver_with_deps(expr.value, aliases)
-        return (f"{base}.{expr.attr}", deps) if base else ("", set())
+        if not base:
+            return "", set()
+        raw = f"{base}.{expr.attr}"
+        resolved = _chase_alias_key(raw, aliases, deps)
+        return resolved, deps
     if isinstance(expr, ast.Subscript):
         base, deps = canonical_ctxvar_receiver_with_deps(expr.value, aliases)
         sl = expr.slice
         if base and isinstance(sl, ast.Constant) and isinstance(sl.value, (str, int)):
-            return f"{base}[{sl.value!r}]", deps
+            raw = f"{base}[{sl.value!r}]"
+            resolved = _chase_alias_key(raw, aliases, deps)
+            return resolved, deps
     return "", set()
 
 
 def canonical_ctxvar_receiver(expr: ast.AST, aliases: Mapping[str, str]) -> str:
-    """Resolve Name (with transitive local aliases), Attribute, or constant Subscript receiver."""
+    """Resolve Name, Attribute, or constant Subscript receiver."""
     rcvr, _ = canonical_ctxvar_receiver_with_deps(expr, aliases)
     return rcvr
+
+
+def _syntactic_lhs_slot(expr: ast.AST, aliases: Mapping[str, str]) -> str:
+    """Compute canonical LHS slot path resolving base aliases without chasing the final slot's prior alias."""
+    if isinstance(expr, ast.Attribute):
+        base = canonical_ctxvar_receiver(expr.value, aliases)
+        return f"{base}.{expr.attr}" if base else ""
+    if isinstance(expr, ast.Subscript):
+        base = canonical_ctxvar_receiver(expr.value, aliases)
+        sl = expr.slice
+        if base and isinstance(sl, ast.Constant) and isinstance(sl.value, (str, int)):
+            return f"{base}[{sl.value!r}]"
+    return ""
+
+
+def _extract_expr_root_deps(expr: ast.AST, aliases: Mapping[str, str]) -> Set[str]:
+    """Extract all root Name dependencies (including aliased roots) of an expression."""
+    _, deps = canonical_ctxvar_receiver_with_deps(expr, aliases)
+    if deps:
+        return deps
+    cur = expr
+    while isinstance(cur, (ast.Attribute, ast.Subscript)):
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        _, sub_deps = canonical_ctxvar_receiver_with_deps(cur, aliases)
+        return sub_deps | {cur.id}
+    return set()
+
+
+def _purge_name_from_maps(
+    name: str,
+    aliases: Dict[str, str],
+    method_aliases: Dict[str, Tuple[str, str]],
+) -> None:
+    prefix_dot = f"{name}."
+    prefix_sub = f"{name}["
+    stale_keys = [
+        k for k in aliases
+        if k == name or k.startswith(prefix_dot) or k.startswith(prefix_sub)
+    ]
+    for k in stale_keys:
+        aliases.pop(k, None)
+    method_aliases.pop(name, None)
 
 
 def _is_copy_context_call(expr: ast.AST, ctx_copy_vars: Set[str]) -> bool:
@@ -65,8 +171,12 @@ def _is_copy_context_call(expr: ast.AST, ctx_copy_vars: Set[str]) -> bool:
     return False
 
 
-def _classify_context_run_call(call: ast.Call, ctx_copy_vars: Set[str]) -> Tuple[str, str]:
-    """Classify `.run(fn, ...)` call as ('EPHEMERAL', ''), ('NAMED', ctx_var), or ('NONE', '')."""
+def _classify_context_run_call(
+    call: ast.Call,
+    aliases: Mapping[str, str],
+    ctx_copy_vars: Set[str],
+) -> Tuple[str, str]:
+    """Classify `.run(fn, ...)` call as ('EPHEMERAL', ''), ('NAMED', ctx_key), or ('NONE', '')."""
     fn = call.func
     if not (isinstance(fn, ast.Attribute) and fn.attr == "run" and len(call.args) >= 1):
         return "NONE", ""
@@ -75,10 +185,165 @@ def _classify_context_run_call(call: ast.Call, ctx_copy_vars: Set[str]) -> Tuple
         return "EPHEMERAL", ""
     if isinstance(recv, ast.Name) and recv.id in ctx_copy_vars:
         return "NAMED", recv.id
+    rcvr_name = canonical_ctxvar_receiver(recv, aliases)
+    if rcvr_name:
+        return "NAMED", rcvr_name
     return "NONE", ""
 
 
-def _extract_set_binding(stmt: ast.stmt, aliases: Mapping[str, str]) -> Optional[Tuple[str, str, Set[str], ast.expr]]:
+def _classify_async_or_loop_schedule(
+    call: ast.Call,
+    aliases: Mapping[str, str],
+    ctx_copy_vars: Set[str],
+) -> Tuple[str, str, Optional[ast.AST], List[ast.AST]]:
+    """Classify `create_task(coro, ..., context=...)` or `loop.call_soon(cb, ..., context=...)`."""
+    fn = call.func
+    fn_name = ""
+    if isinstance(fn, ast.Name):
+        fn_name = fn.id
+    elif isinstance(fn, ast.Attribute):
+        fn_name = fn.attr
+
+    ctx_kw_expr: Optional[ast.AST] = None
+    has_kw_star = False
+    other_kw_vals: List[ast.AST] = []
+    for kw in call.keywords:
+        if kw.arg is None:
+            has_kw_star = True
+            other_kw_vals.append(kw.value)
+        elif kw.arg == "context":
+            ctx_kw_expr = kw.value
+        else:
+            other_kw_vals.append(kw.value)
+
+    if fn_name in _TASK_SPAWN_NAMES and len(call.args) >= 1:
+        coro_node = call.args[0]
+        eager_nodes: List[ast.AST] = list(call.args[1:]) + other_kw_vals
+        if has_kw_star:
+            return "UNSAFE_DYNAMIC_CTX", "", coro_node, eager_nodes
+        if ctx_kw_expr is None or (isinstance(ctx_kw_expr, ast.Constant) and ctx_kw_expr.value is None):
+            return "TASK_EPHEMERAL", "", coro_node, eager_nodes
+        if _is_copy_context_call(ctx_kw_expr, ctx_copy_vars):
+            return "TASK_EPHEMERAL", "", coro_node, eager_nodes
+        if isinstance(ctx_kw_expr, ast.Name) and ctx_kw_expr.id in ctx_copy_vars:
+            return "TASK_NAMED", ctx_kw_expr.id, coro_node, eager_nodes
+        rcvr_ctx = canonical_ctxvar_receiver(ctx_kw_expr, aliases)
+        if rcvr_ctx:
+            return "TASK_NAMED", rcvr_ctx, coro_node, eager_nodes
+        return "UNSAFE_DYNAMIC_CTX", "", coro_node, eager_nodes + [ctx_kw_expr]
+
+    if fn_name in _LOOP_CALLBACK_NAMES:
+        cb_idx = _LOOP_CALLBACK_NAMES[fn_name]
+        if len(call.args) > cb_idx:
+            cb_node = call.args[cb_idx]
+            eager_cb_args: List[ast.AST] = [
+                a for i, a in enumerate(call.args) if i != cb_idx
+            ] + other_kw_vals
+            if has_kw_star:
+                return "UNSAFE_DYNAMIC_CTX", "", cb_node, eager_cb_args
+            if ctx_kw_expr is None or (isinstance(ctx_kw_expr, ast.Constant) and ctx_kw_expr.value is None):
+                return "CB_EPHEMERAL", "", cb_node, eager_cb_args
+            if _is_copy_context_call(ctx_kw_expr, ctx_copy_vars):
+                return "CB_EPHEMERAL", "", cb_node, eager_cb_args
+            if isinstance(ctx_kw_expr, ast.Name) and ctx_kw_expr.id in ctx_copy_vars:
+                return "CB_NAMED", ctx_kw_expr.id, cb_node, eager_cb_args
+            rcvr_ctx = canonical_ctxvar_receiver(ctx_kw_expr, aliases)
+            if rcvr_ctx:
+                return "CB_NAMED", rcvr_ctx, cb_node, eager_cb_args
+            return "UNSAFE_DYNAMIC_CTX", "", cb_node, eager_cb_args + [ctx_kw_expr]
+
+    return "NONE", "", None, []
+
+
+def _resolve_ctxvar_method_refs(
+    expr: ast.AST,
+    aliases: Mapping[str, str],
+    method_aliases: Mapping[str, Tuple[str, str]],
+) -> Set[Tuple[str, str]]:
+    """Resolve bound ContextVar method references (`ROLE.set`, alias `setter`, `getattr(ROLE, 'set')`, walrus, ternary, list)."""
+    if isinstance(expr, ast.Name):
+        if expr.id in method_aliases:
+            return {method_aliases[expr.id]}
+        return set()
+    if isinstance(expr, ast.Attribute) and expr.attr in ("get", "set", "reset"):
+        if _is_contextvar_class_expr(expr.value):
+            return set()
+        rcvr = canonical_ctxvar_receiver(expr.value, aliases)
+        return {(rcvr, expr.attr)} if rcvr else set()
+    if isinstance(expr, ast.Call):
+        fn = expr.func
+        is_getattr = (isinstance(fn, ast.Name) and fn.id == "getattr") or (
+            isinstance(fn, ast.Attribute)
+            and fn.attr == "getattr"
+            and isinstance(fn.value, ast.Name)
+            and fn.value.id == "builtins"
+        )
+        if is_getattr and len(expr.args) >= 2:
+            attr_node = expr.args[1]
+            if isinstance(attr_node, ast.Constant) and attr_node.value in ("get", "set", "reset"):
+                rcvr = canonical_ctxvar_receiver(expr.args[0], aliases)
+                if rcvr:
+                    return {(rcvr, str(attr_node.value))}
+        return set()
+    if hasattr(ast, "NamedExpr") and isinstance(expr, ast.NamedExpr):
+        return _resolve_ctxvar_method_refs(expr.value, aliases, method_aliases)
+    if isinstance(expr, ast.IfExp):
+        return _resolve_ctxvar_method_refs(expr.body, aliases, method_aliases) | _resolve_ctxvar_method_refs(
+            expr.orelse, aliases, method_aliases
+        )
+    if isinstance(expr, ast.Subscript) and isinstance(expr.value, (ast.List, ast.Tuple)):
+        elts = expr.value.elts
+        sl = expr.slice
+        if isinstance(sl, ast.Constant) and isinstance(sl.value, int) and -len(elts) <= sl.value < len(elts):
+            return _resolve_ctxvar_method_refs(elts[sl.value], aliases, method_aliases)
+        out: Set[Tuple[str, str]] = set()
+        for elt in elts:
+            out |= _resolve_ctxvar_method_refs(elt, aliases, method_aliases)
+        return out
+    return set()
+
+
+def _resolve_unbound_or_methodcaller_ops(
+    call: ast.Call,
+    aliases: Mapping[str, str],
+) -> Set[Tuple[str, str]]:
+    """Resolve `ContextVar.set(ROLE, 'admin')` and `operator.methodcaller('set', 'admin')(ROLE)`."""
+    if len(call.args) < 1:
+        return set()
+    fn = call.func
+    if isinstance(fn, ast.Attribute) and fn.attr in ("get", "set", "reset"):
+        is_cls = _is_contextvar_class_expr(fn.value) or (
+            isinstance(fn.value, ast.Call)
+            and isinstance(fn.value.func, ast.Name)
+            and fn.value.func.id == "type"
+            and len(fn.value.args) == 1
+        )
+        if is_cls:
+            rcvr = canonical_ctxvar_receiver(call.args[0], aliases)
+            if rcvr:
+                return {(rcvr, fn.attr)}
+    if isinstance(fn, ast.Call):
+        mfn = fn.func
+        is_mc = (isinstance(mfn, ast.Name) and mfn.id == "methodcaller") or (
+            isinstance(mfn, ast.Attribute)
+            and mfn.attr == "methodcaller"
+            and isinstance(mfn.value, ast.Name)
+            and mfn.value.id == "operator"
+        )
+        if is_mc and len(fn.args) >= 1 and isinstance(fn.args[0], ast.Constant):
+            op = fn.args[0].value
+            if op in ("get", "set", "reset"):
+                rcvr = canonical_ctxvar_receiver(call.args[0], aliases)
+                if rcvr:
+                    return {(rcvr, str(op))}
+    return set()
+
+
+def _extract_set_binding(
+    stmt: ast.stmt,
+    aliases: Mapping[str, str],
+    method_aliases: Mapping[str, Tuple[str, str]],
+) -> Optional[Tuple[str, str, Set[str], Optional[ast.expr]]]:
     tok_name: Optional[str] = None
     val_node: Optional[ast.expr] = None
     if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
@@ -87,19 +352,27 @@ def _extract_set_binding(stmt: ast.stmt, aliases: Mapping[str, str]) -> Optional
     elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
         tok_name = stmt.target.id
         val_node = stmt.value
-    if tok_name is None or not isinstance(val_node, ast.Call):
+    if tok_name is None or not isinstance(val_node, ast.Call) or val_node.keywords:
         return None
-    if not (
+    if (
         isinstance(val_node.func, ast.Attribute)
         and val_node.func.attr == "set"
+        and not _is_contextvar_class_expr(val_node.func.value)
         and len(val_node.args) == 1
-        and not val_node.keywords
     ):
-        return None
-    rcvr, rcvr_deps = canonical_ctxvar_receiver_with_deps(val_node.func.value, aliases)
-    if not rcvr:
-        return None
-    return tok_name, rcvr, rcvr_deps, val_node.args[0]
+        rcvr, rcvr_deps = canonical_ctxvar_receiver_with_deps(val_node.func.value, aliases)
+        if rcvr:
+            return tok_name, rcvr, rcvr_deps, val_node.args[0]
+    refs = _resolve_ctxvar_method_refs(val_node.func, aliases, method_aliases)
+    if len(refs) == 1 and len(val_node.args) == 1:
+        rcvr, op = next(iter(refs))
+        if op == "set" and rcvr:
+            root = rcvr.split(".")[0].split("[")[0]
+            deps = {root} if root else set()
+            if isinstance(val_node.func, ast.Name):
+                deps.add(val_node.func.id)
+            return tok_name, rcvr, deps, val_node.args[0]
+    return None
 
 
 def _is_matching_reset_stmt(
@@ -107,24 +380,27 @@ def _is_matching_reset_stmt(
     expected_rcvr: str,
     expected_tok: str,
     aliases: Mapping[str, str],
+    method_aliases: Mapping[str, Tuple[str, str]],
 ) -> bool:
     if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
         return False
     call = stmt.value
-    if not (
-        isinstance(call.func, ast.Attribute)
-        and call.func.attr == "reset"
-        and len(call.args) == 1
-        and not call.keywords
-    ):
+    if call.keywords or len(call.args) != 1:
         return False
     if not (isinstance(call.args[0], ast.Name) and call.args[0].id == expected_tok):
         return False
-    return canonical_ctxvar_receiver(call.func.value, aliases) == expected_rcvr
+    if isinstance(call.func, ast.Attribute) and call.func.attr == "reset" and not _is_contextvar_class_expr(call.func.value):
+        return canonical_ctxvar_receiver(call.func.value, aliases) == expected_rcvr
+    refs = _resolve_ctxvar_method_refs(call.func, aliases, method_aliases)
+    if len(refs) == 1:
+        rcvr, op = next(iter(refs))
+        return op == "reset" and rcvr == expected_rcvr
+    return False
 
 
-def _collect_store_names_shallow(stmts: Sequence[ast.stmt]) -> Set[str]:
-    """Collect all bound, deleted, or pattern-captured names (closes D7a/D7c)."""
+def _collect_store_names_shallow(stmts: Sequence[ast.stmt], aliases: Optional[Mapping[str, str]] = None) -> Set[str]:
+    """Collect bound, deleted, imported, pattern-captured, and container/attr-mutated base names (D7/D9/D12/SG-3/SG-4)."""
+    alias_map: Mapping[str, str] = aliases or {}
     out: Set[str] = set()
     for st in stmts:
         stack: List[ast.AST] = [st]
@@ -134,6 +410,23 @@ def _collect_store_names_shallow(stmts: Sequence[ast.stmt]) -> Set[str]:
                 continue
             if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)):
                 out.add(sub.id)
+            elif isinstance(sub, (ast.Subscript, ast.Attribute)) and isinstance(sub.ctx, (ast.Store, ast.Del)):
+                out |= _extract_expr_root_deps(sub.value, alias_map)
+            elif isinstance(sub, ast.AugAssign) and isinstance(sub.target, (ast.Subscript, ast.Attribute)):
+                out |= _extract_expr_root_deps(sub.target.value, alias_map)
+            elif isinstance(sub, ast.AnnAssign) and isinstance(sub.target, (ast.Subscript, ast.Attribute)):
+                out |= _extract_expr_root_deps(sub.target.value, alias_map)
+            elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+                for al in sub.names:
+                    bound = al.asname if al.asname else al.name.split(".")[0]
+                    if bound and bound != "*":
+                        out.add(bound)
+            elif isinstance(sub, ast.Call):
+                fn = sub.func
+                if isinstance(fn, ast.Name) and fn.id in ("setattr", "delattr") and len(sub.args) >= 1:
+                    out |= _extract_expr_root_deps(sub.args[0], alias_map)
+                elif isinstance(fn, ast.Attribute) and fn.attr in _CONTAINER_MUTATOR_METHODS:
+                    out |= _extract_expr_root_deps(fn.value, alias_map)
             elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 out.add(sub.name)
             elif isinstance(sub, ast.ExceptHandler) and sub.name:
@@ -150,18 +443,81 @@ def _collect_store_names_shallow(stmts: Sequence[ast.stmt]) -> Set[str]:
     return out
 
 
-def _stmt_may_abort_before_reset(stmt: ast.stmt) -> bool:
-    """Return True if executing `stmt` inside `finally` may exit or raise before reaching `reset(tok)` (closes D5)."""
-    stack: List[ast.AST] = [stmt]
-    while stack:
-        sub = stack.pop()
-        if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+def _collect_deep_nonlocal_and_helper_clobbers(
+    stmts: Sequence[ast.stmt],
+    aliases: Mapping[str, str],
+    local_fns: Mapping[str, ast.FunctionDef | ast.AsyncFunctionDef],
+) -> Set[str]:
+    """Collect any `nonlocal`/`global` declarations at arbitrary depth inside `stmts` (SG-1)
+    plus outer-scope mutations performed by pre-defined local functions called inside `stmts` (SG-2)."""
+    clobbered: Set[str] = set()
+    called_fn_names: Set[str] = set()
+
+    for st in stmts:
+        for sub in ast.walk(st):
+            if isinstance(sub, (ast.Nonlocal, ast.Global)):
+                clobbered.update(sub.names)
+            elif isinstance(sub, ast.Call):
+                if isinstance(sub.func, ast.Name) and sub.func.id in local_fns:
+                    called_fn_names.add(sub.func.id)
+                for arg in sub.args:
+                    if isinstance(arg, ast.Name) and arg.id in local_fns:
+                        called_fn_names.add(arg.id)
+
+    visited: Set[str] = set()
+    queue: List[str] = list(called_fn_names)
+    while queue:
+        fn_nm = queue.pop()
+        if fn_nm in visited or fn_nm not in local_fns:
             continue
-        if isinstance(sub, (ast.Return, ast.Raise, ast.Break, ast.Continue, ast.Call, ast.Await, ast.Yield, ast.YieldFrom)):
-            return True
-        if isinstance(sub, ast.BinOp) and isinstance(sub.op, (ast.Div, ast.FloorDiv, ast.Mod)):
-            return True
-        stack.extend(ast.iter_child_nodes(sub))
+        visited.add(fn_nm)
+        fn_def = local_fns[fn_nm]
+        param_names: Set[str] = {a.arg for a in fn_def.args.posonlyargs + fn_def.args.args + fn_def.args.kwonlyargs}
+        if fn_def.args.vararg:
+            param_names.add(fn_def.args.vararg.arg)
+        if fn_def.args.kwarg:
+            param_names.add(fn_def.args.kwarg.arg)
+        for sub in ast.walk(fn_def):
+            if isinstance(sub, (ast.Nonlocal, ast.Global)):
+                clobbered.update(sub.names)
+            elif isinstance(sub, (ast.Subscript, ast.Attribute)) and isinstance(sub.ctx, (ast.Store, ast.Del)):
+                roots = _extract_expr_root_deps(sub.value, aliases)
+                clobbered.update(roots - param_names)
+            elif isinstance(sub, ast.Call):
+                if isinstance(sub.func, ast.Name):
+                    if sub.func.id in ("setattr", "delattr") and len(sub.args) >= 1:
+                        clobbered.update(_extract_expr_root_deps(sub.args[0], aliases) - param_names)
+                    elif sub.func.id in local_fns and sub.func.id not in visited:
+                        queue.append(sub.func.id)
+                elif isinstance(sub.func, ast.Attribute) and sub.func.attr in _CONTAINER_MUTATOR_METHODS:
+                    clobbered.update(_extract_expr_root_deps(sub.func.value, aliases) - param_names)
+
+    return clobbered
+
+
+def _is_total_constant_expr(expr: ast.AST) -> bool:
+    if isinstance(expr, ast.Constant):
+        return True
+    if isinstance(expr, (ast.Tuple, ast.List)):
+        return all(_is_total_constant_expr(e) for e in expr.elts)
+    return False
+
+
+def _stmt_guaranteed_non_aborting(stmt: ast.stmt) -> bool:
+    """Fail-closed whitelist for `finally:` statements preceding `var.reset(tok)` (closes D5, D8a, D8b)."""
+    if isinstance(stmt, ast.Pass):
+        return True
+    if isinstance(stmt, ast.Expr) and _is_total_constant_expr(stmt.value):
+        return True
+    if isinstance(stmt, ast.Assign) and _is_total_constant_expr(stmt.value):
+        return all(isinstance(t, ast.Name) for t in stmt.targets)
+    if (
+        isinstance(stmt, ast.AnnAssign)
+        and isinstance(stmt.target, ast.Name)
+        and isinstance(stmt.annotation, ast.Name)
+        and (stmt.value is None or _is_total_constant_expr(stmt.value))
+    ):
+        return True
     return False
 
 
@@ -172,7 +528,7 @@ def _display_slot_name(slot_key: str) -> str:
 
 
 class TryStarContextVarAuditorV2:
-    """Flow- and scope-sensitive PEP 654 except* ContextVar isolation auditor (v2.1)."""
+    """Flow-, alias-, and TaskGroup-aware PEP 654 except* ContextVar isolation auditor (v2.2.0)."""
 
     def __init__(self) -> None:
         self.findings: List[Dict[str, Any]] = []
@@ -180,15 +536,44 @@ class TryStarContextVarAuditorV2:
     def audit_tree(self, tree: ast.AST) -> List[Dict[str, Any]]:
         self.findings = []
         if isinstance(tree, ast.Module):
-            self._scan_block(tree.body, {}, set(), inside_isolated_run=False)
+            self._scan_block(tree.body, {}, {}, set(), inside_isolated_run=False)
         elif isinstance(tree, ast.stmt):
-            self._scan_block([tree], {}, set(), inside_isolated_run=False)
+            self._scan_block([tree], {}, {}, set(), inside_isolated_run=False)
         return list(self.findings)
+
+    def _record_context_effects(
+        self,
+        *,
+        is_ephemeral: bool,
+        ctx_key: str,
+        r_cb: Set[str],
+        sw_cb: Set[str],
+        inside_isolated_run: bool,
+        ambient_reads: Set[str],
+        scoped_writes: Set[str],
+        unrestored_writes: Set[str],
+        rebound_ctx_vars: Optional[Set[str]],
+    ) -> None:
+        if is_ephemeral:
+            ambient_reads |= r_cb
+            scoped_writes |= sw_cb
+        else:
+            is_fresh_local = rebound_ctx_vars is not None and ctx_key in rebound_ctx_vars
+            for r_slot in r_cb:
+                ambient_reads.add(r_slot)
+                if not is_fresh_local:
+                    ambient_reads.add(f"{ctx_key}{_NAMED_CTX_SEP}{r_slot}")
+            for w_slot in sw_cb:
+                named_slot = f"{ctx_key}{_NAMED_CTX_SEP}{w_slot}"
+                scoped_writes.add(named_slot)
+                if not inside_isolated_run:
+                    unrestored_writes.add(named_slot)
 
     def _scan_callback_target(
         self,
         target_fn: ast.AST,
         aliases: Mapping[str, str],
+        method_aliases: Mapping[str, Tuple[str, str]],
         local_fns: Mapping[str, ast.FunctionDef | ast.AsyncFunctionDef],
         *,
         inside_isolated_run: bool,
@@ -197,20 +582,24 @@ class TryStarContextVarAuditorV2:
         r_cb: Set[str] = set()
         sw_cb: Set[str] = set()
         uw_cb: Set[str] = set()
-        if isinstance(target_fn, ast.Attribute):
-            rcvr = canonical_ctxvar_receiver(target_fn.value, aliases)
-            if rcvr:
-                if target_fn.attr == "get":
+
+        method_refs = _resolve_ctxvar_method_refs(target_fn, aliases, method_aliases)
+        if method_refs:
+            for rcvr, op in method_refs:
+                if op == "get":
                     r_cb.add(rcvr)
-                elif target_fn.attr in ("set", "reset"):
+                elif op in ("set", "reset"):
                     sw_cb.add(rcvr)
                     if not inside_isolated_run:
                         uw_cb.add(rcvr)
-        elif isinstance(target_fn, ast.Name) and target_fn.id in local_fns and target_fn.id not in visiting_fns:
+            return r_cb, sw_cb, uw_cb
+
+        if isinstance(target_fn, ast.Name) and target_fn.id in local_fns and target_fn.id not in visiting_fns:
             fn_def = local_fns[target_fn.id]
             r_sub, sw_sub, uw_sub, _ = self._scan_block(
                 fn_def.body,
                 aliases,
+                method_aliases,
                 set(),
                 inside_isolated_run=inside_isolated_run,
                 parent_local_fns=local_fns,
@@ -221,9 +610,11 @@ class TryStarContextVarAuditorV2:
             if not inside_isolated_run:
                 uw_cb |= uw_sub
         elif isinstance(target_fn, ast.Lambda):
+            temp_methods = dict(method_aliases)
             self._scan_expr(
                 target_fn.body,
                 aliases,
+                temp_methods,
                 set(),
                 local_fns,
                 inside_isolated_run=inside_isolated_run,
@@ -234,10 +625,72 @@ class TryStarContextVarAuditorV2:
             )
         return r_cb, sw_cb, uw_cb
 
+    def _scan_coroutine_target(
+        self,
+        coro_expr: ast.AST,
+        aliases: Mapping[str, str],
+        method_aliases: Dict[str, Tuple[str, str]],
+        ctx_copy_vars: Set[str],
+        local_fns: Mapping[str, ast.FunctionDef | ast.AsyncFunctionDef],
+        *,
+        inside_isolated_run: bool,
+        caller_reads: Set[str],
+        caller_sw: Set[str],
+        caller_uw: Set[str],
+        visiting_fns: Set[str],
+        rebound_ctx_vars: Optional[Set[str]],
+    ) -> Tuple[Set[str], Set[str], Set[str]]:
+        if (
+            isinstance(coro_expr, ast.Call)
+            and isinstance(coro_expr.func, ast.Name)
+            and coro_expr.func.id in local_fns
+            and coro_expr.func.id not in visiting_fns
+        ):
+            for arg in coro_expr.args:
+                self._scan_expr(
+                    arg, aliases, method_aliases, ctx_copy_vars, local_fns,
+                    inside_isolated_run=inside_isolated_run,
+                    ambient_reads=caller_reads, scoped_writes=caller_sw,
+                    unrestored_writes=caller_uw, visiting_fns=visiting_fns,
+                    rebound_ctx_vars=rebound_ctx_vars,
+                )
+            for kw in coro_expr.keywords:
+                self._scan_expr(
+                    kw.value, aliases, method_aliases, ctx_copy_vars, local_fns,
+                    inside_isolated_run=inside_isolated_run,
+                    ambient_reads=caller_reads, scoped_writes=caller_sw,
+                    unrestored_writes=caller_uw, visiting_fns=visiting_fns,
+                    rebound_ctx_vars=rebound_ctx_vars,
+                )
+            fn_def = local_fns[coro_expr.func.id]
+            r_sub, sw_sub, uw_sub, _ = self._scan_block(
+                fn_def.body,
+                aliases,
+                method_aliases,
+                set(),
+                inside_isolated_run=True,
+                parent_local_fns=local_fns,
+                visiting_fns=visiting_fns | {coro_expr.func.id},
+            )
+            return r_sub, sw_sub, uw_sub
+
+        r_c: Set[str] = set()
+        sw_c: Set[str] = set()
+        uw_c: Set[str] = set()
+        self._scan_expr(
+            coro_expr, aliases, method_aliases, ctx_copy_vars, local_fns,
+            inside_isolated_run=True,
+            ambient_reads=r_c, scoped_writes=sw_c,
+            unrestored_writes=uw_c, visiting_fns=visiting_fns,
+            rebound_ctx_vars=rebound_ctx_vars,
+        )
+        return r_c, sw_c, uw_c
+
     def _scan_expr(
         self,
         expr: Optional[ast.AST],
         aliases: Mapping[str, str],
+        method_aliases: Dict[str, Tuple[str, str]],
         ctx_copy_vars: Set[str],
         local_fns: Mapping[str, ast.FunctionDef | ast.AsyncFunctionDef],
         *,
@@ -250,13 +703,30 @@ class TryStarContextVarAuditorV2:
     ) -> None:
         if expr is None or isinstance(expr, ast.Lambda):
             return
+
+        if hasattr(ast, "NamedExpr") and isinstance(expr, ast.NamedExpr):
+            self._scan_expr(
+                expr.value, aliases, method_aliases, ctx_copy_vars, local_fns,
+                inside_isolated_run=inside_isolated_run,
+                ambient_reads=ambient_reads, scoped_writes=scoped_writes,
+                unrestored_writes=unrestored_writes, visiting_fns=visiting_fns,
+                rebound_ctx_vars=rebound_ctx_vars,
+            )
+            if isinstance(expr.target, ast.Name):
+                m_refs = _resolve_ctxvar_method_refs(expr.value, aliases, method_aliases)
+                if len(m_refs) == 1:
+                    method_aliases[expr.target.id] = next(iter(m_refs))
+                else:
+                    method_aliases.pop(expr.target.id, None)
+            return
+
         if isinstance(expr, ast.Call):
-            run_kind, ctx_var = _classify_context_run_call(expr, ctx_copy_vars)
+            run_kind, ctx_var = _classify_context_run_call(expr, aliases, ctx_copy_vars)
             if run_kind in ("EPHEMERAL", "NAMED"):
                 target_fn = expr.args[0]
                 for arg in expr.args[1:]:
                     self._scan_expr(
-                        arg, aliases, ctx_copy_vars, local_fns,
+                        arg, aliases, method_aliases, ctx_copy_vars, local_fns,
                         inside_isolated_run=inside_isolated_run,
                         ambient_reads=ambient_reads, scoped_writes=scoped_writes,
                         unrestored_writes=unrestored_writes, visiting_fns=visiting_fns,
@@ -264,38 +734,109 @@ class TryStarContextVarAuditorV2:
                     )
                 for kw in expr.keywords:
                     self._scan_expr(
-                        kw.value, aliases, ctx_copy_vars, local_fns,
+                        kw.value, aliases, method_aliases, ctx_copy_vars, local_fns,
                         inside_isolated_run=inside_isolated_run,
                         ambient_reads=ambient_reads, scoped_writes=scoped_writes,
                         unrestored_writes=unrestored_writes, visiting_fns=visiting_fns,
                         rebound_ctx_vars=rebound_ctx_vars,
                     )
                 r_cb, sw_cb, _ = self._scan_callback_target(
-                    target_fn, aliases, local_fns,
+                    target_fn, aliases, method_aliases, local_fns,
                     inside_isolated_run=True, visiting_fns=visiting_fns,
                 )
-                if run_kind == "EPHEMERAL":
-                    ambient_reads |= r_cb
-                    scoped_writes |= sw_cb
-                else:
-                    is_fresh_local = rebound_ctx_vars is not None and ctx_var in rebound_ctx_vars
-                    for r_slot in r_cb:
-                        ambient_reads.add(r_slot)
-                        if not is_fresh_local:
-                            ambient_reads.add(f"{ctx_var}{_NAMED_CTX_SEP}{r_slot}")
-                    for w_slot in sw_cb:
-                        named_slot = f"{ctx_var}{_NAMED_CTX_SEP}{w_slot}"
-                        scoped_writes.add(named_slot)
-                        if not inside_isolated_run:
-                            unrestored_writes.add(named_slot)
+                self._record_context_effects(
+                    is_ephemeral=(run_kind == "EPHEMERAL"),
+                    ctx_key=ctx_var,
+                    r_cb=r_cb,
+                    sw_cb=sw_cb,
+                    inside_isolated_run=inside_isolated_run,
+                    ambient_reads=ambient_reads,
+                    scoped_writes=scoped_writes,
+                    unrestored_writes=unrestored_writes,
+                    rebound_ctx_vars=rebound_ctx_vars,
+                )
                 return
 
-            if isinstance(expr.func, ast.Attribute):
-                rcvr = canonical_ctxvar_receiver(expr.func.value, aliases)
-                if rcvr:
-                    if expr.func.attr == "get":
+            sched_mode, sched_ctx, sched_target, eager_args = _classify_async_or_loop_schedule(
+                expr, aliases, ctx_copy_vars
+            )
+            if sched_mode != "NONE" and sched_target is not None:
+                self._scan_expr(
+                    expr.func, aliases, method_aliases, ctx_copy_vars, local_fns,
+                    inside_isolated_run=inside_isolated_run,
+                    ambient_reads=ambient_reads, scoped_writes=scoped_writes,
+                    unrestored_writes=unrestored_writes, visiting_fns=visiting_fns,
+                    rebound_ctx_vars=rebound_ctx_vars,
+                )
+                for ea in eager_args:
+                    self._scan_expr(
+                        ea, aliases, method_aliases, ctx_copy_vars, local_fns,
+                        inside_isolated_run=inside_isolated_run,
+                        ambient_reads=ambient_reads, scoped_writes=scoped_writes,
+                        unrestored_writes=unrestored_writes, visiting_fns=visiting_fns,
+                        rebound_ctx_vars=rebound_ctx_vars,
+                    )
+                if sched_mode in ("TASK_EPHEMERAL", "TASK_NAMED"):
+                    r_cb, sw_cb, _ = self._scan_coroutine_target(
+                        sched_target, aliases, method_aliases, ctx_copy_vars, local_fns,
+                        inside_isolated_run=inside_isolated_run,
+                        caller_reads=ambient_reads, caller_sw=scoped_writes,
+                        caller_uw=unrestored_writes, visiting_fns=visiting_fns,
+                        rebound_ctx_vars=rebound_ctx_vars,
+                    )
+                    self._record_context_effects(
+                        is_ephemeral=(sched_mode == "TASK_EPHEMERAL"),
+                        ctx_key=sched_ctx,
+                        r_cb=r_cb,
+                        sw_cb=sw_cb,
+                        inside_isolated_run=inside_isolated_run,
+                        ambient_reads=ambient_reads,
+                        scoped_writes=scoped_writes,
+                        unrestored_writes=unrestored_writes,
+                        rebound_ctx_vars=rebound_ctx_vars,
+                    )
+                    return
+                if sched_mode in ("CB_EPHEMERAL", "CB_NAMED"):
+                    r_cb, sw_cb, _ = self._scan_callback_target(
+                        sched_target, aliases, method_aliases, local_fns,
+                        inside_isolated_run=True, visiting_fns=visiting_fns,
+                    )
+                    self._record_context_effects(
+                        is_ephemeral=(sched_mode == "CB_EPHEMERAL"),
+                        ctx_key=sched_ctx,
+                        r_cb=r_cb,
+                        sw_cb=sw_cb,
+                        inside_isolated_run=inside_isolated_run,
+                        ambient_reads=ambient_reads,
+                        scoped_writes=scoped_writes,
+                        unrestored_writes=unrestored_writes,
+                        rebound_ctx_vars=rebound_ctx_vars,
+                    )
+                    return
+                r_cb, sw_cb, uw_cb = self._scan_callback_target(
+                    sched_target, aliases, method_aliases, local_fns,
+                    inside_isolated_run=inside_isolated_run, visiting_fns=visiting_fns,
+                )
+                ambient_reads |= r_cb
+                scoped_writes |= sw_cb
+                unrestored_writes |= uw_cb
+                self._scan_expr(
+                    sched_target, aliases, method_aliases, ctx_copy_vars, local_fns,
+                    inside_isolated_run=inside_isolated_run,
+                    ambient_reads=ambient_reads, scoped_writes=scoped_writes,
+                    unrestored_writes=unrestored_writes, visiting_fns=visiting_fns,
+                    rebound_ctx_vars=rebound_ctx_vars,
+                )
+                return
+
+            direct_refs = _resolve_ctxvar_method_refs(expr.func, aliases, method_aliases)
+            unbound_refs = _resolve_unbound_or_methodcaller_ops(expr, aliases)
+            all_ops = direct_refs | unbound_refs
+            if all_ops:
+                for rcvr, op in all_ops:
+                    if op == "get":
                         ambient_reads.add(rcvr)
-                    elif expr.func.attr in ("set", "reset"):
+                    elif op in ("set", "reset"):
                         scoped_writes.add(rcvr)
                         if not inside_isolated_run:
                             unrestored_writes.add(rcvr)
@@ -304,6 +845,7 @@ class TryStarContextVarAuditorV2:
                 r_sub, sw_sub, uw_sub, _ = self._scan_block(
                     fn_def.body,
                     aliases,
+                    method_aliases,
                     ctx_copy_vars,
                     inside_isolated_run=inside_isolated_run,
                     parent_local_fns=local_fns,
@@ -315,7 +857,7 @@ class TryStarContextVarAuditorV2:
                     unrestored_writes |= uw_sub
             elif isinstance(expr.func, ast.Lambda):
                 self._scan_expr(
-                    expr.func.body, aliases, ctx_copy_vars, local_fns,
+                    expr.func.body, aliases, method_aliases, ctx_copy_vars, local_fns,
                     inside_isolated_run=inside_isolated_run,
                     ambient_reads=ambient_reads, scoped_writes=scoped_writes,
                     unrestored_writes=unrestored_writes, visiting_fns=visiting_fns,
@@ -323,7 +865,7 @@ class TryStarContextVarAuditorV2:
                 )
 
             self._scan_expr(
-                expr.func, aliases, ctx_copy_vars, local_fns,
+                expr.func, aliases, method_aliases, ctx_copy_vars, local_fns,
                 inside_isolated_run=inside_isolated_run,
                 ambient_reads=ambient_reads, scoped_writes=scoped_writes,
                 unrestored_writes=unrestored_writes, visiting_fns=visiting_fns,
@@ -331,7 +873,7 @@ class TryStarContextVarAuditorV2:
             )
             for arg in expr.args:
                 self._scan_expr(
-                    arg, aliases, ctx_copy_vars, local_fns,
+                    arg, aliases, method_aliases, ctx_copy_vars, local_fns,
                     inside_isolated_run=inside_isolated_run,
                     ambient_reads=ambient_reads, scoped_writes=scoped_writes,
                     unrestored_writes=unrestored_writes, visiting_fns=visiting_fns,
@@ -339,7 +881,7 @@ class TryStarContextVarAuditorV2:
                 )
             for kw in expr.keywords:
                 self._scan_expr(
-                    kw.value, aliases, ctx_copy_vars, local_fns,
+                    kw.value, aliases, method_aliases, ctx_copy_vars, local_fns,
                     inside_isolated_run=inside_isolated_run,
                     ambient_reads=ambient_reads, scoped_writes=scoped_writes,
                     unrestored_writes=unrestored_writes, visiting_fns=visiting_fns,
@@ -350,27 +892,85 @@ class TryStarContextVarAuditorV2:
         for child in ast.iter_child_nodes(expr):
             if isinstance(child, ast.expr):
                 self._scan_expr(
-                    child, aliases, ctx_copy_vars, local_fns,
+                    child, aliases, method_aliases, ctx_copy_vars, local_fns,
                     inside_isolated_run=inside_isolated_run,
                     ambient_reads=ambient_reads, scoped_writes=scoped_writes,
                     unrestored_writes=unrestored_writes, visiting_fns=visiting_fns,
                     rebound_ctx_vars=rebound_ctx_vars,
                 )
 
+    def _bind_rhs_aliases(
+        self,
+        lhs_name: str,
+        rhs: ast.AST,
+        aliases: Dict[str, str],
+        method_aliases: Dict[str, Tuple[str, str]],
+        ctx_copies: Set[str],
+        rebound_ctx: Set[str],
+        *,
+        track_local_rebound_ctx: bool,
+    ) -> None:
+        if _is_copy_context_call(rhs, ctx_copies):
+            _purge_name_from_maps(lhs_name, aliases, method_aliases)
+            ctx_copies.add(lhs_name)
+            if track_local_rebound_ctx:
+                rebound_ctx.add(lhs_name)
+            return
+
+        ctx_copies.discard(lhs_name)
+        rebound_ctx.discard(lhs_name)
+
+        m_refs = _resolve_ctxvar_method_refs(rhs, aliases, method_aliases)
+        if len(m_refs) == 1:
+            _purge_name_from_maps(lhs_name, aliases, method_aliases)
+            method_aliases[lhs_name] = next(iter(m_refs))
+            return
+
+        if isinstance(rhs, (ast.List, ast.Tuple)):
+            elem_bindings: List[Tuple[int, str]] = []
+            for i, elt in enumerate(rhs.elts):
+                r_elt = canonical_ctxvar_receiver(elt, aliases)
+                if r_elt:
+                    elem_bindings.append((i, r_elt))
+            _purge_name_from_maps(lhs_name, aliases, method_aliases)
+            for i, r_elt in elem_bindings:
+                aliases[f"{lhs_name}[{i!r}]"] = r_elt
+            return
+
+        if isinstance(rhs, ast.Dict):
+            dict_bindings: List[Tuple[str | int, str]] = []
+            for k_node, v_node in zip(rhs.keys, rhs.values):
+                if k_node is not None and isinstance(k_node, ast.Constant) and isinstance(k_node.value, (str, int)):
+                    r_val = canonical_ctxvar_receiver(v_node, aliases)
+                    if r_val:
+                        dict_bindings.append((k_node.value, r_val))
+            _purge_name_from_maps(lhs_name, aliases, method_aliases)
+            for k_val, r_val in dict_bindings:
+                aliases[f"{lhs_name}[{k_val!r}]"] = r_val
+            return
+
+        rcvr_rhs = canonical_ctxvar_receiver(rhs, aliases)
+        _purge_name_from_maps(lhs_name, aliases, method_aliases)
+        if rcvr_rhs and rcvr_rhs != lhs_name:
+            aliases[lhs_name] = rcvr_rhs
+
     def _scan_block(
         self,
         stmts: Sequence[ast.stmt],
         init_aliases: Mapping[str, str],
+        init_method_aliases: Mapping[str, Tuple[str, str]],
         init_ctx_copies: Set[str],
         *,
         inside_isolated_run: bool,
         parent_local_fns: Optional[Mapping[str, ast.FunctionDef | ast.AsyncFunctionDef]] = None,
         visiting_fns: Optional[Set[str]] = None,
         track_local_rebound_ctx: bool = False,
+        init_rebound_ctx: Optional[Set[str]] = None,
     ) -> Tuple[Set[str], Set[str], Set[str], Set[str]]:
         aliases: Dict[str, str] = dict(init_aliases)
+        method_aliases: Dict[str, Tuple[str, str]] = dict(init_method_aliases)
         ctx_copies: Set[str] = set(init_ctx_copies)
-        rebound_ctx: Set[str] = set()
+        rebound_ctx: Set[str] = set(init_rebound_ctx or set())
         local_fns: Dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = dict(parent_local_fns or {})
         active_visiting: Set[str] = set(visiting_fns or set())
 
@@ -384,74 +984,90 @@ class TryStarContextVarAuditorV2:
         while idx < n:
             st = stmts[idx]
 
-            binding = _extract_set_binding(st, aliases)
+            binding = _extract_set_binding(st, aliases, method_aliases)
             if binding is not None and (idx + 1) < n and isinstance(stmts[idx + 1], ast.Try):
                 tok_name, rcvr, rcvr_deps, val_expr = binding
                 try_node = stmts[idx + 1]
                 assert isinstance(try_node, ast.Try)
                 protected_names = {tok_name} | rcvr_deps
+                try_nonfinal_stmts: List[ast.stmt] = list(try_node.body) + list(try_node.orelse)
+                for h in try_node.handlers:
+                    try_nonfinal_stmts.extend(h.body)
                 mutated_in_try = (
-                    _collect_store_names_shallow(try_node.body)
-                    | _collect_store_names_shallow(try_node.orelse)
+                    _collect_store_names_shallow(try_node.body, aliases)
+                    | _collect_store_names_shallow(try_node.orelse, aliases)
+                    | _collect_deep_nonlocal_and_helper_clobbers(try_nonfinal_stmts, aliases, local_fns)
                 )
                 for h in try_node.handlers:
-                    mutated_in_try |= _collect_store_names_shallow(h.body)
+                    mutated_in_try |= _collect_store_names_shallow(h.body, aliases)
                     if h.name:
                         mutated_in_try.add(h.name)
 
                 reset_pos: Optional[int] = None
                 if not (protected_names & mutated_in_try) and try_node.finalbody:
                     for f_i, f_stmt in enumerate(try_node.finalbody):
-                        if _is_matching_reset_stmt(f_stmt, rcvr, tok_name, aliases):
+                        if _is_matching_reset_stmt(f_stmt, rcvr, tok_name, aliases, method_aliases):
                             reset_pos = f_i
                             break
-                        if _stmt_may_abort_before_reset(f_stmt):
+                        if not _stmt_guaranteed_non_aborting(f_stmt):
                             break
-                        if protected_names & _collect_store_names_shallow([f_stmt]):
+                        f_clobber = _collect_store_names_shallow([f_stmt], aliases) | _collect_deep_nonlocal_and_helper_clobbers(
+                            [f_stmt], aliases, local_fns
+                        )
+                        if protected_names & f_clobber:
                             break
 
                 if reset_pos is not None:
                     self._scan_expr(
-                        val_expr, aliases, ctx_copies, local_fns,
+                        val_expr, aliases, method_aliases, ctx_copies, local_fns,
                         inside_isolated_run=inside_isolated_run,
                         ambient_reads=ambient_reads, scoped_writes=scoped_writes,
                         unrestored_writes=unrestored_writes, visiting_fns=active_visiting,
                         rebound_ctx_vars=rebound_ctx if track_local_rebound_ctx else None,
                     )
                     scoped_writes.add(rcvr)
-                    aliases.pop(tok_name, None)
+                    _purge_name_from_maps(tok_name, aliases, method_aliases)
                     ctx_copies.discard(tok_name)
                     rebound_ctx.discard(tok_name)
 
                     for sub_block in (try_node.body, try_node.orelse):
                         r_b, sw_b, uw_b, _ = self._scan_block(
-                            sub_block, aliases, ctx_copies,
+                            sub_block, aliases, method_aliases, ctx_copies,
                             inside_isolated_run=inside_isolated_run,
                             parent_local_fns=local_fns, visiting_fns=active_visiting,
+                            track_local_rebound_ctx=track_local_rebound_ctx,
+                            init_rebound_ctx=rebound_ctx if track_local_rebound_ctx else None,
                         )
                         ambient_reads |= r_b
                         scoped_writes |= sw_b
                         unrestored_writes |= uw_b
                     for h in try_node.handlers:
                         r_h, sw_h, uw_h, _ = self._scan_block(
-                            h.body, aliases, ctx_copies,
+                            h.body, aliases, method_aliases, ctx_copies,
                             inside_isolated_run=inside_isolated_run,
                             parent_local_fns=local_fns, visiting_fns=active_visiting,
+                            track_local_rebound_ctx=track_local_rebound_ctx,
+                            init_rebound_ctx=rebound_ctx if track_local_rebound_ctx else None,
                         )
                         ambient_reads |= r_h
                         scoped_writes |= sw_h
                         unrestored_writes |= uw_h
                     rem_final = [fs for fi, fs in enumerate(try_node.finalbody) if fi != reset_pos]
                     r_f, sw_f, uw_f, _ = self._scan_block(
-                        rem_final, aliases, ctx_copies,
+                        rem_final, aliases, method_aliases, ctx_copies,
                         inside_isolated_run=inside_isolated_run,
                         parent_local_fns=local_fns, visiting_fns=active_visiting,
+                        track_local_rebound_ctx=track_local_rebound_ctx,
+                        init_rebound_ctx=rebound_ctx if track_local_rebound_ctx else None,
                     )
                     ambient_reads |= r_f
                     scoped_writes |= sw_f
                     unrestored_writes |= uw_f
-                    for m_nm in _collect_store_names_shallow([try_node]):
-                        aliases.pop(m_nm, None)
+                    all_try_mut = _collect_store_names_shallow([try_node], aliases) | _collect_deep_nonlocal_and_helper_clobbers(
+                        [try_node], aliases, local_fns
+                    )
+                    for m_nm in all_try_mut:
+                        _purge_name_from_maps(m_nm, aliases, method_aliases)
                         ctx_copies.discard(m_nm)
                         rebound_ctx.discard(m_nm)
                     exported_ctx_copies = set(ctx_copies)
@@ -460,31 +1076,33 @@ class TryStarContextVarAuditorV2:
 
             if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 local_fns[st.name] = st
-                aliases.pop(st.name, None)
+                _purge_name_from_maps(st.name, aliases, method_aliases)
                 ctx_copies.discard(st.name)
                 rebound_ctx.discard(st.name)
-                self._scan_block(st.body, {}, set(), inside_isolated_run=False)
+                self._scan_block(st.body, {}, {}, set(), inside_isolated_run=False)
                 idx += 1
                 continue
 
             if isinstance(st, ast.ClassDef):
-                aliases.pop(st.name, None)
+                _purge_name_from_maps(st.name, aliases, method_aliases)
                 ctx_copies.discard(st.name)
                 rebound_ctx.discard(st.name)
-                self._scan_block(st.body, {}, set(), inside_isolated_run=False)
+                self._scan_block(st.body, {}, {}, set(), inside_isolated_run=False)
                 idx += 1
                 continue
 
             if hasattr(ast, "TryStar") and isinstance(st, ast.TryStar):
                 r_ts, sw_ts, uw_ts = self._audit_trystar_node(
-                    st, aliases, ctx_copies,
+                    st, aliases, method_aliases, ctx_copies,
                     inside_isolated_run=inside_isolated_run, local_fns=local_fns,
                 )
                 ambient_reads |= r_ts
                 scoped_writes |= sw_ts
                 unrestored_writes |= uw_ts
-                for m_nm in _collect_store_names_shallow([st]):
-                    aliases.pop(m_nm, None)
+                for m_nm in _collect_store_names_shallow([st], aliases) | _collect_deep_nonlocal_and_helper_clobbers(
+                    [st], aliases, local_fns
+                ):
+                    _purge_name_from_maps(m_nm, aliases, method_aliases)
                     ctx_copies.discard(m_nm)
                     rebound_ctx.discard(m_nm)
                 exported_ctx_copies = set(ctx_copies)
@@ -493,7 +1111,7 @@ class TryStarContextVarAuditorV2:
 
             if isinstance(st, ast.Assign):
                 self._scan_expr(
-                    st.value, aliases, ctx_copies, local_fns,
+                    st.value, aliases, method_aliases, ctx_copies, local_fns,
                     inside_isolated_run=inside_isolated_run,
                     ambient_reads=ambient_reads, scoped_writes=scoped_writes,
                     unrestored_writes=unrestored_writes, visiting_fns=active_visiting,
@@ -501,30 +1119,37 @@ class TryStarContextVarAuditorV2:
                 )
                 for tgt in st.targets:
                     self._scan_expr(
-                        tgt, aliases, ctx_copies, local_fns,
+                        tgt, aliases, method_aliases, ctx_copies, local_fns,
                         inside_isolated_run=inside_isolated_run,
                         ambient_reads=ambient_reads, scoped_writes=scoped_writes,
                         unrestored_writes=unrestored_writes, visiting_fns=active_visiting,
                         rebound_ctx_vars=rebound_ctx if track_local_rebound_ctx else None,
                     )
                 if len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
-                    nm = st.targets[0].id
-                    if _is_copy_context_call(st.value, ctx_copies):
-                        ctx_copies.add(nm)
-                        if track_local_rebound_ctx:
-                            rebound_ctx.add(nm)
-                        aliases.pop(nm, None)
+                    self._bind_rhs_aliases(
+                        st.targets[0].id,
+                        st.value,
+                        aliases,
+                        method_aliases,
+                        ctx_copies,
+                        rebound_ctx,
+                        track_local_rebound_ctx=track_local_rebound_ctx,
+                    )
+                elif len(st.targets) == 1 and isinstance(st.targets[0], (ast.Attribute, ast.Subscript)):
+                    lhs_slot = _syntactic_lhs_slot(st.targets[0], aliases)
+                    rhs_rcvr = canonical_ctxvar_receiver(st.value, aliases)
+                    if lhs_slot:
+                        aliases.pop(lhs_slot, None)
+                        if rhs_rcvr and rhs_rcvr != lhs_slot:
+                            aliases[lhs_slot] = rhs_rcvr
                     else:
-                        ctx_copies.discard(nm)
-                        rebound_ctx.discard(nm)
-                        rcvr_rhs = canonical_ctxvar_receiver(st.value, aliases)
-                        if rcvr_rhs and rcvr_rhs != nm:
-                            aliases[nm] = rcvr_rhs
-                        else:
-                            aliases.pop(nm, None)
+                        for m_nm in _collect_store_names_shallow([st], aliases):
+                            _purge_name_from_maps(m_nm, aliases, method_aliases)
+                            ctx_copies.discard(m_nm)
+                            rebound_ctx.discard(m_nm)
                 else:
-                    for m_nm in _collect_store_names_shallow([st]):
-                        aliases.pop(m_nm, None)
+                    for m_nm in _collect_store_names_shallow([st], aliases):
+                        _purge_name_from_maps(m_nm, aliases, method_aliases)
                         ctx_copies.discard(m_nm)
                         rebound_ctx.discard(m_nm)
                 exported_ctx_copies = set(ctx_copies)
@@ -533,34 +1158,36 @@ class TryStarContextVarAuditorV2:
 
             if isinstance(st, ast.AnnAssign):
                 self._scan_expr(
-                    st.value, aliases, ctx_copies, local_fns,
+                    st.value, aliases, method_aliases, ctx_copies, local_fns,
                     inside_isolated_run=inside_isolated_run,
                     ambient_reads=ambient_reads, scoped_writes=scoped_writes,
                     unrestored_writes=unrestored_writes, visiting_fns=active_visiting,
                     rebound_ctx_vars=rebound_ctx if track_local_rebound_ctx else None,
                 )
                 if isinstance(st.target, ast.Name) and st.value is not None:
-                    nm = st.target.id
-                    if _is_copy_context_call(st.value, ctx_copies):
-                        ctx_copies.add(nm)
-                        if track_local_rebound_ctx:
-                            rebound_ctx.add(nm)
-                        aliases.pop(nm, None)
-                    else:
-                        ctx_copies.discard(nm)
-                        rebound_ctx.discard(nm)
-                        rcvr_rhs = canonical_ctxvar_receiver(st.value, aliases)
-                        if rcvr_rhs and rcvr_rhs != nm:
-                            aliases[nm] = rcvr_rhs
-                        else:
-                            aliases.pop(nm, None)
+                    self._bind_rhs_aliases(
+                        st.target.id,
+                        st.value,
+                        aliases,
+                        method_aliases,
+                        ctx_copies,
+                        rebound_ctx,
+                        track_local_rebound_ctx=track_local_rebound_ctx,
+                    )
+                elif isinstance(st.target, (ast.Attribute, ast.Subscript)) and st.value is not None:
+                    lhs_slot = _syntactic_lhs_slot(st.target, aliases)
+                    rhs_rcvr = canonical_ctxvar_receiver(st.value, aliases)
+                    if lhs_slot:
+                        aliases.pop(lhs_slot, None)
+                        if rhs_rcvr and rhs_rcvr != lhs_slot:
+                            aliases[lhs_slot] = rhs_rcvr
                 exported_ctx_copies = set(ctx_copies)
                 idx += 1
                 continue
 
             if isinstance(st, ast.If):
                 self._scan_expr(
-                    st.test, aliases, ctx_copies, local_fns,
+                    st.test, aliases, method_aliases, ctx_copies, local_fns,
                     inside_isolated_run=inside_isolated_run,
                     ambient_reads=ambient_reads, scoped_writes=scoped_writes,
                     unrestored_writes=unrestored_writes, visiting_fns=active_visiting,
@@ -568,15 +1195,19 @@ class TryStarContextVarAuditorV2:
                 )
                 for sub_b in (st.body, st.orelse):
                     r_b, sw_b, uw_b, _ = self._scan_block(
-                        sub_b, aliases, ctx_copies,
+                        sub_b, aliases, method_aliases, ctx_copies,
                         inside_isolated_run=inside_isolated_run,
                         parent_local_fns=local_fns, visiting_fns=active_visiting,
+                        track_local_rebound_ctx=track_local_rebound_ctx,
+                        init_rebound_ctx=rebound_ctx if track_local_rebound_ctx else None,
                     )
                     ambient_reads |= r_b
                     scoped_writes |= sw_b
                     unrestored_writes |= uw_b
-                for m_nm in _collect_store_names_shallow([st]):
-                    aliases.pop(m_nm, None)
+                for m_nm in _collect_store_names_shallow([st], aliases) | _collect_deep_nonlocal_and_helper_clobbers(
+                    [st], aliases, local_fns
+                ):
+                    _purge_name_from_maps(m_nm, aliases, method_aliases)
                     ctx_copies.discard(m_nm)
                     rebound_ctx.discard(m_nm)
                 exported_ctx_copies = set(ctx_copies)
@@ -586,26 +1217,34 @@ class TryStarContextVarAuditorV2:
             if isinstance(st, (ast.For, ast.AsyncFor, ast.While)):
                 header_expr = st.iter if isinstance(st, (ast.For, ast.AsyncFor)) else st.test
                 self._scan_expr(
-                    header_expr, aliases, ctx_copies, local_fns,
+                    header_expr, aliases, method_aliases, ctx_copies, local_fns,
                     inside_isolated_run=inside_isolated_run,
                     ambient_reads=ambient_reads, scoped_writes=scoped_writes,
                     unrestored_writes=unrestored_writes, visiting_fns=active_visiting,
                     rebound_ctx_vars=rebound_ctx if track_local_rebound_ctx else None,
                 )
-                mut = _collect_store_names_shallow([st])
-                loop_aliases = {k: v for k, v in aliases.items() if k not in mut}
+                mut = _collect_store_names_shallow([st], aliases) | _collect_deep_nonlocal_and_helper_clobbers(
+                    [st], aliases, local_fns
+                )
+                loop_aliases = dict(aliases)
+                loop_methods = dict(method_aliases)
+                for m_nm in mut:
+                    _purge_name_from_maps(m_nm, loop_aliases, loop_methods)
                 loop_copies = {c for c in ctx_copies if c not in mut}
+                loop_rebound = {c for c in rebound_ctx if c not in mut}
                 for sub_b in (st.body, st.orelse):
                     r_b, sw_b, uw_b, _ = self._scan_block(
-                        sub_b, loop_aliases, loop_copies,
+                        sub_b, loop_aliases, loop_methods, loop_copies,
                         inside_isolated_run=inside_isolated_run,
                         parent_local_fns=local_fns, visiting_fns=active_visiting,
+                        track_local_rebound_ctx=track_local_rebound_ctx,
+                        init_rebound_ctx=loop_rebound if track_local_rebound_ctx else None,
                     )
                     ambient_reads |= r_b
                     scoped_writes |= sw_b
                     unrestored_writes |= uw_b
                 for m_nm in mut:
-                    aliases.pop(m_nm, None)
+                    _purge_name_from_maps(m_nm, aliases, method_aliases)
                     ctx_copies.discard(m_nm)
                     rebound_ctx.discard(m_nm)
                 exported_ctx_copies = set(ctx_copies)
@@ -615,24 +1254,30 @@ class TryStarContextVarAuditorV2:
             if isinstance(st, ast.Try):
                 for sub_b in (st.body, st.orelse, st.finalbody):
                     r_b, sw_b, uw_b, _ = self._scan_block(
-                        sub_b, aliases, ctx_copies,
+                        sub_b, aliases, method_aliases, ctx_copies,
                         inside_isolated_run=inside_isolated_run,
                         parent_local_fns=local_fns, visiting_fns=active_visiting,
+                        track_local_rebound_ctx=track_local_rebound_ctx,
+                        init_rebound_ctx=rebound_ctx if track_local_rebound_ctx else None,
                     )
                     ambient_reads |= r_b
                     scoped_writes |= sw_b
                     unrestored_writes |= uw_b
                 for h in st.handlers:
                     r_h, sw_h, uw_h, _ = self._scan_block(
-                        h.body, aliases, ctx_copies,
+                        h.body, aliases, method_aliases, ctx_copies,
                         inside_isolated_run=inside_isolated_run,
                         parent_local_fns=local_fns, visiting_fns=active_visiting,
+                        track_local_rebound_ctx=track_local_rebound_ctx,
+                        init_rebound_ctx=rebound_ctx if track_local_rebound_ctx else None,
                     )
                     ambient_reads |= r_h
                     scoped_writes |= sw_h
                     unrestored_writes |= uw_h
-                for m_nm in _collect_store_names_shallow([st]):
-                    aliases.pop(m_nm, None)
+                for m_nm in _collect_store_names_shallow([st], aliases) | _collect_deep_nonlocal_and_helper_clobbers(
+                    [st], aliases, local_fns
+                ):
+                    _purge_name_from_maps(m_nm, aliases, method_aliases)
                     ctx_copies.discard(m_nm)
                     rebound_ctx.discard(m_nm)
                 exported_ctx_copies = set(ctx_copies)
@@ -640,24 +1285,39 @@ class TryStarContextVarAuditorV2:
                 continue
 
             if isinstance(st, (ast.With, ast.AsyncWith)):
+                with_header_mut: Set[str] = set()
                 for item in st.items:
                     self._scan_expr(
-                        item.context_expr, aliases, ctx_copies, local_fns,
+                        item.context_expr, aliases, method_aliases, ctx_copies, local_fns,
                         inside_isolated_run=inside_isolated_run,
                         ambient_reads=ambient_reads, scoped_writes=scoped_writes,
                         unrestored_writes=unrestored_writes, visiting_fns=active_visiting,
                         rebound_ctx_vars=rebound_ctx if track_local_rebound_ctx else None,
                     )
+                    if item.optional_vars is not None:
+                        for sub in ast.walk(item.optional_vars):
+                            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                                with_header_mut.add(sub.id)
+                w_aliases = dict(aliases)
+                w_methods = dict(method_aliases)
+                for m_nm in with_header_mut:
+                    _purge_name_from_maps(m_nm, w_aliases, w_methods)
+                w_copies = {c for c in ctx_copies if c not in with_header_mut}
+                w_rebound = {c for c in rebound_ctx if c not in with_header_mut}
                 r_b, sw_b, uw_b, _ = self._scan_block(
-                    st.body, aliases, ctx_copies,
+                    st.body, w_aliases, w_methods, w_copies,
                     inside_isolated_run=inside_isolated_run,
                     parent_local_fns=local_fns, visiting_fns=active_visiting,
+                    track_local_rebound_ctx=track_local_rebound_ctx,
+                    init_rebound_ctx=w_rebound if track_local_rebound_ctx else None,
                 )
                 ambient_reads |= r_b
                 scoped_writes |= sw_b
                 unrestored_writes |= uw_b
-                for m_nm in _collect_store_names_shallow([st]):
-                    aliases.pop(m_nm, None)
+                for m_nm in _collect_store_names_shallow([st], aliases) | _collect_deep_nonlocal_and_helper_clobbers(
+                    [st], aliases, local_fns
+                ):
+                    _purge_name_from_maps(m_nm, aliases, method_aliases)
                     ctx_copies.discard(m_nm)
                     rebound_ctx.discard(m_nm)
                 exported_ctx_copies = set(ctx_copies)
@@ -666,32 +1326,43 @@ class TryStarContextVarAuditorV2:
 
             if hasattr(ast, "Match") and isinstance(st, ast.Match):
                 self._scan_expr(
-                    st.subject, aliases, ctx_copies, local_fns,
+                    st.subject, aliases, method_aliases, ctx_copies, local_fns,
                     inside_isolated_run=inside_isolated_run,
                     ambient_reads=ambient_reads, scoped_writes=scoped_writes,
                     unrestored_writes=unrestored_writes, visiting_fns=active_visiting,
                     rebound_ctx_vars=rebound_ctx if track_local_rebound_ctx else None,
                 )
                 for case in st.cases:
-                    case_mut = _collect_store_names_shallow([case]) - _collect_store_names_shallow(case.body)
-                    c_aliases = {k: v for k, v in aliases.items() if k not in case_mut}
+                    case_mut = _collect_store_names_shallow([case], aliases) - _collect_store_names_shallow(
+                        case.body, aliases
+                    )
+                    c_aliases = dict(aliases)
+                    c_methods = dict(method_aliases)
+                    for m_nm in case_mut:
+                        _purge_name_from_maps(m_nm, c_aliases, c_methods)
                     c_copies = {c for c in ctx_copies if c not in case_mut}
+                    c_rebound = {c for c in rebound_ctx if c not in case_mut}
                     self._scan_expr(
-                        case.guard, c_aliases, c_copies, local_fns,
+                        case.guard, c_aliases, c_methods, c_copies, local_fns,
                         inside_isolated_run=inside_isolated_run,
                         ambient_reads=ambient_reads, scoped_writes=scoped_writes,
                         unrestored_writes=unrestored_writes, visiting_fns=active_visiting,
+                        rebound_ctx_vars=c_rebound if track_local_rebound_ctx else None,
                     )
                     r_c, sw_c, uw_c, _ = self._scan_block(
-                        case.body, c_aliases, c_copies,
+                        case.body, c_aliases, c_methods, c_copies,
                         inside_isolated_run=inside_isolated_run,
                         parent_local_fns=local_fns, visiting_fns=active_visiting,
+                        track_local_rebound_ctx=track_local_rebound_ctx,
+                        init_rebound_ctx=c_rebound if track_local_rebound_ctx else None,
                     )
                     ambient_reads |= r_c
                     scoped_writes |= sw_c
                     unrestored_writes |= uw_c
-                for m_nm in _collect_store_names_shallow([st]):
-                    aliases.pop(m_nm, None)
+                for m_nm in _collect_store_names_shallow([st], aliases) | _collect_deep_nonlocal_and_helper_clobbers(
+                    [st], aliases, local_fns
+                ):
+                    _purge_name_from_maps(m_nm, aliases, method_aliases)
                     ctx_copies.discard(m_nm)
                     rebound_ctx.discard(m_nm)
                 exported_ctx_copies = set(ctx_copies)
@@ -701,14 +1372,16 @@ class TryStarContextVarAuditorV2:
             for child in ast.iter_child_nodes(st):
                 if isinstance(child, ast.expr):
                     self._scan_expr(
-                        child, aliases, ctx_copies, local_fns,
+                        child, aliases, method_aliases, ctx_copies, local_fns,
                         inside_isolated_run=inside_isolated_run,
                         ambient_reads=ambient_reads, scoped_writes=scoped_writes,
                         unrestored_writes=unrestored_writes, visiting_fns=active_visiting,
                         rebound_ctx_vars=rebound_ctx if track_local_rebound_ctx else None,
                     )
-            for m_nm in _collect_store_names_shallow([st]):
-                aliases.pop(m_nm, None)
+            for m_nm in _collect_store_names_shallow([st], aliases) | _collect_deep_nonlocal_and_helper_clobbers(
+                [st], aliases, local_fns
+            ):
+                _purge_name_from_maps(m_nm, aliases, method_aliases)
                 ctx_copies.discard(m_nm)
                 rebound_ctx.discard(m_nm)
             exported_ctx_copies = set(ctx_copies)
@@ -720,6 +1393,7 @@ class TryStarContextVarAuditorV2:
         self,
         node: ast.TryStar,
         aliases: Mapping[str, str],
+        method_aliases: Mapping[str, Tuple[str, str]],
         ctx_copies: Set[str],
         *,
         inside_isolated_run: bool,
@@ -730,7 +1404,7 @@ class TryStarContextVarAuditorV2:
         total_uw: Set[str] = set()
 
         r_body, sw_body, uw_body, body_ctx_copies = self._scan_block(
-            node.body, aliases, ctx_copies,
+            node.body, aliases, method_aliases, ctx_copies,
             inside_isolated_run=inside_isolated_run, parent_local_fns=local_fns,
         )
         total_reads |= r_body
@@ -738,19 +1412,26 @@ class TryStarContextVarAuditorV2:
         total_uw |= uw_body
 
         prior_unrestored: Set[str] = set()
-        body_mutated = _collect_store_names_shallow(node.body)
-        base_aliases = {k: v for k, v in aliases.items() if k not in body_mutated}
+        body_mutated = _collect_store_names_shallow(node.body, aliases) | _collect_deep_nonlocal_and_helper_clobbers(
+            node.body, aliases, local_fns
+        )
+        base_aliases = dict(aliases)
+        base_methods = dict(method_aliases)
+        for m_nm in body_mutated:
+            _purge_name_from_maps(m_nm, base_aliases, base_methods)
         rolling_ctx_copies: Set[str] = ({c for c in ctx_copies if c not in body_mutated} | body_ctx_copies)
 
         for idx, handler in enumerate(node.handlers):
             h_aliases = dict(base_aliases)
+            h_methods = dict(base_methods)
             h_copies = set(rolling_ctx_copies)
             if handler.name:
-                h_aliases.pop(handler.name, None)
+                _purge_name_from_maps(handler.name, h_aliases, h_methods)
                 h_copies.discard(handler.name)
             r_h, sw_h, uw_h, h_out_copies = self._scan_block(
                 handler.body,
                 h_aliases,
+                h_methods,
                 h_copies,
                 inside_isolated_run=inside_isolated_run,
                 parent_local_fns=local_fns,
@@ -782,7 +1463,7 @@ class TryStarContextVarAuditorV2:
 
         for tail_b in (node.orelse, node.finalbody):
             r_t, sw_t, uw_t, _ = self._scan_block(
-                tail_b, base_aliases, rolling_ctx_copies,
+                tail_b, base_aliases, base_methods, rolling_ctx_copies,
                 inside_isolated_run=inside_isolated_run, parent_local_fns=local_fns,
             )
             total_reads |= {_display_slot_name(s) for s in r_t}
@@ -799,6 +1480,6 @@ def audit_python_trystar_v2(source: str) -> Dict[str, Any]:
     return {
         "verdict": "ACCEPT" if not findings else "REJECT",
         "violation_count": len(findings),
-        "findings": findings,
         "version": TRYSTAR_V2_VERSION,
+        "findings": findings,
     }

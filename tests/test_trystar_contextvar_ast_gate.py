@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 AlpLab Research
 # SPDX-License-Identifier: MIT
-"""Unit, CPython 3.11+ runtime differential, and SARIF v2.1.0 tests for PG-OCEMI-TRYSTAR-CTX-01 v2.1 in ProofGate AST Gate.
+"""Unit, CPython 3.11+ runtime differential, and SARIF v2.1.0 tests for PG-OCEMI-TRYSTAR-CTX-01 v2.2 in ProofGate AST Gate.
 
 Python 3.10 parse-safe (PEP 654 runtime snippets are compiled dynamically under Python 3.11+).
 """
@@ -44,7 +44,7 @@ class TestTryStarContextVarAstGate(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["ruleId"], "PG-OCEMI-TRYSTAR-CTX-01")
         self.assertEqual(results[0]["locations"][0]["physicalLocation"]["region"]["startLine"], 7)
-        self.assertEqual(TRYSTAR_V2_VERSION, "2.1.0")
+        self.assertEqual(TRYSTAR_V2_VERSION, "2.2.0")
 
     def test_d1a_bare_copy_context_and_d1b_late_run_rejected_matching_cpython(self) -> None:
         d1a_src = (
