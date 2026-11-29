@@ -23,7 +23,6 @@ from .ast_v3_hardened_gate import (
     proofgate_ast_v3_hardened_gate_bps,
     proofgate_cli_ast_v31_action_gate_bps,
 )
-from .cli import validate_unique_feat_branch_slug
 from .diff_gate import LeanDiffResult, alpha_canonicalize_signature, diff_lean_sources, extract_theorem_specs
 from .lean_gate import LeanGateResult, check_lean_source, lex_lean_source, strip_lean_comments_and_strings
 from .leanchecker_bridge import KernelReplayResult, LeanToolchain, discover_lean_toolchain, replay_lean_kernel
@@ -226,3 +225,9 @@ __all__ = [
     "wilson_ci_bps",
     "wilson_lcb_bps",
 ]
+def __getattr__(name: str):
+    """PEP 562 lazy re-export to prevent eager proofgate.cli import under `python -W error -m proofgate.cli`."""
+    if name == "validate_unique_feat_branch_slug":
+        from .cli import validate_unique_feat_branch_slug
+        return validate_unique_feat_branch_slug
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -253,3 +253,77 @@ def test_kural3_zero_chr36_pg34_v4_artifacts() -> None:
         p = repo_root / rel
         assert p.exists(), f"Missing artifact: {p}"
         assert chr(36) not in p.read_text(encoding="utf-8"), f"chr(36) found in {p}"
+import contextlib
+import io
+import subprocess
+import sys
+import tempfile
+import unittest
+from types import SimpleNamespace
+
+
+class _StdCapture:
+    """Minimal stdlib replacement for pytest capsys under unittest discover."""
+
+    def __init__(self) -> None:
+        self._out = io.StringIO()
+        self._err = io.StringIO()
+
+    def readouterr(self) -> SimpleNamespace:
+        out = self._out.getvalue()
+        err = self._err.getvalue()
+        self._out.seek(0)
+        self._out.truncate(0)
+        self._err.seek(0)
+        self._err.truncate(0)
+        return SimpleNamespace(out=out, err=err)
+
+
+class TestPg34V4CiIntegrationUnittest(unittest.TestCase):
+    """Zero-dependency unittest bridge so CI unittest discover executes all PG-34 v4 tests."""
+
+    def _run_with_capsys_and_tmp(self, fn) -> None:
+        cap = _StdCapture()
+        with tempfile.TemporaryDirectory() as td:
+            with contextlib.redirect_stdout(cap._out), contextlib.redirect_stderr(cap._err):
+                fn(cap, Path(td))
+
+    def test_u01_suite_42_zero_fp_zero_fn(self) -> None:
+        test_pg34_v4_suite_42_zero_fp_zero_fn()
+
+    def test_u02_lean_gate_native_and_interp_bypasses(self) -> None:
+        test_lean_gate_catches_pg34_v4_native_and_interp_bypasses()
+
+    def test_u03_lean_gate_comments_and_strings_no_fp(self) -> None:
+        test_lean_gate_no_false_positive_on_comments_and_plain_strings()
+
+    def test_u04_cli_selftest_paranoid_json_sarif_junit(self) -> None:
+        self._run_with_capsys_and_tmp(test_pg34_v4_cli_selftest_paranoid_json_sarif_junit)
+
+    def test_u05_cli_bundle_paranoid_accept_and_reject(self) -> None:
+        self._run_with_capsys_and_tmp(test_pg34_v4_cli_bundle_paranoid_accept_and_reject)
+
+    def test_u06_cli_lean_file_input(self) -> None:
+        self._run_with_capsys_and_tmp(test_pg34_v4_cli_lean_file_input)
+
+    def test_u07_supermodular_gate_hessians_and_separation(self) -> None:
+        test_pg34_v4_supermodular_gate_hessians_and_separation()
+
+    def test_u08_kural3_zero_chr36_pg34_v4_artifacts(self) -> None:
+        test_kural3_zero_chr36_pg34_v4_artifacts()
+
+    def test_u09_cli_module_invocation_zero_runpy_warning(self) -> None:
+        import proofgate
+
+        res = proofgate.validate_unique_feat_branch_slug(
+            "feat/FLEX-202611290554-5141A6-fix-runpy-ci-pg34v4-unittest",
+            paket_kodu="FLEX-202611290554-5141A6",
+        )
+        self.assertEqual(res["verdict"], "ACCEPT")
+        for argv in (
+            [sys.executable, "-W", "error", "-m", "proofgate.cli", "--help"],
+            [sys.executable, "-W", "error", "-m", "proofgate.cli", "pg34-v4", "--self-test", "--paranoid", "--format", "json"],
+        ):
+            proc = subprocess.run(argv, capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, msg=f"stderr={proc.stderr!r}")
+            self.assertNotIn("RuntimeWarning", proc.stderr)
