@@ -519,6 +519,21 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_g46.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path")
     p_g46.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_g83 = sub.add_parser(
+        "check-g83-mixgreedy-splice",
+        aliases=["g83-mixgreedy-splice", "check-g83", "g83"],
+        help="Audit multi-arm code synthesis rollouts via ProofGate G83 v2.0.0 Hardened (G83-D1..D6, SARIF v2.1.0)",
+    )
+    p_g83.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_g83.add_argument("--v2", action="store_true", default=True, help="Use G83 v2.0.0 Hardened 6-ring supermodular gate")
+    p_g83.add_argument("--self-test", action="store_true")
+    p_g83.add_argument("--adversarial-demo", action="store_true")
+    p_g83.add_argument("--vendi-floor", type=float, default=2.50)
+    p_g83.add_argument("--max-sybil-ratio", type=float, default=0.25)
+    p_g83.add_argument("--min-active-arms", type=int, default=2)
+    p_g83.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    p_g83.add_argument("--format", choices=("json", "sarif"), default="json")
+
     return parser
 
 
@@ -1757,6 +1772,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(res_g46, indent=2, ensure_ascii=False))
         return 0 if res_g46.get("verdict") == "ACCEPT" else 1
 
+
+    if args.cmd in ("check-g83-mixgreedy-splice", "g83-mixgreedy-splice", "check-g83", "g83"):
+        from .g83_v20_hardened_mixgreedy_splice_gate import run_g83_cli as _run_g83_v20
+        v2_argv = []
+        if args.path is not None:
+            v2_argv.append(str(args.path))
+        if args.self_test:
+            v2_argv.append("--self-test")
+        if args.adversarial_demo:
+            v2_argv.append("--adversarial-demo")
+        v2_argv.extend(["--vendi-floor", str(args.vendi_floor), "--max-sybil-ratio", str(args.max_sybil_ratio), "--min-active-arms", str(args.min_active_arms)])
+        if args.sarif_out is not None:
+            v2_argv.extend(["--sarif-out", str(args.sarif_out)])
+        v2_argv.extend(["--format", args.format])
+        return _run_g83_v20(v2_argv)
 
     return 2
 
