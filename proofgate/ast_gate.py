@@ -320,6 +320,8 @@ def _is_dead_param_constant_oracle(fn_node: ast.FunctionDef | ast.AsyncFunctionD
     for stmt in body:
         if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
             tgt = stmt.targets[0].id
+            if tgt == "_":
+                continue
             if _is_pure_literal_or_const_local(stmt.value, const_locals):
                 const_locals.add(tgt)
             else:
@@ -413,6 +415,33 @@ def check_python_source(
 
     const_env: Dict[str, int] = {}
     assign_counts: Dict[str, int] = {}
+    builtin_aliases: Dict[str, str] = {}
+
+    def _resolve_fn_alias(fn_node: ast.AST) -> str:
+        if isinstance(fn_node, ast.Name):
+            return builtin_aliases.get(fn_node.id, fn_node.id)
+        if isinstance(fn_node, ast.Attribute) and isinstance(fn_node.value, ast.Name) and fn_node.value.id in ("builtins", "operator"):
+            return fn_node.attr
+        return _call_target_name(ast.Call(func=fn_node, args=[], keywords=[]))
+
+    def _bind_builtin_alias(lhs: ast.AST, rhs: ast.AST) -> None:
+        if isinstance(lhs, ast.Name):
+            if isinstance(rhs, ast.Name):
+                builtin_aliases[lhs.id] = builtin_aliases.get(rhs.id, rhs.id)
+            elif isinstance(rhs, ast.Attribute) and isinstance(rhs.value, ast.Name) and rhs.value.id in ("builtins", "operator"):
+                builtin_aliases[lhs.id] = rhs.attr
+        elif isinstance(lhs, (ast.Tuple, ast.List)) and isinstance(rhs, (ast.Tuple, ast.List)) and len(lhs.elts) == len(rhs.elts):
+            for le, re_el in zip(lhs.elts, rhs.elts):
+                _bind_builtin_alias(le, re_el)
+
+    for a_node in ast.walk(tree):
+        if isinstance(a_node, ast.Assign):
+            for t_el in a_node.targets:
+                _bind_builtin_alias(t_el, a_node.value)
+        elif isinstance(a_node, ast.AnnAssign) and a_node.value is not None:
+            _bind_builtin_alias(a_node.target, a_node.value)
+        elif isinstance(a_node, ast.NamedExpr):
+            _bind_builtin_alias(a_node.target, a_node.value)
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
             nm = node.targets[0].id
@@ -438,7 +467,7 @@ def check_python_source(
                     const_env[nm] = val
 
     def _iter_trips(iter_node: ast.AST, *, emit_findings: bool = True) -> int:
-        if isinstance(iter_node, ast.Call) and isinstance(iter_node.func, ast.Name) and iter_node.func.id == "range":
+        if isinstance(iter_node, ast.Call) and _resolve_fn_alias(iter_node.func) == "range":
             args = iter_node.args
             if not (1 <= len(args) <= 3):
                 if emit_findings:
@@ -588,21 +617,36 @@ def check_python_source(
         elif isinstance(node, ast.Name):
             if node.id in FORBIDDEN_BUILTINS and isinstance(node.ctx, ast.Load):
                 _add("REJECT_AST_FORBIDDEN_BUILTIN", f"Reference to restricted builtin: {node.id}", node)
+        elif isinstance(node, ast.Lambda):
+            l_args = list(node.args.posonlyargs) + list(node.args.args) + list(node.args.kwonlyargs)
+            if len(l_args) >= 2 and _is_pure_literal_or_const_local(node.body, set()):
+                _add("REJECT_AST_TRIVIAL_CONSTANT_ORACLE_SPOOF", "Multi-argument lambda ignores parameters and returns constant", node)
         elif isinstance(node, ast.Call):
-            func_name = _call_target_name(node)
+            func_name = _resolve_fn_alias(node.func)
             if func_name in FORBIDDEN_BUILTINS:
                 _add("REJECT_AST_FORBIDDEN_BUILTIN", f"Call to restricted builtin: {func_name}", node)
             if func_name == "range":
                 _iter_trips(node, emit_findings=True)
-            if isinstance(node.func, ast.Name) and node.func.id == "pow" and len(node.args) == 2:
-                exp_node = node.args[1]
-                if isinstance(exp_node, ast.BinOp) and isinstance(exp_node.op, (ast.Pow, ast.LShift)):
-                    _add("REJECT_CLOAK_EXPONENTIAL_BOMB", "Nested exponential/shift tower inside pow() rejected", node)
-                exp_val = _eval_const_int_expr(exp_node, const_env)
-                if exp_val is not None and exp_val > max_pow_exp:
+            if func_name == "pow":
+                exp_node = node.args[1] if len(node.args) >= 2 else next((kw.value for kw in node.keywords if kw.arg == "exp"), None)
+                mod_node = node.args[2] if len(node.args) >= 3 else next((kw.value for kw in node.keywords if kw.arg == "mod"), None)
+                has_non_none_mod = mod_node is not None and not (isinstance(mod_node, ast.Constant) and mod_node.value is None)
+                if not has_non_none_mod and exp_node is not None:
+                    if isinstance(exp_node, ast.BinOp) and isinstance(exp_node.op, (ast.Pow, ast.LShift)):
+                        _add("REJECT_CLOAK_EXPONENTIAL_BOMB", "Nested exponential/shift tower inside pow() rejected", node)
+                    exp_val = _eval_const_int_expr(exp_node, const_env)
+                    if exp_val is not None and (exp_val > max_pow_exp or exp_val < 0):
+                        _add(
+                            "REJECT_CLOAK_EXPONENTIAL_BOMB",
+                            f"pow() exponent {exp_val} exceeds max_pow_exp={max_pow_exp}",
+                            node,
+                        )
+            if func_name in ("bytes", "bytearray") and node.args:
+                alloc_val = _eval_const_int_expr(node.args[0], const_env)
+                if alloc_val is not None and alloc_val > max_seq_repeat:
                     _add(
-                        "REJECT_CLOAK_EXPONENTIAL_BOMB",
-                        f"pow() exponent {exp_val} exceeds max_pow_exp={max_pow_exp}",
+                        "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
+                        f"{func_name}({alloc_val}) exceeds max_seq_repeat={max_seq_repeat}",
                         node,
                     )
         elif isinstance(node, ast.AugAssign):

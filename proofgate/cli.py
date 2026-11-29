@@ -519,6 +519,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_g46.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path")
     p_g46.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_c21 = sub.add_parser(
+        "check-core-v21",
+        aliases=["core-v21", "trilogy6"],
+        help="Audit Core v2.1.2 Trilogy-6 bundles & KONU-4 8-operator Vendi/Closed e-BH portfolio",
+    )
+    p_c21.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_c21.add_argument("--self-test", action="store_true")
+    p_c21.add_argument("--adversarial-demo", action="store_true")
+    p_c21.add_argument("--pbt-trials", type=int, default=2000)
+    p_c21.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    p_c21.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     return parser
 
 
@@ -1757,6 +1769,57 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(res_g46, indent=2, ensure_ascii=False))
         return 0 if res_g46.get("verdict") == "ACCEPT" else 1
 
+
+    if args.cmd in ("check-core-v21", "core-v21", "trilogy6"):
+        from .core_v21_trilogy6_hardened_gate import (
+            FORMAL_SOUNDNESS_LEAN_CORE_V21,
+            audit_core_v21_bundle,
+            export_core_v21_sarif_v210,
+            run_core_v21_trilogy6_self_test,
+        )
+        if args.adversarial_demo:
+            adv_req = {
+                "lean_source": "set_option \u00abautoImplicit\u00bb(true)\ntheorem vac_ml\n  (x : Int) (h1 : 5 <= x) (h2 : x <= 6) (h3 : x != 5) (h4 : 6 != x) : False := by omega\n",
+                "python_source": "p, r = pow, range\nx = p(2, 1000000, None)\nfor _ in r(-1000000, 0): pass\nb = bytes(1 << 30)\nf = lambda a, b: 42\n",
+                "slsa_statement": {
+                    "subject": [
+                        {"name": "dist/./pkg.whl", "digest": {"sha256": "a" * 64}},
+                        {"name": " dist/pkg.whl ", "digest": {"sha256": "B" * 64}},
+                    ],
+                    "predicate": {"runDetails": {"metadata": {"startedOn": "2099-01-01T00:00:00Z", "finishedOn": "1970-01-01T00:00:00Z"}}},
+                },
+                "artifact_uri": "../../etc/passwd",
+                "jcs_document": {"bad_int": 10**21},
+                "include_sybil_clone": True,
+            }
+            res_c21 = audit_core_v21_bundle(adv_req)
+            sarif_c21 = export_core_v21_sarif_v210(res_c21, default_uri=FORMAL_SOUNDNESS_LEAN_CORE_V21)
+            ok_c21 = bool(res_c21.get("verdict") == "ACCEPT")
+        elif args.self_test or args.path is None:
+            res_c21 = run_core_v21_trilogy6_self_test(pbt_trials=max(100, int(args.pbt_trials)))
+            sarif_c21 = export_core_v21_sarif_v210({"findings": [], "rfc6962_merkle_root_sha256": res_c21["rfc6962_merkle_root_sha256"]})
+            ok_c21 = bool(res_c21.get("verdict") == "ACCEPT")
+        else:
+            raw_c21 = args.path.read_text(encoding="utf-8")
+            req_c21 = _strict_json_loads_cli(raw_c21) if args.path.suffix.lower() == ".json" else (
+                {"lean_source": raw_c21, "artifact_uri": args.path.name}
+                if args.path.suffix.lower() == ".lean"
+                else {"python_source": raw_c21, "artifact_uri": args.path.name}
+            )
+            res_c21 = audit_core_v21_bundle(req_c21)
+            sarif_c21 = export_core_v21_sarif_v210(res_c21, default_uri=args.path.name)
+            ok_c21 = bool(res_c21.get("verdict") == "ACCEPT")
+        sarif_txt_c21 = _strip_chr36(json.dumps(sarif_c21, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_txt_c21 + "\n", encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_txt_c21)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(res_c21, suite_name="ProofGate.CoreV21Trilogy6")))
+        else:
+            print(_strip_chr36(json.dumps(res_c21, indent=2, ensure_ascii=False)))
+        return 0 if ok_c21 else 1
 
     return 2
 
