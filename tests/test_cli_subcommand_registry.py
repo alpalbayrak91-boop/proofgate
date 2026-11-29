@@ -26,6 +26,7 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "check-reporeuse",
     "check-g77",
     "check-harness-rpc-durable",
+    "check-sfdr-v210",
     "check-substance",
     "check-trajectory",
 )
@@ -76,6 +77,7 @@ class TestCliSubcommandRegistry(unittest.TestCase):
     "check-reporeuse",
     "check-g77",
     "check-harness-rpc-durable",
+    "check-sfdr-v210",
             "check-substance",
             "check-trajectory",
         ):

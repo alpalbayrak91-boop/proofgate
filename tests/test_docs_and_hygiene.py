@@ -100,6 +100,7 @@ class TestDocsAndHygiene(unittest.TestCase):
             ("ProofGateRepoReuseCliSarifV2Soundness.lean", 22),
             ("ProofGateRepoReuseCliSarifV23Soundness.lean", 24),
             ("ProofGateRepoReuseV24Soundness.lean", 16),
+            ("ProofGateV210SfdrBoseBartroffOmniGateSoundness.lean", 24),
         ]
         for fname, min_thms in specs:
             lean_text = (REPO_ROOT / "formal" / fname).read_text(encoding="utf-8")

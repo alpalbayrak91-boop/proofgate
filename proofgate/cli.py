@@ -462,6 +462,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_hrd.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
     p_hrd.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_sfdr = sub.add_parser(
+        "check-sfdr-v210",
+        aliases=["sfdr-v210"],
+        help="Audit multi-pipeline Stable FDR (sFDR), Bose-Bartroff certified e-values & qVS_2 Omni-Gate v2.1.0",
+    )
+    p_sfdr.add_argument("--self-test", action="store_true", help="Run deterministic v2.1.0 sFDR + Bose-Bartroff + 4-pipeline showcase")
+    p_sfdr.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
+    p_sfdr.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     args = parser.parse_args(argv)
 
     if args.cmd is None and args.self_test:
@@ -1499,6 +1508,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(res_hrd, indent=2, ensure_ascii=False)))
         return 0 if passed_hrd else 1
+
+    if args.cmd in ("check-sfdr-v210", "sfdr-v210"):
+        from .v210_sfdr_bose_bartroff_omnigate_auditor import (
+            FORMAL_V210_SOUNDNESS_LEAN_PATH,
+            export_v210_sfdr_sarif_v210,
+            run_v210_omnigate_sfdr_showcase,
+        )
+        res_sfdr = run_v210_omnigate_sfdr_showcase()
+        sarif_sfdr = export_v210_sfdr_sarif_v210(res_sfdr, artifact_uri=FORMAL_V210_SOUNDNESS_LEAN_PATH)
+        sarif_sfdr_txt = _strip_chr36(json.dumps(sarif_sfdr, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_sfdr_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_sfdr_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(res_sfdr, suite_name="ProofGate.OmniGateSfdrV210")))
+        else:
+            print(_strip_chr36(json.dumps(res_sfdr, indent=2, ensure_ascii=False)))
+        return 0 if res_sfdr["verdict"] == "ACCEPT" else 1
 
     return 2
 

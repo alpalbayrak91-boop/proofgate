@@ -16,6 +16,7 @@ ALLOWED_ACTION_MODES = frozenset({
     "check-reporeuse",
     "check-g77",
     "check-harness-rpc-durable",
+    "check-sfdr-v210",
     "diff-lean",
     "spec-diff",
     "merkle-root",
@@ -38,6 +39,7 @@ SARIF_OUT_MODES = frozenset({
     "check-reporeuse",
     "check-g77",
     "check-harness-rpc-durable",
+    "check-sfdr-v210",
 })
 
 
@@ -118,6 +120,12 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         if sarif_out:
             pg34_args.extend(["--sarif-out", sarif_out])
         return _invoke_cli_safe(pg34_args)
+
+    if mode == "check-sfdr-v210" and target in ("", "--self-test"):
+        sfdr_st_args: List[str] = ["check-sfdr-v210", "--self-test", "--format", fmt]
+        if sarif_out:
+            sfdr_st_args.extend(["--sarif-out", sarif_out])
+        return _invoke_cli_safe(sfdr_st_args)
 
     if mode in ("check-reporeuse", "check-g77", "check-harness-rpc-durable") and target == "--self-test":
         st_args: List[str] = [mode, "--self-test", "--format", fmt]

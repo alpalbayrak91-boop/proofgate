@@ -131,9 +131,34 @@ from .trajectory_difc_gate import (
     verify_macaroon,
 )
 
+from .v210_sfdr_bose_bartroff_omnigate_auditor import (
+    PROOFGATE_V210_SFDR_VERSION,
+    StableFdrReport,
+    compute_alpess_veron_tariff_parity_usd,
+    compute_bose_bartroff_certified_allocations,
+    compute_ramdas_sfdr_allocations,
+    evaluate_exact_sfdr_over_states,
+    export_v210_sfdr_sarif_v210,
+    proofgate_v210_omnigate_sfdr_6ring_gate_bps,
+    run_v210_omnigate_sfdr_showcase,
+    verify_bose_bartroff_witness_19_9_6_4,
+    verify_sfdr_d1_d2_counterexamples,
+)
+
 __version__ = "2.1.0"
 
 __all__ = [
+    "PROOFGATE_V210_SFDR_VERSION",
+    "StableFdrReport",
+    "compute_alpess_veron_tariff_parity_usd",
+    "compute_bose_bartroff_certified_allocations",
+    "compute_ramdas_sfdr_allocations",
+    "evaluate_exact_sfdr_over_states",
+    "export_v210_sfdr_sarif_v210",
+    "proofgate_v210_omnigate_sfdr_6ring_gate_bps",
+    "run_v210_omnigate_sfdr_showcase",
+    "verify_bose_bartroff_witness_19_9_6_4",
+    "verify_sfdr_d1_d2_counterexamples",
     "ASTGateResult",
     "ASTGateV3Result",
     "ArtifactTaintLabel",
