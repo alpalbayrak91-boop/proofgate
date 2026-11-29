@@ -30,7 +30,7 @@ class TestDocsAndHygiene(unittest.TestCase):
             if path.is_dir():
                 continue
             rel = path.relative_to(REPO_ROOT).as_posix()
-            if rel.startswith(".git/") or "__pycache__/" in rel or ".egg-info/" in rel:
+            if rel == ".git" or rel.startswith(".git/") or "__pycache__/" in rel or ".egg-info/" in rel:
                 continue
             cnt = path.read_bytes().count(36)
             if cnt:
@@ -85,23 +85,23 @@ class TestDocsAndHygiene(unittest.TestCase):
             self.assertIn(marker, html_text)
 
     def test_formal_omnigate_soundness_lean_hygiene(self) -> None:
-        lean_text = (REPO_ROOT / "formal" / "ProofGateV1OmniGateSoundness.lean").read_text(encoding="utf-8")
-        self.assertNotIn("sorry", lean_text.lower())
-        self.assertIn("set_option autoImplicit false", lean_text)
-        self.assertIn("set_option warningAsError true", lean_text)
-        pub_theorems = re.findall(r"(?m)^theorem\s+([A-Za-z0-9_]+)\b", lean_text)
-        self.assertGreaterEqual(len(pub_theorems), 14)
-        for thm in pub_theorems:
-            self.assertIn(f"#print axioms {thm}", lean_text)
-
-        difc_lean = (REPO_ROOT / "formal" / "ProofGateTrajectoryDIFC.lean").read_text(encoding="utf-8")
-        self.assertNotIn("sorry", difc_lean.lower())
-        self.assertIn("set_option autoImplicit false", difc_lean)
-        self.assertIn("set_option warningAsError true", difc_lean)
-        difc_theorems = re.findall(r"(?m)^theorem\s+([A-Za-z0-9_]+)\b", difc_lean)
-        self.assertGreaterEqual(len(difc_theorems), 15)
-        for thm in difc_theorems:
-            self.assertIn(f"#print axioms {thm}", difc_lean)
+        specs = [
+            ("ProofGateV1OmniGateSoundness.lean", 14),
+            ("ProofGateTrajectoryDIFC.lean", 15),
+            ("ProofGateTryStarContextVarV2Soundness.lean", 11),
+            ("ProofGateCliAstV3ActionVendiSoundness.lean", 20),
+            ("StatementPin.lean", 2),
+            ("ProofGatePg34CiV2LiveOleanReplayVendiSoundness.lean", 22),
+        ]
+        for fname, min_thms in specs:
+            lean_text = (REPO_ROOT / "formal" / fname).read_text(encoding="utf-8")
+            self.assertNotIn("sorry", lean_text.lower(), fname)
+            self.assertIn("set_option autoImplicit false", lean_text, fname)
+            self.assertIn("set_option warningAsError true", lean_text, fname)
+            theorems = re.findall(r"(?m)^theorem\s+([A-Za-z0-9_]+)\b", lean_text)
+            self.assertGreaterEqual(len(theorems), min_thms, fname)
+            for thm in theorems:
+                self.assertIn(f"#print axioms {thm}", lean_text, f"{fname}: {thm}")
 
     def test_repo_wide_zero_host_path_opsec_leaks(self) -> None:
         forbidden_prefix = "/" + "home" + "/" + "alp"
@@ -110,7 +110,7 @@ class TestDocsAndHygiene(unittest.TestCase):
             if path.is_dir():
                 continue
             rel = path.relative_to(REPO_ROOT).as_posix()
-            if rel.startswith(".git/") or "__pycache__/" in rel or ".pytest_cache/" in rel:
+            if rel == ".git" or rel.startswith(".git/") or "__pycache__/" in rel or ".pytest_cache/" in rel:
                 continue
             txt = path.read_text(encoding="utf-8", errors="ignore")
             if forbidden_prefix in txt:

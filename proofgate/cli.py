@@ -1,4 +1,4 @@
-"""CLI entrypoint for ProofGate v2.0.0 Omni-Gate."""
+"""CLI entrypoint for ProofGate v2.0.0 Omni-Gate (with CloakFEM AST v3.1 --ast-v3 & TRT-EF93A815 Gate)."""
 from __future__ import annotations
 
 import argparse
@@ -6,18 +6,98 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 from typing import Any, Dict, List, Optional, Sequence
 
 from .agent_eval import evaluate_fleet_runs, export_junit_xml, export_promptfoo_json
 from .ast_gate import check_python_source
+from .ast_v3_hardened_gate import (
+    audit_ast_operator_vendi_portfolio_v31,
+    build_ast_v31_adversarial_demo_source,
+    check_python_source_v3,
+    run_ast_v31_self_test,
+)
 from .diff_gate import diff_lean_sources
 from .lean_gate import check_lean_source
 from .leanchecker_bridge import replay_lean_kernel
+from .pg34_ci_v2_olean_replay_vendi_gate import (
+    audit_pg34_ci_v2_bundle,
+    audit_pg34_proof_and_ci_vendi_pool,
+    build_pg34_ci_v2_adversarial_demo_bundle,
+    build_pg34_ci_v2_showcase_operator_pool,
+    extract_lean_statement_pins,
+    pg34_ci_v2_6ring_gate_bps,
+    run_live_olean_statement_pin_replay,
+    run_pg34_ci_v2_self_test,
+    run_pg34_ci_v2_suite_28,
+)
 from .muhur_rfc6962 import MerkleTree, canonical_json_bytes, verify_inclusion_proof
 from .sarif_export import export_sarif, findings_from_gate_result
 from .slsa_provenance import build_in_toto_slsa_statement, dsse_sign_hmac_sha256, verify_slsa_provenance
 from .substance_linter import audit_lean_substance
 from .trajectory_difc_gate import evaluate_trajectory_difc, mint_macaroon
+
+_BRANCH_SLUG_RE = re.compile(r"^feat/([A-Za-z0-9][A-Za-z0-9_-]*)-([a-z0-9][a-z0-9-]{2,})\Z")
+
+
+def _strip_chr36(text: str) -> str:
+    """Ensure emitted CLI/SARIF text never leaks literal chr(36) under KURAL-3 policy."""
+    if chr(36) not in text:
+        return text
+    return text.replace(chr(36) + "schema", "sarif_schema_uri").replace(chr(36), "USD_")
+
+
+def validate_unique_feat_branch_slug(branch_name: str, paket_kodu: Optional[str] = None) -> Dict[str, Any]:
+    """Validate `feat/<paket_kodu>-<slug>` branch naming per TRT-EF93A815."""
+    raw = (branch_name or "").strip()
+    if not raw or chr(36) in raw or " " in raw or ".." in raw:
+        return {
+            "verdict": "REJECT",
+            "code": "REJECT_INVALID_BRANCH_CHARS",
+            "branch": _strip_chr36(raw),
+        }
+    if paket_kodu is not None:
+        pk = paket_kodu.strip()
+        prefix = f"feat/{pk}-"
+        if not pk or not raw.startswith(prefix):
+            return {
+                "verdict": "REJECT",
+                "code": "REJECT_MISSING_PAKET_KODU_PREFIX",
+                "branch": raw,
+            }
+        slug = raw[len(prefix) :]
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{2,}", slug):
+            return {
+                "verdict": "REJECT",
+                "code": "REJECT_MISSING_DESCRIPTIVE_SLUG",
+                "branch": raw,
+            }
+        return {"verdict": "ACCEPT", "code": "BRANCH_SLUG_OK", "branch": raw, "paket_kodu": pk, "slug": slug}
+
+    m = _BRANCH_SLUG_RE.match(raw)
+    if not m:
+        return {
+            "verdict": "REJECT",
+            "code": "REJECT_MISSING_DESCRIPTIVE_SLUG",
+            "branch": raw,
+        }
+    return {
+        "verdict": "ACCEPT",
+        "code": "BRANCH_SLUG_OK",
+        "branch": raw,
+        "paket_kodu": m.group(1),
+        "slug": m.group(2),
+    }
+
+
+def _strict_json_loads_cli(raw: str) -> Any:
+    if chr(36) in raw:
+        raise ValueError("Forbidden ASCII-36 byte in JSON input")
+
+    def _bad_const(tok: str) -> Any:
+        raise ValueError(f"Non-RFC-8259 float token rejected: {tok}")
+
+    return json.loads(raw, parse_constant=_bad_const)
 
 
 def _emit_gate_output(
@@ -27,18 +107,64 @@ def _emit_gate_output(
     artifact_uri: str,
     source: str = "",
     suite_name: str = "ProofGate.OmniGate",
+    sarif_out: Optional[pathlib.Path] = None,
+    zero_chr36: bool = False,
 ) -> None:
-    if fmt == "sarif":
+    if fmt == "sarif" or sarif_out is not None:
         findings = findings_from_gate_result(result_dict, artifact_uri=artifact_uri, source=source)
-        print(json.dumps(export_sarif(findings), indent=2, ensure_ascii=False))
-    elif fmt == "junit":
-        print(export_junit_xml(result_dict, suite_name=suite_name))
+        sarif_raw = json.dumps(export_sarif(findings), indent=2, ensure_ascii=False)
+        sarif_txt = _strip_chr36(sarif_raw) if (zero_chr36 or sarif_out is not None) else sarif_raw
+        if sarif_out is not None:
+            sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            sarif_out.write_text(_strip_chr36(sarif_raw) + "\n", encoding="utf-8")
+        if fmt == "sarif":
+            print(sarif_txt)
+            return
+    if fmt == "junit":
+        out_xml = export_junit_xml(result_dict, suite_name=suite_name)
+        print(_strip_chr36(out_xml) if zero_chr36 else out_xml)
     else:
-        print(json.dumps(result_dict, indent=2, ensure_ascii=False))
+        out_json = json.dumps(result_dict, indent=2, ensure_ascii=False)
+        print(_strip_chr36(out_json) if zero_chr36 else out_json)
+
+
+def _emit_cli_error(
+    code: str,
+    message: str,
+    *,
+    fmt: str = "json",
+    artifact_uri: str = "unknown",
+    suite_name: str = "ProofGate.OmniGate",
+    sarif_out: Optional[pathlib.Path] = None,
+) -> int:
+    err_dict: Dict[str, Any] = {
+        "verdict": "REJECT",
+        "primary_code": code,
+        "violations": [code],
+        "findings": [
+            {
+                "code": code,
+                "message": _strip_chr36(message),
+                "line": 1,
+                "column": 1,
+                "level": "error",
+            }
+        ],
+    }
+    _emit_gate_output(
+        err_dict,
+        fmt=fmt,
+        artifact_uri=artifact_uri,
+        source="",
+        suite_name=suite_name,
+        sarif_out=sarif_out,
+        zero_chr36=True,
+    )
+    return 1
 
 
 def run_cli_self_test() -> Dict[str, Any]:
-    """Deterministic offline self-test exercising all 6 ProofGate verification layers."""
+    """Deterministic offline self-test exercising all ProofGate verification layers including AST v3.1."""
     lean_ok = check_lean_source(
         "set_option autoImplicit false\ntheorem id_nat (n : Nat) : n + 0 = n := rfl\n#print axioms id_nat\n",
         strict=True,
@@ -46,6 +172,8 @@ def run_cli_self_test() -> Dict[str, Any]:
     lean_bad = check_lean_source("theorem bad : 1 = 2 := by sorry\n", strict=True)
     ast_ok = check_python_source("def add(a, b):\n    return a + b\n")
     ast_bad = check_python_source("import subprocess\n")
+    ast_v3_ok = check_python_source_v3("def add_v3(a, b):\n    return a + b\n")
+    ast_v3_bad = check_python_source_v3("(p := pow)(2, 1000000)\n")
     diff_ok = diff_lean_sources(
         "theorem t (a : Nat) : a = a := rfl\n",
         "theorem t_moved (b : Nat) : b = b := rfl\n",
@@ -120,6 +248,7 @@ def run_cli_self_test() -> Dict[str, Any]:
     checks = {
         "lean_gate": lean_ok.verdict == "ACCEPT" and lean_bad.verdict == "REJECT",
         "ast_gate": ast_ok.verdict == "ACCEPT" and ast_bad.verdict == "REJECT",
+        "ast_v3_gate": ast_v3_ok.verdict == "ACCEPT" and ast_v3_bad.verdict == "REJECT",
         "diff_gate": diff_ok.verdict == "ACCEPT",
         "substance_gate": sub_ok["verdict"] == "ACCEPT",
         "trajectory_difc_accept": traj_clean.verdict == "ACCEPT",
@@ -128,6 +257,12 @@ def run_cli_self_test() -> Dict[str, Any]:
             and "PG-TRAJ-001" in traj_trifecta.triggered_rule_ids
         ),
         "rfc6962_trajectory_receipt": merkle_ok,
+        "pg34_ci_v2_gate": (
+            run_pg34_ci_v2_suite_28()["all_passed"]
+            and audit_pg34_proof_and_ci_vendi_pool(build_pg34_ci_v2_showcase_operator_pool())["verdict"] == "ACCEPT"
+            and audit_pg34_ci_v2_bundle(build_pg34_ci_v2_adversarial_demo_bundle()).verdict == "REJECT"
+            and pg34_ci_v2_6ring_gate_bps(100, 100, 100, 100, 100, 100) == 66080
+        ),
     }
     return {
         "version": "2.0.0",
@@ -136,9 +271,31 @@ def run_cli_self_test() -> Dict[str, Any]:
     }
 
 
+def _add_ast_arguments(p_ast: argparse.ArgumentParser, *, default_v3: bool = False) -> None:
+    p_ast.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_ast.add_argument(
+        "--ast-v3",
+        action="store_true",
+        default=default_v3,
+        help="Use hardened CloakFEM AST v3.1 engine (check_python_source_v3, closes PG-AST-V3-D1..D10)",
+    )
+    p_ast.add_argument("--max-range-bound", type=int, default=10_000)
+    p_ast.add_argument("--max-total-work", type=int, default=1_000_000)
+    p_ast.add_argument("--max-pow-exp", type=int, default=4_096)
+    p_ast.add_argument("--max-lshift", type=int, default=4_096)
+    p_ast.add_argument("--max-seq-repeat", type=int, default=100_000)
+    p_ast.add_argument("--no-trystar-contextvar", action="store_true")
+    p_ast.add_argument("--self-test", action="store_true", help="Run deterministic AST v3.1 + CreativeDC/IaI Vendi self-test")
+    p_ast.add_argument("--adversarial-demo", action="store_true", help="Run D7..D10 adversarial exploit demo returning exit code 1")
+    p_ast.add_argument("--vendi-pool", type=pathlib.Path, default=None, help="JSON file of candidate Python AST operators for qVS_2 diversity audit")
+    p_ast.add_argument("--min-vs2", type=float, default=3.0, help="Minimum Quality-Weighted Vendi qVS_2 threshold (default: 3.0)")
+    p_ast.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 SARIF v2.1.0 output file path")
+    p_ast.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="proofgate", description="ProofGate v2.0.0 Omni-Gate Verifier")
-    parser.add_argument("--self-test", action="store_true", help="Run built-in 6-layer deterministic self-test")
+    parser.add_argument("--self-test", action="store_true", help="Run built-in deterministic self-test")
     sub = parser.add_subparsers(dest="cmd", required=False)
 
     p_lean = sub.add_parser("check-lean", help="Audit a Lean 4 file")
@@ -147,12 +304,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_lean.add_argument("--strict", action="store_true")
     p_lean.add_argument("--auto-implicit-false", action="store_true")
     p_lean.add_argument("--no-vacuity", action="store_true")
+    p_lean.add_argument("--sarif-out", type=pathlib.Path, default=None)
     p_lean.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
-    p_ast = sub.add_parser("check-ast", help="Audit a Python file statically")
-    p_ast.add_argument("path", type=pathlib.Path)
-    p_ast.add_argument("--max-range-bound", type=int, default=10_000)
-    p_ast.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+    p_ast = sub.add_parser("check-ast", help="Audit a Python file statically (supports --ast-v3 CloakFEM v3.1)")
+    _add_ast_arguments(p_ast, default_v3=False)
+
+    p_ast_v3 = sub.add_parser(
+        "check-ast-v3",
+        aliases=["ast-v3"],
+        help="Audit Python source or operator portfolio via CloakFEM AST v3.1 Hardened Gate",
+    )
+    _add_ast_arguments(p_ast_v3, default_v3=True)
 
     p_diff = sub.add_parser("diff-lean", help="Compare base and head Lean 4 revisions")
     p_diff.add_argument("base_path", type=pathlib.Path)
@@ -160,6 +323,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_diff.add_argument("--include-private", action="store_true")
     p_diff.add_argument("--allow-drops", action="store_true")
     p_diff.add_argument("--disallow-renames", action="store_true")
+    p_diff.add_argument("--sarif-out", type=pathlib.Path, default=None)
     p_diff.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     p_merkle = sub.add_parser("merkle-root", help="Compute RFC 6962 SHA-256 Merkle root over files")
@@ -190,6 +354,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_kern.add_argument("--also-static-gate", action="store_true", help="Run ProofGate static Lean faithfulness gate in addition to kernel replay")
     p_kern.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_pg34 = sub.add_parser(
+        "check-pg34-ci-v2",
+        aliases=["check-pg34", "pg34-ci-v2"],
+        help="Audit certified .olean SHA-256 cache, StatementPin.lean, C++ leanchecker replay & Vendi/VAS_2",
+    )
+    p_pg34.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_pg34.add_argument("--base-lean", type=pathlib.Path, default=None, help="Optional baseline Lean specification file for StatementPin")
+    p_pg34.add_argument("--pins-json", type=pathlib.Path, default=None, help="Optional JSON mapping theorem FQN -> expected Lean proposition")
+    p_pg34.add_argument("--module-name", default="Pg34CandidateTarget", help="Clean Lean module identifier for temporary .olean replay")
+    p_pg34.add_argument("--fresh", action="store_true", help="Pass --fresh to C++ leanchecker")
+    p_pg34.add_argument("--require-toolchain", action="store_true", help="Fail closed if lean/leanchecker binaries are unavailable")
+    p_pg34.add_argument("--min-vs2", type=float, default=3.0, help="Minimum Quality-Gated Vendi qVS_2 threshold (default: 3.0)")
+    p_pg34.add_argument("--self-test", action="store_true", help="Run 28-case PG-34 CI v2 matrix + Vendi/VAS_2 + live .olean replay self-test")
+    p_pg34.add_argument("--adversarial-demo", action="store_true", help="Run adversarial PG-34 CI v2 bundle returning exit code 1")
+    p_pg34.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 SARIF v2.1.0 output file path")
+    p_pg34.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     p_sub = sub.add_parser("check-substance", help="Audit Lean 4 theorems for mathematical substance vs trivial filler")
     p_sub.add_argument("path", type=pathlib.Path)
     p_sub.add_argument("--min-substance-bps", type=int, default=5000)
@@ -210,7 +391,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     args = parser.parse_args(argv)
 
-    if args.self_test:
+    if args.cmd is None and args.self_test:
         st = run_cli_self_test()
         print(json.dumps(st, indent=2, ensure_ascii=False))
         return 0 if st["all_pass"] else 1
@@ -227,13 +408,153 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             check_vacuity=not args.no_vacuity,
             strict=args.strict,
         )
-        _emit_gate_output(res.to_dict(), fmt=args.format, artifact_uri=str(args.path), source=src, suite_name="ProofGate.LeanGate")
+        _emit_gate_output(
+            res.to_dict(),
+            fmt=args.format,
+            artifact_uri=str(args.path),
+            source=src,
+            suite_name="ProofGate.LeanGate",
+            sarif_out=args.sarif_out,
+        )
         return 0 if res.verdict == "ACCEPT" else 1
 
-    if args.cmd == "check-ast":
-        src = args.path.read_text(encoding="utf-8")
-        res = check_python_source(src, max_range_bound=args.max_range_bound)
-        _emit_gate_output(res.to_dict(), fmt=args.format, artifact_uri=str(args.path), source=src, suite_name="ProofGate.ASTGate")
+    if args.cmd in ("check-ast", "check-ast-v3", "ast-v3"):
+        use_v3 = bool(args.ast_v3 or args.cmd in ("check-ast-v3", "ast-v3"))
+        suite = "ProofGate.ASTGateV3" if use_v3 else "ProofGate.ASTGate"
+
+        if args.adversarial_demo:
+            adv_src = build_ast_v31_adversarial_demo_source()
+            adv_res = check_python_source_v3(
+                adv_src,
+                max_range_bound=args.max_range_bound,
+                max_total_work=args.max_total_work,
+                max_pow_exp=args.max_pow_exp,
+                max_lshift=args.max_lshift,
+                max_seq_repeat=args.max_seq_repeat,
+                check_trystar_contextvar=not args.no_trystar_contextvar,
+            )
+            _emit_gate_output(
+                adv_res.to_dict(),
+                fmt=args.format,
+                artifact_uri="proofgate/adversarial_ast_v31_demo.py",
+                source=adv_src,
+                suite_name="ProofGate.ASTGateV3",
+                sarif_out=args.sarif_out,
+                zero_chr36=True,
+            )
+            return 0 if adv_res.verdict == "ACCEPT" else 1
+
+        if args.self_test:
+            st_v31 = run_ast_v31_self_test()
+            _emit_gate_output(
+                st_v31,
+                fmt=args.format,
+                artifact_uri="proofgate/ast_v3_hardened_gate.py",
+                source="",
+                suite_name="ProofGate.ASTGateV3",
+                sarif_out=args.sarif_out,
+                zero_chr36=True,
+            )
+            return 0 if st_v31["verdict"] == "ACCEPT" else 1
+
+        if args.vendi_pool is not None:
+            try:
+                raw_pool = _strict_json_loads_cli(args.vendi_pool.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                return _emit_cli_error(
+                    "REJECT_INVALID_VENDI_POOL_JSON",
+                    f"Invalid Vendi operator pool JSON: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(args.vendi_pool),
+                    suite_name="ProofGate.ASTGateV3",
+                    sarif_out=args.sarif_out,
+                )
+            cands = raw_pool.get("candidates") if isinstance(raw_pool, dict) else raw_pool
+            if not isinstance(cands, list):
+                return _emit_cli_error(
+                    "REJECT_INVALID_VENDI_POOL_JSON",
+                    "Vendi pool JSON must be a list or an object with a 'candidates' list",
+                    fmt=args.format,
+                    artifact_uri=str(args.vendi_pool),
+                    suite_name="ProofGate.ASTGateV3",
+                    sarif_out=args.sarif_out,
+                )
+            v_rep = audit_ast_operator_vendi_portfolio_v31(
+                cands,
+                min_qvs2=float(args.min_vs2),
+                max_range_bound=args.max_range_bound,
+            )
+            _emit_gate_output(
+                v_rep,
+                fmt=args.format,
+                artifact_uri=str(args.vendi_pool),
+                source="",
+                suite_name="ProofGate.ASTGateV3",
+                sarif_out=args.sarif_out,
+                zero_chr36=True,
+            )
+            return 0 if v_rep["verdict"] == "ACCEPT" else 1
+
+        if args.path is None:
+            return _emit_cli_error(
+                "REJECT_MISSING_AST_PATH",
+                "Missing target Python path for check-ast (or pass --self-test / --adversarial-demo / --vendi-pool)",
+                fmt=args.format,
+                artifact_uri="unknown.py",
+                suite_name=suite,
+                sarif_out=args.sarif_out,
+            )
+
+        try:
+            src = args.path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return _emit_cli_error(
+                "REJECT_FILE_READ_ERROR",
+                f"Cannot read Python file {args.path}: {exc}",
+                fmt=args.format,
+                artifact_uri=str(args.path),
+                suite_name=suite,
+                sarif_out=args.sarif_out,
+            )
+
+        if use_v3:
+            res_v3 = check_python_source_v3(
+                src,
+                max_range_bound=args.max_range_bound,
+                max_total_work=args.max_total_work,
+                max_pow_exp=args.max_pow_exp,
+                max_lshift=args.max_lshift,
+                max_seq_repeat=args.max_seq_repeat,
+                check_trystar_contextvar=not args.no_trystar_contextvar,
+            )
+            _emit_gate_output(
+                res_v3.to_dict(),
+                fmt=args.format,
+                artifact_uri=str(args.path),
+                source=src,
+                suite_name="ProofGate.ASTGateV3",
+                sarif_out=args.sarif_out,
+                zero_chr36=True,
+            )
+            return 0 if res_v3.verdict == "ACCEPT" else 1
+
+        res = check_python_source(
+            src,
+            max_range_bound=args.max_range_bound,
+            max_total_work=args.max_total_work,
+            max_pow_exp=args.max_pow_exp,
+            max_lshift=args.max_lshift,
+            max_seq_repeat=args.max_seq_repeat,
+            check_trystar_contextvar=not args.no_trystar_contextvar,
+        )
+        _emit_gate_output(
+            res.to_dict(),
+            fmt=args.format,
+            artifact_uri=str(args.path),
+            source=src,
+            suite_name="ProofGate.ASTGate",
+            sarif_out=args.sarif_out,
+        )
         return 0 if res.verdict == "ACCEPT" else 1
 
     if args.cmd == "diff-lean":
@@ -246,7 +567,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             allow_drops=args.allow_drops,
             allow_renames=not args.disallow_renames,
         )
-        _emit_gate_output(res.to_dict(), fmt=args.format, artifact_uri=str(args.head_path), source=head_src, suite_name="ProofGate.DiffGate")
+        _emit_gate_output(
+            res.to_dict(),
+            fmt=args.format,
+            artifact_uri=str(args.head_path),
+            source=head_src,
+            suite_name="ProofGate.DiffGate",
+            sarif_out=args.sarif_out,
+        )
         return 0 if res.verdict == "ACCEPT" else 1
 
     if args.cmd == "merkle-root":
@@ -414,6 +742,132 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             suite_name="ProofGate.TrajectoryDIFC",
         )
         return 0 if t_res.verdict == "ACCEPT" else 1
+
+    if args.cmd in ("check-pg34-ci-v2", "check-pg34", "pg34-ci-v2"):
+        if args.adversarial_demo:
+            adv_bundle = build_pg34_ci_v2_adversarial_demo_bundle()
+            adv_res = audit_pg34_ci_v2_bundle(adv_bundle, min_qvs2=args.min_vs2)
+            _emit_gate_output(
+                adv_res.to_dict(),
+                fmt=args.format,
+                artifact_uri="proofgate/adversarial_pg34_ci_v2_bundle.json",
+                source=json.dumps(adv_bundle, indent=2),
+                suite_name="ProofGate.PG34CiV2",
+                sarif_out=args.sarif_out,
+                zero_chr36=True,
+            )
+            return 0 if adv_res.verdict == "ACCEPT" else 1
+
+        if args.self_test:
+            st_pg34 = run_pg34_ci_v2_self_test(
+                fresh=args.fresh,
+                require_toolchain=args.require_toolchain,
+            )
+            _emit_gate_output(
+                st_pg34,
+                fmt=args.format,
+                artifact_uri="proofgate/pg34_ci_v2_olean_replay_vendi_gate.py",
+                source="",
+                suite_name="ProofGate.PG34CiV2",
+                sarif_out=args.sarif_out,
+                zero_chr36=True,
+            )
+            return 0 if st_pg34["verdict"] == "ACCEPT" else 1
+
+        if args.path is None:
+            return _emit_cli_error(
+                "REJECT_PG34_MISSING_TARGET",
+                "check-pg34-ci-v2 requires a .lean or .json target path, --self-test, or --adversarial-demo",
+                fmt=args.format,
+                artifact_uri="unknown",
+                suite_name="ProofGate.PG34CiV2",
+                sarif_out=args.sarif_out,
+            )
+        if not args.path.is_file():
+            return _emit_cli_error(
+                "REJECT_PG34_MISSING_FILE",
+                f"Target file not found: {args.path}",
+                fmt=args.format,
+                artifact_uri=str(args.path),
+                suite_name="ProofGate.PG34CiV2",
+                sarif_out=args.sarif_out,
+            )
+        raw_target = args.path.read_text(encoding="utf-8")
+        if args.path.suffix.lower() == ".json":
+            try:
+                bundle_obj = _strict_json_loads_cli(raw_target)
+            except ValueError as exc:
+                return _emit_cli_error(
+                    "REJECT_PG34_INVALID_JSON",
+                    str(exc),
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.PG34CiV2",
+                    sarif_out=args.sarif_out,
+                )
+            if not isinstance(bundle_obj, dict):
+                return _emit_cli_error(
+                    "REJECT_PG34_INVALID_JSON",
+                    "PG-34 CI v2 bundle JSON must be an object",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.PG34CiV2",
+                    sarif_out=args.sarif_out,
+                )
+            b_res = audit_pg34_ci_v2_bundle(
+                bundle_obj,
+                fresh=args.fresh,
+                require_toolchain=args.require_toolchain,
+                min_qvs2=args.min_vs2,
+            )
+            _emit_gate_output(
+                b_res.to_dict(),
+                fmt=args.format,
+                artifact_uri=str(args.path),
+                source=raw_target,
+                suite_name="ProofGate.PG34CiV2",
+                sarif_out=args.sarif_out,
+                zero_chr36=True,
+            )
+            return 0 if b_res.verdict == "ACCEPT" else 1
+
+        # .lean file mode: extract pins from --pins-json, --base-lean, or candidate file itself
+        if args.pins_json is not None:
+            pins_map = _strict_json_loads_cli(args.pins_json.read_text(encoding="utf-8"))
+        elif args.base_lean is not None:
+            pins_map = extract_lean_statement_pins(args.base_lean.read_text(encoding="utf-8"))
+        else:
+            pins_map = extract_lean_statement_pins(raw_target)
+
+        live_out = run_live_olean_statement_pin_replay(
+            raw_target,
+            pins_map,
+            module_name=args.module_name,
+            fresh=args.fresh,
+            require_toolchain=args.require_toolchain,
+        )
+        live_out_findings = []
+        for v_code in live_out.get("violations", []):
+            live_out_findings.append(
+                {
+                    "code": v_code,
+                    "line": 1,
+                    "column": 1,
+                    "level": "error",
+                    "message": f"PG-34 CI v2 live .olean / StatementPin / leanchecker violation: {v_code}",
+                }
+            )
+        live_out["findings"] = live_out_findings
+        _emit_gate_output(
+            live_out,
+            fmt=args.format,
+            artifact_uri=str(args.path),
+            source=raw_target,
+            suite_name="ProofGate.PG34CiV2",
+            sarif_out=args.sarif_out,
+            zero_chr36=True,
+        )
+        return 0 if live_out["verdict"] in ("ACCEPT", "SKIPPED_NO_TOOLCHAIN") and (not args.require_toolchain or live_out["verdict"] == "ACCEPT") else 1
 
     return 2
 
