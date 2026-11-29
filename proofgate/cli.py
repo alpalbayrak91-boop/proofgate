@@ -263,6 +263,7 @@ def run_cli_self_test() -> Dict[str, Any]:
         "ast_gate": ast_ok.verdict == "ACCEPT" and ast_bad.verdict == "REJECT",
         "ast_v3_gate": ast_v3_ok.verdict == "ACCEPT" and ast_v3_bad.verdict == "REJECT",
         "reporeuse_gate": run_reporeuse_benchmark()["verdict"] == "ACCEPT",
+        "g83_mixgreedy_splice_gate": (__import__("proofgate.g83_mixgreedy_unbiased_vendi_splice_gate", fromlist=["run_g83_self_test"]).run_g83_self_test(pbt_trials=100)["verdict"] == "ACCEPT"),
         "diff_gate": diff_ok.verdict == "ACCEPT",
         "substance_gate": sub_ok["verdict"] == "ACCEPT",
         "trajectory_difc_accept": traj_clean.verdict == "ACCEPT",
@@ -518,6 +519,24 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_g46.add_argument("--min-vs2", type=float, default=3.0, help="Minimum Schur-Safe anti-inflationary Vendi VS_2 floor for portfolios")
     p_g46.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path")
     p_g46.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_g83 = sub.add_parser(
+        "check-g83-mixgreedy-splice",
+        aliases=["g83-mixgreedy-splice", "check-g83"],
+        help="Audit multi-arm code synthesis rollouts via ProofGate G83 v2.0.0 (Unbiased Vendi U-Stat + Mixture-Greedy + SPLICE + KURAL-3 SARIF v2.1.0)",
+    )
+    p_g83.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional rollout bundle .json, .py file, or directory of .py files")
+    p_g83.add_argument("--self-test", action="store_true", help="Run canonical G83 v2.0.0 self-test + D1..D6 closure + PBT")
+    p_g83.add_argument("--benchmark", action="store_true", help="Run 4-arm G83 Mixture-Greedy + Unbiased Vendi + SPLICE benchmark")
+    p_g83.add_argument("--adversarial-demo", action="store_true", help="Run adversarial D2/D3 Sybil + stub-mirage + Mixture-Collapse demo returning exit code 1")
+    p_g83.add_argument("--all-fail-splice-demo", action="store_true", help="Run all-fail rollout group with SPLICE AST option recovery")
+    p_g83.add_argument("--allow-recoverable-splice", action="store_true", help="Exit 0 on RECOVERABLE_SPLICE verdict when used as online RL option pre-filter")
+    p_g83.add_argument("--vendi-floor", type=float, default=2.50, help="Minimum empirical Order-2 Vendi score floor")
+    p_g83.add_argument("--max-sybil-ratio", type=float, default=0.25, help="Maximum allowed alpha-normalized Sybil clone ratio in [0.0, 1.0]")
+    p_g83.add_argument("--min-active-arms", type=int, default=2, help="Minimum active Mixture-Greedy generator arms")
+    p_g83.add_argument("--pbt-trials", type=int, default=250, help="Number of PBT trials in --self-test mode")
+    p_g83.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 OASIS SARIF v2.1.0 output file path")
+    p_g83.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     return parser
 
@@ -1757,6 +1776,118 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(res_g46, indent=2, ensure_ascii=False))
         return 0 if res_g46.get("verdict") == "ACCEPT" else 1
 
+    if args.cmd in ("check-g83-mixgreedy-splice", "g83-mixgreedy-splice", "check-g83"):
+        from .g83_mixgreedy_unbiased_vendi_splice_gate import (
+            FORMAL_SOUNDNESS_G83_LEAN_PATH,
+            assert_kural3_zero_chr36_g83,
+            audit_g83_mixgreedy_splice_pool,
+            build_g83_adversarial_demo_bundle,
+            build_g83_all_fail_splice_demo_bundle,
+            collect_g83_rollouts_from_path,
+            export_g83_sarif_v210,
+            parse_g83_bundle_dict,
+            run_g83_benchmark,
+            run_g83_self_test,
+            strict_json_loads_g83,
+        )
+
+        suite_g83 = "ProofGate.G83MixGreedyUnbiasedVendiSplice"
+        if (
+            not math.isfinite(args.vendi_floor)
+            or args.vendi_floor <= 0.0
+            or not math.isfinite(args.max_sybil_ratio)
+            or not (0.0 <= args.max_sybil_ratio <= 1.0)
+            or type(args.min_active_arms) is not int
+            or args.min_active_arms < 1
+        ):
+            return _emit_cli_error(
+                "PG-G83-INVALID-BUNDLE",
+                "Invalid G83 threshold parameter (--vendi-floor > 0, 0 <= --max-sybil-ratio <= 1, --min-active-arms >= 1)",
+                fmt=args.format,
+                artifact_uri=str(args.path) if args.path is not None else FORMAL_SOUNDNESS_G83_LEAN_PATH,
+                suite_name=suite_g83,
+                sarif_out=args.sarif_out,
+                strip_chr36=True,
+            )
+
+        if args.benchmark:
+            res_g83_dict = run_g83_benchmark()
+            g83_uri = FORMAL_SOUNDNESS_G83_LEAN_PATH
+            sarif_g83 = export_g83_sarif_v210({"verdict": "PASS" if res_g83_dict["all_four_arms_verified"] else "REJECT", "findings": [], "gate_bps": 66_000 if res_g83_dict["all_four_arms_verified"] else -10_000}, artifact_uri=g83_uri)
+            passed_g83 = bool(res_g83_dict["all_four_arms_verified"])
+        elif args.adversarial_demo:
+            adv_b = build_g83_adversarial_demo_bundle()
+            r_adv, o_adv, vf_adv, ms_adv, ma_adv, g83_uri = parse_g83_bundle_dict(adv_b)
+            rep_g83 = audit_g83_mixgreedy_splice_pool(r_adv, splice_options=o_adv, vendi_floor=vf_adv, max_sybil_ratio=ms_adv, min_active_arms=ma_adv)
+            res_g83_dict = rep_g83.to_dict()
+            sarif_g83 = export_g83_sarif_v210(rep_g83, artifact_uri=g83_uri)
+            passed_g83 = bool(rep_g83.verdict == "PASS")
+        elif args.all_fail_splice_demo:
+            sp_b = build_g83_all_fail_splice_demo_bundle()
+            r_sp, o_sp, vf_sp, ms_sp, ma_sp, g83_uri = parse_g83_bundle_dict(sp_b)
+            rep_g83 = audit_g83_mixgreedy_splice_pool(r_sp, splice_options=o_sp, vendi_floor=vf_sp, max_sybil_ratio=ms_sp, min_active_arms=ma_sp)
+            res_g83_dict = rep_g83.to_dict()
+            sarif_g83 = export_g83_sarif_v210(rep_g83, artifact_uri=g83_uri)
+            passed_g83 = bool(rep_g83.verdict == "PASS" or (args.allow_recoverable_splice and rep_g83.verdict == "RECOVERABLE_SPLICE"))
+        elif args.self_test or args.path is None:
+            res_g83_dict = run_g83_self_test(pbt_trials=max(50, int(args.pbt_trials)))
+            g83_uri = FORMAL_SOUNDNESS_G83_LEAN_PATH
+            sarif_g83 = export_g83_sarif_v210({"verdict": "PASS" if res_g83_dict["passed"] else "REJECT", "findings": [], "gate_bps": res_g83_dict["gate_bps"]}, artifact_uri=g83_uri)
+            passed_g83 = bool(res_g83_dict["passed"])
+        else:
+            try:
+                if args.path.is_dir() or args.path.suffix.lower() != ".json":
+                    rollouts_in, g83_uri = collect_g83_rollouts_from_path(args.path)
+                    opts_in = []
+                    vf_in, ms_in, ma_in = args.vendi_floor, args.max_sybil_ratio, args.min_active_arms
+                else:
+                    raw_g83 = args.path.read_text(encoding="utf-8")
+                    req_g83 = strict_json_loads_g83(raw_g83)
+                    rollouts_in, opts_in, vf_in, ms_in, ma_in, g83_uri = parse_g83_bundle_dict(
+                        req_g83,
+                        default_vendi_floor=args.vendi_floor,
+                        default_max_sybil_ratio=args.max_sybil_ratio,
+                        default_min_active_arms=args.min_active_arms,
+                    )
+                rep_g83 = audit_g83_mixgreedy_splice_pool(
+                    rollouts_in,
+                    splice_options=opts_in,
+                    vendi_floor=vf_in,
+                    max_sybil_ratio=ms_in,
+                    min_active_arms=ma_in,
+                )
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                return _emit_cli_error(
+                    "PG-G83-INVALID-BUNDLE",
+                    f"Invalid G83 input {args.path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=args.path.name,
+                    suite_name=suite_g83,
+                    sarif_out=args.sarif_out,
+                    strip_chr36=True,
+                )
+            res_g83_dict = rep_g83.to_dict()
+            sarif_g83 = export_g83_sarif_v210(rep_g83, artifact_uri=g83_uri)
+            passed_g83 = bool(rep_g83.verdict == "PASS" or (args.allow_recoverable_splice and rep_g83.verdict == "RECOVERABLE_SPLICE"))
+
+        sarif_g83_txt = _strip_chr36(json.dumps(sarif_g83, indent=2, ensure_ascii=False))
+        assert_kural3_zero_chr36_g83(sarif_g83_txt)
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_g83_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_g83_txt)
+        elif args.format == "junit":
+            junit_for_g83 = dict(res_g83_dict)
+            junit_for_g83["verdict"] = "ACCEPT" if passed_g83 else "REJECT"
+            j_txt = _strip_chr36(export_junit_xml(junit_for_g83, suite_name=suite_g83))
+            assert_kural3_zero_chr36_g83(j_txt)
+            print(j_txt)
+        else:
+            j_txt = _strip_chr36(json.dumps(res_g83_dict, indent=2, ensure_ascii=False))
+            assert_kural3_zero_chr36_g83(j_txt)
+            print(j_txt)
+        return 0 if passed_g83 else 1
 
     return 2
 

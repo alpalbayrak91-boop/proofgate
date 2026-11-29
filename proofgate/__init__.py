@@ -185,6 +185,34 @@ from .v210_sfdr_bose_bartroff_omnigate_auditor import (
     verify_sfdr_d1_d2_counterexamples,
 )
 
+from .g83_mixgreedy_unbiased_vendi_splice_gate import (
+    FORMAL_SOUNDNESS_G83_LEAN_PATH,
+    FORMAL_SOUNDNESS_G83_LEAN_SHA256,
+    G83_RULE_CATALOG,
+    MODULE_VERSION_G83,
+    CandidateRollout,
+    G83AuditReport,
+    G83Finding,
+    MixtureGreedyResult,
+    SpliceOption,
+    SpliceRecoveryReport,
+    audit_g83_mixgreedy_splice_pool,
+    build_g83_adversarial_demo_bundle,
+    build_g83_all_fail_splice_demo_bundle,
+    build_g83_sarif_v210,
+    build_g83_selftest_bundle,
+    export_g83_sarif_v210,
+    handle_g83_http,
+    mixture_greedy_select_weights,
+    proofgate_g83_v2_6ring_gate_bps,
+    run_g83_benchmark,
+    run_g83_self_test,
+    splice_all_fail_group,
+    vendi_score_ord2_empirical,
+    vendi_score_ord2_exact_pair,
+    vendi_score_ord2_unbiased,
+)
+
 __version__ = "2.1.0"
 
 __all__ = [
@@ -306,6 +334,31 @@ __all__ = [
     "verify_slsa_provenance",
     "wilson_ci_bps",
     "wilson_lcb_bps",
+    "FORMAL_SOUNDNESS_G83_LEAN_PATH",
+    "FORMAL_SOUNDNESS_G83_LEAN_SHA256",
+    "G83_RULE_CATALOG",
+    "MODULE_VERSION_G83",
+    "CandidateRollout",
+    "G83AuditReport",
+    "G83Finding",
+    "MixtureGreedyResult",
+    "SpliceOption",
+    "SpliceRecoveryReport",
+    "audit_g83_mixgreedy_splice_pool",
+    "build_g83_adversarial_demo_bundle",
+    "build_g83_all_fail_splice_demo_bundle",
+    "build_g83_sarif_v210",
+    "build_g83_selftest_bundle",
+    "export_g83_sarif_v210",
+    "handle_g83_http",
+    "mixture_greedy_select_weights",
+    "proofgate_g83_v2_6ring_gate_bps",
+    "run_g83_benchmark",
+    "run_g83_self_test",
+    "splice_all_fail_group",
+    "vendi_score_ord2_empirical",
+    "vendi_score_ord2_exact_pair",
+    "vendi_score_ord2_unbiased",
 ]
 def __getattr__(name: str):
     """PEP 562 lazy re-export to prevent eager proofgate.cli import under `python -W error -m proofgate.cli`."""
