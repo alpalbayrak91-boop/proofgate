@@ -389,6 +389,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_traj.add_argument("--fail-fast", action="store_true", help="Stop evaluation on first rule violation")
     p_traj.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_pg34_v4 = sub.add_parser(
+        "pg34-v4",
+        aliases=["check-pg34-v4"],
+        help="Audit PG-34 v4 paranoid .olean cache key, CI invocation, Lean 4.36 native/interp guard, and 5-kernel quorum",
+    )
+    p_pg34_v4.add_argument("path", type=pathlib.Path, nargs="?", default=None, help="JSON bundle or .lean file to audit")
+    p_pg34_v4.add_argument("--self-test", action="store_true", help="Run 42-case PG-34 v4 paranoid benchmark suite")
+    p_pg34_v4.add_argument("--paranoid", action="store_true", help="Require 5-kernel paranoid binary hashes and comparator --paranoid flag")
+    p_pg34_v4.add_argument("--format", choices=["json", "sarif", "junit"], default="json")
+    p_pg34_v4.add_argument("--sarif-out", type=pathlib.Path, default=None)
+
     args = parser.parse_args(argv)
 
     if args.cmd is None and args.self_test:
@@ -868,6 +879,171 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             zero_chr36=True,
         )
         return 0 if live_out["verdict"] in ("ACCEPT", "SKIPPED_NO_TOOLCHAIN") and (not args.require_toolchain or live_out["verdict"] == "ACCEPT") else 1
+
+    if args.cmd in ("pg34-v4", "check-pg34-v4"):
+        from .pg34_v4_paranoid_cache_comparator_gate import (
+            audit_ci_invocation_mode_v4,
+            audit_lean436_native_and_interp_v4,
+            compute_certified_cache_key_v4,
+            evaluate_paranoid_kernel_quorum,
+            run_pg34_v4_suite_42,
+            to_sarif_v210,
+            verify_statement_pin_and_claim_map_v4,
+        )
+
+        def _emit_pg34_v4(payload: dict, uri: str, audit_id: str) -> int:
+            findings = [
+                {"rule_id": str(v).split(":", 1)[0], "message": str(v), "uri": uri}
+                for v in payload.get("violations", [])
+            ]
+            sarif_obj = to_sarif_v210(audit_id, findings)
+            sarif_txt = _strip_chr36(json.dumps(sarif_obj, indent=2, ensure_ascii=False))
+            if args.sarif_out is not None:
+                args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+                args.sarif_out.write_text(sarif_txt + chr(10), encoding="utf-8")
+            if args.format == "sarif":
+                print(sarif_txt)
+            elif args.format == "junit":
+                print(_strip_chr36(export_junit_xml(payload, suite_name="ProofGate.PG34V4ParanoidGate")))
+            else:
+                print(_strip_chr36(json.dumps(payload, indent=2, ensure_ascii=False)))
+            return 0 if payload.get("verdict") == "ACCEPT" else 1
+
+        if args.self_test:
+            rep_v4 = dict(run_pg34_v4_suite_42())
+            rep_v4["paranoid_mode"] = bool(args.paranoid)
+            return _emit_pg34_v4(rep_v4, "pg34-v4-self-test", "pg34-v4-selftest")
+
+        if args.path is None:
+            return _emit_pg34_v4(
+                {
+                    "verdict": "REJECT",
+                    "primary_code": "PG34_V4_MISSING_INPUT",
+                    "violations": ["PG34_V4_MISSING_INPUT"],
+                    "paranoid_mode": bool(args.paranoid),
+                },
+                "pg34-v4",
+                "pg34-v4-missing",
+            )
+
+        try:
+            raw_v4 = args.path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return _emit_pg34_v4(
+                {
+                    "verdict": "REJECT",
+                    "primary_code": "PG34_V4_FILE_READ_ERROR",
+                    "violations": [f"PG34_V4_FILE_READ_ERROR:{exc}"],
+                    "paranoid_mode": bool(args.paranoid),
+                },
+                args.path.name,
+                "pg34-v4-read-error",
+            )
+
+        if args.path.suffix.lower() == ".json":
+            try:
+                bundle_v4 = json.loads(raw_v4)
+            except ValueError as exc:
+                return _emit_pg34_v4(
+                    {
+                        "verdict": "REJECT",
+                        "primary_code": "PG34_V4_INVALID_JSON",
+                        "violations": [f"PG34_V4_INVALID_JSON:{exc}"],
+                        "paranoid_mode": bool(args.paranoid),
+                    },
+                    args.path.name,
+                    "pg34-v4-json-error",
+                )
+            if not isinstance(bundle_v4, dict) or not any(
+                k in bundle_v4
+                for k in ("cache_key", "cmd_tokens", "lean_source", "kernel_verdicts", "statement_pin")
+            ):
+                return _emit_pg34_v4(
+                    {
+                        "verdict": "REJECT",
+                        "primary_code": "PG34_V4_EMPTY_BUNDLE",
+                        "violations": ["PG34_V4_EMPTY_BUNDLE"],
+                        "paranoid_mode": bool(args.paranoid),
+                    },
+                    args.path.name,
+                    "pg34-v4-empty",
+                )
+            violations_v4: list[str] = []
+            out_v4: dict = {"paranoid_mode": bool(args.paranoid)}
+            if "cache_key" in bundle_v4 and isinstance(bundle_v4["cache_key"], dict):
+                ck_in = bundle_v4["cache_key"]
+                ck_res = compute_certified_cache_key_v4(
+                    toolchain=str(ck_in.get("toolchain", "")),
+                    platform_abi=str(ck_in.get("platform_abi", "")),
+                    manifest_sha256=str(ck_in.get("manifest_sha256", "")),
+                    lakefile_sha256=str(ck_in.get("lakefile_sha256", "")),
+                    binary_hashes=ck_in.get("binary_hashes", {}),
+                    framework_compiled_sha256=str(ck_in.get("framework_compiled_sha256", "")),
+                    env_vars=ck_in.get("env_vars", {}),
+                    paranoid_mode=bool(args.paranoid),
+                )
+                out_v4["cache_key"] = ck_res
+                if not ck_res.get("ok"):
+                    violations_v4.extend(
+                        str(r)
+                        for r in (
+                            list(ck_res.get("reasons", []))
+                            + list(ck_res.get("errors", []))
+                            + ([ck_res["error"]] if ck_res.get("error") else [])
+                            + ([ck_res["reason"]] if ck_res.get("reason") else [])
+                        )
+                        or ["CACHE_KEY_REJECT"]
+                    )
+            if "cmd_tokens" in bundle_v4:
+                ci_res = audit_ci_invocation_mode_v4(
+                    tuple(bundle_v4.get("cmd_tokens", ())),
+                    upstream_dirty=bool(bundle_v4.get("upstream_dirty", False)),
+                    adversarial_mode=bool(args.paranoid),
+                    pinned_export_sha256=bundle_v4.get("pinned_export_sha256"),
+                )
+                out_v4["ci_invocation"] = ci_res
+                if not ci_res.get("safe"):
+                    violations_v4.extend(str(r) for r in ci_res.get("reasons", ["CI_INVOCATION_REJECT"]))
+            if "lean_source" in bundle_v4:
+                ln_res = audit_lean436_native_and_interp_v4(
+                    str(bundle_v4.get("lean_source", "")),
+                    printed_axioms=bundle_v4.get("printed_axioms", ()),
+                )
+                out_v4["lean_audit"] = ln_res
+                if not ln_res.get("safe"):
+                    violations_v4.extend(str(r) for r in ln_res.get("reasons", ["LEAN_AUDIT_REJECT"]))
+            if "kernel_verdicts" in bundle_v4 and isinstance(bundle_v4["kernel_verdicts"], dict):
+                kq_res = evaluate_paranoid_kernel_quorum(bundle_v4["kernel_verdicts"])
+                out_v4["kernel_quorum"] = kq_res
+                if not kq_res.get("ok"):
+                    violations_v4.append("PARANOID_KERNEL_QUORUM_REJECT")
+                    violations_v4.extend(str(r) for r in kq_res.get("reasons", []))
+            if "statement_pin" in bundle_v4 and isinstance(bundle_v4["statement_pin"], dict):
+                sp = bundle_v4["statement_pin"]
+                sp_res = verify_statement_pin_and_claim_map_v4(
+                    sp.get("expected", {}),
+                    sp.get("actual", {}),
+                    sp.get("claim_map", []),
+                    sp.get("source_blobs", {}),
+                )
+                out_v4["statement_pin"] = sp_res
+                if not sp_res.get("ok"):
+                    violations_v4.extend(str(r) for r in sp_res.get("reasons", ["STATEMENT_PIN_REJECT"]))
+            out_v4["verdict"] = "ACCEPT" if not violations_v4 else "REJECT"
+            out_v4["primary_code"] = "PG34_V4_PASS" if not violations_v4 else violations_v4[0]
+            out_v4["violations"] = violations_v4
+            return _emit_pg34_v4(out_v4, args.path.name, "pg34-v4-bundle")
+
+        ln_res = audit_lean436_native_and_interp_v4(raw_v4)
+        violations_ln = list(ln_res.get("reasons", []))
+        out_ln = {
+            "verdict": "ACCEPT" if ln_res.get("safe") else "REJECT",
+            "primary_code": "PG34_V4_PASS" if ln_res.get("safe") else (violations_ln[0] if violations_ln else "PG34_V4_REJECT"),
+            "violations": violations_ln,
+            "lean_audit": ln_res,
+            "paranoid_mode": bool(args.paranoid),
+        }
+        return _emit_pg34_v4(out_ln, args.path.name, "pg34-v4-lean")
 
     return 2
 
