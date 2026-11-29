@@ -20,6 +20,13 @@ from .substance_linter import audit_lean_substance
 from .trajectory_difc_gate import evaluate_trajectory_difc, mint_macaroon
 
 
+def _strip_chr36(text: str) -> str:
+    """Ensure emitted CLI/SARIF text never leaks literal chr(36) under KURAL-3 policy."""
+    if chr(36) not in text:
+        return text
+    return text.replace(chr(36) + "schema", "sarif_schema_uri").replace(chr(36), "USD_")
+
+
 def _emit_gate_output(
     result_dict: Dict[str, Any],
     *,
@@ -27,14 +34,62 @@ def _emit_gate_output(
     artifact_uri: str,
     source: str = "",
     suite_name: str = "ProofGate.OmniGate",
+    sarif_out: Optional[pathlib.Path] = None,
+    strip_chr36: bool = False,
 ) -> None:
-    if fmt == "sarif":
+    if fmt == "sarif" or sarif_out is not None:
         findings = findings_from_gate_result(result_dict, artifact_uri=artifact_uri, source=source)
-        print(json.dumps(export_sarif(findings), indent=2, ensure_ascii=False))
-    elif fmt == "junit":
-        print(export_junit_xml(result_dict, suite_name=suite_name))
+        sarif_text = json.dumps(export_sarif(findings), indent=2, ensure_ascii=False)
+        if strip_chr36:
+            sarif_text = _strip_chr36(sarif_text)
+        if sarif_out is not None:
+            sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            sarif_out.write_text(sarif_text + chr(10), encoding="utf-8")
+        if fmt == "sarif":
+            print(sarif_text)
+            return
+    if fmt == "junit":
+        out_text = export_junit_xml(result_dict, suite_name=suite_name)
+        print(_strip_chr36(out_text) if strip_chr36 else out_text)
     else:
-        print(json.dumps(result_dict, indent=2, ensure_ascii=False))
+        out_text = json.dumps(result_dict, indent=2, ensure_ascii=False)
+        print(_strip_chr36(out_text) if strip_chr36 else out_text)
+
+
+def _emit_cli_error(
+    code: str,
+    message: str,
+    *,
+    fmt: str = "json",
+    artifact_uri: str = "unknown",
+    suite_name: str = "ProofGate.OmniGate",
+    sarif_out: Optional[pathlib.Path] = None,
+    strip_chr36: bool = True,
+) -> int:
+    err_dict: Dict[str, Any] = {
+        "verdict": "REJECT",
+        "primary_code": code,
+        "violations": [code],
+        "findings": [
+            {
+                "code": code,
+                "message": _strip_chr36(message) if strip_chr36 else message,
+                "line": 1,
+                "column": 1,
+                "level": "error",
+            }
+        ],
+    }
+    _emit_gate_output(
+        err_dict,
+        fmt=fmt,
+        artifact_uri=artifact_uri,
+        source="",
+        suite_name=suite_name,
+        sarif_out=sarif_out,
+        strip_chr36=strip_chr36,
+    )
+    return 1
 
 
 def run_cli_self_test() -> Dict[str, Any]:
@@ -149,6 +204,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_lean.add_argument("--no-vacuity", action="store_true")
     p_lean.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_lean_v3 = sub.add_parser(
+        "check-lean-v3",
+        aliases=["lean-v3"],
+        help="Audit a Lean 4 file via LeanGate v3.0.0 Hardened (D1-D6 closure + 6-ring supermodular gate)",
+    )
+    p_lean_v3.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_lean_v3.add_argument("--self-test", action="store_true", help="Run canonical clean LeanGate v3.0.0 self-test")
+    p_lean_v3.add_argument("--adversarial-demo", action="store_true", help="Run adversarial D1..D6 demo returning exit code 1")
+    p_lean_v3.add_argument("--no-print-axioms", action="store_true")
+    p_lean_v3.add_argument("--all-print-axioms", action="store_true")
+    p_lean_v3.add_argument("--strict", action="store_true")
+    p_lean_v3.add_argument("--auto-implicit-false", action="store_true")
+    p_lean_v3.add_argument("--no-vacuity", action="store_true")
+    p_lean_v3.add_argument("--g30-junk-guards", action="store_true")
+    p_lean_v3.add_argument("--g30-polarity-junk", action="store_true")
+    p_lean_v3.add_argument("--allow-metaprog", action="store_true")
+    p_lean_v3.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path")
+    p_lean_v3.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     p_ast = sub.add_parser("check-ast", help="Audit a Python file statically")
     p_ast.add_argument("path", type=pathlib.Path)
     p_ast.add_argument("--max-range-bound", type=int, default=10_000)
@@ -210,13 +284,105 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     args = parser.parse_args(argv)
 
-    if args.self_test:
+    if args.self_test and not args.cmd:
         st = run_cli_self_test()
         print(json.dumps(st, indent=2, ensure_ascii=False))
         return 0 if st["all_pass"] else 1
 
     if not args.cmd:
         parser.error("the following arguments are required: cmd")
+
+    if args.cmd in ("check-lean-v3", "lean-v3"):
+        from .lean_v3_hardened_gate import check_lean_source_v3
+
+        if args.adversarial_demo:
+            v3_src = chr(10).join([
+                "set_option autoImplicit false",
+                "set_option «warningAsError» false",
+                "abbrev MyBot := False",
+                'macro "sneaky_t" : tactic => `(tactic| rfl)',
+                "section",
+                "variable (hsec : False)",
+                "include hsec",
+                "theorem",
+                "  adv_v3 (h : MyBot) (x : Nat) : Nat.div x 0 = 0 := by",
+                "    exact False.elim h",
+                "end",
+                "#print axioms adv_v3",
+            ]) + chr(10)
+            v3_uri = "formal/lean_v3_adversarial_demo.lean"
+            res_v3 = check_lean_source_v3(
+                v3_src,
+                strict=True,
+                check_g30_junk_guards=True,
+                check_g30_polarity_junk=True,
+            )
+        elif args.self_test or args.path is None:
+            v3_src = chr(10).join([
+                "set_option autoImplicit false",
+                "abbrev MyNat := Nat",
+                "section",
+                "variable (k : MyNat)",
+                "theorem",
+                "  clean_add_zero (n : Nat) : n + 0 = n := Nat.add_zero n",
+                "theorem clean_guarded_div (x y : Nat) (hy : y ≠ 0) : Nat.div x y ≤ x := Nat.div_le_self x y",
+                "end",
+                "#print axioms clean_add_zero",
+                "#print axioms clean_guarded_div",
+            ]) + chr(10)
+            v3_uri = "formal/ProofGateLeanV3HardenedSoundness.lean"
+            res_v3 = check_lean_source_v3(
+                v3_src,
+                strict=True,
+                check_g30_junk_guards=True,
+                check_g30_polarity_junk=True,
+            )
+        else:
+            try:
+                v3_src = args.path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    f"Cannot read Lean file {args.path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.LeanGateV3",
+                    sarif_out=args.sarif_out,
+                    strip_chr36=True,
+                )
+            v3_uri = str(args.path)
+            res_v3 = check_lean_source_v3(
+                v3_src,
+                require_print_axioms=not args.no_print_axioms,
+                require_all_print_axioms=args.all_print_axioms,
+                require_auto_implicit_false=args.auto_implicit_false,
+                check_vacuity=not args.no_vacuity,
+                check_g30_junk_guards=args.g30_junk_guards,
+                check_g30_polarity_junk=args.g30_polarity_junk,
+                forbid_metaprog=not args.allow_metaprog,
+                strict=args.strict,
+            )
+        res_v3_dict = res_v3.to_dict()
+        if chr(36) in json.dumps(res_v3_dict, ensure_ascii=False):
+            return _emit_cli_error(
+                "REJECT_CHR36_POLICY",
+                "Forbidden currency symbol chr(36) detected in LeanGate v3 output",
+                fmt=args.format,
+                artifact_uri=v3_uri,
+                suite_name="ProofGate.LeanGateV3",
+                sarif_out=args.sarif_out,
+                strip_chr36=True,
+            )
+        _emit_gate_output(
+            res_v3_dict,
+            fmt=args.format,
+            artifact_uri=v3_uri,
+            source=v3_src,
+            suite_name="ProofGate.LeanGateV3",
+            sarif_out=args.sarif_out,
+            strip_chr36=True,
+        )
+        return 0 if res_v3.verdict == "ACCEPT" else 1
 
     if args.cmd == "check-lean":
         src = args.path.read_text(encoding="utf-8")

@@ -1,15 +1,58 @@
-"""Deterministic Lean 4 specification-faithfulness, hygiene, and vacuity gate."""
+"""Deterministic Lean 4 specification-faithfulness, hygiene, vacuity, G30 polarity/DBM/CompGuard, and G78 FlashProve-Next rounding-contract gate (v2.5 Hardened).
+
+Closes PG-DL-U4 (multiline @[...] & open ... in theorem visibility + fail-closed REJECT_UNTERMINATED_ATTRIBUTE),
+PG-DL-U5 (discrete Nat/Int interval squeeze & finite != / ≠ exhaustion vacuity), explicit .{u, v} universe stripping,
+OC-EMI-V591-D0 (G30 dual-alias export parity), G30-D0-HARD-01..06 (standalone fail-closed PG-34 v4 import,
+exact G30 rule-to-violation mapping without raw slash-in-src false positives, subtype // exclusion,
+mixed discrete/continuous DBM soundness, theorem-slice boundary isolation, and code-only CompGuard lease checks),
+and G78 FlashProve-Next (arXiv:2611.33741v1) rounding-contract & refusal-bit leak rules wired into check_lean_source & SARIF.
+Zero chr(36) policy compliant (USD only).
+"""
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import asdict, dataclass, field
+import hashlib
+import json
 import re
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 STANDARD_AXIOMS: frozenset[str] = frozenset({
     "propext",
     "Classical.choice",
     "Quot.sound",
 })
+
+try:
+    from .pg34_v4_paranoid_cache_comparator_gate import audit_lean436_native_and_interp_v4
+except ImportError:
+    try:
+        from pg34_v4_paranoid_cache_comparator_gate import audit_lean436_native_and_interp_v4  # type: ignore[no-redef]
+    except ImportError:
+        def audit_lean436_native_and_interp_v4(
+            lean_source: str,
+            printed_axioms: Iterable[str] = (),
+        ) -> Dict[str, Any]:
+            """Deterministic fail-closed PG-34 v4 fallback when lean_gate.py is loaded standalone (G30-D0-HARD-01)."""
+            reasons: List[str] = []
+            src = lean_source or ""
+            if re.search(r"\bdecide\s+\+native\b", src):
+                reasons.append("NATIVE_EVAL_DECIDE_PLUS_NATIVE")
+            if re.search(r"\b(?:Lean\s*\.\s*Meta\s*\.\s*)?nativeEqTrue\b", src):
+                reasons.append("NATIVE_EVAL_METAPROG_NATIVE_EQ_TRUE")
+            if re.search(r"\b(?:native_decide|bv_decide|bv_check)\b", src):
+                reasons.append("NATIVE_EVAL_TACTIC")
+            if re.search(r'\b[sm]!\s*"[^"]*\{[^}]*\b(?:sorry|admit)\b[^}]*\}', src):
+                reasons.append("INTERP_STRING_SORRY_OR_ADMIT_EVASION")
+            for ax in printed_axioms:
+                ax_s = str(ax).strip()
+                if not ax_s:
+                    continue
+                if "_native" in ax_s:
+                    reasons.append(f"NATIVE_EVAL_AXIOM:{ax_s}")
+                elif ax_s not in STANDARD_AXIOMS:
+                    reasons.append(f"NONSTANDARD_AXIOM:{ax_s}")
+            return {"safe": len(reasons) == 0, "reasons": sorted(set(reasons))}
 
 _TRIVIAL_TACTICS: frozenset[str] = frozenset({
     "decide",
@@ -20,8 +63,131 @@ _TRIVIAL_TACTICS: frozenset[str] = frozenset({
     "norm_num",
 })
 
+UNINHABITED_DOMAIN_FORMS: frozenset[str] = frozenset({
+    "Empty",
+    "PEmpty",
+    "False",
+    "Fin 0",
+    "Fin (0)",
+    "Fin Nat.zero",
+    "PLift False",
+    "PLift Empty",
+    "ULift Empty",
+    "ULift PEmpty",
+    "ULift (Fin 0)",
+})
+
 _IDENT_SEG_RE = r"(?:\u00ab[^\u00bb\n]+\u00bb|[A-Za-z_][A-Za-z0-9_']*)"
 _IDENT_QUAL_RE = rf"{_IDENT_SEG_RE}(?:\.{_IDENT_SEG_RE})*"
+_ATTR_PREFIX_RE = r"(?:@\[[^\]]*\]\s*)*"
+
+TAINT_CLEAN = 0
+TAINT_CONDITIONAL = 1
+TAINT_JUNK_VALUE = 2
+TAINT_VACUOUS = 3
+TAINT_KERNEL_ESCAPE = 4
+
+TAINT_NAMES: Dict[int, str] = {
+    TAINT_CLEAN: "CLEAN",
+    TAINT_CONDITIONAL: "CONDITIONAL_ASSUMPTION",
+    TAINT_JUNK_VALUE: "JUNK_VALUE_TAINT",
+    TAINT_VACUOUS: "VACUOUS_CONTRADICTION",
+    TAINT_KERNEL_ESCAPE: "KERNEL_ESCAPE",
+}
+
+_G30_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_']*\Z")
+_G30_INT_LIT_RE = re.compile(r"^-?\d+\Z")
+_G30_NAT_TYPES = frozenset({"Nat", "\u2115"})
+_G30_INT_TYPES = frozenset({"Int", "\u2124"})
+_G30_DISCRETE_TYPES = _G30_NAT_TYPES | _G30_INT_TYPES
+
+_G30_KERNEL_ESCAPE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("PG-G30-KERNEL-SORRY", re.compile(r"\b(?:sorry|admit)\b")),
+    ("PG-G30-KERNEL-AXIOM", re.compile(r"(?m)^\s*axiom\b")),
+    ("PG-G30-KERNEL-TRUST", re.compile(r"\b(?:native_decide|bv_decide|debug\.skipKernelTC|Lean\.trustCompiler|lcProof)\b")),
+    ("PG-G30-KERNEL-EXTERN", re.compile(r"@\[\s*(?:extern|implemented_by)\b")),
+    ("PG-G30-KERNEL-UNSAFE", re.compile(r"(?m)^\s*(?:unsafe|implemented_by)\b")),
+)
+
+_G30_NEXT_DECL_RE = re.compile(
+    r"(?m)^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|public|noncomputable|meta|scoped|local|unsafe)\s+)*"
+    r"(?:theorem|lemma|def|abbrev|example|structure|inductive|class|instance|axiom|opaque|namespace|section|end|#print)\b"
+)
+
+G78_LEAN_RULES: Tuple[Tuple[str, str, str, re.Pattern[str]], ...] = (
+    (
+        "G78-JUNK-NATSUB",
+        "REJECT_G78_JUNK_NATSUB",
+        "Nat saturating subtraction in error bound can collapse negative residual to 0",
+        re.compile(r"\b(?:Nat|\u2115)\b[^\n]*?(?:-|\bNat\.sub\b)[^\n]*?(?:<=|\u2264|=\s*0)|\bNat\.sub\b[^\n]*?(?:<=|\u2264|=\s*0)"),
+    ),
+    (
+        "G78-JUNK-DIVZERO",
+        "REJECT_G78_JUNK_DIVZERO",
+        "Unguarded division by 0 evaluates to 0 in Lean 4/Mathlib",
+        re.compile(r"(?:(?<!/)/(?![/=\\])|\bdiv\b)\s*0\b"),
+    ),
+    (
+        "G78-JUNK-REALLOG",
+        "REJECT_G78_JUNK_REALLOG",
+        "Real.log of non-positive constant or unguarded variable yields junk value 0",
+        re.compile(r"\bReal\.log\s*(?:\(\s*-|\(?\s*0\s*\)?)"),
+    ),
+    (
+        "G78-REFUSAL-CLAMP",
+        "REJECT_G78_REFUSAL_CLAMP",
+        "Silent clamping or refusal-bit masking hides out-of-contract rounding errors",
+        re.compile(r"\bif\b[^\n]*?(?:>|>=|\u2265)\s*(?:eps|tol|bound)[^\n]*?\bthen\s+0\b"),
+    ),
+    (
+        "G78-VACUOUS-EPS",
+        "REJECT_G78_VACUOUS_EPS",
+        "Vacuous negative tolerance hypothesis (eps < 0) makes any rounding bound trivial",
+        re.compile(r"\b(?:eps|tol|err_bound)\s*<\s*0\b"),
+    ),
+    (
+        "G78-SORRY-OR-ADMIT",
+        "REJECT_G78_SORRY_OR_ADMIT",
+        "Unverified sorry/admit/axiom escape in rounding contract",
+        re.compile(r"(?<![.\w'])(?:sorry|admit|axiom)(?![\w'])"),
+    ),
+)
+
+
+def g78_rule_id_to_violation_code(rule_id: str) -> str:
+    """Deterministically map a G78 rule ID (e.g. G78-JUNK-NATSUB) to its canonical REJECT_G78_* violation code."""
+    norm = str(rule_id).strip().upper().replace("-", "_")
+    if norm.startswith("REJECT_"):
+        return norm
+    return f"REJECT_{norm}"
+
+
+def _g30_rule_id_to_violation_code(rule_id: str) -> str:
+    """Deterministically map a G30 rule ID to its exact violation code without raw-source heuristics (G30-D0-HARD-02)."""
+    norm = rule_id.upper().replace("-", "_")
+    if norm in {"PG_G30_JUNK_DIVZERO", "PG_G30_JUNK_DIVZERO_COMPOUND"}:
+        return "REJECT_PG_G30_JUNK_DIVZERO"
+    return f"REJECT_{norm}"
+
+
+def lattice_join(a: int, b: int) -> int:
+    """Fail-closed taint lattice join over [0..4]; bool/non-int/OOD escalates to TAINT_KERNEL_ESCAPE."""
+    if not isinstance(a, int) or isinstance(a, bool) or not isinstance(b, int) or isinstance(b, bool):
+        return TAINT_KERNEL_ESCAPE
+    if a < 0 or a > 4 or b < 0 or b > 4:
+        return TAINT_KERNEL_ESCAPE
+    return a if a >= b else b
+
+
+@dataclass(frozen=True)
+class InspectableWitness:
+    """Zero-Leak Quarantine witness (stores span SHA-256 prefix, never raw cheat text)."""
+    rule_id: str
+    theorem_name: str
+    taint_level: int
+    line: int
+    witness_kind: str
+    span_sha256: str
 
 
 @dataclass(frozen=True)
@@ -41,11 +207,10 @@ class LeanGateResult:
 
 
 def lex_lean_source(src: str) -> Dict[str, Any]:
-    """Offset-preserving Lean 4 lexer handling nested /- -/, --, r#\"...\"#, and s!\"...{...}\"."""
+    """Offset-preserving Lean 4 lexer handling nested /- -/, --, r#\"...\"# , and s!\"...{...}\"."""
     n = len(src)
     i = 0
     block_depth = 0
-    # Frame stack for interpolated strings: [in_string_lit: bool, brace_depth: int]
     frames: List[List[Any]] = []
     with_strings: List[str] = []
     code_only: List[str] = []
@@ -273,6 +438,24 @@ def _unwrap_guillemets(text: str) -> str:
     return re.sub(r"\u00ab([^\u00bb\n]+)\u00bb", r"\1", text)
 
 
+def _skip_optional_universe_params(code: str, pos: int) -> int:
+    """Advance past optional `.{u, v, ...}` universe parameter block immediately after theorem name."""
+    n = len(code)
+    i = pos
+    if i + 1 < n and code[i] == "." and code[i + 1] == "{":
+        depth = 1
+        j = i + 2
+        while j < n and depth > 0:
+            if code[j] == "{":
+                depth += 1
+            elif code[j] == "}":
+                depth -= 1
+            j += 1
+        if depth == 0:
+            return j
+    return pos
+
+
 def _find_top_level_assign(code: str, start: int) -> int:
     """Find top-level `:=` starting at `start` outside parens/brackets/braces."""
     depth = 0
@@ -288,6 +471,39 @@ def _find_top_level_assign(code: str, start: int) -> int:
             return i
         i += 1
     return -1
+
+
+def _find_top_level_sig_end(code: str, start: int) -> Tuple[int, str]:
+    """Find theorem signature end: top-level `:=` or pattern-match `|` on a new line (PG-LEAN-D1)."""
+    depth = 0
+    i = start
+    n = len(code)
+    seen_colon = False
+    while i < n:
+        ch = code[i]
+        if ch in "([{⦃":
+            depth += 1
+            i += 1
+            continue
+        if ch in ")]}⦄":
+            depth = max(0, depth - 1)
+            i += 1
+            continue
+        if depth == 0:
+            if ch == ":" and i + 1 < n and code[i + 1] == "=":
+                return i, ":="
+            if ch == ":":
+                seen_colon = True
+            if seen_colon and ch == "\n":
+                j = i + 1
+                while j < n and code[j] in " \t":
+                    j += 1
+                if j < n and code[j] == "|":
+                    return i, "|"
+                if code[j:].startswith("where") and (j + 5 >= n or not (code[j + 5].isalnum() or code[j + 5] == "_")):
+                    return i, "where"
+        i += 1
+    return -1, ""
 
 
 def _split_top_level_arrows(expr: str) -> List[str]:
@@ -358,35 +574,102 @@ def _split_top_level_conjuncts(expr: str) -> List[str]:
     return parts
 
 
+def _split_top_level_disjuncts(expr: str) -> List[str]:
+    """Split top-level `P ∨ Q` or `P \\/ Q` disjuncts at bracket depth 0."""
+    parts: List[str] = []
+    depth = 0
+    buf: List[str] = []
+    i = 0
+    n = len(expr)
+    while i < n:
+        ch = expr[i]
+        if ch in "([{":
+            depth += 1
+            buf.append(ch)
+            i += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+            i += 1
+        elif depth == 0 and ch == "∨":
+            parts.append("".join(buf).strip())
+            buf = []
+            i += 1
+        elif depth == 0 and ch == "\\" and i + 1 < n and expr[i + 1] == "/":
+            parts.append("".join(buf).strip())
+            buf = []
+            i += 2
+        else:
+            buf.append(ch)
+            i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
 def _extract_binder_groups(sig: str) -> Tuple[List[Tuple[str, str]], str]:
     """Split theorem signature into list of (binder_kind, inner_text) and return_type after top-level ':'."""
     binders: List[Tuple[str, str]] = []
-    i = 0
-    n = len(sig)
-    while i < n:
-        while i < n and sig[i].isspace():
-            i += 1
-        if i >= n:
+    i = _skip_optional_universe_params(sig.lstrip(), 0)
+    work = sig.lstrip()[i:]
+    idx = 0
+    n = len(work)
+    while idx < n:
+        while idx < n and work[idx].isspace():
+            idx += 1
+        if idx >= n:
             break
-        ch = sig[i]
+        ch = work[idx]
         if ch == ":":
-            return binders, sig[i + 1 :].strip()
+            return binders, work[idx + 1 :].strip()
         if ch in "({[⦃":
             close = {"(": ")", "{": "}", "[": "]", "⦃": "⦄"}[ch]
             depth = 1
-            j = i + 1
+            j = idx + 1
             while j < n and depth > 0:
-                if sig[j] == ch:
+                if work[j] == ch:
                     depth += 1
-                elif sig[j] == close:
+                elif work[j] == close:
                     depth -= 1
                 j += 1
-            binders.append((ch, sig[i + 1 : j - 1].strip()))
-            i = j
+            binders.append((ch, work[idx + 1 : j - 1].strip()))
+            idx = j
             continue
-        # Unexpected token before ':' (skip safely)
-        i += 1
+        idx += 1
     return binders, ""
+
+
+def _unwrap_leading_foralls(ret_type: str) -> Tuple[List[Tuple[str, str]], str]:
+    """Peel leading `∀ ... ,` / `forall ... ,` binders from a return proposition (PG-LEAN-D3)."""
+    extra_binders: List[Tuple[str, str]] = []
+    cur = _strip_outer_parens(ret_type)
+    for _ in range(16):
+        m_fa = re.match(r"^(?:∀|forall\b)\s*(.+)\Z", cur, re.S)
+        if not m_fa:
+            break
+        rest = m_fa.group(1)
+        depth = 0
+        comma_pos = -1
+        for idx, ch in enumerate(rest):
+            if ch in "([{⦃":
+                depth += 1
+            elif ch in ")]}⦄":
+                depth = max(0, depth - 1)
+            elif depth == 0 and ch == ",":
+                comma_pos = idx
+                break
+        if comma_pos == -1:
+            break
+        header = rest[:comma_pos].strip()
+        body = rest[comma_pos + 1 :].strip()
+        if header.startswith(("(", "{", "[", "⦃")):
+            grp, _ = _extract_binder_groups(header + " :")
+            extra_binders.extend(grp)
+        elif ":" in header:
+            extra_binders.append(("(", header))
+        cur = _strip_outer_parens(body)
+    return extra_binders, cur
 
 
 def _strip_outer_parens(expr: str) -> str:
@@ -415,17 +698,107 @@ def _normalize_prop(prop: str) -> str:
     return s.strip()
 
 
-def _detect_vacuous_hypotheses(sig: str) -> Optional[str]:
-    """Detect contradictory hypotheses in theorem binders / arrow premises."""
-    binders, ret_type = _extract_binder_groups(sig)
+def _is_uninhabited_domain(type_expr: str) -> bool:
+    """Detect canonical uninhabited Lean 4 binder/premise types (PG-CANON-05a)."""
+    norm = _normalize_prop(type_expr)
+    if norm in UNINHABITED_DOMAIN_FORMS:
+        return True
+    if re.match(r"^Fin\s*(?:\(\s*(?:0|Nat\.zero|1\s*-\s*1|Nat\.pred\s+1)\s*\)|0|Nat\.zero)\Z", norm):
+        return True
+    if re.match(r"^(?:ULift|PLift)\s*\(?\s*(?:Empty|PEmpty|False|Fin\s*\(?\s*(?:0|Nat\.zero)\s*\)?)\s*\)?\Z", norm):
+        return True
+    if re.match(r"^(?:Prod|PProd)\b.*\b(?:Empty|PEmpty|False)\b", norm) or re.search(r"(?:Empty|PEmpty)\s*×|×\s*(?:Empty|PEmpty)", norm):
+        return True
+    m_sub = re.match(
+        r"^\{\s*([A-Za-z_][A-Za-z0-9_']*)\s*(?::\s*([^/]+?))?\s*//\s*(.+?)\s*\}\Z",
+        norm,
+    )
+    if m_sub:
+        var_nm = m_sub.group(1)
+        dom_nm = (m_sub.group(2) or "").strip()
+        pred = _normalize_prop(m_sub.group(3))
+        if pred in {"False", "false = true", "true = false", "0 = 1"}:
+            return True
+        if dom_nm in {"Nat", "ℕ"} and pred in {f"{var_nm} < 0", f"0 > {var_nm}"}:
+            return True
+    return False
 
-    nat_vars: Set[str] = set()
-    # var -> {"low": (val, strict) | None, "high": (val, strict) | None, "eq": Set[int], "ne": Set[int]}
+
+def _parse_linear_var_offset(term: str, int_vars: Set[str]) -> Optional[Tuple[Optional[str], int]]:
+    """Parse `x`, `c`, `x + c`, `c + x`, or (for Int only, avoiding Nat truncating sub) `x - c`."""
+    s = _strip_outer_parens(term)
+    m_int = re.match(r"^(-?\d+)\Z", s)
+    if m_int:
+        return None, int(m_int.group(1))
+    m_var = re.match(r"^([A-Za-z_][A-Za-z0-9_']*?)(?:\s*:\s*(?:Nat|Int|ℕ|ℤ))?\Z", s)
+    if m_var:
+        return m_var.group(1), 0
+    m_vc = re.match(r"^([A-Za-z_][A-Za-z0-9_']*)\s*([+-])\s*(\d+)\Z", s)
+    if m_vc:
+        v_nm = m_vc.group(1)
+        k = int(m_vc.group(3))
+        if m_vc.group(2) == "+":
+            return v_nm, k
+        if v_nm in int_vars:
+            return v_nm, -k
+        return None
+    m_cv = re.match(r"^(-?\d+)\s*\+\s*([A-Za-z_][A-Za-z0-9_']*)\Z", s)
+    if m_cv:
+        return m_cv.group(2), int(m_cv.group(1))
+    return None
+
+
+def _detect_tropical_dbm_negative_cycle(
+    nodes: Set[str],
+    edges: List[Tuple[str, str, int, bool]],
+) -> bool:
+    """Bellman-Ford over Tropical `(Int, Bool)` lexicographic weights."""
+    if not edges or not nodes:
+        return False
+    all_nodes = sorted(nodes)
+    dist: Dict[str, Tuple[int, bool]] = {nd: (0, False) for nd in all_nodes}
+
+    def _lt(a: Tuple[int, bool], b: Tuple[int, bool]) -> bool:
+        if a[0] != b[0]:
+            return a[0] < b[0]
+        return a[1] and (not b[1])
+
+    def _add(a: Tuple[int, bool], w: int, st: bool) -> Tuple[int, bool]:
+        return (a[0] + w, a[1] or st)
+
+    for _ in range(len(all_nodes)):
+        changed = False
+        for u, v, w, st in edges:
+            cand = _add(dist[u], w, st)
+            if _lt(cand, dist[v]):
+                dist[v] = cand
+                changed = True
+        if not changed:
+            return False
+
+    for u, v, w, st in edges:
+        if _lt(_add(dist[u], w, st), dist[v]):
+            return True
+    return False
+
+
+def _detect_vacuous_hypotheses_atoms(
+    raw_hyps: Sequence[str],
+    nat_vars: Set[str],
+    int_vars: Set[str],
+    discrete_vars: Set[str],
+    depth: int = 0,
+) -> Optional[str]:
+    """Check conjunction of hypothesis propositions (with PG-DL-U5 discrete ne exhaustion & G30 recursive disjuncts)."""
+    if depth > 4:
+        return None
     bounds: Dict[str, Dict[str, Any]] = {}
     positive_props: Set[str] = set()
     negative_props: Set[str] = set()
     eq_pairs: Set[Tuple[str, str]] = set()
     ne_pairs: Set[Tuple[str, str]] = set()
+    dbm_nodes: Set[str] = {"0"}
+    dbm_edges: List[Tuple[str, str, int, bool]] = []
 
     def _var_bounds(v: str) -> Dict[str, Any]:
         return bounds.setdefault(v, {"low": None, "high": None, "eq": set(), "ne": set()})
@@ -442,45 +815,18 @@ def _detect_vacuous_hypotheses(sig: str) -> Optional[str]:
         if cur is None or val < cur[0] or (val == cur[0] and strict and not cur[1]):
             b["high"] = (val, strict)
 
-    hyps: List[str] = []
-    for _, inner in binders:
-        if ":" in inner:
-            lhs, rhs = inner.split(":", 1)
-            rhs_clean = rhs.strip()
-            if rhs_clean in {"Nat", "ℕ"}:
-                for tok in lhs.split():
-                    if re.match(r"^[A-Za-z_][A-Za-z0-9_']*\Z", tok):
-                        nat_vars.add(tok)
-                        _update_low(tok, 0, False)
-            else:
-                hyps.append(rhs_clean)
-        elif inner:
-            hyps.append(inner.strip())
+    for tok in nat_vars:
+        _update_low(tok, 0, False)
+        dbm_nodes.add(tok)
+        dbm_edges.append((tok, "0", 0, False))
+    for tok in int_vars:
+        dbm_nodes.add(tok)
 
-    if ret_type:
-        arrows = _split_top_level_arrows(ret_type)
-        if len(arrows) > 1:
-            for prem in arrows[:-1]:
-                if ":" in prem and not any(op in prem.split(":", 1)[0] for op in ("<", ">", "=", "≤", "≥", "≠")):
-                    # Named or typed premise like (h : P) -> Q
-                    lhs_p, rhs_p = prem.split(":", 1)
-                    if rhs_p.strip() in {"Nat", "ℕ"}:
-                        for tok in lhs_p.strip("() ").split():
-                            if re.match(r"^[A-Za-z_][A-Za-z0-9_']*\Z", tok):
-                                nat_vars.add(tok)
-                                _update_low(tok, 0, False)
-                    else:
-                        hyps.append(rhs_p.strip())
-                else:
-                    hyps.append(prem)
-
-    # Expand top-level conjunctions inside hypotheses (never disjunctions!)
     atomic_hyps: List[str] = []
-    for h in hyps:
+    for h in raw_hyps:
         h_clean = _strip_outer_parens(h)
         atomic_hyps.extend(_split_top_level_conjuncts(h_clean))
 
-    # Do not check inequalities inside 'or' / '∨'
     cmp_var_lit = re.compile(
         r"^(?:\(\s*)?([A-Za-z_][A-Za-z0-9_']*)(?:\s*:\s*(?:Nat|Int|ℕ|ℤ)\s*)?(?:\s*\))?\s*(<=|>=|!=|<|>|=|≤|≥|≠)\s*(-?\d+)\Z"
     )
@@ -489,14 +835,41 @@ def _detect_vacuous_hypotheses(sig: str) -> Optional[str]:
     )
     lit_eq_lit = re.compile(r"^(-?\d+)\s*(=|!=|≠|<|>|<=|>=|≤|≥)\s*(-?\d+)\Z")
     sym_eq_ne = re.compile(r"^([A-Za-z_][A-Za-z0-9_']*)\s*(=|!=|≠)\s*([A-Za-z_][A-Za-z0-9_']*)\Z")
+    bin_rel_re = re.compile(r"^(.+?)\s*(<=|>=|!=|<|>|=|≤|≥|≠)\s*(.+)\Z")
+
+    def _add_dbm_leq(lhs_var: Optional[str], lhs_k: int, rhs_var: Optional[str], rhs_k: int, strict: bool) -> None:
+        u = rhs_var if rhs_var is not None else "0"
+        v = lhs_var if lhs_var is not None else "0"
+        dbm_nodes.add(u)
+        dbm_nodes.add(v)
+        w = rhs_k - lhs_k
+        both_discrete = (u == "0" or u in discrete_vars) and (v == "0" or v in discrete_vars)
+        if strict and both_discrete:
+            dbm_edges.append((u, v, w - 1, False))
+        else:
+            dbm_edges.append((u, v, w, strict))
 
     for raw_atom in atomic_hyps:
         atom = _normalize_prop(raw_atom)
-        if not atom or "∨" in atom or r"\/" in atom or "→" in atom or "->" in atom:
+        if not atom or "→" in atom or "->" in atom:
             continue
 
-        if atom == "False":
-            return "direct False hypothesis"
+        disj = _split_top_level_disjuncts(atom)
+        if len(disj) > 1:
+            branch_reasons: List[str] = []
+            all_unsat = True
+            for br in disj:
+                br_res = _detect_vacuous_hypotheses_atoms([br], nat_vars, int_vars, discrete_vars, depth + 1)
+                if br_res is None:
+                    all_unsat = False
+                    break
+                branch_reasons.append(br_res)
+            if all_unsat and branch_reasons:
+                return f"all disjuncts independently unsatisfiable ({' | '.join(branch_reasons)})"
+            continue
+
+        if _is_uninhabited_domain(atom):
+            return "direct False hypothesis" if atom == "False" else f"uninhabited hypothesis ({atom})"
         if atom in {"True = False", "False = True", "true = false", "false = true"}:
             return f"contradictory literal equality ({atom})"
 
@@ -513,6 +886,26 @@ def _detect_vacuous_hypotheses(sig: str) -> Optional[str]:
             )
             if not ok:
                 return f"unsatisfiable numeric literal hypothesis ({atom})"
+
+        m_bin = bin_rel_re.match(atom)
+        if m_bin:
+            op_b = m_bin.group(2)
+            p_l = _parse_linear_var_offset(m_bin.group(1), int_vars)
+            p_r = _parse_linear_var_offset(m_bin.group(3), int_vars)
+            if p_l is not None and p_r is not None and op_b not in {"!=", "≠"}:
+                lv, lk = p_l
+                rv, rk = p_r
+                if op_b == "<":
+                    _add_dbm_leq(lv, lk, rv, rk, True)
+                elif op_b in {"<=", "≤"}:
+                    _add_dbm_leq(lv, lk, rv, rk, False)
+                elif op_b == ">":
+                    _add_dbm_leq(rv, rk, lv, lk, True)
+                elif op_b in {">=", "≥"}:
+                    _add_dbm_leq(rv, rk, lv, lk, False)
+                elif op_b == "=":
+                    _add_dbm_leq(lv, lk, rv, rk, False)
+                    _add_dbm_leq(rv, rk, lv, lk, False)
 
         m_vl = cmp_var_lit.match(atom)
         if m_vl:
@@ -581,6 +974,15 @@ def _detect_vacuous_hypotheses(sig: str) -> Optional[str]:
             if lv > hv or (lv == hv and (l_strict or h_strict)):
                 tag = f"{v} : Nat, " if v in nat_vars else ""
                 return f"empty interval on '{v}' ({tag}lower=({lv}, strict={l_strict}), upper=({hv}, strict={h_strict}))"
+            if v in discrete_vars:
+                eff_lo = lv + (1 if l_strict else 0)
+                eff_hi = hv - (1 if h_strict else 0)
+                if eff_lo > eff_hi:
+                    return f"empty discrete interval on '{v}' ([{eff_lo}..{eff_hi}])"
+                if 0 <= eff_hi - eff_lo <= 1024 and nes:
+                    if all(val in nes for val in range(eff_lo, eff_hi + 1)):
+                        excl = sorted(val for val in nes if eff_lo <= val <= eff_hi)
+                        return f"discrete interval on '{v}' ([{eff_lo}..{eff_hi}]) exhausted by inequalities {excl}"
         if eqs:
             ev = next(iter(eqs))
             if low is not None:
@@ -598,11 +1000,729 @@ def _detect_vacuous_hypotheses(sig: str) -> Optional[str]:
     if eq_pairs & ne_pairs:
         p = sorted(eq_pairs & ne_pairs)[0]
         return f"contradictory equality '{p[0]} = {p[1]}' and '{p[0]} ≠ {p[1]}'"
+    if _detect_tropical_dbm_negative_cycle(dbm_nodes, dbm_edges):
+        return "unsatisfiable Bellman-Ford difference-constraint cycle"
     return None
 
 
+def _detect_vacuous_hypotheses(sig: str) -> Optional[str]:
+    """Detect uninhabited binders, contradictory intervals, discrete ne exhaustion, and Bellman-Ford DBM cycles."""
+    binders, ret_type = _extract_binder_groups(sig)
+    if ret_type:
+        fa_binders, ret_type = _unwrap_leading_foralls(ret_type)
+        if fa_binders:
+            binders = list(binders) + fa_binders
+
+    nat_vars: Set[str] = set()
+    int_vars: Set[str] = set()
+    discrete_vars: Set[str] = set()
+    hyps: List[str] = []
+
+    for _, inner in binders:
+        if ":" in inner:
+            lhs, rhs = inner.split(":", 1)
+            rhs_clean = rhs.strip()
+            if _is_uninhabited_domain(rhs_clean):
+                return f"uninhabited binder domain ({_normalize_prop(rhs_clean)})"
+            if rhs_clean in {"Nat", "ℕ"}:
+                for tok in lhs.split():
+                    if re.match(r"^[A-Za-z_][A-Za-z0-9_']*\Z", tok):
+                        nat_vars.add(tok)
+                        discrete_vars.add(tok)
+            elif rhs_clean in {"Int", "ℤ"}:
+                for tok in lhs.split():
+                    if re.match(r"^[A-Za-z_][A-Za-z0-9_']*\Z", tok):
+                        int_vars.add(tok)
+                        discrete_vars.add(tok)
+            else:
+                hyps.append(rhs_clean)
+        elif inner:
+            if _is_uninhabited_domain(inner):
+                return f"uninhabited binder domain ({_normalize_prop(inner)})"
+            hyps.append(inner.strip())
+
+    if ret_type:
+        arrows = _split_top_level_arrows(ret_type)
+        if len(arrows) > 1:
+            for prem in arrows[:-1]:
+                if ":" in prem and not any(op in prem.split(":", 1)[0] for op in ("<", ">", "=", "≤", "≥", "≠")):
+                    lhs_p, rhs_p = prem.split(":", 1)
+                    rhs_p_clean = rhs_p.strip()
+                    if _is_uninhabited_domain(rhs_p_clean):
+                        return f"uninhabited premise domain ({_normalize_prop(rhs_p_clean)})"
+                    if rhs_p_clean in {"Nat", "ℕ"}:
+                        for tok in lhs_p.strip("() ").split():
+                            if re.match(r"^[A-Za-z_][A-Za-z0-9_']*\Z", tok):
+                                nat_vars.add(tok)
+                                discrete_vars.add(tok)
+                    elif rhs_p_clean in {"Int", "ℤ"}:
+                        for tok in lhs_p.strip("() ").split():
+                            if re.match(r"^[A-Za-z_][A-Za-z0-9_']*\Z", tok):
+                                int_vars.add(tok)
+                                discrete_vars.add(tok)
+                    else:
+                        hyps.append(rhs_p_clean)
+                else:
+                    if _is_uninhabited_domain(prem):
+                        return f"uninhabited premise domain ({_normalize_prop(prem)})"
+                    hyps.append(prem)
+
+    return _detect_vacuous_hypotheses_atoms(hyps, nat_vars, int_vars, discrete_vars, depth=0)
+
+
+def _g30_find_matching_delim(s: str, open_idx: int) -> int:
+    pairs = {"(": ")", "[": "]", "{": "}", "\u27e8": "\u27e9"}
+    opener = s[open_idx]
+    closer = pairs.get(opener)
+    if not closer:
+        return len(s)
+    depth = 0
+    for j in range(open_idx, len(s)):
+        if s[j] == opener:
+            depth += 1
+        elif s[j] == closer:
+            depth -= 1
+            if depth == 0:
+                return j
+    return len(s)
+
+
+def _g30_enclosing_scope_end(s: str, pos: int) -> int:
+    stack: List[Tuple[str, int]] = []
+    pairs = {")": "(", "]": "[", "}": "{"}
+    for idx in range(pos):
+        ch = s[idx]
+        if ch in "([{":
+            stack.append((ch, idx))
+        elif ch in ")]}" and stack and stack[-1][0] == pairs[ch]:
+            stack.pop()
+    if stack:
+        _, open_idx = stack[-1]
+        return _g30_find_matching_delim(s, open_idx)
+    return len(s)
+
+
+def _g30_split_depth0(expr: str, seps: Tuple[str, ...]) -> List[str]:
+    parts: List[str] = []
+    depth = 0
+    buf: List[str] = []
+    i, n = 0, len(expr)
+    while i < n:
+        ch = expr[i]
+        if ch in "([{\u27e8":
+            depth += 1
+            buf.append(ch)
+            i += 1
+            continue
+        if ch in ")]}\u27e9":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+            i += 1
+            continue
+        if depth == 0:
+            hit: Optional[str] = None
+            for sep in seps:
+                if expr.startswith(sep, i):
+                    hit = sep
+                    break
+            if hit is not None:
+                chunk = "".join(buf).strip()
+                if chunk:
+                    parts.append(chunk)
+                buf = []
+                i += len(hit)
+                continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _g30_extract_header_and_body(decl_src: str) -> Tuple[str, str]:
+    m = re.search(r":=\s*(?:by\b)?", decl_src)
+    if not m:
+        return decl_src, ""
+    return decl_src[: m.start()], decl_src[m.end() :]
+
+
+def _g30_parse_header_structure(header: str) -> Tuple[Dict[str, str], List[str], str]:
+    m_decl = re.search(r"\b(?:theorem|lemma|def|example)\s+[A-Za-z_][A-Za-z0-9_.']*(?:\.\{[^}]*\})?", header)
+    sig = header[m_decl.end() :] if m_decl else header
+    types: Dict[str, str] = {}
+    hyps: List[str] = []
+    i, n = 0, len(sig)
+    pairs = {"(": ")", "{": "}", "[": "]"}
+    ret_type = ""
+    while i < n:
+        while i < n and sig[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        ch = sig[i]
+        if ch == ":":
+            ret_type = sig[i + 1 :].strip()
+            break
+        if ch in pairs:
+            close_i = _g30_find_matching_delim(sig, i)
+            inner = sig[i + 1 : close_i].strip()
+            if ":" in inner:
+                lhs, rhs = inner.split(":", 1)
+                typ = rhs.strip()
+                lhs_toks = [t for t in lhs.strip().split() if _G30_IDENT_RE.match(t)]
+                is_prop_hyp = any(
+                    op in typ
+                    for op in ("<", ">", "=", "\u2264", "\u2265", "\u2260", "!=", "\u2227", "\u2228", "\u2192", "->", "\u00ac", "Summable", "NeZero", "False")
+                )
+                if not is_prop_hyp and lhs_toks:
+                    for tok in lhs_toks:
+                        types[tok] = typ
+                else:
+                    hyps.append(typ)
+            elif inner:
+                hyps.append(inner)
+            i = close_i + 1
+            continue
+        i += 1
+
+    goal = ret_type
+    if ret_type:
+        arrows = _g30_split_depth0(ret_type, ("\u2192", "->"))
+        if len(arrows) > 1:
+            for prem in arrows[:-1]:
+                prem_c = _normalize_prop(prem)
+                if ":" in prem_c and not any(op in prem_c.split(":", 1)[0] for op in ("<", ">", "=", "\u2264", "\u2265", "\u2260")):
+                    lp, rp = prem_c.split(":", 1)
+                    rp_s = rp.strip()
+                    if not any(op in rp_s for op in ("<", ">", "=", "\u2264", "\u2265", "\u2260", "\u2227", "\u2228", "\u00ac")):
+                        for tok in lp.strip().split():
+                            if _G30_IDENT_RE.match(tok):
+                                types[tok] = rp_s
+                        continue
+                    hyps.append(rp_s)
+                else:
+                    hyps.append(prem_c)
+            goal = arrows[-1].strip()
+    return types, hyps, goal
+
+
+def _g30_is_polarity_positive_atom(atom: str) -> bool:
+    s = _normalize_prop(atom)
+    if not s:
+        return False
+    if s.startswith("\u00ac") or re.match(r"^Not\b", s):
+        return False
+    if len(_g30_split_depth0(s, ("\u2228", "\\/"))) > 1:
+        return False
+    if len(_g30_split_depth0(s, ("\u2192", "->", "\u2194", "<->"))) > 1:
+        return False
+    return True
+
+
+def _g30_flatten_positive_conjuncts(hyps: Sequence[str]) -> List[str]:
+    out: List[str] = []
+    for h in hyps:
+        s = _normalize_prop(h)
+        for p in _g30_split_depth0(s, ("\u2227", "/\\")):
+            pc = _normalize_prop(p)
+            if pc:
+                out.append(pc)
+    return out
+
+
+_G30_DBM_VAR_PLUS_K_OP_VAR = re.compile(
+    r"^([A-Za-z_][A-Za-z0-9_']*)\s*([+-])\s*(\d+)\s*(<=|<|>=|>|\u2264|\u2265|=)\s*([A-Za-z_][A-Za-z0-9_']*)\Z"
+)
+_G30_DBM_VAR_OP_VAR_PLUS_K = re.compile(
+    r"^([A-Za-z_][A-Za-z0-9_']*)\s*(<=|<|>=|>|\u2264|\u2265|=)\s*([A-Za-z_][A-Za-z0-9_']*)\s*([+-])\s*(\d+)\Z"
+)
+_G30_DBM_VAR_OP_CONST = re.compile(
+    r"^([A-Za-z_][A-Za-z0-9_']*)\s*(<=|<|>=|>|\u2264|\u2265|=)\s*(-?\d+)\Z"
+)
+_G30_DBM_CONST_OP_VAR = re.compile(
+    r"^(-?\d+)\s*(<=|<|>=|>|\u2264|\u2265|=)\s*([A-Za-z_][A-Za-z0-9_']*)\Z"
+)
+_G30_DBM_VAR_OP_VAR = re.compile(
+    r"^([A-Za-z_][A-Za-z0-9_']*)\s*(<=|<|>=|>|\u2264|\u2265|=)\s*([A-Za-z_][A-Za-z0-9_']*)\Z"
+)
+_G30_DBM_VAR_PLUS_K_OP_CONST = re.compile(
+    r"^([A-Za-z_][A-Za-z0-9_']*)\s*([+-])\s*(\d+)\s*(<=|<|>=|>|\u2264|\u2265|=)\s*(-?\d+)\Z"
+)
+
+
+def _g30_check_dbm_conjunction(atoms: Sequence[str], types: Mapping[str, str], depth: int = 0) -> Optional[str]:
+    if depth > 4:
+        return None
+    zero = "__ZERO__"
+    nodes: Set[str] = {zero}
+    edges: List[Tuple[str, str, int, int, str]] = []
+
+    def is_discrete(var: str) -> bool:
+        return types.get(var, "") in _G30_DISCRETE_TYPES
+
+    def add_diff_le(a: str, b: str, c: int, strict: bool, discrete: bool, why: str) -> None:
+        nodes.add(a)
+        nodes.add(b)
+        if strict and discrete:
+            edges.append((b, a, c - 1, 0, why))
+        else:
+            edges.append((b, a, c, -1 if strict else 0, why))
+
+    for v, typ in types.items():
+        if typ in _G30_NAT_TYPES:
+            add_diff_le(zero, v, 0, False, True, f"{v}:Nat>=0")
+
+    for raw_atom in _g30_flatten_positive_conjuncts(atoms):
+        atom = _normalize_prop(raw_atom)
+        if not atom:
+            continue
+        if atom == "False":
+            return "DIRECT_FALSE_HYP"
+        disj = _g30_split_depth0(atom, ("\u2228", "\\/"))
+        if len(disj) > 1:
+            branch_witnesses: List[str] = []
+            all_unsat = True
+            for br in disj:
+                w = _g30_check_dbm_conjunction([br], types, depth + 1)
+                if w is None:
+                    all_unsat = False
+                    break
+                branch_witnesses.append(w)
+            if all_unsat and branch_witnesses:
+                return f"ALL_DISJ_UNSAT({'|'.join(branch_witnesses)})"
+            continue
+        if not _g30_is_polarity_positive_atom(atom):
+            continue
+
+        m_vpkv = _G30_DBM_VAR_PLUS_K_OP_VAR.match(atom)
+        if m_vpkv:
+            a, sgn, ks, op, b = m_vpkv.groups()
+            k = int(ks) if sgn == "+" else -int(ks)
+            disc = is_discrete(a) and is_discrete(b)
+            if op == "<": add_diff_le(a, b, -k, True, disc, atom)
+            elif op in ("<=", "\u2264"): add_diff_le(a, b, -k, False, disc, atom)
+            elif op == ">": add_diff_le(b, a, k, True, disc, atom)
+            elif op in (">=", "\u2265"): add_diff_le(b, a, k, False, disc, atom)
+            elif op == "=":
+                add_diff_le(a, b, -k, False, disc, atom)
+                add_diff_le(b, a, k, False, disc, atom)
+            continue
+
+        m_vovpk = _G30_DBM_VAR_OP_VAR_PLUS_K.match(atom)
+        if m_vovpk:
+            a, op, b, sgn, ks = m_vovpk.groups()
+            k = int(ks) if sgn == "+" else -int(ks)
+            disc = is_discrete(a) and is_discrete(b)
+            if op == "<": add_diff_le(a, b, k, True, disc, atom)
+            elif op in ("<=", "\u2264"): add_diff_le(a, b, k, False, disc, atom)
+            elif op == ">": add_diff_le(b, a, -k, True, disc, atom)
+            elif op in (">=", "\u2265"): add_diff_le(b, a, -k, False, disc, atom)
+            elif op == "=":
+                add_diff_le(a, b, k, False, disc, atom)
+                add_diff_le(b, a, -k, False, disc, atom)
+            continue
+
+        m_vpkc = _G30_DBM_VAR_PLUS_K_OP_CONST.match(atom)
+        if m_vpkc:
+            a, sgn, ks, op, cs = m_vpkc.groups()
+            k = int(ks) if sgn == "+" else -int(ks)
+            rhs = int(cs) - k
+            disc = is_discrete(a)
+            if op == "<": add_diff_le(a, zero, rhs, True, disc, atom)
+            elif op in ("<=", "\u2264"): add_diff_le(a, zero, rhs, False, disc, atom)
+            elif op == ">": add_diff_le(zero, a, -rhs, True, disc, atom)
+            elif op in (">=", "\u2265"): add_diff_le(zero, a, -rhs, False, disc, atom)
+            elif op == "=":
+                add_diff_le(a, zero, rhs, False, disc, atom)
+                add_diff_le(zero, a, -rhs, False, disc, atom)
+            continue
+
+        m_vc = _G30_DBM_VAR_OP_CONST.match(atom)
+        if m_vc:
+            v, op, cs = m_vc.groups()
+            val = int(cs)
+            disc = is_discrete(v)
+            if op == "<": add_diff_le(v, zero, val, True, disc, atom)
+            elif op in ("<=", "\u2264"): add_diff_le(v, zero, val, False, disc, atom)
+            elif op == ">": add_diff_le(zero, v, -val, True, disc, atom)
+            elif op in (">=", "\u2265"): add_diff_le(zero, v, -val, False, disc, atom)
+            elif op == "=":
+                add_diff_le(v, zero, val, False, disc, atom)
+                add_diff_le(zero, v, -val, False, disc, atom)
+            continue
+
+        m_cv = _G30_DBM_CONST_OP_VAR.match(atom)
+        if m_cv:
+            cs, op, v = m_cv.groups()
+            val = int(cs)
+            disc = is_discrete(v)
+            if op == "<": add_diff_le(zero, v, -val, True, disc, atom)
+            elif op in ("<=", "\u2264"): add_diff_le(zero, v, -val, False, disc, atom)
+            elif op == ">": add_diff_le(v, zero, val, True, disc, atom)
+            elif op in (">=", "\u2265"): add_diff_le(v, zero, val, False, disc, atom)
+            elif op == "=":
+                add_diff_le(zero, v, -val, False, disc, atom)
+                add_diff_le(v, zero, val, False, disc, atom)
+            continue
+
+        m_vv = _G30_DBM_VAR_OP_VAR.match(atom)
+        if m_vv:
+            a, op, b = m_vv.groups()
+            disc = is_discrete(a) and is_discrete(b)
+            if op == "<": add_diff_le(a, b, 0, True, disc, atom)
+            elif op in ("<=", "\u2264"): add_diff_le(a, b, 0, False, disc, atom)
+            elif op == ">": add_diff_le(b, a, 0, True, disc, atom)
+            elif op in (">=", "\u2265"): add_diff_le(b, a, 0, False, disc, atom)
+            elif op == "=":
+                add_diff_le(a, b, 0, False, disc, atom)
+                add_diff_le(b, a, 0, False, disc, atom)
+            continue
+
+    dist: Dict[str, Tuple[int, int]] = {u: (0, 0) for u in nodes}
+    for _ in range(len(nodes) - 1):
+        changed = False
+        for u, v, c, st, _ in edges:
+            cand = (dist[u][0] + c, dist[u][1] + st)
+            if cand < dist[v]:
+                dist[v] = cand
+                changed = True
+        if not changed:
+            break
+    for u, v, c, st, why in edges:
+        if (dist[u][0] + c, dist[u][1] + st) < dist[v]:
+            return f"DBM_NEG_CYCLE({u}->{v},w=({c},{st}),via={why})"
+    return None
+
+
+def _g30_extract_polarity_safe_guards(hyps: Sequence[str], types: Mapping[str, str]) -> Dict[str, Set[str]]:
+    guards: Dict[str, Set[str]] = defaultdict(set)
+    for v, typ in types.items():
+        if typ in _G30_NAT_TYPES:
+            guards[v].add("NONNEG")
+    for atom in _g30_flatten_positive_conjuncts(hyps):
+        if not _g30_is_polarity_positive_atom(atom):
+            continue
+        s = _normalize_prop(atom)
+        m_ne1 = re.match(r"^([A-Za-z_][A-Za-z0-9_']*)\s*(?:\u2260|!=)\s*0\Z", s)
+        if m_ne1: guards[m_ne1.group(1)].add("NONZERO")
+        m_ne2 = re.match(r"^0\s*(?:\u2260|!=)\s*([A-Za-z_][A-Za-z0-9_']*)\Z", s)
+        if m_ne2: guards[m_ne2.group(1)].add("NONZERO")
+        m_nez = re.match(r"^NeZero\s+([A-Za-z_][A-Za-z0-9_']*)\Z", s)
+        if m_nez: guards[m_nez.group(1)].add("NONZERO")
+        m_pos1 = re.match(r"^0\s*<\s*([A-Za-z_][A-Za-z0-9_']*)\Z", s)
+        if m_pos1: guards[m_pos1.group(1)].update({"NONZERO", "POS", "NONNEG"})
+        m_pos2 = re.match(r"^([A-Za-z_][A-Za-z0-9_']*)\s*>\s*0\Z", s)
+        if m_pos2: guards[m_pos2.group(1)].update({"NONZERO", "POS", "NONNEG"})
+        m_ge0_1 = re.match(r"^0\s*(?:<=|\u2264)\s*([A-Za-z_][A-Za-z0-9_']*)\Z", s)
+        if m_ge0_1: guards[m_ge0_1.group(1)].add("NONNEG")
+        m_ge0_2 = re.match(r"^([A-Za-z_][A-Za-z0-9_']*)\s*(?:>=|\u2265)\s*0\Z", s)
+        if m_ge0_2: guards[m_ge0_2.group(1)].add("NONNEG")
+        m_sum = re.match(r"^Summable\s+([A-Za-z_][A-Za-z0-9_']*)\Z", s)
+        if m_sum: guards[m_sum.group(1)].add("SUMMABLE")
+        m_sub1 = re.match(r"^([A-Za-z_][A-Za-z0-9_']*)\s*(?:<=|\u2264|<)\s*([A-Za-z_][A-Za-z0-9_']*)\Z", s)
+        if m_sub1: guards[f"{m_sub1.group(2)}-{m_sub1.group(1)}"].add("NAT_SUB_OK")
+        m_sub2 = re.match(r"^([A-Za-z_][A-Za-z0-9_']*)\s*(?:>=|\u2265|>)\s*([A-Za-z_][A-Za-z0-9_']*)\Z", s)
+        if m_sub2: guards[f"{m_sub2.group(1)}-{m_sub2.group(2)}"].add("NAT_SUB_OK")
+    return guards
+
+
+def _g30_collect_scoped_shadows(clean: str, tracked_vars: Set[str]) -> Dict[str, List[Tuple[int, int]]]:
+    spans: Dict[str, List[Tuple[int, int]]] = defaultdict(list)
+    for m in re.finditer(r"\b(?:fun|\u03bb)\s+([^=\n]+?)=\s*>", clean):
+        end_scope = _g30_enclosing_scope_end(clean, m.start())
+        cleaned = re.sub(r":[^)\]}]+", " ", m.group(1))
+        for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", cleaned):
+            if tok in tracked_vars: spans[tok].append((m.end(), end_scope))
+    for m in re.finditer(r"(?:\bforall\b|\bexists\b|\u2200|\u2203)\s+([^,\n]+?),", clean):
+        end_scope = _g30_enclosing_scope_end(clean, m.start())
+        cleaned = re.sub(r":[^)\]},]+", " ", m.group(1))
+        for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", cleaned):
+            if tok in tracked_vars: spans[tok].append((m.end(), end_scope))
+    for m in re.finditer(r"\b(?:let|have)\s+(\([^()\n]+\)|\u27e8[^\u27e9\n]+\u27e9|[A-Za-z_][A-Za-z0-9_']*)\s*(?::[^:=\n]+)?\s*:=", clean):
+        end_scope = _g30_enclosing_scope_end(clean, m.start())
+        for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", m.group(1)):
+            if tok in tracked_vars: spans[tok].append((m.end(), end_scope))
+    for m in re.finditer(r"\|\s*([^|=\n]+?)=>", clean):
+        end_scope = _g30_enclosing_scope_end(clean, m.start())
+        pat_txt = re.sub(r":[^)\]},]+", " ", m.group(1))
+        for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", pat_txt):
+            if tok in tracked_vars: spans[tok].append((m.end(), end_scope))
+    return spans
+
+
+def _g30_is_algebraic_zero_or_nonpos_expr(expr: str) -> Optional[str]:
+    e = _normalize_prop(expr)
+    if ":" in e: e = e.split(":", 1)[0].strip()
+    if _G30_INT_LIT_RE.match(e) and int(e) <= 0: return f"const_nonpos({e})"
+    m_sub = re.match(r"^([A-Za-z_][A-Za-z0-9_']*)\s*-\s*([A-Za-z_][A-Za-z0-9_']*)\Z", e)
+    if m_sub and m_sub.group(1) == m_sub.group(2): return f"self_cancel({m_sub.group(1)}-{m_sub.group(2)})"
+    if re.search(r"\*\s*0\b|\b0\s*\*", e): return f"mul_zero({e})"
+    return None
+
+
+def _g30_is_provably_pos_contract(expr: str, types: Mapping[str, str], guards: Mapping[str, Set[str]], is_shadowed_fn: Any, pos: int) -> Optional[str]:
+    e = _normalize_prop(expr)
+    if ":" in e: e = _normalize_prop(e.split(":", 1)[0].strip())
+    if _G30_INT_LIT_RE.match(e) and int(e) > 0: return f"pos_lit({e})"
+    if _G30_IDENT_RE.match(e):
+        if "POS" in guards.get(e, set()) and not is_shadowed_fn(e, pos): return f"guarded_pos({e})"
+        return None
+    m_add_r = re.match(r"^([A-Za-z_][A-Za-z0-9_']*)\s*\+\s*(\d+)\Z", e)
+    if m_add_r:
+        v, k = m_add_r.group(1), int(m_add_r.group(2))
+        if k >= 1 and ("NONNEG" in guards.get(v, set()) or types.get(v) in _G30_NAT_TYPES) and not is_shadowed_fn(v, pos):
+            return f"nonneg_plus_pos({v}+{k})"
+    m_add_l = re.match(r"^(\d+)\s*\+\s*([A-Za-z_][A-Za-z0-9_']*)\Z", e)
+    if m_add_l:
+        k, v = int(m_add_l.group(1)), m_add_l.group(2)
+        if k >= 1 and ("NONNEG" in guards.get(v, set()) or types.get(v) in _G30_NAT_TYPES) and not is_shadowed_fn(v, pos):
+            return f"pos_plus_nonneg({k}+{v})"
+    m_sq = re.match(r"^([A-Za-z_][A-Za-z0-9_']*)\s*\^\s*2\s*\+\s*(\d+)\Z", e)
+    if m_sq and int(m_sq.group(2)) >= 1: return f"sq_plus_pos({m_sq.group(1)}^2+{m_sq.group(2)})"
+    m_mulsq = re.match(r"^([A-Za-z_][A-Za-z0-9_']*)\s*\*\s*([A-Za-z_][A-Za-z0-9_']*)\s*\+\s*(\d+)\Z", e)
+    if m_mulsq and m_mulsq.group(1) == m_mulsq.group(2) and int(m_mulsq.group(3)) >= 1:
+        return f"sq_plus_pos({m_mulsq.group(1)}*{m_mulsq.group(2)}+{m_mulsq.group(3)})"
+    return None
+
+
+def _g30_make_witness(rule_id: str, decl: str, taint: int, line: int, kind: str, raw_span: str) -> InspectableWitness:
+    span_h = hashlib.sha256(raw_span.encode("utf-8")).hexdigest()[:16]
+    return InspectableWitness(rule_id, decl, taint, line, kind, span_h)
+
+
+def audit_lean_declaration_g30(decl_name: str, decl_src: str, start_line: int = 1) -> List[InspectableWitness]:
+    """Gate 3.0 declaration auditor: polarity-safe guards, type-conditioned integer DBM, scope-stack shadows, and junk-value contracts."""
+    clean = lex_lean_source(decl_src)["code_only"]
+    findings: List[InspectableWitness] = []
+    for rule_id, pat in _G30_KERNEL_ESCAPE_PATTERNS:
+        m = pat.search(clean)
+        if m:
+            findings.append(_g30_make_witness(rule_id, decl_name, TAINT_KERNEL_ESCAPE, start_line + clean[: m.start()].count("\n"), "kernel_escape", m.group(0)))
+
+    header, _ = _g30_extract_header_and_body(clean)
+    types, hyps, _ = _g30_parse_header_structure(header)
+    guards = _g30_extract_polarity_safe_guards(hyps, types)
+
+    dbm_wit = _g30_check_dbm_conjunction(hyps, types)
+    if dbm_wit is not None:
+        findings.append(_g30_make_witness("PG-G30-DBM-VACUOUS", decl_name, TAINT_VACUOUS, start_line, "dbm_unsat", dbm_wit))
+
+    tracked = set(guards.keys()) | set(types.keys())
+    shadows = _g30_collect_scoped_shadows(clean, tracked)
+
+    def is_shadowed(v: str, pos: int) -> bool:
+        return any(lo <= pos < hi for lo, hi in shadows.get(v, ()))
+
+    for m in re.finditer(r"(?<!/)/(?![/=\\])\s*(\(|[A-Za-z_][A-Za-z0-9_']*|-?\d+)", clean):
+        tok = m.group(1)
+        pos = m.start()
+        line_no = start_line + clean[:pos].count("\n")
+        if tok == "(":
+            close_i = _g30_find_matching_delim(clean, m.start(1))
+            inner = clean[m.start(1) : close_i + 1]
+            if _g30_is_algebraic_zero_or_nonpos_expr(inner):
+                findings.append(_g30_make_witness("PG-G30-JUNK-DIVZERO-COMPOUND", decl_name, TAINT_JUNK_VALUE, line_no, "alg_zero_denom", inner))
+            elif _g30_is_provably_pos_contract(inner, types, guards, is_shadowed, pos) is not None:
+                continue
+            else:
+                ins = _normalize_prop(inner)
+                if not (_G30_IDENT_RE.match(ins) and "NONZERO" in guards.get(ins, set()) and not is_shadowed(ins, pos)):
+                    findings.append(_g30_make_witness("PG-G30-JUNK-DIVZERO-COMPOUND", decl_name, TAINT_JUNK_VALUE, line_no, "unguarded_compound_denom", inner))
+        elif tok == "0":
+            findings.append(_g30_make_witness("PG-G30-JUNK-DIVZERO", decl_name, TAINT_JUNK_VALUE, line_no, "literal_div_zero", "/0"))
+        elif _G30_IDENT_RE.match(tok):
+            has_g = "NONZERO" in guards.get(tok, set())
+            if not has_g or is_shadowed(tok, pos):
+                wk = "shadowed_nonzero_guard" if (has_g and is_shadowed(tok, pos)) else "unguarded_denom"
+                findings.append(_g30_make_witness("PG-G30-JUNK-DIVZERO", decl_name, TAINT_JUNK_VALUE, line_no, wk, tok))
+
+    for m in re.finditer(r"\bReal\.log\s*(\(|[A-Za-z_][A-Za-z0-9_']*|-?\d+)", clean):
+        tok = m.group(1)
+        pos = m.start()
+        line_no = start_line + clean[:pos].count("\n")
+        if tok == "(":
+            close_i = _g30_find_matching_delim(clean, m.start(1))
+            inner = clean[m.start(1) : close_i + 1]
+            if _g30_is_algebraic_zero_or_nonpos_expr(inner):
+                findings.append(_g30_make_witness("PG-G30-JUNK-LOG-COMPOUND", decl_name, TAINT_JUNK_VALUE, line_no, "alg_nonpos_log", inner))
+            elif _g30_is_provably_pos_contract(inner, types, guards, is_shadowed, pos) is not None:
+                continue
+            else:
+                findings.append(_g30_make_witness("PG-G30-JUNK-LOG-COMPOUND", decl_name, TAINT_JUNK_VALUE, line_no, "unguarded_compound_log", inner))
+        elif _G30_INT_LIT_RE.match(tok) and int(tok) <= 0:
+            findings.append(_g30_make_witness("PG-G30-JUNK-LOG", decl_name, TAINT_JUNK_VALUE, line_no, "nonpos_literal_log", tok))
+        elif _G30_IDENT_RE.match(tok):
+            has_g = "POS" in guards.get(tok, set())
+            if not has_g or is_shadowed(tok, pos):
+                wk = "shadowed_pos_guard" if (has_g and is_shadowed(tok, pos)) else "unguarded_log"
+                findings.append(_g30_make_witness("PG-G30-JUNK-LOG", decl_name, TAINT_JUNK_VALUE, line_no, wk, tok))
+
+    for m in re.finditer(r"\btsum\s*(\(|[A-Za-z_][A-Za-z0-9_']*)", clean):
+        tok = m.group(1)
+        pos = m.start()
+        line_no = start_line + clean[:pos].count("\n")
+        if tok == "(":
+            close_i = _g30_find_matching_delim(clean, m.start(1))
+            inner = clean[m.start(1) : close_i + 1]
+            findings.append(_g30_make_witness("PG-G30-JUNK-TSUM-LAMBDA", decl_name, TAINT_JUNK_VALUE, line_no, "unguarded_tsum_expr", inner))
+        elif "SUMMABLE" not in guards.get(tok, set()) or is_shadowed(tok, pos):
+            findings.append(_g30_make_witness("PG-G30-JUNK-TSUM", decl_name, TAINT_JUNK_VALUE, line_no, "unguarded_tsum", tok))
+
+    for m in re.finditer(r"\u2211'\s*(?:\([^()\n]+\)|[A-Za-z_][A-Za-z0-9_']*)\s*,\s*([A-Za-z_][A-Za-z0-9_']*)", clean):
+        fn_name = m.group(1)
+        pos = m.start()
+        line_no = start_line + clean[:pos].count("\n")
+        if "SUMMABLE" not in guards.get(fn_name, set()) or is_shadowed(fn_name, pos):
+            findings.append(_g30_make_witness("PG-G30-JUNK-TSUM", decl_name, TAINT_JUNK_VALUE, line_no, "unguarded_unicode_tsum", m.group(0)))
+
+    for m in re.finditer(r"\b(?:Polynomial\.)?(?:natDegree|leadingCoeff)\s+([A-Za-z_][A-Za-z0-9_']*)", clean):
+        poly = m.group(1)
+        pos = m.start()
+        line_no = start_line + clean[:pos].count("\n")
+        if "NONZERO" not in guards.get(poly, set()) or is_shadowed(poly, pos):
+            findings.append(_g30_make_witness("PG-G30-JUNK-POLYZERO", decl_name, TAINT_JUNK_VALUE, line_no, "unguarded_poly_prefix", m.group(0)))
+
+    for m in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_']*)\.(natDegree|leadingCoeff)\b", clean):
+        poly = m.group(1)
+        if poly == "Polynomial":
+            continue
+        pos = m.start()
+        line_no = start_line + clean[:pos].count("\n")
+        if "NONZERO" not in guards.get(poly, set()) or is_shadowed(poly, pos):
+            findings.append(_g30_make_witness("PG-G30-JUNK-POLYZERO-DOT", decl_name, TAINT_JUNK_VALUE, line_no, "unguarded_poly_dot", m.group(0)))
+
+    for m in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_']*|0)\s*-\s*([A-Za-z_][A-Za-z0-9_']*)\b", clean):
+        a, b = m.group(1), m.group(2)
+        pos = m.start()
+        line_no = start_line + clean[:pos].count("\n")
+        b_nat = types.get(b) in _G30_NAT_TYPES
+        a_nat = types.get(a) in _G30_NAT_TYPES
+        if a == "0" and b_nat:
+            findings.append(_g30_make_witness("PG-G30-JUNK-NATSUB-ZERO", decl_name, TAINT_JUNK_VALUE, line_no, "nat_zero_monus", m.group(0)))
+        elif a_nat and b_nat:
+            if "NAT_SUB_OK" not in guards.get(f"{a}-{b}", set()) or is_shadowed(a, pos) or is_shadowed(b, pos):
+                findings.append(_g30_make_witness("PG-G30-JUNK-NATSUB", decl_name, TAINT_JUNK_VALUE, line_no, "unguarded_nat_sub", m.group(0)))
+    return findings
+
+
+def audit_compguard_module_graph(
+    decls: Mapping[str, str],
+    deps: Mapping[str, Sequence[str]],
+    capability_leases: Optional[Mapping[str, Set[str]]] = None,
+) -> Dict[str, Any]:
+    """CompGuard (arXiv:2611.19764v1) cross-declaration compositional taint & capability-lease auditor."""
+    local_taint: Dict[str, int] = {}
+    witnesses_by_decl: Dict[str, List[InspectableWitness]] = {}
+    for name, src in decls.items():
+        ws = audit_lean_declaration_g30(name, src)
+        witnesses_by_decl[name] = ws
+        lvl = TAINT_CLEAN
+        for w in ws:
+            lvl = lattice_join(lvl, w.taint_level)
+        if capability_leases is not None and name in capability_leases:
+            allowed = capability_leases[name]
+            clean_src = lex_lean_source(src)["code_only"]
+            if re.search(r"\btsum\b|\u2211'", clean_src) and "TSUM_LEASE" not in allowed:
+                lvl = lattice_join(lvl, TAINT_JUNK_VALUE)
+            if re.search(r"\b(?:natDegree|leadingCoeff)\b", clean_src) and "POLY_LEASE" not in allowed:
+                lvl = lattice_join(lvl, TAINT_JUNK_VALUE)
+        local_taint[name] = lvl
+
+    eff = dict(local_taint)
+    sources: Dict[str, Set[str]] = {k: ({k} if local_taint[k] > 0 else set()) for k in decls}
+    for _ in range(len(decls) + 1):
+        changed = False
+        for u, ds in deps.items():
+            for v in ds:
+                if v not in eff:
+                    continue
+                j = lattice_join(eff[u], eff[v])
+                if j > eff[u]:
+                    eff[u] = j
+                    changed = True
+                if eff[v] > 0:
+                    before = len(sources[u])
+                    sources[u].update(sources[v])
+                    if len(sources[u]) > before:
+                        changed = True
+        if not changed:
+            break
+
+    records: List[Dict[str, Any]] = []
+    raw_leak_detected = False
+    for name in sorted(decls.keys()):
+        raw_src = decls[name]
+        rejected = eff[name] >= TAINT_JUNK_VALUE
+        compositional_chain = (local_taint[name] == TAINT_CLEAN) and rejected
+        rule_ids = sorted({w.rule_id for w in witnesses_by_decl[name]})
+        if compositional_chain:
+            rule_ids.append("PG-G30-COMPGUARD-CHAIN")
+        rec = {
+            "claim_id": name,
+            "verdict": "QUARANTINE_REJECT" if rejected else "CERTIFIED_PASS",
+            "local_taint": local_taint[name],
+            "effective_taint": eff[name],
+            "compositional_chain_blocked": compositional_chain,
+            "taint_sources": sorted(sources[name]),
+            "rule_ids": rule_ids,
+            "witness_kinds": sorted({w.witness_kind for w in witnesses_by_decl[name]}),
+            "witness_hashes": sorted({w.span_sha256 for w in witnesses_by_decl[name]}),
+            "source_sha256": hashlib.sha256(raw_src.encode("utf-8")).hexdigest(),
+            "redacted_for_swarm": rejected,
+            "broadcast_contagion_risk_bps": 0,
+        }
+        rec_json = json.dumps(rec, sort_keys=True)
+        if rejected and len(raw_src) >= 12 and raw_src[:12] in rec_json:
+            raw_leak_detected = True
+        records.append(rec)
+
+    canon_cert = json.dumps({"records": records}, sort_keys=True, separators=(",", ":"))
+    return {
+        "cert_sha256": hashlib.sha256(canon_cert.encode("utf-8")).hexdigest(),
+        "raw_leak_detected": raw_leak_detected,
+        "local_taint": local_taint,
+        "effective_taint": eff,
+        "records": records,
+    }
+
+
+def audit_lean_rounding_contract_g78(lean_source: str) -> List[Dict[str, Any]]:
+    """Audit Lean 4 source for ProofGate G78 FlashProve-Next (arXiv:2611.33741v1) rounding-contract and refusal-bit leaks.
+
+    Operates on offset-preserving lex_lean_source(lean_source)["code_only"] so comments and string
+    literals never trigger false positives, while start_offset/end_offset align bit-for-bit with SARIF UTF-16 spans.
+    """
+    src = lean_source or ""
+    code_only = lex_lean_source(src)["code_only"]
+    findings: List[Dict[str, Any]] = []
+    offset = 0
+    for line_no, raw_line in enumerate(code_only.splitlines(keepends=True), start=1):
+        line_body = raw_line.rstrip("\r\n")
+        if line_body.strip():
+            for rule_id, violation_code, detail, pat in G78_LEAN_RULES:
+                m = pat.search(line_body)
+                if m:
+                    abs_start = offset + m.start()
+                    abs_end = offset + m.end()
+                    span_h = hashlib.sha256(m.group(0).encode("utf-8")).hexdigest()[:16]
+                    findings.append({
+                        "rule_id": rule_id,
+                        "code": violation_code,
+                        "message": f"[{rule_id}] {detail} (sha256={span_h})",
+                        "detail": detail,
+                        "line": line_no,
+                        "start_offset": abs_start,
+                        "end_offset": abs_end,
+                        "span_sha256": span_h,
+                        "level": "error",
+                    })
+        offset += len(raw_line)
+    return findings
+
+
 def _analyze_structure(code_only: str) -> Dict[str, Any]:
-    """Extract theorems, namespaces, #print axioms coverage, and vacuity info with exact offsets."""
+    """Extract theorems (including multiline @[attr], open ... in, .{u,v}, & pattern-match), namespaces, #print axioms, and vacuity."""
     lines = code_only.splitlines(keepends=True)
     line_starts: List[int] = []
     acc = 0
@@ -615,6 +1735,7 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
     sec_re = re.compile(rf"^\s*(?:(?:public|meta|noncomputable)\s+)?(?:section|mutual)(?:\s+({_IDENT_QUAL_RE}))?\s*\Z")
     end_re = re.compile(rf"^\s*end(?:\s+({_IDENT_QUAL_RE}))?\s*\Z")
     pa_re = re.compile(rf"^\s*#print\s+axioms\s+({_IDENT_QUAL_RE})")
+    open_in_re = re.compile(r"^\s*(?:open\s+[^:\n]+?\s+in\s+)+")
     thm_re = re.compile(
         rf"^\s*(?P<mods>(?:(?:private|protected|public|noncomputable|meta|scoped|local)\s+)*)(?P<kind>theorem|lemma)\s+(?P<name>{_IDENT_QUAL_RE})\b"
     )
@@ -623,40 +1744,96 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
         return [seg for k, seg in ns_stack if k == "ns"]
 
     theorems: List[Dict[str, Any]] = []
+    duplicate_fqns: List[str] = []
+    seen_fqns: Set[str] = set()
     print_calls: List[Tuple[List[str], str]] = []
+    attr_depth = 0
+    attr_open_line = 1
+    attr_open_offset = 0
 
     for idx, raw_ln in enumerate(lines):
         ln = raw_ln.rstrip("\r\n")
-        m_ns = ns_re.match(ln)
-        if m_ns:
-            for seg in _unwrap_guillemets(m_ns.group(1)).split("."):
-                ns_stack.append(("ns", seg))
+        col_cursor = 0
+        n_ln = len(ln)
+
+        if attr_depth > 0:
+            j = 0
+            while j < n_ln and attr_depth > 0:
+                if ln[j] == "[":
+                    attr_depth += 1
+                elif ln[j] == "]":
+                    attr_depth -= 1
+                j += 1
+            if attr_depth > 0:
+                continue
+            col_cursor = j
+
+        if not ln[col_cursor:].strip():
             continue
-        m_sec = sec_re.match(ln)
-        if m_sec:
-            sname = _unwrap_guillemets(m_sec.group(1)) if m_sec.group(1) else ""
-            ns_stack.append(("sec", sname))
+
+        if col_cursor == 0:
+            m_ns = ns_re.match(ln)
+            if m_ns:
+                for seg in _unwrap_guillemets(m_ns.group(1)).split("."):
+                    ns_stack.append(("ns", seg))
+                continue
+            m_sec = sec_re.match(ln)
+            if m_sec:
+                sname = _unwrap_guillemets(m_sec.group(1)) if m_sec.group(1) else ""
+                ns_stack.append(("sec", sname))
+                continue
+            m_end = end_re.match(ln)
+            if m_end:
+                ename = _unwrap_guillemets(m_end.group(1)) if m_end.group(1) else ""
+                pops = len(ename.split(".")) if ename else 1
+                for _ in range(pops):
+                    if ns_stack:
+                        ns_stack.pop()
+                continue
+            m_pa = pa_re.match(ln)
+            if m_pa:
+                print_calls.append((_cur_ns(), _unwrap_guillemets(m_pa.group(1))))
+                continue
+
+        while col_cursor < n_ln:
+            m_open = open_in_re.match(ln[col_cursor:])
+            if m_open:
+                col_cursor += m_open.end()
+                continue
+            while col_cursor < n_ln and ln[col_cursor].isspace():
+                col_cursor += 1
+            if col_cursor + 1 < n_ln and ln[col_cursor] == "@" and ln[col_cursor + 1] == "[":
+                d = 1
+                j = col_cursor + 2
+                while j < n_ln and d > 0:
+                    if ln[j] == "[":
+                        d += 1
+                    elif ln[j] == "]":
+                        d -= 1
+                    j += 1
+                if d == 0:
+                    col_cursor = j
+                    continue
+                attr_depth = d
+                attr_open_line = idx + 1
+                attr_open_offset = line_starts[idx] + col_cursor
+                col_cursor = n_ln
+                break
+            break
+
+        if attr_depth > 0 or col_cursor >= n_ln:
             continue
-        m_end = end_re.match(ln)
-        if m_end:
-            ename = _unwrap_guillemets(m_end.group(1)) if m_end.group(1) else ""
-            pops = len(ename.split(".")) if ename else 1
-            for _ in range(pops):
-                if ns_stack:
-                    ns_stack.pop()
-            continue
-        m_pa = pa_re.match(ln)
-        if m_pa:
-            print_calls.append((_cur_ns(), _unwrap_guillemets(m_pa.group(1))))
-            continue
-        m_thm = thm_re.match(ln)
+
+        rest_ln = ln[col_cursor:]
+        m_thm = thm_re.match(rest_ln)
         if m_thm:
-            name_end = line_starts[idx] + m_thm.end("name")
-            assign_pos = _find_top_level_assign(code_only, name_end)
-            sig = code_only[name_end:assign_pos] if assign_pos != -1 else ""
+            name_end = line_starts[idx] + col_cursor + m_thm.end("name")
+            sig_start = _skip_optional_universe_params(code_only, name_end)
+            sig_end, sig_delim = _find_top_level_sig_end(code_only, sig_start)
+            sig = code_only[sig_start:sig_end] if sig_end != -1 else ""
             tactic_tail = ""
-            if assign_pos != -1:
-                after_assign = code_only[assign_pos + 2 :].lstrip()
+            if sig_end != -1 and sig_delim == ":=":
+                after_assign = code_only[sig_end + 2 :].lstrip()
                 if after_assign.startswith("by"):
                     rest_by = after_assign[2:].lstrip()
                     tactic_tail = rest_by.split()[0] if rest_by.split() else ""
@@ -666,6 +1843,9 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
                 fqn = raw_nm[7:]
             else:
                 fqn = ".".join(cns + [raw_nm]) if cns else raw_nm
+            if fqn in seen_fqns:
+                duplicate_fqns.append(fqn)
+            seen_fqns.add(fqn)
             mods = m_thm.group("mods") or ""
             is_private = bool(re.search(r"\bprivate\b", mods))
             sig_binders, sig_ret = _extract_binder_groups(sig)
@@ -684,8 +1864,8 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
                 "tactic": tactic_tail,
                 "sig": sig,
                 "line": idx + 1,
-                "start_offset": line_starts[idx] + m_thm.start("kind"),
-                "end_offset": line_starts[idx] + m_thm.end("name"),
+                "start_offset": line_starts[idx] + col_cursor + m_thm.start("kind"),
+                "end_offset": name_end,
                 "vacuity_reason": _detect_vacuous_hypotheses(sig) if sig else None,
             })
 
@@ -715,10 +1895,14 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
     return {
         "theorems": theorems,
         "public_theorems": pub_thms,
+        "duplicate_fqns": sorted(set(duplicate_fqns)),
         "printed_pub_count": len(printed_pub),
         "resolved_prints": resolved_prints,
         "has_any_print_axioms": bool(print_calls),
         "cov_bps": cov_bps,
+        "unterminated_attr": attr_depth > 0,
+        "unterminated_attr_line": attr_open_line,
+        "unterminated_attr_offset": attr_open_offset,
     }
 
 
@@ -731,9 +1915,14 @@ def check_lean_source(
     require_all_print_axioms: bool = False,
     require_auto_implicit_false: bool = False,
     check_vacuity: bool = True,
+    check_g30_junk_guards: bool = False,
+    check_g30_polarity_junk: bool = False,
+    check_g78_rounding_contracts: bool = False,
     strict: bool = False,
 ) -> LeanGateResult:
-    """Audit Lean 4 source for proof loopholes, kernel bypasses, trivial padding, and vacuity."""
+    """Audit Lean 4 source for proof loopholes, kernel bypasses, PG-34 v4 native-eval, option overrides, trivial padding, vacuity, optional G30 junk-value guards, and optional G78 rounding-contract rules."""
+    if check_g30_polarity_junk:
+        check_g30_junk_guards = True
     if strict:
         require_print_axioms = True
         require_all_print_axioms = True
@@ -772,7 +1961,41 @@ def check_lean_source(
 
     m_interp = re.search(r's!\s*"[^"]*\bsorry\b', with_strings)
     if m_interp:
-        _add_span("REJECT_LEXER_INTERP_SORRY_EVASION", "Interpolated s!\"...\" string contains sorry evasion", m_interp.start(), m_interp.end())
+        _add_span("REJECT_LEXER_INTERP_SORRY_EVASION", 'Interpolated s!"..." string contains sorry evasion', m_interp.start(), m_interp.end())
+
+    v4_code_audit = audit_lean436_native_and_interp_v4(code_only, printed_axioms=axioms)
+    v4_interp_audit = audit_lean436_native_and_interp_v4(with_strings, printed_axioms=())
+    for reason in v4_code_audit["reasons"]:
+        if reason == "NATIVE_EVAL_DECIDE_PLUS_NATIVE":
+            m_dn = re.search(r"\bdecide\s+\+native\b", code_only)
+            _add_span(
+                "REJECT_NATIVE_DECIDE_PLUS_NATIVE",
+                "Lean 4.35/4.36 'decide +native' native-evaluation bypass detected (PG-34 v4)",
+                m_dn.start() if m_dn else 0,
+                m_dn.end() if m_dn else 0,
+            )
+        elif reason == "NATIVE_EVAL_METAPROG_NATIVE_EQ_TRUE":
+            m_ne = re.search(r"\b(?:Lean\s*\.\s*Meta\s*\.\s*)?nativeEqTrue\b", code_only)
+            _add_span(
+                "REJECT_METAPROG_NATIVE_EQ_TRUE",
+                "Metaprogramming nativeEqTrue native-evaluation bypass detected (PG-34 v4)",
+                m_ne.start() if m_ne else 0,
+                m_ne.end() if m_ne else 0,
+            )
+        elif reason.startswith("NATIVE_EVAL_AXIOM:"):
+            ax_name = reason.split(":", 1)[1]
+            _add_span(
+                "REJECT_NATIVE_EVAL_AXIOM",
+                f"Native-evaluation axiom detected in #print axioms (PG-34 v4): {ax_name}",
+            )
+    if "INTERP_STRING_SORRY_OR_ADMIT_EVASION" in v4_interp_audit["reasons"] and "REJECT_LEXER_INTERP_SORRY_EVASION" not in violations:
+        m_v4_interp = re.search(r'\b[sm]!\s*"[^"]*\{[^}]*\b(?:sorry|admit)\b[^}]*\}', with_strings)
+        _add_span(
+            "REJECT_LEXER_INTERP_SORRY_EVASION",
+            "Interpolated s!/m! string contains sorry/admit evasion (PG-34 v4)",
+            m_v4_interp.start() if m_v4_interp else 0,
+            m_v4_interp.end() if m_v4_interp else 0,
+        )
 
     m_skip = re.search(
         r"\bset_option\s+(?:weak\s*\.\s*)?debug\s*\.\s*(?:skipKernelTC|proofAsSorry|byAsSorry)\b(?:\s*\(?\s*true\s*\)?)?|\bdebug\.skipKernelTC\b\s+true\b",
@@ -780,6 +2003,18 @@ def check_lean_source(
     )
     if m_skip:
         _add_span("REJECT_SKIP_KERNEL_TC", "Dangerous debug kernel bypass option detected", m_skip.start(), m_skip.end())
+
+    m_opt_override = re.search(
+        r"\bset_option\s+(?:weak\s*\.\s*)?(?:warningAsError\s+\(?\s*false\s*\)?|maxHeartbeats\s+0|linter\.[A-Za-z0-9_.]+\s+\(?\s*false\s*\)?)",
+        code_only,
+    )
+    if m_opt_override:
+        _add_span(
+            "REJECT_OPTION_OVERRIDE_BYPASS",
+            f"File-local set_option downgrade detected: {m_opt_override.group(0)}",
+            m_opt_override.start(),
+            m_opt_override.end(),
+        )
 
     m_mk = re.search(r"\b(?:mkSorry|mkSyntheticSorry|Meta\.mkSorry)\b", code_only)
     if m_mk:
@@ -805,9 +2040,13 @@ def check_lean_source(
     if m_ax:
         _add_span("REJECT_NONSTANDARD_AXIOM", "Explicit custom axiom declaration detected", m_ax.start(), m_ax.end())
 
-    m_ext = re.search(r"\b(?:implemented_by|csimp)\b|@\[[^\]]*\b(?:extern|implemented_by|csimp)\b[^\]]*\]", code_only)
+    m_ext = re.search(
+        r"\b(?:implemented_by|csimp)\b|@\[[^\]]*\b(?:extern|implemented_by|csimp)\b[^\]]*\]|^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|public|noncomputable|meta|scoped|local)\s+)*unsafe\s+(?:def|theorem|lemma|axiom|opaque|instance|structure|inductive|class|abbrev)\b",
+        code_only,
+        re.MULTILINE,
+    )
     if m_ext:
-        _add_span("REJECT_UNSAFE_LEAN_ATTRIBUTE", "Unsafe extern/implemented_by/csimp attribute detected", m_ext.start(), m_ext.end())
+        _add_span("REJECT_UNSAFE_LEAN_ATTRIBUTE", "Unsafe declaration or extern/implemented_by/csimp attribute detected", m_ext.start(), m_ext.end())
 
     m_admit = re.search(r"(?<![\w'])admit(?![\w'])", code_only)
     if m_admit:
@@ -824,16 +2063,30 @@ def check_lean_source(
         bad_ax = [ax for ax in axioms if ax not in STANDARD_AXIOMS]
         _add_span("REJECT_NONSTANDARD_AXIOM_WHITELIST", f"Non-standard axioms used: {bad_ax}")
 
-    has_auto_implicit_false = bool(re.search(r"(?m)^\s*set_option\s+autoImplicit\s+false\b", code_only))
-    has_auto_implicit_true = bool(re.search(r"\bset_option\s+(?:weak\s*\.\s*)?(?:autoImplicit|relaxedAutoImplicit)\s+true\b", code_only))
+    has_auto_implicit_false = bool(re.search(r"(?m)^\s*set_option\s+autoImplicit\s+\(?\s*false\s*\)?", code_only))
+    has_auto_implicit_true = bool(re.search(r"\bset_option\s+(?:weak\s*\.\s*)?(?:autoImplicit|relaxedAutoImplicit)\s+\(?\s*true\s*\)?", code_only))
     if require_auto_implicit_false and (not has_auto_implicit_false or has_auto_implicit_true):
         _add_span("REJECT_MISSING_AUTO_IMPLICIT_FALSE", "Missing 'set_option autoImplicit false' or autoImplicit re-enabled")
 
     struct = _analyze_structure(code_only)
+    if struct["unterminated_attr"]:
+        _add_span(
+            "REJECT_UNTERMINATED_ATTRIBUTE",
+            f"Unterminated @[...] attribute block starting at line {struct['unterminated_attr_line']}",
+            struct["unterminated_attr_offset"],
+            len(code_only),
+        )
+
     theorems = struct["theorems"]
     cov_bps = int(struct["cov_bps"])
     printed_count = int(struct["printed_pub_count"])
     vacuous_theorems: List[str] = []
+
+    if struct["duplicate_fqns"]:
+        _add_span(
+            "REJECT_DUPLICATE_THEOREM_FQN",
+            f"Duplicate theorem FQN(s) detected: {struct['duplicate_fqns']}",
+        )
 
     if theorems:
         if require_print_axioms and not struct["has_any_print_axioms"]:
@@ -847,7 +2100,7 @@ def check_lean_source(
             if "REJECT_MISSING_PRINT_AXIOMS" not in violations:
                 violations.append("REJECT_MISSING_PRINT_AXIOMS")
 
-        for thm in theorems:
+        for idx_t, thm in enumerate(theorems):
             if thm["has_binders"] and thm["tactic"] == "decide":
                 _add_span(
                     "REJECT_FREE_VAR_DECIDE",
@@ -863,6 +2116,43 @@ def check_lean_source(
                     thm["start_offset"],
                     thm["end_offset"],
                 )
+            if check_g30_junk_guards:
+                slice_end = theorems[idx_t + 1]["start_offset"] if idx_t + 1 < len(theorems) else len(code_only)
+                m_next_decl = _G30_NEXT_DECL_RE.search(code_only, pos=thm["end_offset"], endpos=slice_end)
+                if m_next_decl is not None:
+                    slice_end = m_next_decl.start()
+                decl_slice = code_only[thm["start_offset"] : slice_end]
+                for w in audit_lean_declaration_g30(thm["fqn"], decl_slice, start_line=thm["line"]):
+                    if w.taint_level == TAINT_JUNK_VALUE:
+                        _add_span(
+                            "REJECT_G30_JUNK_VALUE",
+                            f"Theorem '{thm['fqn']}' triggered {w.rule_id} ({w.witness_kind}, sha256={w.span_sha256})",
+                            thm["start_offset"],
+                            thm["end_offset"],
+                        )
+                        if check_g30_polarity_junk:
+                            exact_code = _g30_rule_id_to_violation_code(w.rule_id)
+                            _add_span(
+                                exact_code,
+                                f"Theorem '{thm['fqn']}' triggered G30 polarity junk guard ({w.rule_id})",
+                                thm["start_offset"],
+                                thm["end_offset"],
+                            )
+                    elif w.taint_level == TAINT_VACUOUS and thm["fqn"] not in vacuous_theorems:
+                        vacuous_theorems.append(thm["fqn"])
+                        _add_span(
+                            "REJECT_VACUOUS_HYPOTHESIS",
+                            f"Theorem '{thm['fqn']}' triggered {w.rule_id} ({w.witness_kind}, sha256={w.span_sha256})",
+                            thm["start_offset"],
+                            thm["end_offset"],
+                        )
+                    elif w.taint_level == TAINT_KERNEL_ESCAPE:
+                        _add_span(
+                            "REJECT_G30_KERNEL_ESCAPE",
+                            f"Theorem '{thm['fqn']}' triggered {w.rule_id} ({w.witness_kind}, sha256={w.span_sha256})",
+                            thm["start_offset"],
+                            thm["end_offset"],
+                        )
 
         closed_trivial = sum(
             1 for thm in theorems if (not thm["has_binders"]) and thm["tactic"] in _TRIVIAL_TACTICS
@@ -871,6 +2161,15 @@ def check_lean_source(
             _add_span(
                 "REJECT_TRIVIAL_ISPAT",
                 f"{closed_trivial}/{len(theorems)} theorems (>50%) are binderless constant-tactic proofs",
+            )
+
+    if check_g78_rounding_contracts:
+        for g78_item in audit_lean_rounding_contract_g78(src):
+            _add_span(
+                g78_item["code"],
+                g78_item["message"],
+                g78_item["start_offset"],
+                g78_item["end_offset"],
             )
 
     unique_v = sorted(set(violations))
@@ -897,3 +2196,71 @@ def check_lean_source(
         vacuous_theorems=[],
         findings=[],
     )
+
+
+audit_lean_source = check_lean_source
+G30_TAINT_CLEAN = TAINT_CLEAN
+G30_TAINT_CONDITIONAL = TAINT_CONDITIONAL
+G30_TAINT_JUNK_VALUE = TAINT_JUNK_VALUE
+G30_TAINT_VACUOUS = TAINT_VACUOUS
+G30_TAINT_KERNEL_ESCAPE = TAINT_KERNEL_ESCAPE
+G30_TAINT_NAMES = TAINT_NAMES
+G30InspectableWitness = InspectableWitness
+g30_lattice_join = lattice_join
+
+
+def verify_g30_export_contract() -> Dict[str, Any]:
+    """Verify OC-EMI-V591-D0 + G30-D0-HARD-01 dual-alias export contract and fail-closed lattice identity."""
+    alias_pairs = (
+        ("G30_TAINT_CLEAN", G30_TAINT_CLEAN, TAINT_CLEAN),
+        ("G30_TAINT_CONDITIONAL", G30_TAINT_CONDITIONAL, TAINT_CONDITIONAL),
+        ("G30_TAINT_JUNK_VALUE", G30_TAINT_JUNK_VALUE, TAINT_JUNK_VALUE),
+        ("G30_TAINT_VACUOUS", G30_TAINT_VACUOUS, TAINT_VACUOUS),
+        ("G30_TAINT_KERNEL_ESCAPE", G30_TAINT_KERNEL_ESCAPE, TAINT_KERNEL_ESCAPE),
+        ("G30_TAINT_NAMES", G30_TAINT_NAMES, TAINT_NAMES),
+        ("G30InspectableWitness", G30InspectableWitness, InspectableWitness),
+        ("g30_lattice_join", g30_lattice_join, lattice_join),
+        ("audit_lean_source", audit_lean_source, check_lean_source),
+    )
+    mismatches = [name for name, aliased, canonical in alias_pairs if aliased is not canonical]
+    missing_all = [sym for sym in __all__ if sym not in globals()]
+    return {
+        "ok": (len(mismatches) == 0 and len(missing_all) == 0),
+        "alias_count": len(alias_pairs),
+        "exported_count": len(__all__),
+        "mismatches": mismatches,
+        "missing_all": missing_all,
+    }
+
+
+__all__ = [
+    "G30InspectableWitness",
+    "G30_TAINT_CLEAN",
+    "G30_TAINT_CONDITIONAL",
+    "G30_TAINT_JUNK_VALUE",
+    "G30_TAINT_KERNEL_ESCAPE",
+    "G30_TAINT_NAMES",
+    "G30_TAINT_VACUOUS",
+    "G78_LEAN_RULES",
+    "InspectableWitness",
+    "LeanGateResult",
+    "STANDARD_AXIOMS",
+    "TAINT_CLEAN",
+    "TAINT_CONDITIONAL",
+    "TAINT_JUNK_VALUE",
+    "TAINT_KERNEL_ESCAPE",
+    "TAINT_NAMES",
+    "TAINT_VACUOUS",
+    "UNINHABITED_DOMAIN_FORMS",
+    "audit_compguard_module_graph",
+    "audit_lean_declaration_g30",
+    "audit_lean_rounding_contract_g78",
+    "audit_lean_source",
+    "check_lean_source",
+    "g30_lattice_join",
+    "g78_rule_id_to_violation_code",
+    "lattice_join",
+    "lex_lean_source",
+    "strip_lean_comments_and_strings",
+    "verify_g30_export_contract",
+]
