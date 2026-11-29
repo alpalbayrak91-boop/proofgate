@@ -15,3 +15,5 @@ All notable changes to ProofGate are documented in this file.
 
 ### Added
 - Initial 6-layer Omni-Gate suite (Lean 4 faithfulness/vacuity/substance/diff/kernel-replay, Trajectory DIFC + HMAC-SHA256 Macaroons, CloakFEM AST, RFC 6962/8785 Merkle receipts, SLSA v1.0 DSSEv1, SARIF v2.1.0).
+
+- **RepoReuse v2.3.2 D14a..D14d Residual Closure (`NK-K4-REPOR-V23-MODCALL-ARITH-EMPTYPR-LOCALIMP-20261129`):** Removed wildcard `modcall:` spoofing (`D14a`), added bounded `UnaryOp`/`BinOp` constant folding (`D14b`), fixed empty-PR integer `10000` bps (`D14c`), resolved function-local `from ... import ... as` aliases (`D14d`), and added `formal/ProofGateRepoReuseD8D14DifferentialSoundness.lean` (`11` Lean 4.36.0 theorems).

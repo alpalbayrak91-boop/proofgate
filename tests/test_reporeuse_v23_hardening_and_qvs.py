@@ -216,6 +216,67 @@ class TestRepoReuseV23HardeningAndQVS(unittest.TestCase):
         self.assertEqual(kr.lean_rc, 0)
         self.assertEqual(kr.leanchecker_rc, 0)
 
+    def test_d14a_d14d_residual_closures(self) -> None:
+        inc = {
+            "repo/utils.py": (
+                "def clamp_int(a, lo, hi):\n"
+                "    if a < lo:\n"
+                "        return lo\n"
+                "    if a > hi:\n"
+                "        return hi\n"
+                "    return a\n"
+            )
+        }
+        cand_d14a = {
+            "pr/d14a.py": (
+                "import math as _m\n"
+                "def stealth_clone(x, low, high):\n"
+                "    _ = _m.clamp_int(0, 0, 0)\n"
+                "    if x < low:\n"
+                "        return low\n"
+                "    if x > high:\n"
+                "        return high\n"
+                "    return x\n"
+            )
+        }
+        rep_14a = audit_reporeuse_pr(inc, cand_d14a, clone_similarity_threshold=0.70)
+        self.assertEqual(rep_14a.verdict, "REJECT")
+        self.assertEqual(rep_14a.structural_clone_count, 1)
+
+        cand_d14b = {
+            "pr/d14b.py": (
+                "def arith_spoof(x, low, high):\n"
+                "    if -1 == 1:\n"
+                "        clamp_int(0, 0, 0)\n"
+                "    if 1 - 1:\n"
+                "        clamp_int(0, 0, 0)\n"
+                "    if x < low:\n"
+                "        return low\n"
+                "    if x > high:\n"
+                "        return high\n"
+                "    return x\n"
+            )
+        }
+        rep_14b = audit_reporeuse_pr(inc, cand_d14b)
+        self.assertEqual(rep_14b.verdict, "REJECT")
+        self.assertEqual(rep_14b.exact_clone_count, 1)
+
+        rep_14c = audit_reporeuse_pr(inc, {"pr/empty.py": "# comments only\n"})
+        self.assertEqual(rep_14c.verdict, "ACCEPT")
+        self.assertEqual(rep_14c.reuse_rate_bps, 10000)
+        self.assertEqual(rep_14c.v2_6ring_gate_bps, 59640)
+
+        cand_d14d = {
+            "pr/d14d.py": (
+                "def lazy_delegate(x, low, high):\n"
+                "    from repo.utils import clamp_int as local_ci\n"
+                "    return local_ci(x, low, high)\n"
+            )
+        }
+        rep_14d = audit_reporeuse_pr(inc, cand_d14d, min_vendi_vs1=1.0, min_vendi_vs2=1.0)
+        self.assertEqual(rep_14d.verdict, "ACCEPT")
+        self.assertEqual(rep_14d.reused_incumbent_callers, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

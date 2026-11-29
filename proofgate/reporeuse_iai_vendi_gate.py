@@ -205,18 +205,70 @@ def _strip_docstring(body: List[ast.stmt]) -> List[ast.stmt]:
     return list(body)
 
 
+def _eval_static_const(expr: ast.expr) -> Tuple[bool, Any]:
+    """Bounded pure-constant folder for D14b (UnaryOp + safe BinOp, no pow/lshift DoS)."""
+    if isinstance(expr, ast.Constant):
+        return True, expr.value
+    if isinstance(expr, ast.UnaryOp):
+        ok, val = _eval_static_const(expr.operand)
+        if not ok:
+            return False, None
+        if isinstance(expr.op, ast.UAdd) and isinstance(val, (int, float)) and not isinstance(val, bool):
+            return True, +val
+        if isinstance(expr.op, ast.USub) and isinstance(val, (int, float)) and not isinstance(val, bool):
+            return True, -val
+        if isinstance(expr.op, ast.Invert) and isinstance(val, int) and not isinstance(val, bool):
+            return True, ~val
+        if isinstance(expr.op, ast.Not):
+            return True, not bool(val)
+        return False, None
+    if isinstance(expr, ast.BinOp):
+        ok_l, vl = _eval_static_const(expr.left)
+        ok_r, vr = _eval_static_const(expr.right)
+        if not (ok_l and ok_r) or isinstance(vl, bool) or isinstance(vr, bool):
+            return False, None
+        if not (isinstance(vl, (int, float)) and isinstance(vr, (int, float))):
+            return False, None
+        if abs(vl) > 10**9 or abs(vr) > 10**9:
+            return False, None
+        try:
+            if isinstance(expr.op, ast.Add):
+                return True, vl + vr
+            if isinstance(expr.op, ast.Sub):
+                return True, vl - vr
+            if isinstance(expr.op, ast.Mult):
+                return True, vl * vr
+            if isinstance(expr.op, ast.FloorDiv) and vr != 0:
+                return True, vl // vr
+            if isinstance(expr.op, ast.Mod) and vr != 0:
+                return True, vl % vr
+            if isinstance(expr.op, ast.BitAnd) and isinstance(vl, int) and isinstance(vr, int):
+                return True, vl & vr
+            if isinstance(expr.op, ast.BitOr) and isinstance(vl, int) and isinstance(vr, int):
+                return True, vl | vr
+            if isinstance(expr.op, ast.BitXor) and isinstance(vl, int) and isinstance(vr, int):
+                return True, vl ^ vr
+        except (TypeError, ZeroDivisionError, OverflowError):
+            return False, None
+    return False, None
+
+
 def _eval_static_truthiness(expr: ast.expr) -> Optional[bool]:
-    """Evaluate constant-condition truthiness for ARGUS dead-branch pruning."""
+    """Evaluate constant-condition truthiness for ARGUS dead-branch pruning (closes D8b & D14b)."""
     if isinstance(expr, ast.Constant):
         return bool(expr.value)
+    ok_c, val_c = _eval_static_const(expr)
+    if ok_c:
+        return bool(val_c)
     if isinstance(expr, (ast.Tuple, ast.List, ast.Set)):
         return len(expr.elts) > 0
     if isinstance(expr, ast.Dict):
         return len(expr.keys) > 0
     if isinstance(expr, ast.Compare):
         operands = [expr.left] + list(expr.comparators)
-        if all(isinstance(o, ast.Constant) for o in operands):
-            vals = [o.value for o in operands]
+        folded_ops = [_eval_static_const(o) for o in operands]
+        if all(ok for ok, _ in folded_ops):
+            vals = [v for _, v in folded_ops]
             res = True
             try:
                 for op, a, b in zip(expr.ops, vals, vals[1:]):
@@ -517,8 +569,6 @@ def _collect_live_called_names(
                             suffix = ".".join(attrs)
                             for mod_target in import_aliases[root_nm]:
                                 called.add(f"{mod_target}.{suffix}")
-                            if len(attrs) == 1:
-                                called.add(f"modcall:{attrs[0]}")
         for child in ast.iter_child_nodes(node):
             _walk_live(child, False, extra_bound)
 
@@ -749,11 +799,14 @@ def fingerprint_function(
     assert isinstance(pruned_raw, (ast.FunctionDef, ast.AsyncFunctionDef))
     pruned_raw_stores = _collect_local_stores(_strip_docstring(pruned_raw.body))
     local_bound = (raw_params | set(pruned_raw_stores)) - {"self", "cls"}
+    local_imp_aliases = _extract_module_import_aliases(ast.Module(body=list(pruned_raw.body), type_ignores=[]))
+    merged_aliases: Dict[str, Tuple[str, ...]] = dict(import_aliases or {})
+    merged_aliases.update(local_imp_aliases)
     called = _collect_live_called_names(
         pruned_raw,
         raw_fn_name=fn.name,
         local_bound_names=local_bound,
-        import_aliases=import_aliases or {},
+        import_aliases=merged_aliases,
         enclosing_class=enclosing_class,
     )
 
@@ -1040,8 +1093,6 @@ def _calls_specific_incumbent(cand: FunctionFingerprint, inc: FunctionFingerprin
         return True
     if mod_dotted and f"{mod_dotted}.{inc.name}" in called_set:
         return True
-    if "." not in inc.name and f"modcall:{inc.name}" in called_set:
-        return True
     if "." in inc.name and "." in cand.name:
         inc_cls, inc_meth = inc.name.rsplit(".", 1)
         cand_cls, _ = cand.name.rsplit(".", 1)
@@ -1238,7 +1289,7 @@ def audit_reporeuse_pr(
 
     total_cands = len(candidates)
     clean_cands = max(0, total_cands - len(reinvented_keys))
-    reuse_rate_bps = (clean_cands * 10000) // total_cands if total_cands > 0 else 1.0
+    reuse_rate_bps = (clean_cands * 10000) // total_cands if total_cands > 0 else 10000
     clean_ratio = (float(clean_cands) / float(total_cands)) if total_cands > 0 else 1.0
     qvs_1 = round(clean_ratio * dedup_vendi.vs_1, 6)
     qvs_2 = round(clean_ratio * dedup_vendi.vs_2, 6)

@@ -95,6 +95,7 @@ class TestDocsAndHygiene(unittest.TestCase):
             ("ProofGatePg34CiV2LiveOleanReplayVendiSoundness.lean", 22),
             ("ProofGateAstV32CloudRunGapVendiSoundness.lean", 15),
             ("ProofGateRepoReuseCliSarifV23Soundness.lean", 24),
+            ("ProofGateRepoReuseD8D14DifferentialSoundness.lean", 11),
             ("ProofGateG77V2HardenedSoundness.lean", 28),
             ("ProofGateV210SfdrBoseBartroffOmniGateSoundness.lean", 24),
         ]
