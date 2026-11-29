@@ -519,6 +519,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_g46.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path")
     p_g46.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_pdist = sub.add_parser(
+        "check-proofdist",
+        aliases=["proofdist", "proofdist-v20", "proofdist-v21"],
+        help="Audit ProofDist-Cache-CI v2.1.0 bundles, Schur-PSD Vendi VS_1/qVS_2/VAS_2, and 8-op CreativeDC AST portfolio",
+    )
+    p_pdist.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_pdist.add_argument("--self-test", action="store_true", help="Run ProofDist v2.1.0 comparative defect + PBT self-test")
+    p_pdist.add_argument("--adversarial-demo", action="store_true", help="Run adversarial D1..D5 + E1..E5 demo returning exit code 1")
+    p_pdist.add_argument("--pbt-trials", type=int, default=1000, help="Number of PBT trials for --self-test")
+    p_pdist.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
+    p_pdist.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     return parser
 
 
@@ -1757,6 +1769,52 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(res_g46, indent=2, ensure_ascii=False))
         return 0 if res_g46.get("verdict") == "ACCEPT" else 1
 
+
+    if args.cmd in ("check-proofdist", "proofdist", "proofdist-v20", "proofdist-v21"):
+        from .proofdist_v20_hardened_cache_ci_gate import (
+            FORMAL_SOUNDNESS_LEAN_PDIST_V20_PATH,
+            audit_proofdist_v20_ci_bundle,
+            build_proofdist_v21_adversarial_demo_bundle,
+            export_proofdist_v20_ci_sarif_v210,
+            run_proofdist_v21_comparative_defect_audit,
+            strict_json_loads_pdist_v20,
+        )
+        pdist_uri = FORMAL_SOUNDNESS_LEAN_PDIST_V20_PATH
+        if args.adversarial_demo:
+            res_pd = audit_proofdist_v20_ci_bundle(build_proofdist_v21_adversarial_demo_bundle())
+            pdist_uri = str(res_pd.get("artifact_uri", pdist_uri))
+            sarif_pd = export_proofdist_v20_ci_sarif_v210(res_pd, artifact_uri=pdist_uri)
+        elif args.self_test or args.path is None:
+            res_pd = run_proofdist_v21_comparative_defect_audit(pbt_trials=max(100, int(args.pbt_trials)))
+            sarif_pd = export_proofdist_v20_ci_sarif_v210(res_pd, artifact_uri=pdist_uri)
+        else:
+            try:
+                raw_pd = args.path.read_text(encoding="utf-8")
+                payload_pd = strict_json_loads_pdist_v20(raw_pd)
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                return _emit_cli_error(
+                    "REJECT_PROOFDIST_INVALID_INPUT",
+                    str(exc),
+                    fmt=args.format,
+                    artifact_uri=args.path.name,
+                    suite_name="ProofGate.ProofDistV21",
+                    sarif_out=args.sarif_out,
+                )
+            res_pd = audit_proofdist_v20_ci_bundle(payload_pd)
+            pdist_uri = str(res_pd.get("artifact_uri", args.path.name))
+            sarif_pd = export_proofdist_v20_ci_sarif_v210(res_pd, artifact_uri=pdist_uri)
+
+        sarif_pd_txt = _strip_chr36(json.dumps(sarif_pd, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_pd_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_pd_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(res_pd, suite_name="ProofGate.ProofDistV21")))
+        else:
+            print(_strip_chr36(json.dumps(res_pd, indent=2, ensure_ascii=False)))
+        return 0 if res_pd.get("verdict") == "ACCEPT" else 1
 
     return 2
 
