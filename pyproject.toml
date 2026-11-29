@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "proofgate"
-version = "2.0.0"
+version = "2.1.0"
 description = "Zero-dependency 6-layer formal verification and multi-step AI agent trajectory security suite: Lean 4 faithfulness/substance/spec-diff/kernel-replay gates, DIFC + HMAC-SHA256 Macaroons + MCP schema epoch firewall, Python AST verifier, SARIF v2.1.0, RFC 6962/8785, SLSA v1.0 DSSE, and non-compensatory fleet evaluation"
 readme = "README.md"
 license = { text = "MIT" }

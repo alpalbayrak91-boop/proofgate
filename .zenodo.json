@@ -1,5 +1,5 @@
 {
-  "title": "ProofGate v2.0.0: Six-Layer Formal Verification, Lean 4 Spec-Gaming Defense, and Multi-Step DIFC Trajectory Security for Autonomous AI Agents",
+  "title": "ProofGate v2.1.0: Six-Layer Formal Verification, Lean 4 Spec-Gaming Defense, and Multi-Step DIFC Trajectory Security for Autonomous AI Agents",
   "upload_type": "software",
   "description": "Zero-dependency MIT verification and AI agent trajectory security suite uniting Lean 4 faithfulness/vacuity/substance/spec-diff/kernel-replay verification, Decentralized Information-Flow Control (DIFC) + HMAC-SHA256 Macaroon capability attenuation + MCP tool-schema epoch pinning, Python AST sandboxing, SARIF v2.1.0 export, RFC 8785 JCS + RFC 6962 inclusion/consistency Merkle logs, in-toto SLSA v1.0 DSSEv1 attestations, non-compensatory multi-agent evaluation, and Pure-Init Lean 4 soundness proofs.",
   "creators": [
@@ -28,6 +28,6 @@
     "Merkle tree"
   ],
   "license": "MIT",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "access_right": "open"
 }

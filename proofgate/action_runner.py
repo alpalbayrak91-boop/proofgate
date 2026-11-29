@@ -14,13 +14,17 @@ ALLOWED_ACTION_MODES = frozenset({
     "check-lean-v3",
     "check-ast",
     "check-ast-v3",
+    "check-reporeuse",
+    "check-clique-unroll",
+    "check-g77",
+    "check-sfdr-v210",
+    "check-pg34-ci-v2",
     "diff-lean",
     "spec-diff",
     "merkle-root",
     "slsa-attest",
     "eval-agents",
     "check-kernel",
-    "check-pg34-ci-v2",
     "check-substance",
     "check-trajectory",
     "check-g77",
@@ -35,9 +39,11 @@ SARIF_OUT_MODES = frozenset({
     "check-lean-v3",
     "check-ast",
     "check-ast-v3",
-    "diff-lean",
-    "check-pg34-ci-v2",
+    "check-reporeuse",
     "check-g77",
+    "check-sfdr-v210",
+    "check-pg34-ci-v2",
+    "diff-lean",
     "check-harness-rpc-durable",
     "check-g46-guardaware",
 })
@@ -121,11 +127,29 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
             pg34_args.extend(["--sarif-out", sarif_out])
         return _invoke_cli_safe(pg34_args)
 
-    if mode in ("check-g46-guardaware", "check-lean-v3", "check-g77", "check-harness-rpc-durable") and target == "--self-test":
+    if mode == "check-g77" and target == "--self-test":
+        g77_st_args: List[str] = ["check-g77", "--v2", "--self-test", "--format", fmt]
+        if sarif_out:
+            g77_st_args.extend(["--sarif-out", sarif_out])
+        return _invoke_cli_safe(g77_st_args)
+
+    if mode == "check-sfdr-v210" and target in ("", "--self-test"):
+        sfdr_st_args: List[str] = ["check-sfdr-v210", "--self-test", "--format", fmt]
+        if sarif_out:
+            sfdr_st_args.extend(["--sarif-out", sarif_out])
+        return _invoke_cli_safe(sfdr_st_args)
+
+    if mode == "check-reporeuse" and target == "--self-test":
+        repor_st_args: List[str] = ["check-reporeuse", "--self-test", "--format", fmt]
+        if sarif_out:
+            repor_st_args.extend(["--sarif-out", sarif_out])
+        return _invoke_cli_safe(repor_st_args)
+    if mode in ("check-g46-guardaware", "check-lean-v3") and target == "--self-test":
         st_args: List[str] = [mode, "--self-test", "--format", fmt]
         if sarif_out:
             st_args.extend(["--sarif-out", sarif_out])
         return _invoke_cli_safe(st_args)
+
 
     if not target:
         return _reject_json("REJECT_MISSING_TARGET", "INPUT_TARGET is required")
@@ -151,6 +175,10 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         if not base_path:
             return _reject_json("REJECT_MISSING_BASE_PATH", "INPUT_BASE_PATH is required for diff-lean")
         args.extend([base_path, target])
+    elif mode == "check-reporeuse":
+        if base_path:
+            args.extend(["--incumbent", base_path])
+        args.append(target)
     else:
         args.append(target)
 

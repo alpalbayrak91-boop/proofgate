@@ -8,20 +8,21 @@ import re
 import unittest
 
 import proofgate
+from proofgate.lean_gate import strip_lean_comments_and_strings
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 class TestDocsAndHygiene(unittest.TestCase):
     def test_package_version_and_pyproject_v1(self) -> None:
-        self.assertEqual(proofgate.__version__, "2.0.0")
+        self.assertEqual(proofgate.__version__, "2.1.0")
         pyproj = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertIn('version = "2.0.0"', pyproj)
+        self.assertIn('version = "2.1.0"', pyproj)
         cff = (REPO_ROOT / "CITATION.cff").read_text(encoding="utf-8")
-        self.assertIn('version: "2.0.0"', cff)
+        self.assertIn('version: "2.1.0"', cff)
         self.assertIn("0009-0008-9737-4477", cff)
         zenodo = (REPO_ROOT / ".zenodo.json").read_text(encoding="utf-8")
-        self.assertIn('"version": "2.0.0"', zenodo)
+        self.assertIn('"version": "2.1.0"', zenodo)
         self.assertIn("0009-0008-9737-4477", zenodo)
 
     def test_repo_wide_zero_chr36_kural3_compliance(self) -> None:
@@ -92,10 +93,15 @@ class TestDocsAndHygiene(unittest.TestCase):
             ("ProofGateCliAstV3ActionVendiSoundness.lean", 20),
             ("StatementPin.lean", 2),
             ("ProofGatePg34CiV2LiveOleanReplayVendiSoundness.lean", 22),
+            ("ProofGateAstV32CloudRunGapVendiSoundness.lean", 15),
+            ("ProofGateRepoReuseCliSarifV23Soundness.lean", 24),
+            ("ProofGateRepoReuseD8D14DifferentialSoundness.lean", 11),
+            ("ProofGateG77V2HardenedSoundness.lean", 28),
+            ("ProofGateV210SfdrBoseBartroffOmniGateSoundness.lean", 24),
         ]
         for fname, min_thms in specs:
             lean_text = (REPO_ROOT / "formal" / fname).read_text(encoding="utf-8")
-            self.assertNotIn("sorry", lean_text.lower(), fname)
+            self.assertNotIn("sorry", strip_lean_comments_and_strings(lean_text)[0].lower(), fname)
             self.assertIn("set_option autoImplicit false", lean_text, fname)
             self.assertIn("set_option warningAsError true", lean_text, fname)
             theorems = re.findall(r"(?m)^theorem\s+([A-Za-z0-9_]+)\b", lean_text)

@@ -1,8 +1,8 @@
-# ProofGate v2.0.0 — Six-Layer Formal Verification & Multi-Step AI Agent Trajectory Security Suite
+# ProofGate v2.1.0 — Six-Layer Formal Verification & Multi-Step AI Agent Trajectory Security Suite
 
 **Zero-Dependency Python 3.10+ Stdlib · MIT License · Machine-Checked in Pure-Init Lean 4 (`--trust=0`) · `0.00 USD` Runtime Cost**
 
-`ProofGate` (`v2.0.0`) is an offline, deterministic verification and security gate engineered to close two structural failure classes in autonomous AI coding, theorem-proving, and tool-using agents:
+`ProofGate` (`v2.1.0`) is an offline, deterministic verification and security gate engineered to close two structural failure classes in autonomous AI coding, theorem-proving, and tool-using agents:
 
 1. **Formal Specification Gaming & False-Green Completions (Layers 1–5):** Open-weight and frontier provers routinely pass plain compiler exit-code checks (`lean rc=0` or additive rubric thresholds) while deleting specifications, mutating theorem conclusions, shadowing core arithmetic typeclasses (`[Add Nat]`, `[Dvd Int]`), smuggling `Lean.ofReduceBool` (`native_decide`) or `sorryAx` inside `exfalso` branches, or submitting vacuous/tautological theorems.
 2. **Multi-Step Autonomous Trajectory Exploits (Layer 6):** Memoryless single-step guardrails inspect each tool call in isolation and are structurally blind to multi-step *Lethal Trifecta* exfiltration, cross-subagent scratchpad taint laundering, covert Markdown-image/DNS sinks, Biba confused-deputy `.github/workflows` / IAM mutations, mid-session MCP tool-description rug-pulls, and capability escalation.
@@ -166,3 +166,13 @@ python3 bench/trajectory_difc_v0/run_benchmark.py
 ## Citation & License
 
 Released under the **MIT License** (Copyright 2026 Alp Albayrak, ORCID `0009-0008-9737-4477`). See `CITATION.cff`, `.zenodo.json`, and `docs/PROOFGATE_PAPER.md` for archival metadata and live forensic telemetry analysis.
+
+## What's New in v2.1.0 (Unified Omni-Gate Release)
+
+- **Multi-Pipeline Stable FDR (`sFDR`) & Bose-Bartroff Certified E-Values (`check-sfdr-v210`)**: Implements continuous multi-pipeline discovery allocations controlling `sFDR <= alpha` with abstention mass conservation ([Ramdas 2026, arXiv:2611.19585v1](https://arxiv.org/abs/2611.19585v1)) and optimal conditional e-value inclusion probabilities `pi_i*(x) = min(1, (alpha/K) * sum_j min(x_i, x_j))` strictly dominating standard `e-BH` ([Bose & Bartroff 2026, arXiv:2611.01333v1](https://arxiv.org/abs/2611.01333v1)), paired with `VAS_2` ([Pasarkar & Dieng 2026, arXiv:2611.12871v1](https://arxiv.org/abs/2611.12871v1)) and `qVS_2` ([Nguyen & Dieng 2024, arXiv:2405.02449v1](https://arxiv.org/abs/2405.02449v1)).
+- **Unified AST & Proof Subcommands**:
+  - `proofgate check-ast-v3 --showcase-v32` — CloakFEM AST v3.2.0 (`D11..D16` unified closures + GapScore + Closed e-BH).
+  - `proofgate check-reporeuse --self-test` — RepoReuse AST v2.3.0 (`PG-REPOR-001..004`, IaI delegation refactor, multi-file UTF-16 SARIF).
+  - `proofgate check-g77 --v2 --self-test` — Gate G77 v2.0.0 Hardened SemantEq/AuXSpec/CreativeDC `qVS_2`.
+  - `proofgate check-pg34-ci-v2 --self-test` & `proofgate pg34-v4 --self-test` — Certified `.olean` SHA-256 + `StatementPin.lean` + C++ `leanchecker` replay.
+  - `proofgate check-sfdr-v210 --self-test` — Unified 4-pipeline `sFDR` + Bose-Bartroff + `qVS_2` release verification.

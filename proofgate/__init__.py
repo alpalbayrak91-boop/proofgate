@@ -1,4 +1,4 @@
-"""ProofGate v2.0.0 Omni-Gate: 6-layer formal verification & multi-step agent trajectory security suite."""
+"""ProofGate v2.1.0 Omni-Gate: 6-layer formal verification & multi-step agent trajectory security suite."""
 from __future__ import annotations
 
 from .agent_eval import (
@@ -21,7 +21,14 @@ from .ast_v3_hardened_gate import (
     check_python_cloak_ast_v3,
     check_python_source_v3,
     proofgate_ast_v3_hardened_gate_bps,
+    audit_ast_operator_gap_vas_ebh_v32,
+    build_ast_v32_gap_vas_showcase_pool,
+    closed_ebh_select_exact,
+    compute_gap_detection_scores,
+    compute_vendi_vs1_vs2_vas1_vas2,
+    proofgate_ast_v32_cloudrun_gap_gate_bps,
     proofgate_cli_ast_v31_action_gate_bps,
+    run_ast_v32_self_test,
 )
 from .diff_gate import LeanDiffResult, alpha_canonicalize_signature, diff_lean_sources, extract_theorem_specs
 from .g46_v47_hardened_guardaware_schurvendi_gate import (
@@ -125,7 +132,60 @@ from .trajectory_difc_gate import (
     verify_macaroon,
 )
 
-__version__ = "2.0.0"
+from .reporeuse_iai_vendi_gate import (
+    GATE_VERSION as REPOREUSE_GATE_VERSION,
+    RepoReuseAuditReport,
+    RepoReuseFinding,
+    audit_reporeuse_pr,
+    build_reporeuse_adversarial_demo_bundle,
+    iai_refactor_clone_to_delegation,
+    proofgate_reporeuse_v2_6ring_gate_bps,
+    reporeuse_supermodular_gate_bps,
+    run_reporeuse_benchmark,
+    verify_iai_differential_equivalence,
+    verify_v23_hardening_closures,
+)
+from .g77_semanteq_auxspec_eg_vendi_gate import (
+    AuXSpecAgreementResult,
+    DyadicVendiReport,
+    EntailmentFrontierResult,
+    G77_RULE_CATALOG,
+    SemantEqAuditResult,
+    audit_g77_bundle,
+    audit_pool_vendi_and_dyadic_clones,
+    audit_semanteq_proof_term,
+    build_g77_adversarial_demo_bundle,
+    build_g77_selftest_bundle,
+    compute_entailment_frontiers_and_residue,
+    evaluate_auxspec_agreement,
+    evaluate_auxspec_truth_table,
+    export_g77_sarif_v210,
+    handle_g77_http,
+    normalize_g77_sarif_uri,
+    run_g77_showcase_benchmark,
+)
+from .g77_v20_hardened_semanteq_auxspec_eg_vendi_gate import (
+    audit_g77_v2_bundle,
+    export_g77_v2_sarif_v210,
+    proofgate_g77_v2_hardened_gate_bps,
+    run_g77_creativedc_qvs_showcase_benchmark,
+    run_g77_v077_vs_v200_comparative_audit,
+)
+from .v210_sfdr_bose_bartroff_omnigate_auditor import (
+    PROOFGATE_V210_SFDR_VERSION,
+    StableFdrReport,
+    compute_alpess_veron_tariff_parity_usd,
+    compute_bose_bartroff_certified_allocations,
+    compute_ramdas_sfdr_allocations,
+    evaluate_exact_sfdr_over_states,
+    export_v210_sfdr_sarif_v210,
+    proofgate_v210_omnigate_sfdr_6ring_gate_bps,
+    run_v210_omnigate_sfdr_showcase,
+    verify_bose_bartroff_witness_19_9_6_4,
+    verify_sfdr_d1_d2_counterexamples,
+)
+
+__version__ = "2.1.0"
 
 __all__ = [
     "ASTGateResult",
