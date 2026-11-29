@@ -13,6 +13,17 @@ from .agent_eval import (
     wilson_lcb_bps,
 )
 from .ast_gate import ASTGateResult, check_python_source
+from .ast_v3_hardened_gate import (
+    ASTGateV3Result,
+    CLOAKFEM_AST_V3_VERSION,
+    audit_ast_operator_vendi_portfolio_v31,
+    build_ast_v31_creativedc_iai_showcase_pool,
+    check_python_cloak_ast_v3,
+    check_python_source_v3,
+    proofgate_ast_v3_hardened_gate_bps,
+    proofgate_cli_ast_v31_action_gate_bps,
+)
+from .cli import validate_unique_feat_branch_slug
 from .diff_gate import LeanDiffResult, alpha_canonicalize_signature, diff_lean_sources, extract_theorem_specs
 from .lean_gate import LeanGateResult, check_lean_source, lex_lean_source, strip_lean_comments_and_strings
 from .leanchecker_bridge import KernelReplayResult, LeanToolchain, discover_lean_toolchain, replay_lean_kernel
@@ -88,7 +99,9 @@ __version__ = "2.0.0"
 
 __all__ = [
     "ASTGateResult",
+    "ASTGateV3Result",
     "ArtifactTaintLabel",
+    "CLOAKFEM_AST_V3_VERSION",
     "CONCRETE_CORE_TYPES",
     "DEFAULT_HORIZON_BUDGETS",
     "EXTERNAL_SINK_ACTIONS",
@@ -116,16 +129,20 @@ __all__ = [
     "TrajectoryLatticeState",
     "__version__",
     "alpha_canonicalize_signature",
+    "audit_ast_operator_vendi_portfolio_v31",
     "audit_kernel_axioms",
     "audit_lean_substance",
     "audit_spec_vs_candidate_submission",
+    "build_ast_v31_creativedc_iai_showcase_pool",
     "build_consistency_proof",
     "build_in_toto_slsa_statement",
     "canonical_json_bytes",
     "canonical_json_dumps",
     "check_lean_source",
     "check_macaroon_step_authorization",
+    "check_python_cloak_ast_v3",
     "check_python_source",
+    "check_python_source_v3",
     "compute_partial_fingerprints",
     "compute_secrecy_tags_hash",
     "compute_tool_schema_digest",
@@ -155,6 +172,8 @@ __all__ = [
     "parse_integrity_level",
     "parse_lean_declarations",
     "parse_print_axioms_output",
+    "proofgate_ast_v3_hardened_gate_bps",
+    "proofgate_cli_ast_v31_action_gate_bps",
     "replay_lean_kernel",
     "secrecy_join",
     "span_to_utf16_region",
@@ -162,6 +181,7 @@ __all__ = [
     "strip_lean_comments_and_strings",
     "utf16_len",
     "utf16_offset_for_line_col",
+    "validate_unique_feat_branch_slug",
     "verify_consistency_proof",
     "verify_declassification_endorsement",
     "verify_inclusion_proof",
