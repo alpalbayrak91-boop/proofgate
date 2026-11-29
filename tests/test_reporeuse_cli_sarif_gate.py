@@ -266,7 +266,7 @@ class TestRepoReuseCliSarifGate(unittest.TestCase):
         sarif_txt = json.dumps(export_reporeuse_sarif(rep_d1a))
         self.assertNotIn(chr(36), sarif_txt)
         self.assertEqual(len(RULE_CATALOG), 4)
-        self.assertEqual(GATE_VERSION, "2.2.0")
+        self.assertEqual(GATE_VERSION, "2.3.0")
 
     def test_pure_ast_6ring_gate_hygiene_and_1500_pbt(self) -> None:
         self.assertEqual(proofgate_reporeuse_v2_6ring_gate_bps.__code__.co_names, ())
@@ -323,7 +323,7 @@ class TestRepoReuseCliSarifGate(unittest.TestCase):
             rc = cli_main(["check-reporeuse", "--self-test", "--format", "json"])
         self.assertEqual(rc, 0)
         self.assertNotIn(chr(36), buf.getvalue())
-        self.assertEqual(json.loads(buf.getvalue())["primary_code"], "REPOREUSE_V22_SELFTEST_PASS")
+        self.assertEqual(json.loads(buf.getvalue())["primary_code"], "REPOREUSE_V23_SELFTEST_PASS")
 
         with tempfile.TemporaryDirectory() as td:
             td_path = pathlib.Path(td)

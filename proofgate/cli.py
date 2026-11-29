@@ -7,7 +7,7 @@ import json
 import os
 import pathlib
 import re
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from .agent_eval import evaluate_fleet_runs, export_junit_xml, export_promptfoo_json
 from .ast_gate import check_python_source
@@ -103,12 +103,13 @@ def _emit_gate_output(
     fmt: str,
     artifact_uri: str,
     source: str = "",
+    source_by_uri: Optional[Mapping[str, str]] = None,
     suite_name: str = "ProofGate.OmniGate",
     sarif_out: Optional[pathlib.Path] = None,
     zero_chr36: bool = False,
 ) -> None:
     if fmt == "sarif" or sarif_out is not None:
-        findings = findings_from_gate_result(result_dict, artifact_uri=artifact_uri, source=source)
+        findings = findings_from_gate_result(result_dict, artifact_uri=artifact_uri, source=source, source_by_uri=source_by_uri)
         sarif_raw = json.dumps(export_sarif(findings), indent=2, ensure_ascii=False)
         sarif_txt = _strip_chr36(sarif_raw) if (zero_chr36 or sarif_out is not None) else sarif_raw
         if sarif_out is not None:
@@ -368,6 +369,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_repor.add_argument("--min-ast-nodes", type=int, default=8, help="Minimum normalized AST node count to audit (default: 8)")
     p_repor.add_argument("--min-vs1", type=float, default=2.50, help="Minimum deduplicated Vendi Score VS_1 floor (default: 2.50)")
     p_repor.add_argument("--min-vs2", type=float, default=2.00, help="Minimum deduplicated Vendi Score VS_2 floor (default: 2.00)")
+    p_repor.add_argument("--min-qvs1", type=float, default=0.0, help="Minimum Quality-Weighted Vendi Score qVS_1 floor (default: 0.0)")
+    p_repor.add_argument("--min-qvs2", type=float, default=0.0, help="Minimum Quality-Weighted Vendi Score qVS_2 floor (default: 0.0)")
     p_repor.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 SARIF v2.1.0 output file path")
     p_repor.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
@@ -748,6 +751,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             or args.min_vs1 < 0.0
             or not math.isfinite(args.min_vs2)
             or args.min_vs2 < 0.0
+            or not math.isfinite(args.min_qvs1)
+            or args.min_qvs1 < 0.0
+            or not math.isfinite(args.min_qvs2)
+            or args.min_qvs2 < 0.0
         ):
             return _emit_cli_error(
                 "REJECT_INVALID_REPOREUSE_PARAM",
@@ -775,6 +782,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 fmt=args.format,
                 artifact_uri=adv_uri,
                 source=adv_src,
+                source_by_uri=adv_cand,
                 suite_name="ProofGate.RepoReuseGate",
                 sarif_out=args.sarif_out,
                 zero_chr36=True,
@@ -935,6 +943,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 min_ast_nodes=args.min_ast_nodes,
                 min_vendi_vs1=args.min_vs1,
                 min_vendi_vs2=args.min_vs2,
+                min_qvs1=args.min_qvs1,
+                min_qvs2=args.min_qvs2,
             )
         except SyntaxError as exc:
             return _emit_cli_error(
@@ -951,6 +961,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             fmt=args.format,
             artifact_uri=primary_uri,
             source=primary_src,
+            source_by_uri=cand_map,
             suite_name="ProofGate.RepoReuseGate",
             sarif_out=args.sarif_out,
             zero_chr36=True,

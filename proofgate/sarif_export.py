@@ -189,8 +189,9 @@ def compute_partial_fingerprints(
 def findings_from_gate_result(
     gate_result: Any,
     *,
-    artifact_uri: str,
+    artifact_uri: str = "unknown",
     source: str = "",
+    source_by_uri: Optional[Mapping[str, str]] = None,
 ) -> List[SarifFinding]:
     """Convert any ProofGate result object or dict into structured SarifFinding items."""
     if isinstance(gate_result, Mapping):
@@ -215,9 +216,10 @@ def findings_from_gate_result(
             line = int(item.get("line") or item.get("lineno") or 1)
             raw_end_line = item.get("end_line") if item.get("end_line") is not None else item.get("end_lineno")
             item_uri = str(item.get("artifact_uri") or item.get("source_file") or artifact_uri)
-            if "start_offset" in item and source:
+            eff_src = (source_by_uri.get(item_uri) if source_by_uri is not None else None) or source
+            if "start_offset" in item and eff_src:
                 reg = span_to_utf16_region(
-                    source,
+                    eff_src,
                     int(item["start_offset"]),
                     int(item.get("end_offset", item["start_offset"])),
                 )
@@ -227,27 +229,33 @@ def findings_from_gate_result(
                 ecol = reg["endColumn"]
                 c_off = reg["char_utf16"]
                 c_len = reg["char_length_utf16"]
-            elif "col_offset_utf8" in item and source:
-                c_off, scol = utf16_offset_from_utf8_col(source, line, int(item["col_offset_utf8"]))
+            elif "col_offset_utf8" in item and eff_src:
+                c_off, scol = utf16_offset_from_utf8_col(eff_src, line, int(item["col_offset_utf8"]))
                 sline = line
                 eline = int(raw_end_line or line)
                 if "end_col_offset_utf8" in item:
-                    end_c_off, ecol = utf16_offset_from_utf8_col(source, eline, int(item["end_col_offset_utf8"]))
+                    end_c_off, ecol = utf16_offset_from_utf8_col(eff_src, eline, int(item["end_col_offset_utf8"]))
                     c_len = max(0, end_c_off - c_off)
                 else:
-                    ecol = scol
-                    c_len = 0
+                    src_lines = eff_src.splitlines(keepends=True)
+                    if 1 <= eline <= len(src_lines):
+                        end_u8 = len(src_lines[eline - 1].rstrip("\r\n").encode("utf-8"))
+                        end_c_off, ecol = utf16_offset_from_utf8_col(eff_src, eline, end_u8)
+                        c_len = max(0, end_c_off - c_off)
+                    else:
+                        ecol = scol
+                        c_len = 0
             else:
                 col_cp = int(item.get("column", 1) or 1)
-                c_off, scol = utf16_offset_for_line_col(source, line, col_cp)
+                c_off, scol = utf16_offset_for_line_col(eff_src, line, col_cp)
                 sline = line
                 eline = int(raw_end_line or line)
                 end_col_cp = int(item.get("end_column") or col_cp)
-                end_off, ecol = utf16_offset_for_line_col(source, eline, end_col_cp)
+                end_off, ecol = utf16_offset_for_line_col(eff_src, eline, end_col_cp)
                 c_len = max(0, end_off - c_off)
             snippet = str(item.get("snippet", ""))
-            if not snippet and source:
-                lines = source.splitlines()
+            if not snippet and eff_src:
+                lines = eff_src.splitlines()
                 if 1 <= sline <= len(lines):
                     snippet = lines[sline - 1].strip()
             out.append(
@@ -294,6 +302,7 @@ def export_sarif(
     findings: Sequence[SarifFinding],
     *,
     tool_version: str = "2.0.0",
+    kural3_zero_chr36: bool = False,
 ) -> Dict[str, Any]:
     """Export findings as a GitHub Code Scanning / VS Code compliant SARIF v2.1.0 dictionary."""
     rules_by_id: Dict[str, Dict[str, Any]] = {}
@@ -364,7 +373,7 @@ def export_sarif(
 
     ordered_rules = [rules_by_id[k] for k in sorted(rules_by_id)]
     return {
-        chr(36) + "schema": SARIF_SCHEMA_URI,
+        ("sarif_schema_uri" if kural3_zero_chr36 else (chr(36) + "schema")): SARIF_SCHEMA_URI,
         "version": SARIF_VERSION,
         "runs": [
             {

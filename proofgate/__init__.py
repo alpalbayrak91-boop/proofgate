@@ -35,6 +35,7 @@ from .reporeuse_iai_vendi_gate import (
     proofgate_reporeuse_v2_6ring_gate_bps,
     reporeuse_supermodular_gate_bps,
     verify_iai_differential_equivalence,
+    verify_v23_hardening_closures,
 )
 from .muhur_rfc6962 import (
     MerkleTree,
@@ -190,6 +191,7 @@ __all__ = [
     "proofgate_reporeuse_v2_6ring_gate_bps",
     "reporeuse_supermodular_gate_bps",
     "verify_iai_differential_equivalence",
+    "verify_v23_hardening_closures",
     "replay_lean_kernel",
     "secrecy_join",
     "span_to_utf16_region",
