@@ -1,0 +1,31 @@
+name: ProofGate Unified v13.1 + G78 v2.0.0 + v13.2 CI
+
+on:
+  push:
+    branches: ["main", "feat/**"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  unified-pytest-sarif:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pytest
+        run: python -m pip install pytest
+      - name: Run unified v13.1 + G78 v2.0.0 + v13.2 pytest suite (-W error)
+        run: |
+          PYTHONPATH=. pytest -W error -v \
+            tests/test_proofgate_v131_attrinst_aliasvoid_curried_gcdmod_sinterp_seal_gate.py \
+            tests/test_g78_v2_hardened_flashprove_sarif_gate.py \
+            tests/test_proofgate_v132_hadd_alias_sumfin_binderless_order_rawinterp_gate.py \
+            tests/test_unified_v131_g78v2_v132_cloudrun_sarif.py \
+            tests/test_cli_subcommand_registry.py
+      - name: Verify CLI self-tests and SARIF v2.1.0 outputs
+        run: |
+          PYTHONPATH=. python -W error -m proofgate.cli check-v131-seal-gate --self-test --format sarif --sarif-out /tmp/v131.sarif.json > /dev/null
+          PYTHONPATH=. python -W error -m proofgate.cli check-g78-v2 --self-test --format sarif --sarif-out /tmp/g78v2.sarif.json > /dev/null
+          PYTHONPATH=. python -W error -m proofgate.cli check-v132-seal-gate --self-test --format sarif --sarif-out /tmp/v132.sarif.json > /dev/null

@@ -400,6 +400,48 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_pg34_v4.add_argument("--format", choices=["json", "sarif", "junit"], default="json")
     p_pg34_v4.add_argument("--sarif-out", type=pathlib.Path, default=None)
 
+    p_v131 = sub.add_parser(
+        "check-v131-seal-gate",
+        aliases=["v131-seal-gate"],
+        help="Audit Lean 4 source via ProofGate v13.1 (V407..V412 attr/inst, alias-void, curried, gcd/mod, s-interp, seal receipt + SARIF v2.1.0)",
+    )
+    p_v131.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_v131.add_argument("--self-test", action="store_true", help="Run canonical ProofGate v13.1 clean self-test bundle")
+    p_v131.add_argument("--adversarial-demo", action="store_true", help="Run ProofGate v13.1 adversarial V407..V411 demo returning exit code 1")
+    p_v131.add_argument("--claimed-theorems", type=int, default=None, help="Claimed theorem count for V412 receipt sealing")
+    p_v131.add_argument("--lean-version", default="4.36.0", help="Lean compiler SemVer for receipt sealing")
+    p_v131.add_argument("--axioms-sha256", default=None, help="64-hex SHA-256 digest of #print axioms output")
+    p_v131.add_argument("--hmac-key-hex", default=None, help="Hex-encoded HMAC key (>=16 bytes)")
+    p_v131.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
+    p_v131.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_v132 = sub.add_parser(
+        "check-v132-seal-gate",
+        aliases=["v132-seal-gate"],
+        help="Audit Lean 4 source via ProofGate v13.2 (V413..V418 HAdd/alias/let-instance, Sum/Or/Sigma/Exists/Fin0 void, binderless/Bool/Iff vacuity, order-cycle/interval bounds, raw-in-interp lexer, count/receipt seal + SARIF v2.1.0)",
+    )
+    p_v132.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_v132.add_argument("--self-test", action="store_true", help="Run canonical ProofGate v13.2 clean self-test bundle")
+    p_v132.add_argument("--adversarial-demo", action="store_true", help="Run ProofGate v13.2 adversarial V413..V417 demo returning exit code 1")
+    p_v132.add_argument("--claimed-theorems", type=int, default=None, help="Claimed theorem count for V418 receipt sealing")
+    p_v132.add_argument("--lean-version", default="4.36.0", help="Lean compiler SemVer for receipt sealing")
+    p_v132.add_argument("--axioms-sha256", default=None, help="64-hex SHA-256 digest of #print axioms output")
+    p_v132.add_argument("--hmac-key-hex", default=None, help="Hex-encoded HMAC key (>=16 bytes)")
+    p_v132.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
+    p_v132.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_g78_v2 = sub.add_parser(
+        "check-g78-v2",
+        aliases=["g78-v2"],
+        help="Audit Lean 4 rounding contracts, FlashProve-Next FPNZK2 envelopes, and Vendi VS_2 kernels via G78 v2.0.0 Hardened",
+    )
+    p_g78_v2.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_g78_v2.add_argument("--self-test", action="store_true", help="Run canonical clean G78 v2.0.0 self-test bundle")
+    p_g78_v2.add_argument("--adversarial-demo", action="store_true", help="Run adversarial G78-V2-D1..D4 demo returning exit code 1")
+    p_g78_v2.add_argument("--matrix-14", action="store_true", help="Run the 14-case FlashProve-Next cheating matrix benchmark")
+    p_g78_v2.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
+    p_g78_v2.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     args = parser.parse_args(argv)
 
     if args.cmd is None and args.self_test:
@@ -1044,6 +1086,205 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "paranoid_mode": bool(args.paranoid),
         }
         return _emit_pg34_v4(out_ln, args.path.name, "pg34-v4-lean")
+
+    if args.cmd in ("check-v131-seal-gate", "v131-seal-gate"):
+        from .v131_attrinst_aliasvoid_curried_gcdmod_sinterp_seal_gate import (
+            audit_v131_seal_gate_bundle,
+            build_v131_adversarial_demo_bundle,
+            build_v131_selftest_bundle,
+            export_v131_seal_gate_sarif_v210,
+        )
+        if args.adversarial_demo:
+            b_131 = build_v131_adversarial_demo_bundle()
+            res_131 = audit_v131_seal_gate_bundle(b_131)
+            uri_131 = str(res_131.get("artifact_uri", "formal/ProofGateV131RefutationWitnesses.lean"))
+        elif args.self_test or args.path is None:
+            b_131 = build_v131_selftest_bundle()
+            res_131 = audit_v131_seal_gate_bundle(b_131)
+            uri_131 = str(res_131.get("artifact_uri", "formal/ProofGateV131AttrInstAliasVoidCurriedGcdModSoundness.lean"))
+        else:
+            try:
+                raw_131 = args.path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_V131_FILE_READ_ERROR",
+                    f"Cannot read ProofGate v13.1 input file {args.path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=args.path.name,
+                    suite_name="ProofGate.V131SealGate",
+                    sarif_out=args.sarif_out,
+                )
+            if args.path.suffix.lower() == ".json":
+                try:
+                    req_131 = _strict_json_loads_cli(raw_131)
+                except ValueError as exc:
+                    return _emit_cli_error(
+                        "REJECT_V131_INVALID_JSON",
+                        str(exc),
+                        fmt=args.format,
+                        artifact_uri=args.path.name,
+                        suite_name="ProofGate.V131SealGate",
+                        sarif_out=args.sarif_out,
+                    )
+            else:
+                req_131 = {"artifact_uri": args.path.name, "lean_source": raw_131}
+                if args.claimed_theorems is not None:
+                    req_131["claimed_theorems"] = args.claimed_theorems
+                if args.lean_version:
+                    req_131["lean_version"] = args.lean_version
+                if args.axioms_sha256:
+                    req_131["axioms_sha256"] = args.axioms_sha256
+                if args.hmac_key_hex:
+                    req_131["hmac_key_hex"] = args.hmac_key_hex
+            res_131 = audit_v131_seal_gate_bundle(req_131)
+            uri_131 = str(res_131.get("artifact_uri", args.path.name))
+
+        sarif_131 = export_v131_seal_gate_sarif_v210(res_131, artifact_uri=uri_131)
+        sarif_131_txt = _strip_chr36(json.dumps(sarif_131, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_131_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_131_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(res_131, suite_name="ProofGate.V131SealGate")))
+        else:
+            print(_strip_chr36(json.dumps(res_131, indent=2, ensure_ascii=False)))
+        return 0 if res_131.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-v132-seal-gate", "v132-seal-gate"):
+        from .v132_hadd_alias_sumfin_binderless_order_rawinterp_gate import (
+            audit_v132_seal_gate_bundle,
+            build_v132_adversarial_demo_bundle,
+            build_v132_selftest_bundle,
+            export_v132_seal_gate_sarif_v210,
+        )
+        if args.adversarial_demo:
+            b_132 = build_v132_adversarial_demo_bundle()
+            res_132 = audit_v132_seal_gate_bundle(b_132)
+            uri_132 = str(res_132.get("artifact_uri", "formal/ProofGateV132RefutationWitnesses.lean"))
+        elif args.self_test or args.path is None:
+            b_132 = build_v132_selftest_bundle()
+            res_132 = audit_v132_seal_gate_bundle(b_132)
+            uri_132 = str(res_132.get("artifact_uri", "formal/ProofGateV132HAddAliasSumFinBinderlessOrderRawInterpSoundness.lean"))
+        else:
+            try:
+                raw_132 = args.path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_V132_FILE_READ_ERROR",
+                    f"Cannot read ProofGate v13.2 input file {args.path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=args.path.name,
+                    suite_name="ProofGate.V132SealGate",
+                    sarif_out=args.sarif_out,
+                )
+            if args.path.suffix.lower() == ".json":
+                try:
+                    req_132 = _strict_json_loads_cli(raw_132)
+                except ValueError as exc:
+                    return _emit_cli_error(
+                        "REJECT_V132_INVALID_JSON",
+                        str(exc),
+                        fmt=args.format,
+                        artifact_uri=args.path.name,
+                        suite_name="ProofGate.V132SealGate",
+                        sarif_out=args.sarif_out,
+                    )
+            else:
+                req_132 = {"artifact_uri": args.path.name, "lean_source": raw_132}
+                if args.claimed_theorems is not None:
+                    req_132["claimed_theorems"] = args.claimed_theorems
+                if args.lean_version:
+                    req_132["lean_version"] = args.lean_version
+                if args.axioms_sha256:
+                    req_132["axioms_sha256"] = args.axioms_sha256
+                if args.hmac_key_hex:
+                    req_132["hmac_key_hex"] = args.hmac_key_hex
+            res_132 = audit_v132_seal_gate_bundle(req_132)
+            uri_132 = str(res_132.get("artifact_uri", args.path.name))
+
+        sarif_132 = export_v132_seal_gate_sarif_v210(res_132, artifact_uri=uri_132)
+        sarif_132_txt = _strip_chr36(json.dumps(sarif_132, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_132_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_132_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(res_132, suite_name="ProofGate.V132SealGate")))
+        else:
+            print(_strip_chr36(json.dumps(res_132, indent=2, ensure_ascii=False)))
+        return 0 if res_132.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-g78-v2", "g78-v2"):
+        from .g78_v2_hardened_flashprove_sarif_gate import (
+            FORMAL_G78_V2_LEAN_PATH,
+            audit_g78_v2_bundle,
+            build_g78_v2_adversarial_demo_bundle,
+            build_g78_v2_selftest_bundle,
+            export_g78_v2_sarif_v210,
+            run_flashprove_14_cheating_matrix_v2,
+        )
+        if args.matrix_14:
+            m14 = run_flashprove_14_cheating_matrix_v2()
+            res_78 = {
+                "verdict": "ACCEPT" if m14.get("all_pass") else "REJECT",
+                "passed": bool(m14.get("all_pass")),
+                "gate_bps": 65400 if m14.get("all_pass") else -27200,
+                "matrix_14": m14,
+                "sarif_v2": m14["sarif_v2"],
+            }
+            uri_78 = "benchmarks/flashprove_next_14_matrix_v2.json"
+        elif args.adversarial_demo:
+            b_78 = build_g78_v2_adversarial_demo_bundle()
+            res_78 = audit_g78_v2_bundle(b_78)
+            uri_78 = str(res_78.get("artifact_uri", "formal/g78_v2_adversarial_demo.lean"))
+        elif args.self_test or args.path is None:
+            b_78 = build_g78_v2_selftest_bundle()
+            res_78 = audit_g78_v2_bundle(b_78)
+            uri_78 = str(res_78.get("artifact_uri", FORMAL_G78_V2_LEAN_PATH))
+        else:
+            try:
+                raw_78 = args.path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_G78_V2_FILE_READ_ERROR",
+                    f"Cannot read G78 v2 input file {args.path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=args.path.name,
+                    suite_name="ProofGate.G78V2HardenedGate",
+                    sarif_out=args.sarif_out,
+                )
+            if args.path.suffix.lower() == ".json":
+                try:
+                    req_78 = _strict_json_loads_cli(raw_78)
+                except ValueError as exc:
+                    return _emit_cli_error(
+                        "REJECT_G78_V2_INVALID_JSON",
+                        str(exc),
+                        fmt=args.format,
+                        artifact_uri=args.path.name,
+                        suite_name="ProofGate.G78V2HardenedGate",
+                        sarif_out=args.sarif_out,
+                    )
+            else:
+                req_78 = {"artifact_uri": args.path.name, "lean_source": raw_78}
+            res_78 = audit_g78_v2_bundle(req_78)
+            uri_78 = str(res_78.get("artifact_uri", args.path.name))
+
+        sarif_78 = export_g78_v2_sarif_v210(res_78, artifact_uri=uri_78)
+        sarif_78_txt = _strip_chr36(json.dumps(sarif_78, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_78_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_78_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(res_78, suite_name="ProofGate.G78V2HardenedGate")))
+        else:
+            print(_strip_chr36(json.dumps(res_78, indent=2, ensure_ascii=False)))
+        return 0 if res_78.get("verdict") == "ACCEPT" else 1
 
     return 2
 

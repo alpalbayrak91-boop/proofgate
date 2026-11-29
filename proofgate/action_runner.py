@@ -22,6 +22,9 @@ ALLOWED_ACTION_MODES = frozenset({
     "check-pg34-ci-v2",
     "check-substance",
     "check-trajectory",
+    "check-v131-seal-gate",
+    "check-g78-v2",
+    "check-v132-seal-gate",
 })
 
 ALLOWED_ACTION_FORMATS = frozenset({"json", "sarif", "junit", "promptfoo"})
@@ -32,6 +35,15 @@ SARIF_OUT_MODES = frozenset({
     "check-ast-v3",
     "diff-lean",
     "check-pg34-ci-v2",
+    "check-v131-seal-gate",
+    "check-g78-v2",
+    "check-v132-seal-gate",
+})
+
+ALLOWED_SELF_TEST_MODES = frozenset({
+    "check-v131-seal-gate",
+    "check-g78-v2",
+    "check-v132-seal-gate",
 })
 
 
@@ -65,9 +77,29 @@ def _invoke_cli_safe(cmd_args: List[str]) -> int:
         return code
 
 
+def _parse_tcp_port(raw: Optional[str]) -> Tuple[Optional[int], Optional[str]]:
+    """Validate TCP port strictly in [1, 65535]."""
+    val = (raw or "").strip()
+    if not val.isdigit():
+        return None, f"Invalid TCP port: {raw!r}"
+    port = int(val)
+    if port < 1 or port > 65535:
+        return None, f"TCP port out of range [1, 65535]: {port}"
+    return port, None
+
+
 def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
     if argv is not None:
         return cli_main(list(argv))
+
+    target_pre = (os.environ.get("INPUT_TARGET") or "").strip()
+    if not target_pre and (os.environ.get("PROOFGATE_SERVE_HTTP") == "1" or os.environ.get("K_SERVICE")):
+        port, port_err = _parse_tcp_port(os.environ.get("PORT", "8080"))
+        if port is None:
+            return _reject_json("REJECT_INVALID_PORT", port_err or "Invalid PORT")
+        from .bhdago_dag_sarif_gate import serve_proofgate_bhdago_cloudrun
+        serve_proofgate_bhdago_cloudrun(host="0.0.0.0", port=port)
+        return 0
 
     mode = (os.environ.get("INPUT_MODE") or "check-lean").strip()
     if mode not in ALLOWED_ACTION_MODES:
@@ -104,6 +136,12 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         if sarif_out:
             cmd_args.extend(["--sarif-out", sarif_out])
         return _invoke_cli_safe(cmd_args)
+
+    if mode in ALLOWED_SELF_TEST_MODES and target == "--self-test":
+        st_args: List[str] = [mode, "--self-test", "--format", fmt]
+        if sarif_out and mode in SARIF_OUT_MODES:
+            st_args.extend(["--sarif-out", sarif_out])
+        return _invoke_cli_safe(st_args)
 
     if mode == "check-pg34-ci-v2" and target == "--self-test":
         pg34_args: List[str] = ["check-pg34-ci-v2", "--self-test", "--format", fmt]

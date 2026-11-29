@@ -1,0 +1,44 @@
+name: ProofGate v13.2 HAdd-Alias-SumFin-Binderless-Order-RawInterp SARIF v2.1.0 Gate
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  proofgate-v132-sarif-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ProofGate package
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run ProofGate v13.2 Pytest Suite (Warnings as Errors)
+        run: |
+          pytest -W error tests/test_proofgate_v132_hadd_alias_sumfin_binderless_order_rawinterp_gate.py
+
+      - name: Audit Formal Lean 4.36.0 ProofGateV132 Soundness & DeclAxiomParity (19/19)
+        run: |
+          proofgate check-decl-axiom-parity-v5 formal/ProofGateV132HAddAliasSumFinBinderlessOrderRawInterpSoundness.lean --expected-count 19 --json
+          proofgate check-v132-seal-gate formal/ProofGateV132HAddAliasSumFinBinderlessOrderRawInterpSoundness.lean --claimed-theorems 19 --sarif-out proofgate-v132.sarif
+
+      - name: Upload ProofGate v13.2 SARIF v2.1.0 to GitHub Code Scanning
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: proofgate-v132.sarif
+          category: proofgate-v132-seal-gate
