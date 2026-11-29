@@ -245,6 +245,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_ocemi64.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
     p_ocemi64.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_ocemi65 = sub.add_parser(
+        "check-ocemi-v65",
+        aliases=["ocemi-v65"],
+        help="Audit Python/Lean via OC-EMI v6.5.0 Cloud Run SARIF v2.1.0 Catalog (CR-D1..D7, UTF-16 spans, 56-case F1=1.0)",
+    )
+    p_ocemi65.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_ocemi65.add_argument("--self-test", action="store_true", help="Run OC-EMI v6.5.0 56-case benchmark + UTF-16/HTTP PBT + 6-ring gate")
+    p_ocemi65.add_argument("--pbt-trials", type=int, default=1000, help="Number of PBT trials in --self-test mode")
+    p_ocemi65.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
+    p_ocemi65.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+
     p_specdiff = sub.add_parser(
         "spec-diff",
         help="Audit candidate Lean 4 submission against baseline theorem/def specification (JSON, JUnit, or SARIF v2.1.0)",
@@ -377,6 +389,55 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             assert_kural3_v64(j64)
             print(j64)
         return 0 if res_64.get("verdict") == "ACCEPT" else 1
+
+    if getattr(args, "cmd", None) in ("check-ocemi-v65", "ocemi-v65"):
+        from .ocemi_cloudrun_sarif_v65_router import (
+            assert_kural3_zero_chr36_v63 as assert_kural3_v65,
+            export_ocemi_v65_sarif_210,
+            handle_ocemi_v65_http_audit,
+            run_full_ocemi_v65_self_test,
+            strict_rfc8259_json_loads_v65,
+        )
+        if args.self_test or args.path is None:
+            res_65 = run_full_ocemi_v65_self_test(pbt_trials=max(100, int(args.pbt_trials)))
+            sarif_65 = export_ocemi_v65_sarif_210([])
+        else:
+            raw_65 = args.path.read_text(encoding="utf-8")
+            if args.path.suffix.lower() == ".json":
+                try:
+                    payload_65 = strict_rfc8259_json_loads_v65(raw_65)
+                except ValueError as exc:
+                    err65 = {"verdict": "REJECT", "primary_code": "REJECT_OCEMI_INVALID_JSON", "error": str(exc).replace(chr(36), "USD "), "currency": "USD"}
+                    print(json.dumps(err65, indent=2))
+                    return 1
+                st_65, res_65 = handle_ocemi_v65_http_audit(payload_65)
+                if "sarif_v210" not in res_65:
+                    print(json.dumps(res_65, indent=2))
+                    return 1
+            elif args.path.suffix.lower() == ".lean":
+                _, res_65 = handle_ocemi_v65_http_audit({"lean_sources": [{"source": raw_65, "artifact_uri": args.path.name}]})
+            else:
+                _, res_65 = handle_ocemi_v65_http_audit({"source": raw_65, "artifact_uri": args.path.name})
+            sarif_65 = res_65["sarif_v210"]
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            s65 = json.dumps(sarif_65, indent=2, ensure_ascii=False)
+            assert_kural3_v65(s65)
+            args.sarif_out.write_text(s65 + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            s65 = json.dumps(sarif_65, indent=2, ensure_ascii=False)
+            assert_kural3_v65(s65)
+            print(s65)
+        elif args.format == "junit":
+            j65 = export_junit_xml(res_65, suite_name="ProofGate.OcEmiV65Gate")
+            assert_kural3_v65(j65)
+            print(j65)
+        else:
+            j65 = json.dumps(res_65, indent=2, ensure_ascii=False)
+            assert_kural3_v65(j65)
+            print(j65)
+        return 0 if res_65.get("verdict") == "ACCEPT" else 1
+
 
     if getattr(args, "cmd", None) in ("check-opteqsat-guards", "opteqsat-guards"):
         from .opteqsat_epoch_v21_guards_gate import (

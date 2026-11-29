@@ -21,6 +21,12 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
     zero_chr36 = (os.environ.get("INPUT_ZERO_CHR36_SARIF") or "").strip().lower() in ("1", "true", "yes")
     strict = (os.environ.get("INPUT_STRICT") or "true").strip().lower() in ("1", "true", "yes")
 
+    if not target and (os.environ.get("PROOFGATE_SERVE_HTTP") == "1" or os.environ.get("K_SERVICE")):
+        port = int((os.environ.get("PORT") or "8080").strip())
+        from .ocemi_cloudrun_sarif_v65_router import serve_ocemi_v65_cloudrun_http
+        serve_ocemi_v65_cloudrun_http(host="0.0.0.0", port=port)
+        return 0
+
     if not target:
         print(json.dumps({"verdict": "REJECT", "error": "INPUT_TARGET is required"}))
         return 1
@@ -60,6 +66,7 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         elif mode in (
             "check-ocemi-v63", "ocemi-v63",
             "check-ocemi-v64", "ocemi-v64",
+            "check-ocemi-v65", "ocemi-v65",
             "check-opteqsat-guards", "opteqsat-guards",
             "check-epoch-v2", "epoch-v2",
         ):
