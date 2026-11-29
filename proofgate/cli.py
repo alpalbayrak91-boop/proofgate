@@ -136,7 +136,35 @@ def run_cli_self_test() -> Dict[str, Any]:
     }
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def _strip_chr36(text: str) -> str:
+    return text.replace(chr(36), "USD_")
+
+
+def _emit_cli_error(
+    code: str,
+    message: str,
+    *,
+    fmt: str,
+    artifact_uri: str,
+    suite_name: str = "ProofGate.OmniGate",
+    sarif_out: Optional[pathlib.Path] = None,
+) -> int:
+    err_dict: Dict[str, Any] = {
+        "verdict": "REJECT",
+        "primary_code": code,
+        "violations": [code],
+        "findings": [{"code": code, "message": _strip_chr36(message), "line": 1, "column": 1, "level": "error"}],
+    }
+    if sarif_out is not None:
+        findings = findings_from_gate_result(err_dict, artifact_uri=artifact_uri, source="")
+        sarif_out.parent.mkdir(parents=True, exist_ok=True)
+        sarif_out.write_text(_strip_chr36(json.dumps(export_sarif(findings), indent=2, ensure_ascii=False)) + chr(10), encoding="utf-8")
+    _emit_gate_output(err_dict, fmt=fmt, artifact_uri=artifact_uri, source="", suite_name=suite_name)
+    return 1
+
+
+def build_cli_parser() -> argparse.ArgumentParser:
+    """Build canonical ProofGate v2.0.0 CLI ArgumentParser."""
     parser = argparse.ArgumentParser(prog="proofgate", description="ProofGate v2.0.0 Omni-Gate Verifier")
     parser.add_argument("--self-test", action="store_true", help="Run built-in 6-layer deterministic self-test")
     sub = parser.add_subparsers(dest="cmd", required=False)
@@ -208,9 +236,43 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_traj.add_argument("--fail-fast", action="store_true", help="Stop evaluation on first rule violation")
     p_traj.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_g77 = sub.add_parser(
+        "check-g77",
+        aliases=["g77"],
+        help="Audit Lean 4 SemantEq, Entailment-Graph, AuXSpec & Dyadic/qVS_2 Vendi bundles (v0.77.0 & v2.0.0 Hardened)",
+    )
+    p_g77.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_g77.add_argument("--v2", action="store_true", help="Use G77 v2.0.0 Hardened 6-ring supermodular gate")
+    p_g77.add_argument("--self-test", action="store_true", help="Run canonical clean G77 self-test bundle")
+    p_g77.add_argument("--adversarial-demo", action="store_true", help="Run canonical adversarial G77 demo bundle")
+    p_g77.add_argument("--showcase-benchmark", action="store_true", help="Run deterministic 4-pillar G77 benchmark")
+    p_g77.add_argument("--v2-comparative-audit", action="store_true", help="Run v0.77.0 vs v2.0.0 comparative + PBT audit")
+    p_g77.add_argument("--creativedc-qvs-showcase", action="store_true", help="Run 8-operator CreativeDC + IaI Pure-AST qVS_2 showcase")
+    p_g77.add_argument("--pbt-trials", type=int, default=1000, help="Number of PBT trials for --v2-comparative-audit")
+    p_g77.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
+    p_g77.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_hrd = sub.add_parser(
+        "check-harness-rpc-durable",
+        aliases=["harness-rpc-durable"],
+        help="Audit Inventa-JevRSI-AutoQS Harness RPC Durable v2.1.1 fleet runs (Rank-1 LOO log-VAS_2 + Compartment cVS_2 + SARIF v2.1.0)",
+    )
+    p_hrd.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_hrd.add_argument("--self-test", action="store_true", help="Run canonical 12-operator clean HRD v2.1.1 self-test bundle")
+    p_hrd.add_argument("--sybil-clone-demo", action="store_true", help="Run 13-operator alpha-renamed Sybil clone demo returning exit code 1")
+    p_hrd.add_argument("--full-suite", action="store_true", help="Run full HRD v2.1.1 verification suite including PBT")
+    p_hrd.add_argument("--pbt-trials", type=int, default=2000, help="Number of PBT trials for --full-suite")
+    p_hrd.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
+    p_hrd.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_cli_parser()
     args = parser.parse_args(argv)
 
-    if args.self_test:
+    if args.self_test and not args.cmd:
         st = run_cli_self_test()
         print(json.dumps(st, indent=2, ensure_ascii=False))
         return 0 if st["all_pass"] else 1
@@ -414,6 +476,158 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             suite_name="ProofGate.TrajectoryDIFC",
         )
         return 0 if t_res.verdict == "ACCEPT" else 1
+
+    if args.cmd in ("check-g77", "g77"):
+        from .g77_semanteq_auxspec_eg_vendi_gate import (
+            FORMAL_SOUNDNESS_LEAN_PATH,
+            audit_g77_bundle,
+            build_g77_adversarial_demo_bundle,
+            build_g77_selftest_bundle,
+            export_g77_sarif_v210,
+            run_g77_showcase_benchmark,
+            strict_json_loads_g77,
+        )
+        from .g77_v20_hardened_semanteq_auxspec_eg_vendi_gate import (
+            FORMAL_SOUNDNESS_LEAN_V2_PATH,
+            audit_g77_v2_bundle,
+            export_g77_v2_sarif_v210,
+            run_g77_creativedc_qvs_showcase_benchmark,
+            run_g77_v077_vs_v200_comparative_audit,
+        )
+
+        use_v2 = bool(args.v2 or args.v2_comparative_audit or args.creativedc_qvs_showcase)
+        g77_uri = FORMAL_SOUNDNESS_LEAN_V2_PATH if use_v2 else FORMAL_SOUNDNESS_LEAN_PATH
+
+        if args.creativedc_qvs_showcase:
+            res_g77 = run_g77_creativedc_qvs_showcase_benchmark()
+            sarif_g77 = export_g77_v2_sarif_v210({"verdict": res_g77["verdict"], "findings": []}, artifact_uri=g77_uri)
+            passed_g77 = bool(res_g77.get("verdict") == "ACCEPT")
+        elif args.v2_comparative_audit:
+            res_g77 = run_g77_v077_vs_v200_comparative_audit(pbt_trials=max(100, int(args.pbt_trials)))
+            sarif_g77 = export_g77_v2_sarif_v210({"verdict": res_g77["verdict"], "findings": []}, artifact_uri=g77_uri)
+            passed_g77 = bool(res_g77.get("verdict") == "ACCEPT")
+        elif args.showcase_benchmark:
+            res_g77 = run_g77_showcase_benchmark()
+            sarif_g77 = export_g77_sarif_v210(res_g77, artifact_uri=g77_uri)
+            passed_g77 = bool(res_g77.get("verdict") == "ACCEPT")
+        elif args.adversarial_demo:
+            adv_b = build_g77_adversarial_demo_bundle()
+            res_g77 = audit_g77_v2_bundle(adv_b) if use_v2 else audit_g77_bundle(adv_b)
+            g77_uri = str(res_g77.get("artifact_uri", g77_uri))
+            sarif_g77 = export_g77_v2_sarif_v210(res_g77, artifact_uri=g77_uri) if use_v2 else export_g77_sarif_v210(res_g77, artifact_uri=g77_uri)
+            passed_g77 = bool(res_g77.get("verdict") == "ACCEPT" and (not use_v2 or int(res_g77.get("gate_bps", 0)) >= 5400))
+        elif args.self_test or args.path is None:
+            st_b = build_g77_selftest_bundle()
+            res_g77 = audit_g77_v2_bundle(st_b) if use_v2 else audit_g77_bundle(st_b)
+            g77_uri = str(res_g77.get("artifact_uri", g77_uri))
+            sarif_g77 = export_g77_v2_sarif_v210(res_g77, artifact_uri=g77_uri) if use_v2 else export_g77_sarif_v210(res_g77, artifact_uri=g77_uri)
+            passed_g77 = bool(res_g77.get("verdict") == "ACCEPT" and (not use_v2 or int(res_g77.get("gate_bps", 0)) >= 5400))
+        else:
+            try:
+                raw_g77 = args.path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    f"Cannot read G77 input file {args.path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=args.path.name,
+                    suite_name="ProofGate.G77SemantEqAuXSpecEgVendi",
+                    sarif_out=args.sarif_out,
+                )
+            if args.path.suffix.lower() == ".json":
+                try:
+                    if chr(36) in raw_g77:
+                        raise ValueError("Forbidden ASCII-36 byte in G77 JSON input")
+                    req_g77 = strict_json_loads_g77(raw_g77)
+                    if not isinstance(req_g77, dict):
+                        raise ValueError("Expected JSON object root for G77 bundle")
+                except ValueError as exc:
+                    return _emit_cli_error(
+                        "REJECT_G77_INVALID_JSON",
+                        str(exc),
+                        fmt=args.format,
+                        artifact_uri=args.path.name,
+                        suite_name="ProofGate.G77SemantEqAuXSpecEgVendi",
+                        sarif_out=args.sarif_out,
+                    )
+            else:
+                req_g77 = {"artifact_uri": args.path.name, "lean_source": raw_g77}
+            res_g77 = audit_g77_v2_bundle(req_g77) if use_v2 else audit_g77_bundle(req_g77)
+            g77_uri = str(res_g77.get("artifact_uri", args.path.name))
+            sarif_g77 = export_g77_v2_sarif_v210(res_g77, artifact_uri=g77_uri) if use_v2 else export_g77_sarif_v210(res_g77, artifact_uri=g77_uri)
+            passed_g77 = bool(res_g77.get("verdict") == "ACCEPT" and (not use_v2 or int(res_g77.get("gate_bps", 0)) >= 5400))
+
+        sarif_txt = _strip_chr36(json.dumps(sarif_g77, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(res_g77, suite_name="ProofGate.G77SemantEqAuXSpecEgVendi")))
+        else:
+            print(_strip_chr36(json.dumps(res_g77, indent=2, ensure_ascii=False)))
+        return 0 if passed_g77 else 1
+
+    if args.cmd in ("check-harness-rpc-durable", "harness-rpc-durable"):
+        from .inventa_jevrsi_autoqs_durable_gate import (
+            build_hrd_v2_selftest_bundle,
+            build_hrd_v2_sybil_clone_demo_bundle,
+            evaluate_fleet_inventa_durable_v4,
+            export_kural3_sarif_v4,
+            normalize_sarif_uri_strict_v4,
+            run_full_hrd_v2_verification,
+            strict_rfc8259_json_loads_hrd,
+        )
+        hrd_uri = ".github/workflows/proofgate.yml"
+        if args.full_suite:
+            res_hrd = run_full_hrd_v2_verification(pbt_trials=max(100, int(args.pbt_trials)))
+            sarif_hrd = export_kural3_sarif_v4([], default_uri=hrd_uri, rfc6962_merkle_root=res_hrd["clean_12_fleet"]["rfc6962_merkle_root"])
+            passed_hrd = bool(res_hrd.get("verdict") == "ACCEPT")
+        elif args.sybil_clone_demo:
+            b_hrd = build_hrd_v2_sybil_clone_demo_bundle()
+            hrd_uri = str(b_hrd.get("artifact_uri", hrd_uri))
+            res_hrd = evaluate_fleet_inventa_durable_v4(b_hrd["runs"])
+            sarif_hrd = export_kural3_sarif_v4([{**f, "uri": hrd_uri} for f in res_hrd["findings"]], default_uri=hrd_uri, rfc6962_merkle_root=res_hrd["rfc6962_merkle_root"])
+            passed_hrd = bool(res_hrd.get("verdict") == "ACCEPT")
+        elif args.self_test or args.path is None:
+            b_hrd = build_hrd_v2_selftest_bundle()
+            hrd_uri = str(b_hrd.get("artifact_uri", hrd_uri))
+            res_hrd = evaluate_fleet_inventa_durable_v4(b_hrd["runs"])
+            sarif_hrd = export_kural3_sarif_v4([{**f, "uri": hrd_uri} for f in res_hrd["findings"]], default_uri=hrd_uri, rfc6962_merkle_root=res_hrd["rfc6962_merkle_root"])
+            passed_hrd = bool(res_hrd.get("verdict") == "ACCEPT")
+        else:
+            try:
+                raw_hrd = args.path.read_text(encoding="utf-8")
+                if chr(36) in raw_hrd:
+                    raise ValueError("Forbidden ASCII-36 byte in HRD JSON input")
+                req_hrd = strict_rfc8259_json_loads_hrd(raw_hrd)
+            except Exception as exc:
+                return _emit_cli_error(
+                    "REJECT_HRD_FILE_READ_ERROR",
+                    f"Cannot parse HRD input file {args.path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=args.path.name,
+                    suite_name="ProofGate.InventaJevrsiAutoqsDurableV21",
+                    sarif_out=args.sarif_out,
+                )
+            c_uri, u_err = normalize_sarif_uri_strict_v4(req_hrd.get("artifact_uri", args.path.name))
+            hrd_uri = c_uri or "proofgate/inventa_jevrsi_autoqs_durable_gate.py"
+            res_hrd = evaluate_fleet_inventa_durable_v4(req_hrd.get("runs", []))
+            sarif_hrd = export_kural3_sarif_v4([{**f, "uri": hrd_uri} for f in res_hrd["findings"]], default_uri=hrd_uri, rfc6962_merkle_root=res_hrd["rfc6962_merkle_root"])
+            passed_hrd = bool(res_hrd.get("verdict") == "ACCEPT" and u_err is None)
+
+        sarif_hrd_txt = _strip_chr36(json.dumps(sarif_hrd, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_hrd_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_hrd_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(res_hrd, suite_name="ProofGate.InventaJevrsiAutoqsDurableV21")))
+        else:
+            print(_strip_chr36(json.dumps(res_hrd, indent=2, ensure_ascii=False)))
+        return 0 if passed_hrd else 1
 
     return 2
 
