@@ -21,6 +21,14 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
     zero_chr36 = (os.environ.get("INPUT_ZERO_CHR36_SARIF") or "").strip().lower() in ("1", "true", "yes")
     strict = (os.environ.get("INPUT_STRICT") or "true").strip().lower() in ("1", "true", "yes")
 
+    if mode in ("check-g79", "g79") and target == "--self-test":
+        g79_args: List[str] = ["check-g79", "--self-test", "--format", fmt]
+        if sarif_out:
+            g79_args.extend(["--sarif-out", sarif_out])
+        if zero_chr36:
+            g79_args.append("--zero-chr36-sarif")
+        return cli_main(g79_args)
+
     if not target:
         print(json.dumps({"verdict": "REJECT", "error": "INPUT_TARGET is required"}))
         return 1
@@ -62,9 +70,10 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
             "check-ocemi-v64", "ocemi-v64",
             "check-opteqsat-guards", "opteqsat-guards",
             "check-epoch-v2", "epoch-v2",
+            "check-g79", "g79",
         ):
             args.extend(["--sarif-out", sarif_out])
-    if zero_chr36 and mode in ("check-opteqsat-guards", "opteqsat-guards", "check-epoch-v2", "epoch-v2"):
+    if zero_chr36 and mode in ("check-opteqsat-guards", "opteqsat-guards", "check-epoch-v2", "epoch-v2", "check-g79", "g79"):
         args.append("--zero-chr36-sarif")
     args.extend(["--format", fmt])
     return cli_main(args)

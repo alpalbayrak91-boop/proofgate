@@ -278,7 +278,96 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_epoch2.add_argument("--zero-chr36-sarif", action="store_true")
     p_epoch2.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_g79 = sub.add_parser(
+        "check-g79",
+        aliases=["g79"],
+        help="Audit Lean 4 / Python AST pool via G79 v2.0 Target-Anchored Proof Dissimilarity + Exact LOO VAS_2 + SARIF v2.1.0",
+    )
+    p_g79.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_g79.add_argument("--baseline", type=pathlib.Path, default=None)
+    p_g79.add_argument("--axioms-file", type=pathlib.Path, default=None)
+    p_g79.add_argument("--self-test", action="store_true")
+    p_g79.add_argument("--ast-sensitivity", action="store_true")
+    p_g79.add_argument("--pbt-trials", type=int, default=1000)
+    p_g79.add_argument("--min-certified-vs2", type=float, default=1.0)
+    p_g79.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    p_g79.add_argument("--zero-chr36-sarif", action="store_true")
+    p_g79.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     args = parser.parse_args(argv)
+
+    if getattr(args, "cmd", None) in ("check-g79", "g79"):
+        from .g79_v2_vas2_proof_dissim_sarif_gate import (
+            CANONICAL_AST_CANDIDATE_POOL,
+            assert_kural3_zero_chr36_g79,
+            export_g79_sarif_v210,
+            handle_g79_audit_payload,
+            run_g79_v2_self_test,
+            run_vs2_threshold_sensitivity,
+            strict_rfc8259_json_loads_g79,
+        )
+        if args.ast_sensitivity:
+            sens_g79 = run_vs2_threshold_sensitivity(CANONICAL_AST_CANDIDATE_POOL)
+            sens_g79["verdict"] = "ACCEPT"
+            out_txt = json.dumps(sens_g79, indent=2, ensure_ascii=False)
+            assert_kural3_zero_chr36_g79(out_txt)
+            print(out_txt)
+            return 0
+        if args.self_test or (args.path is None and args.baseline is None):
+            st_g79 = run_g79_v2_self_test(pbt_trials=max(50, int(args.pbt_trials)))
+            _, res_g79 = handle_g79_audit_payload({"preset": "selftest"})
+            res_g79["self_test"] = st_g79
+            if st_g79.get("verdict") != "ACCEPT":
+                res_g79["verdict"] = "REJECT"
+                res_g79["passed"] = False
+            uri_g79 = "formal/ProofGateG79V2Vas2Soundness.lean"
+        else:
+            if args.path is None:
+                err_g79 = {"verdict": "REJECT", "primary_code": "REJECT_MISSING_PATH", "violations": ["REJECT_MISSING_PATH"], "currency": "USD"}
+                print(json.dumps(err_g79, indent=2, ensure_ascii=False))
+                return 1
+            raw_g79 = args.path.read_text(encoding="utf-8")
+            if args.path.suffix.lower() == ".json":
+                try:
+                    payload_g79 = strict_rfc8259_json_loads_g79(raw_g79)
+                except ValueError as exc:
+                    err_j = {"verdict": "REJECT", "primary_code": "REJECT_G79_INVALID_JSON", "error": str(exc).replace(chr(36), "USD"), "currency": "USD"}
+                    print(json.dumps(err_j, indent=2, ensure_ascii=False))
+                    return 1
+                uri_g79 = str(payload_g79.get("artifact_uri", args.path.name))
+            else:
+                base_g79 = args.baseline.read_text(encoding="utf-8") if args.baseline is not None else None
+                ax_g79 = args.axioms_file.read_text(encoding="utf-8") if args.axioms_file is not None else None
+                uri_g79 = args.path.name
+                payload_g79 = {
+                    "baseline_lean": base_g79,
+                    "candidate_proofs": [raw_g79],
+                    "print_axioms_output": ax_g79,
+                    "min_certified_vs2": args.min_certified_vs2,
+                    "artifact_uri": uri_g79,
+                }
+            _, res_g79 = handle_g79_audit_payload(payload_g79)
+        sarif_g79 = export_g79_sarif_v210(res_g79, artifact_uri=uri_g79)
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            s_txt = json.dumps(sarif_g79, indent=2, ensure_ascii=False)
+            assert_kural3_zero_chr36_g79(s_txt)
+            args.sarif_out.write_text(s_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            s_txt = json.dumps(sarif_g79, indent=2, ensure_ascii=False)
+            assert_kural3_zero_chr36_g79(s_txt)
+            print(s_txt)
+        elif args.format == "junit":
+            j_txt = export_junit_xml(res_g79, suite_name="ProofGate.G79Vas2Gate")
+            assert_kural3_zero_chr36_g79(j_txt)
+            print(j_txt)
+        else:
+            j_txt = json.dumps(res_g79, indent=2, ensure_ascii=False)
+            assert_kural3_zero_chr36_g79(j_txt)
+            print(j_txt)
+        return 0 if res_g79.get("verdict") == "ACCEPT" else 1
+
+
 
     if getattr(args, "cmd", None) in ("check-ocemi-v63", "ocemi-v63"):
         from .ocemi_v63_pep654_killssa_sarif_gate import (
