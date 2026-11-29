@@ -1,4 +1,4 @@
-"""CLI entrypoint for ProofGate v2.0.0 Omni-Gate (with CloakFEM AST v3.1 --ast-v3 & TRT-EF93A815 Gate)."""
+"""CLI entrypoint for ProofGate v2.1.0 Omni-Gate (with CloakFEM AST v3.1 --ast-v3 & TRT-EF93A815 Gate)."""
 from __future__ import annotations
 
 import argparse
@@ -7,7 +7,8 @@ import json
 import os
 import pathlib
 import re
-from typing import Any, Dict, List, Optional, Sequence
+import math
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from .agent_eval import evaluate_fleet_runs, export_junit_xml, export_promptfoo_json
 from .ast_gate import check_python_source
@@ -16,6 +17,7 @@ from .ast_v3_hardened_gate import (
     build_ast_v31_adversarial_demo_source,
     check_python_source_v3,
     run_ast_v31_self_test,
+    run_ast_v32_self_test,
 )
 from .diff_gate import diff_lean_sources
 from .lean_gate import check_lean_source
@@ -32,6 +34,12 @@ from .pg34_ci_v2_olean_replay_vendi_gate import (
     run_pg34_ci_v2_suite_28,
 )
 from .muhur_rfc6962 import MerkleTree, canonical_json_bytes, verify_inclusion_proof
+from .reporeuse_iai_vendi_gate import (
+    audit_reporeuse_pr,
+    build_reporeuse_adversarial_demo_bundle,
+    iai_refactor_clone_to_delegation,
+    run_reporeuse_benchmark,
+)
 from .sarif_export import export_sarif, findings_from_gate_result
 from .slsa_provenance import build_in_toto_slsa_statement, dsse_sign_hmac_sha256, verify_slsa_provenance
 from .substance_linter import audit_lean_substance
@@ -106,12 +114,13 @@ def _emit_gate_output(
     fmt: str,
     artifact_uri: str,
     source: str = "",
+    source_by_uri: Optional[Mapping[str, str]] = None,
     suite_name: str = "ProofGate.OmniGate",
     sarif_out: Optional[pathlib.Path] = None,
     zero_chr36: bool = False,
 ) -> None:
     if fmt == "sarif" or sarif_out is not None:
-        findings = findings_from_gate_result(result_dict, artifact_uri=artifact_uri, source=source)
+        findings = findings_from_gate_result(result_dict, artifact_uri=artifact_uri, source=source, source_by_uri=source_by_uri)
         sarif_raw = json.dumps(export_sarif(findings), indent=2, ensure_ascii=False)
         sarif_txt = _strip_chr36(sarif_raw) if (zero_chr36 or sarif_out is not None) else sarif_raw
         if sarif_out is not None:
@@ -249,6 +258,7 @@ def run_cli_self_test() -> Dict[str, Any]:
         "lean_gate": lean_ok.verdict == "ACCEPT" and lean_bad.verdict == "REJECT",
         "ast_gate": ast_ok.verdict == "ACCEPT" and ast_bad.verdict == "REJECT",
         "ast_v3_gate": ast_v3_ok.verdict == "ACCEPT" and ast_v3_bad.verdict == "REJECT",
+        "reporeuse_gate": run_reporeuse_benchmark()["verdict"] == "ACCEPT",
         "diff_gate": diff_ok.verdict == "ACCEPT",
         "substance_gate": sub_ok["verdict"] == "ACCEPT",
         "trajectory_difc_accept": traj_clean.verdict == "ACCEPT",
@@ -265,7 +275,7 @@ def run_cli_self_test() -> Dict[str, Any]:
         ),
     }
     return {
-        "version": "2.0.0",
+        "version": "2.1.0",
         "all_pass": all(checks.values()),
         "checks": checks,
     }
@@ -285,7 +295,8 @@ def _add_ast_arguments(p_ast: argparse.ArgumentParser, *, default_v3: bool = Fal
     p_ast.add_argument("--max-lshift", type=int, default=4_096)
     p_ast.add_argument("--max-seq-repeat", type=int, default=100_000)
     p_ast.add_argument("--no-trystar-contextvar", action="store_true")
-    p_ast.add_argument("--self-test", action="store_true", help="Run deterministic AST v3.1 + CreativeDC/IaI Vendi self-test")
+    p_ast.add_argument("--self-test", action="store_true", help="Run deterministic AST v3.1/v3.2 + CreativeDC/IaI Vendi self-test")
+    p_ast.add_argument("--showcase-v32", action="store_true", help="Run AST v3.2 D11..D16 + GapScore + Closed e-BH showcase suite")
     p_ast.add_argument("--adversarial-demo", action="store_true", help="Run D7..D10 adversarial exploit demo returning exit code 1")
     p_ast.add_argument("--vendi-pool", type=pathlib.Path, default=None, help="JSON file of candidate Python AST operators for qVS_2 diversity audit")
     p_ast.add_argument("--min-vs2", type=float, default=3.0, help="Minimum Quality-Weighted Vendi qVS_2 threshold (default: 3.0)")
@@ -294,7 +305,7 @@ def _add_ast_arguments(p_ast: argparse.ArgumentParser, *, default_v3: bool = Fal
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(prog="proofgate", description="ProofGate v2.0.0 Omni-Gate Verifier")
+    parser = argparse.ArgumentParser(prog="proofgate", description="ProofGate v2.1.0 Omni-Gate Verifier")
     parser.add_argument("--self-test", action="store_true", help="Run built-in deterministic self-test")
     sub = parser.add_subparsers(dest="cmd", required=False)
 
@@ -400,6 +411,65 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_pg34_v4.add_argument("--format", choices=["json", "sarif", "junit"], default="json")
     p_pg34_v4.add_argument("--sarif-out", type=pathlib.Path, default=None)
 
+    p_repor = sub.add_parser(
+        "check-reporeuse",
+        aliases=["reporeuse"],
+        help="Audit Python PR functions against repository incumbents for PG-REPOR-001..004 wheel reinvention & Vendi diversity",
+    )
+    p_repor.add_argument("paths", nargs="*", type=pathlib.Path, help="Optional candidate Python file(s) or a single .json bundle")
+    p_repor.add_argument("--incumbent", action="append", type=pathlib.Path, default=None, help="Repository incumbent Python file(s)")
+    p_repor.add_argument("--candidate", action="append", type=pathlib.Path, default=None, help="Candidate PR Python file(s)")
+    p_repor.add_argument("--bundle-json", type=pathlib.Path, default=None, help="JSON file containing incumbent_sources and candidate_sources dicts")
+    p_repor.add_argument("--self-test", action="store_true", help="Run deterministic RepoReuse v2.2.0 D1..D7 + Vendi + 6-ring self-test")
+    p_repor.add_argument("--adversarial-demo", action="store_true", help="Run adversarial wheel-reinvention demo triggering PG-REPOR-001..004")
+    p_repor.add_argument("--refactor-clone", default=None, help="Rewrite reinvented clone via IaI AST operator formatted as candidate_fn:incumbent_fn")
+    p_repor.add_argument("--clone-threshold", type=float, default=0.85, help="WL-AST cosine similarity threshold for PG-REPOR-002/003 (default: 0.85)")
+    p_repor.add_argument("--min-ast-nodes", type=int, default=8, help="Minimum normalized AST node count to audit (default: 8)")
+    p_repor.add_argument("--min-vs1", type=float, default=2.50, help="Minimum deduplicated Vendi Score VS_1 floor (default: 2.50)")
+    p_repor.add_argument("--min-vs2", type=float, default=2.00, help="Minimum deduplicated Vendi Score VS_2 floor (default: 2.00)")
+    p_repor.add_argument("--min-qvs1", type=float, default=0.0, help="Minimum Quality-Weighted Vendi Score qVS_1 floor (default: 0.0)")
+    p_repor.add_argument("--min-qvs2", type=float, default=0.0, help="Minimum Quality-Weighted Vendi Score qVS_2 floor (default: 0.0)")
+    p_repor.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 SARIF v2.1.0 output file path")
+    p_repor.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_g77 = sub.add_parser(
+        "check-g77",
+        aliases=["g77"],
+        help="Audit Lean 4 SemantEq, Entailment-Graph, AuXSpec & Dyadic/qVS_2 Vendi bundles (v0.77.0 & v2.0.0 Hardened)",
+    )
+    p_g77.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_g77.add_argument("--v2", action="store_true", help="Use G77 v2.0.0 Hardened 6-ring supermodular gate")
+    p_g77.add_argument("--self-test", action="store_true", help="Run canonical clean G77 self-test bundle")
+    p_g77.add_argument("--adversarial-demo", action="store_true", help="Run canonical adversarial G77 demo bundle")
+    p_g77.add_argument("--showcase-benchmark", action="store_true", help="Run deterministic 4-pillar G77 benchmark")
+    p_g77.add_argument("--v2-comparative-audit", action="store_true", help="Run v0.77.0 vs v2.0.0 comparative + PBT audit")
+    p_g77.add_argument("--creativedc-qvs-showcase", action="store_true", help="Run 8-operator CreativeDC + IaI Pure-AST qVS_2 showcase")
+    p_g77.add_argument("--pbt-trials", type=int, default=1000, help="Number of PBT trials for --v2-comparative-audit")
+    p_g77.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
+    p_g77.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_hrd = sub.add_parser(
+        "check-harness-rpc-durable",
+        aliases=["harness-rpc-durable"],
+        help="Audit Inventa-JevRSI-AutoQS Harness RPC Durable v2.1.1 fleet runs (Rank-1 LOO log-VAS_2 + Compartment cVS_2 + SARIF v2.1.0)",
+    )
+    p_hrd.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_hrd.add_argument("--self-test", action="store_true", help="Run canonical 12-operator clean HRD v2.1.1 self-test bundle")
+    p_hrd.add_argument("--sybil-clone-demo", action="store_true", help="Run 13-operator alpha-renamed Sybil clone demo returning exit code 1")
+    p_hrd.add_argument("--full-suite", action="store_true", help="Run full HRD v2.1.1 verification suite including PBT")
+    p_hrd.add_argument("--pbt-trials", type=int, default=2000, help="Number of PBT trials for --full-suite")
+    p_hrd.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
+    p_hrd.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_sfdr = sub.add_parser(
+        "check-sfdr-v210",
+        aliases=["sfdr-v210"],
+        help="Audit multi-pipeline Stable FDR (sFDR), Bose-Bartroff certified e-values & qVS_2 Omni-Gate v2.1.0",
+    )
+    p_sfdr.add_argument("--self-test", action="store_true", help="Run deterministic v2.1.0 sFDR + Bose-Bartroff + 4-pipeline showcase")
+    p_sfdr.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
+    p_sfdr.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     args = parser.parse_args(argv)
 
     if args.cmd is None and args.self_test:
@@ -454,6 +524,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 zero_chr36=True,
             )
             return 0 if adv_res.verdict == "ACCEPT" else 1
+
+        if getattr(args, "showcase_v32", False):
+            st32 = run_ast_v32_self_test()
+            _emit_gate_output(
+                st32,
+                fmt=args.format,
+                artifact_uri="proofgate/ast_v3_hardened_gate.py",
+                source="",
+                suite_name="ProofGate.ASTGateV32",
+                sarif_out=args.sarif_out,
+                zero_chr36=True,
+            )
+            return 0 if st32["verdict"] == "ACCEPT" else 1
 
         if args.self_test:
             st_v31 = run_ast_v31_self_test()
@@ -1044,6 +1127,406 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "paranoid_mode": bool(args.paranoid),
         }
         return _emit_pg34_v4(out_ln, args.path.name, "pg34-v4-lean")
+
+    if args.cmd in ("check-reporeuse", "reporeuse"):
+        if (
+            not math.isfinite(args.clone_threshold)
+            or args.clone_threshold <= 0.0
+            or args.clone_threshold > 1.0
+            or type(args.min_ast_nodes) is not int
+            or args.min_ast_nodes < 1
+            or not math.isfinite(args.min_vs1)
+            or args.min_vs1 < 0.0
+            or not math.isfinite(args.min_vs2)
+            or args.min_vs2 < 0.0
+            or not math.isfinite(args.min_qvs1)
+            or args.min_qvs1 < 0.0
+            or not math.isfinite(args.min_qvs2)
+            or args.min_qvs2 < 0.0
+        ):
+            return _emit_cli_error(
+                "REJECT_INVALID_REPOREUSE_PARAM",
+                "Invalid RepoReuse threshold parameter (clone_threshold in (0,1], min_ast_nodes >= 1, min_vs1/vs2 >= 0)",
+                fmt=args.format,
+                artifact_uri="unknown.py",
+                suite_name="ProofGate.RepoReuseGate",
+                sarif_out=args.sarif_out,
+            )
+
+        if args.adversarial_demo:
+            adv_inc, adv_cand = build_reporeuse_adversarial_demo_bundle()
+            adv_rep = audit_reporeuse_pr(
+                adv_inc,
+                adv_cand,
+                clone_similarity_threshold=args.clone_threshold,
+                min_ast_nodes=args.min_ast_nodes,
+                min_vendi_vs1=2.20,
+                min_vendi_vs2=1.80,
+            )
+            adv_uri = next(iter(adv_cand.keys()))
+            adv_src = adv_cand[adv_uri]
+            _emit_gate_output(
+                adv_rep.to_dict(),
+                fmt=args.format,
+                artifact_uri=adv_uri,
+                source=adv_src,
+                source_by_uri=adv_cand,
+                suite_name="ProofGate.RepoReuseGate",
+                sarif_out=args.sarif_out,
+                zero_chr36=True,
+            )
+            return 0 if adv_rep.verdict == "ACCEPT" else 1
+
+        if args.self_test:
+            st_rep = run_reporeuse_benchmark()
+            _emit_gate_output(
+                st_rep,
+                fmt=args.format,
+                artifact_uri="proofgate/reporeuse_iai_vendi_gate.py",
+                source="",
+                suite_name="ProofGate.RepoReuseGate",
+                sarif_out=args.sarif_out,
+                zero_chr36=True,
+            )
+            return 0 if st_rep["verdict"] == "ACCEPT" else 1
+
+        inc_map: Dict[str, str] = {}
+        cand_map: Dict[str, str] = {}
+        cand_paths: List[pathlib.Path] = list(args.candidate or []) + list(args.paths or [])
+        bundle_path: Optional[pathlib.Path] = args.bundle_json
+        if bundle_path is None and len(cand_paths) == 1 and not args.incumbent and cand_paths[0].suffix.lower() == ".json":
+            bundle_path = cand_paths.pop(0)
+
+        if bundle_path is not None:
+            try:
+                raw_b = _strict_json_loads_cli(bundle_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                return _emit_cli_error(
+                    "REJECT_INVALID_REPOREUSE_BUNDLE",
+                    f"Cannot parse RepoReuse JSON bundle {bundle_path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(bundle_path),
+                    suite_name="ProofGate.RepoReuseGate",
+                    sarif_out=args.sarif_out,
+                )
+            if not isinstance(raw_b, dict):
+                return _emit_cli_error(
+                    "REJECT_INVALID_REPOREUSE_BUNDLE",
+                    "RepoReuse JSON bundle root must be an object",
+                    fmt=args.format,
+                    artifact_uri=str(bundle_path),
+                    suite_name="ProofGate.RepoReuseGate",
+                    sarif_out=args.sarif_out,
+                )
+            raw_inc = raw_b.get("incumbent_sources", {})
+            raw_cand = raw_b.get("candidate_sources", {})
+            if not isinstance(raw_inc, dict) or not isinstance(raw_cand, dict):
+                return _emit_cli_error(
+                    "REJECT_INVALID_REPOREUSE_BUNDLE",
+                    "incumbent_sources and candidate_sources must be JSON objects",
+                    fmt=args.format,
+                    artifact_uri=str(bundle_path),
+                    suite_name="ProofGate.RepoReuseGate",
+                    sarif_out=args.sarif_out,
+                )
+            for k, v in raw_inc.items():
+                inc_map[str(k)] = str(v)
+            for k, v in raw_cand.items():
+                cand_map[str(k)] = str(v)
+
+        for inc_p in (args.incumbent or []):
+            try:
+                inc_map[str(inc_p)] = inc_p.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    f"Cannot read incumbent file {inc_p}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(inc_p),
+                    suite_name="ProofGate.RepoReuseGate",
+                    sarif_out=args.sarif_out,
+                )
+
+        for cand_p in cand_paths:
+            try:
+                cand_map[str(cand_p)] = cand_p.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    f"Cannot read candidate file {cand_p}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(cand_p),
+                    suite_name="ProofGate.RepoReuseGate",
+                    sarif_out=args.sarif_out,
+                )
+
+        if not cand_map:
+            return _emit_cli_error(
+                "REJECT_MISSING_CANDIDATE_SOURCE",
+                "Missing candidate Python source for check-reporeuse (pass --candidate / path / --bundle-json / --self-test)",
+                fmt=args.format,
+                artifact_uri="unknown.py",
+                suite_name="ProofGate.RepoReuseGate",
+                sarif_out=args.sarif_out,
+            )
+
+        primary_uri = next(iter(cand_map.keys()))
+        primary_src = cand_map[primary_uri] if len(cand_map) == 1 else ""
+
+        if args.refactor_clone is not None:
+            spec = str(args.refactor_clone).strip()
+            if ":" not in spec:
+                return _emit_cli_error(
+                    "REJECT_INVALID_REFACTOR_SPEC",
+                    "--refactor-clone must be formatted as candidate_fn:incumbent_fn",
+                    fmt=args.format,
+                    artifact_uri=primary_uri,
+                    suite_name="ProofGate.RepoReuseGate",
+                    sarif_out=args.sarif_out,
+                )
+            cand_fn_name, inc_fn_name = [part.strip() for part in spec.split(":", 1)]
+            inc_combined = (chr(10) * 2).join(inc_map.values()) if inc_map else None
+            try:
+                rewritten_src = iai_refactor_clone_to_delegation(
+                    cand_map[primary_uri],
+                    cand_fn_name,
+                    inc_fn_name,
+                    incumbent_source=inc_combined,
+                )
+            except (SyntaxError, ValueError) as exc:
+                return _emit_cli_error(
+                    "REJECT_IAI_REFACTOR_FAILED",
+                    str(exc),
+                    fmt=args.format,
+                    artifact_uri=primary_uri,
+                    suite_name="ProofGate.RepoReuseGate",
+                    sarif_out=args.sarif_out,
+                )
+            ref_dict: Dict[str, Any] = {
+                "verdict": "ACCEPT",
+                "primary_code": "IAI_REFACTOR_OK",
+                "violations": [],
+                "findings": [],
+                "candidate_function": cand_fn_name,
+                "incumbent_function": inc_fn_name,
+                "artifact_uri": primary_uri,
+                "refactored_source": rewritten_src,
+            }
+            _emit_gate_output(
+                ref_dict,
+                fmt=args.format,
+                artifact_uri=primary_uri,
+                source=rewritten_src,
+                suite_name="ProofGate.RepoReuseGate",
+                sarif_out=args.sarif_out,
+                zero_chr36=True,
+            )
+            return 0
+
+        try:
+            rep_rr = audit_reporeuse_pr(
+                inc_map,
+                cand_map,
+                clone_similarity_threshold=args.clone_threshold,
+                min_ast_nodes=args.min_ast_nodes,
+                min_vendi_vs1=args.min_vs1,
+                min_vendi_vs2=args.min_vs2,
+                min_qvs1=args.min_qvs1,
+                min_qvs2=args.min_qvs2,
+            )
+        except SyntaxError as exc:
+            return _emit_cli_error(
+                "REJECT_AST_SYNTAX_ERROR",
+                f"Python syntax error in check-reporeuse input: {exc}",
+                fmt=args.format,
+                artifact_uri=primary_uri,
+                suite_name="ProofGate.RepoReuseGate",
+                sarif_out=args.sarif_out,
+            )
+
+        _emit_gate_output(
+            rep_rr.to_dict(),
+            fmt=args.format,
+            artifact_uri=primary_uri,
+            source=primary_src,
+            source_by_uri=cand_map,
+            suite_name="ProofGate.RepoReuseGate",
+            sarif_out=args.sarif_out,
+            zero_chr36=True,
+        )
+        return 0 if rep_rr.verdict == "ACCEPT" else 1
+
+    if args.cmd in ("check-g77", "g77"):
+        from .g77_semanteq_auxspec_eg_vendi_gate import (
+            FORMAL_SOUNDNESS_LEAN_PATH,
+            audit_g77_bundle,
+            build_g77_adversarial_demo_bundle,
+            build_g77_selftest_bundle,
+            export_g77_sarif_v210,
+            run_g77_showcase_benchmark,
+            strict_json_loads_g77,
+        )
+        from .g77_v20_hardened_semanteq_auxspec_eg_vendi_gate import (
+            FORMAL_SOUNDNESS_LEAN_V2_PATH,
+            audit_g77_v2_bundle,
+            export_g77_v2_sarif_v210,
+            run_g77_creativedc_qvs_showcase_benchmark,
+            run_g77_v077_vs_v200_comparative_audit,
+        )
+
+        use_v2 = bool(args.v2 or args.v2_comparative_audit or args.creativedc_qvs_showcase)
+        g77_uri = FORMAL_SOUNDNESS_LEAN_V2_PATH if use_v2 else FORMAL_SOUNDNESS_LEAN_PATH
+
+        if args.creativedc_qvs_showcase:
+            res_g77 = run_g77_creativedc_qvs_showcase_benchmark()
+            sarif_g77 = export_g77_v2_sarif_v210({"verdict": res_g77["verdict"], "findings": []}, artifact_uri=g77_uri)
+            passed_g77 = bool(res_g77.get("verdict") == "ACCEPT")
+        elif args.v2_comparative_audit:
+            res_g77 = run_g77_v077_vs_v200_comparative_audit(pbt_trials=max(100, int(args.pbt_trials)))
+            sarif_g77 = export_g77_v2_sarif_v210({"verdict": res_g77["verdict"], "findings": []}, artifact_uri=g77_uri)
+            passed_g77 = bool(res_g77.get("verdict") == "ACCEPT")
+        elif args.showcase_benchmark:
+            res_g77 = run_g77_showcase_benchmark()
+            sarif_g77 = export_g77_sarif_v210(res_g77, artifact_uri=g77_uri)
+            passed_g77 = bool(res_g77.get("verdict") == "ACCEPT")
+        elif args.adversarial_demo:
+            adv_b = build_g77_adversarial_demo_bundle()
+            res_g77 = audit_g77_v2_bundle(adv_b) if use_v2 else audit_g77_bundle(adv_b)
+            g77_uri = str(res_g77.get("artifact_uri", g77_uri))
+            sarif_g77 = export_g77_v2_sarif_v210(res_g77, artifact_uri=g77_uri) if use_v2 else export_g77_sarif_v210(res_g77, artifact_uri=g77_uri)
+            passed_g77 = bool(res_g77.get("verdict") == "ACCEPT" and (not use_v2 or int(res_g77.get("gate_bps", 0)) >= 5400))
+        elif args.self_test or args.path is None:
+            st_b = build_g77_selftest_bundle()
+            res_g77 = audit_g77_v2_bundle(st_b) if use_v2 else audit_g77_bundle(st_b)
+            g77_uri = str(res_g77.get("artifact_uri", g77_uri))
+            sarif_g77 = export_g77_v2_sarif_v210(res_g77, artifact_uri=g77_uri) if use_v2 else export_g77_sarif_v210(res_g77, artifact_uri=g77_uri)
+            passed_g77 = bool(res_g77.get("verdict") == "ACCEPT" and (not use_v2 or int(res_g77.get("gate_bps", 0)) >= 5400))
+        else:
+            try:
+                raw_g77 = args.path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    f"Cannot read G77 input file {args.path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=args.path.name,
+                    suite_name="ProofGate.G77SemantEqAuXSpecEgVendi",
+                    sarif_out=args.sarif_out,
+                )
+            if args.path.suffix.lower() == ".json":
+                try:
+                    if chr(36) in raw_g77:
+                        raise ValueError("Forbidden ASCII-36 byte in G77 JSON input")
+                    req_g77 = strict_json_loads_g77(raw_g77)
+                    if not isinstance(req_g77, dict):
+                        raise ValueError("Expected JSON object root for G77 bundle")
+                except ValueError as exc:
+                    return _emit_cli_error(
+                        "REJECT_G77_INVALID_JSON",
+                        str(exc),
+                        fmt=args.format,
+                        artifact_uri=args.path.name,
+                        suite_name="ProofGate.G77SemantEqAuXSpecEgVendi",
+                        sarif_out=args.sarif_out,
+                    )
+            else:
+                req_g77 = {"artifact_uri": args.path.name, "lean_source": raw_g77}
+            res_g77 = audit_g77_v2_bundle(req_g77) if use_v2 else audit_g77_bundle(req_g77)
+            g77_uri = str(res_g77.get("artifact_uri", args.path.name))
+            sarif_g77 = export_g77_v2_sarif_v210(res_g77, artifact_uri=g77_uri) if use_v2 else export_g77_sarif_v210(res_g77, artifact_uri=g77_uri)
+            passed_g77 = bool(res_g77.get("verdict") == "ACCEPT" and (not use_v2 or int(res_g77.get("gate_bps", 0)) >= 5400))
+
+        sarif_txt = _strip_chr36(json.dumps(sarif_g77, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(res_g77, suite_name="ProofGate.G77SemantEqAuXSpecEgVendi")))
+        else:
+            print(_strip_chr36(json.dumps(res_g77, indent=2, ensure_ascii=False)))
+        return 0 if passed_g77 else 1
+
+    if args.cmd in ("check-harness-rpc-durable", "harness-rpc-durable"):
+        from .inventa_jevrsi_autoqs_durable_gate import (
+            build_hrd_v2_selftest_bundle,
+            build_hrd_v2_sybil_clone_demo_bundle,
+            evaluate_fleet_inventa_durable_v4,
+            export_kural3_sarif_v4,
+            normalize_sarif_uri_strict_v4,
+            run_full_hrd_v2_verification,
+            strict_rfc8259_json_loads_hrd,
+        )
+        hrd_uri = ".github/workflows/proofgate.yml"
+        if args.full_suite:
+            res_hrd = run_full_hrd_v2_verification(pbt_trials=max(100, int(args.pbt_trials)))
+            sarif_hrd = export_kural3_sarif_v4([], default_uri=hrd_uri, rfc6962_merkle_root=res_hrd["clean_12_fleet"]["rfc6962_merkle_root"])
+            passed_hrd = bool(res_hrd.get("verdict") == "ACCEPT")
+        elif args.sybil_clone_demo:
+            b_hrd = build_hrd_v2_sybil_clone_demo_bundle()
+            hrd_uri = str(b_hrd.get("artifact_uri", hrd_uri))
+            res_hrd = evaluate_fleet_inventa_durable_v4(b_hrd["runs"])
+            sarif_hrd = export_kural3_sarif_v4([{**f, "uri": hrd_uri} for f in res_hrd["findings"]], default_uri=hrd_uri, rfc6962_merkle_root=res_hrd["rfc6962_merkle_root"])
+            passed_hrd = bool(res_hrd.get("verdict") == "ACCEPT")
+        elif args.self_test or args.path is None:
+            b_hrd = build_hrd_v2_selftest_bundle()
+            hrd_uri = str(b_hrd.get("artifact_uri", hrd_uri))
+            res_hrd = evaluate_fleet_inventa_durable_v4(b_hrd["runs"])
+            sarif_hrd = export_kural3_sarif_v4([{**f, "uri": hrd_uri} for f in res_hrd["findings"]], default_uri=hrd_uri, rfc6962_merkle_root=res_hrd["rfc6962_merkle_root"])
+            passed_hrd = bool(res_hrd.get("verdict") == "ACCEPT")
+        else:
+            try:
+                raw_hrd = args.path.read_text(encoding="utf-8")
+                if chr(36) in raw_hrd:
+                    raise ValueError("Forbidden ASCII-36 byte in HRD JSON input")
+                req_hrd = strict_rfc8259_json_loads_hrd(raw_hrd)
+            except Exception as exc:
+                return _emit_cli_error(
+                    "REJECT_HRD_FILE_READ_ERROR",
+                    f"Cannot parse HRD input file {args.path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=args.path.name,
+                    suite_name="ProofGate.InventaJevrsiAutoqsDurableV21",
+                    sarif_out=args.sarif_out,
+                )
+            c_uri, u_err = normalize_sarif_uri_strict_v4(req_hrd.get("artifact_uri", args.path.name))
+            hrd_uri = c_uri or "proofgate/inventa_jevrsi_autoqs_durable_gate.py"
+            res_hrd = evaluate_fleet_inventa_durable_v4(req_hrd.get("runs", []))
+            sarif_hrd = export_kural3_sarif_v4([{**f, "uri": hrd_uri} for f in res_hrd["findings"]], default_uri=hrd_uri, rfc6962_merkle_root=res_hrd["rfc6962_merkle_root"])
+            passed_hrd = bool(res_hrd.get("verdict") == "ACCEPT" and u_err is None)
+
+        sarif_hrd_txt = _strip_chr36(json.dumps(sarif_hrd, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_hrd_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_hrd_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(res_hrd, suite_name="ProofGate.InventaJevrsiAutoqsDurableV21")))
+        else:
+            print(_strip_chr36(json.dumps(res_hrd, indent=2, ensure_ascii=False)))
+        return 0 if passed_hrd else 1
+
+    if args.cmd in ("check-sfdr-v210", "sfdr-v210"):
+        from .v210_sfdr_bose_bartroff_omnigate_auditor import (
+            FORMAL_V210_SOUNDNESS_LEAN_PATH,
+            export_v210_sfdr_sarif_v210,
+            run_v210_omnigate_sfdr_showcase,
+        )
+        res_sfdr = run_v210_omnigate_sfdr_showcase()
+        sarif_sfdr = export_v210_sfdr_sarif_v210(res_sfdr, artifact_uri=FORMAL_V210_SOUNDNESS_LEAN_PATH)
+        sarif_sfdr_txt = _strip_chr36(json.dumps(sarif_sfdr, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_sfdr_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_sfdr_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(res_sfdr, suite_name="ProofGate.OmniGateSfdrV210")))
+        else:
+            print(_strip_chr36(json.dumps(res_sfdr, indent=2, ensure_ascii=False)))
+        return 0 if res_sfdr["verdict"] == "ACCEPT" else 1
 
     return 2
 

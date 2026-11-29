@@ -22,9 +22,10 @@ Zero external dependencies. Zero chr(36) policy compliant (USD only).
 from __future__ import annotations
 
 import ast
-import re
 from dataclasses import asdict, dataclass, field
+from fractions import Fraction
 import math
+import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 try:
@@ -46,6 +47,19 @@ _ALLOC_WIDTH_METHODS: Dict[str, str] = {
     "to_bytes": "length",
     "expandtabs": "tabsize",
 }
+_ITERTOOLS_FNS: frozenset[str] = frozenset({
+    "product",
+    "permutations",
+    "combinations",
+    "combinations_with_replacement",
+    "repeat",
+    "count",
+    "cycle",
+})
+_FMT_SPEC_WIDTH_RE = re.compile(r"(?:^|[^0-9.])([1-9][0-9]{2,})(?=[bcdeEfFgGnosxX%]|\Z|\.)")
+_STR_FORMAT_WIDTH_RE = re.compile(r"\{[^}]*:[^}]*?([1-9][0-9]{2,})(?=[bcdeEfFgGnosxX%]|\}|\.)")
+_PRINTF_WIDTH_RE = re.compile(r"%(?:\([^)]*\))?[-+0 #]*([1-9][0-9]{2,})")
+_PRINTF_STAR_RE = re.compile(r"%(?:\([^)]*\))?[-+0 #]*\*")
 _ENVELOPE_AST_NODES: frozenset[str] = frozenset({
     "Module",
     "FunctionDef",
@@ -64,12 +78,19 @@ _ENVELOPE_AST_NODES: frozenset[str] = frozenset({
 class IntEval:
     """3-state overflow-preserving integer abstract domain (closes PG-AST-V3-D1)."""
 
-    kind: str  # "EXACT" | "OVERFLOW_POS" | "OVERFLOW_NEG" | "UNKNOWN"
+    kind: str  # "EXACT" | "UPPER_POS" | "OVERFLOW_POS" | "OVERFLOW_NEG" | "UNKNOWN"
     value: Optional[int] = None
 
     @property
     def is_overflow(self) -> bool:
         return self.kind in ("OVERFLOW_POS", "OVERFLOW_NEG")
+
+    def exceeds(self, limit: int) -> bool:
+        if self.kind == "OVERFLOW_POS":
+            return True
+        if self.kind in ("EXACT", "UPPER_POS") and self.value is not None:
+            return self.value > limit
+        return False
 
     @property
     def is_nonzero_known(self) -> Optional[bool]:
@@ -134,6 +155,28 @@ def _eval_int_v3(node: Optional[ast.AST], env: Mapping[str, IntEval], max_abs: i
         lhs = _eval_int_v3(node.left, env, max_abs)
         rhs = _eval_int_v3(node.right, env, max_abs)
         if lhs.kind == "UNKNOWN" or rhs.kind == "UNKNOWN":
+            return _UNKNOWN_INT
+        if lhs.kind == "UPPER_POS" or rhs.kind == "UPPER_POS":
+            lv = abs(lhs.value or 0)
+            rv = abs(rhs.value or 0)
+            if lhs.is_overflow or rhs.is_overflow:
+                return _OVERFLOW_POS
+            if isinstance(node.op, (ast.Add, ast.Sub)):
+                tot = lv + rv
+                return _OVERFLOW_POS if tot > max_abs else IntEval("UPPER_POS", tot)
+            if isinstance(node.op, ast.Mult):
+                prod = lv * rv
+                return _OVERFLOW_POS if prod > max_abs else IntEval("UPPER_POS", prod)
+            if isinstance(node.op, ast.Pow):
+                if rv > 64 or lv > 10**6:
+                    return _OVERFLOW_POS
+                pw = lv ** max(0, rv)
+                return _OVERFLOW_POS if pw > max_abs else IntEval("UPPER_POS", pw)
+            if isinstance(node.op, ast.LShift):
+                if rv > 60:
+                    return _OVERFLOW_POS
+                sh = lv << max(0, rv)
+                return _OVERFLOW_POS if sh > max_abs else IntEval("UPPER_POS", sh)
             return _UNKNOWN_INT
         if isinstance(node.op, ast.Add):
             if lhs.kind == "EXACT" and rhs.kind == "EXACT":
@@ -304,23 +347,40 @@ def _eval_bool_v3(node: ast.AST, env: Mapping[str, IntEval]) -> Optional[bool]:
     return None
 
 
-def _infer_seq_min_len(node: ast.AST) -> Optional[int]:
-    """Lower-bound sequence length inference for compound repetition bombs (closes D5, D7)."""
+def _infer_seq_min_len(
+    node: Optional[ast.AST],
+    seq_lens: Optional[Mapping[str, int]] = None,
+    env: Optional[Mapping[str, IntEval]] = None,
+) -> Optional[int]:
+    """Lower-bound sequence length inference covering sequence variables (closes D5, D7, D12)."""
+    if node is None:
+        return None
     if hasattr(ast, "NamedExpr") and isinstance(node, ast.NamedExpr):
-        return _infer_seq_min_len(node.value)
+        return _infer_seq_min_len(node.value, seq_lens, env)
+    if isinstance(node, ast.Name):
+        return seq_lens.get(node.id) if seq_lens is not None else None
     if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
-        return max(1, len(node.value)) if len(node.value) > 0 else 0
+        return len(node.value)
     if isinstance(node, (ast.List, ast.Tuple)):
         return len(node.elts)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        ll = _infer_seq_min_len(node.left)
-        rl = _infer_seq_min_len(node.right)
+        ll = _infer_seq_min_len(node.left, seq_lens, env)
+        rl = _infer_seq_min_len(node.right, seq_lens, env)
         if ll is not None and rl is not None:
             return ll + rl
         if ll is not None:
             return ll
         if rl is not None:
             return rl
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult) and env is not None:
+        for s_side, m_side in ((node.left, node.right), (node.right, node.left)):
+            sl = _infer_seq_min_len(s_side, seq_lens, env)
+            if sl is not None and sl > 0:
+                mev = _eval_int_v3(m_side, env)
+                if mev.kind in ("EXACT", "UPPER_POS") and (mev.value or 0) > 0:
+                    return min(10**9, sl * int(mev.value or 0))
+                if mev.kind == "OVERFLOW_POS":
+                    return 10**9
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
         if node.func.id in ("list", "tuple", "str", "bytes", "bytearray", "chr"):
             return 1
@@ -335,6 +395,12 @@ def _collect_assigned_names(nodes: Sequence[ast.AST]) -> Set[str]:
         for node in ast.walk(s):
             if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
                 assigned.add(node.id)
+            elif hasattr(ast, "MatchAs") and isinstance(node, ast.MatchAs) and node.name:
+                assigned.add(node.name)
+            elif hasattr(ast, "MatchStar") and isinstance(node, ast.MatchStar) and node.name:
+                assigned.add(node.name)
+            elif hasattr(ast, "MatchMapping") and isinstance(node, ast.MatchMapping) and node.rest:
+                assigned.add(node.rest)
     return assigned
 
 
@@ -345,13 +411,10 @@ def _unwrap_named_expr(node: ast.AST) -> ast.AST:
     return cur
 
 
-
 _FORMAT_SPEC_WIDTH_RE = re.compile(r"^(?:[^<>=^]?[<>=^])?[+\- ]?z?#?0?(\d+)")
-_PCT_FMT_WIDTH_RE = re.compile(r"%(?:\([^)]*\))?[#0\- +]*(\*|\d+)(?:\.(\*|\d+))?[hlL]?[diouxXeEfFgGcrsa%]")
 
 
 def _max_static_format_spec_width(spec: str) -> int:
-    """Extract maximum static numeric width from a Python format specification (closes D11a/D11b)."""
     m = _FORMAT_SPEC_WIDTH_RE.match(spec)
     if not m:
         return 0
@@ -361,68 +424,7 @@ def _max_static_format_spec_width(spec: str) -> int:
         return 0
 
 
-def _max_str_format_template_width(template: str) -> int:
-    """Extract maximum static numeric width from str.format() replacement fields (closes D11b)."""
-    max_w = 0
-    i = 0
-    n = len(template)
-    while i < n:
-        ch = template[i]
-        if ch == "{":
-            if i + 1 < n and template[i + 1] == "{":
-                i += 2
-                continue
-            depth = 1
-            j = i + 1
-            while j < n and depth > 0:
-                if template[j] == "{":
-                    depth += 1
-                elif template[j] == "}":
-                    depth -= 1
-                j += 1
-            field_body = template[i + 1 : j - 1] if depth == 0 else template[i + 1 :]
-            if ":" in field_body:
-                spec = field_body.split(":", 1)[1]
-                max_w = max(max_w, _max_static_format_spec_width(spec))
-            i = j
-        else:
-            i += 1
-    return max_w
-
-
-def _max_pct_format_width(template: str, rhs_node: ast.AST, env: Mapping[str, IntEval]) -> Tuple[int, bool]:
-    """Check printf-style % format string for static or *-argument width bombs (closes D11c)."""
-    max_w = 0
-    overflow = False
-    rhs_unwrapped = _unwrap_named_expr(rhs_node)
-    rhs_elts: List[ast.AST] = (
-        list(rhs_unwrapped.elts)
-        if isinstance(rhs_unwrapped, (ast.Tuple, ast.List))
-        else [rhs_unwrapped]
-    )
-    arg_idx = 0
-    for m in _PCT_FMT_WIDTH_RE.finditer(template):
-        if m.group(0).endswith("%"):
-            continue
-        w_tok = m.group(1)
-        if w_tok == "*":
-            if arg_idx < len(rhs_elts):
-                ev = _eval_int_v3(rhs_elts[arg_idx], env)
-                if ev.kind == "OVERFLOW_POS":
-                    overflow = True
-                elif ev.kind == "EXACT" and ev.value is not None:
-                    max_w = max(max_w, abs(ev.value))
-            arg_idx += 1
-        elif w_tok and w_tok.isdigit():
-            max_w = max(max_w, int(w_tok))
-        if m.group(2) == "*":
-            arg_idx += 1
-        arg_idx += 1
-    return max_w, overflow
-
-
 def _extract_container_alias_map(val_node: ast.AST, aliases: Mapping[str, str]) -> Optional[Dict[Any, str]]:
-    """Extract constant-keyed builtin/method alias map from list/tuple/dict literals (closes D13c/D13d)."""
     cur = _unwrap_named_expr(val_node)
     if isinstance(cur, (ast.List, ast.Tuple)):
         cmap: Dict[Any, str] = {}
@@ -450,7 +452,6 @@ def _resolve_subscript_alias(
     aliases: Mapping[str, str],
     container_aliases: Mapping[str, Mapping[Any, str]],
 ) -> Optional[str]:
-    """Resolve inline or named list/tuple/dict subscript to tracked builtin/method alias (closes D13c/D13d)."""
     val = _unwrap_named_expr(sub_node.value)
     slc = _unwrap_named_expr(sub_node.slice)
     if not isinstance(slc, ast.Constant) or not isinstance(slc.value, (str, int, bytes)):
@@ -469,7 +470,6 @@ def _bind_default_arg_aliases(
     parent_aliases: Mapping[str, str],
     target_aliases: Dict[str, str],
 ) -> None:
-    """Propagate tracked builtin/method aliases from function/lambda default arguments (closes D13a/D13b)."""
     pos_params = list(args_obj.posonlyargs) + list(args_obj.args)
     if args_obj.defaults:
         offset = len(pos_params) - len(args_obj.defaults)
@@ -502,20 +502,35 @@ def _resolve_call_name(
         if sub_al is not None:
             return sub_al
     if isinstance(cur_node, ast.Attribute):
+        if isinstance(cur_node.value, ast.Name):
+            base = _resolve_call_name(cur_node.value, aliases)
+            if base == "mod:itertools" and cur_node.attr in _ITERTOOLS_FNS:
+                return f"itertools:{cur_node.attr}"
         return cur_node.attr
     return ""
 
 
 def _resolve_alias_rhs(val_node: ast.AST, aliases: Mapping[str, str]) -> Optional[str]:
-    """Resolve RHS expression to a tracked allocation builtin or bound allocation method tag (D7, D8, D9, D10)."""
+    """Resolve RHS expression to tracked builtin, bound allocation method, or itertools symbol (D7..D16)."""
     cur = _unwrap_named_expr(val_node)
     if isinstance(cur, ast.Name):
         resolved = _resolve_call_name(cur, aliases)
-        if resolved in _TRACKED_ALLOC_BUILTINS or resolved in FORBIDDEN_BUILTINS or resolved.startswith("method:"):
+        if (
+            resolved in _TRACKED_ALLOC_BUILTINS
+            or resolved in FORBIDDEN_BUILTINS
+            or resolved.startswith("method:")
+            or resolved.startswith("itertools:")
+            or resolved == "mod:itertools"
+        ):
             return resolved
         return None
-    if isinstance(cur, ast.Attribute) and cur.attr in _ALLOC_WIDTH_METHODS:
-        return f"method:{cur.attr}"
+    if isinstance(cur, ast.Attribute):
+        if cur.attr in _ALLOC_WIDTH_METHODS:
+            return f"method:{cur.attr}"
+        if cur.attr in ("factorial", "comb", "perm"):
+            return cur.attr
+        if isinstance(cur.value, ast.Name) and _resolve_call_name(cur.value, aliases) == "mod:itertools" and cur.attr in _ITERTOOLS_FNS:
+            return f"itertools:{cur.attr}"
     return None
 
 
@@ -524,17 +539,20 @@ def _plan_target_bindings(
     val: Optional[ast.AST],
     snap_env: Mapping[str, IntEval],
     snap_aliases: Mapping[str, str],
-) -> Tuple[Dict[str, Optional[IntEval]], Dict[str, Optional[str]]]:
-    """Plan simultaneous snapshot bindings for Name and 1-to-1 Tuple/List destructuring (closes D9)."""
+    snap_seq_lens: Optional[Mapping[str, int]] = None,
+) -> Tuple[Dict[str, Optional[IntEval]], Dict[str, Optional[str]], Dict[str, Optional[int]]]:
+    """Plan simultaneous snapshot bindings for Name and 1-to-1 Tuple/List destructuring (closes D9, D12)."""
+    s_lens = snap_seq_lens if snap_seq_lens is not None else {}
     if val is None:
         killed = _collect_assigned_names([tgt])
-        return {nm: None for nm in killed}, {nm: None for nm in killed}
+        return {nm: None for nm in killed}, {nm: None for nm in killed}, {nm: None for nm in killed}
     unwrapped_val = _unwrap_named_expr(val)
     if isinstance(tgt, ast.Name):
         ev = _eval_int_v3(unwrapped_val, snap_env)
         ev_opt = ev if ev.kind != "UNKNOWN" else None
         al_opt = _resolve_alias_rhs(unwrapped_val, snap_aliases)
-        return {tgt.id: ev_opt}, {tgt.id: al_opt}
+        sq_opt = _infer_seq_min_len(unwrapped_val, s_lens, snap_env)
+        return {tgt.id: ev_opt}, {tgt.id: al_opt}, {tgt.id: sq_opt}
     if (
         isinstance(tgt, (ast.Tuple, ast.List))
         and isinstance(unwrapped_val, (ast.Tuple, ast.List))
@@ -544,31 +562,37 @@ def _plan_target_bindings(
         if not star_indices and len(tgt.elts) == len(unwrapped_val.elts):
             ev_out: Dict[str, Optional[IntEval]] = {}
             al_out: Dict[str, Optional[str]] = {}
+            sq_out: Dict[str, Optional[int]] = {}
             for t_el, v_el in zip(tgt.elts, unwrapped_val.elts):
-                sub_ev, sub_al = _plan_target_bindings(t_el, v_el, snap_env, snap_aliases)
+                sub_ev, sub_al, sub_sq = _plan_target_bindings(t_el, v_el, snap_env, snap_aliases, s_lens)
                 ev_out.update(sub_ev)
                 al_out.update(sub_al)
-            return ev_out, al_out
+                sq_out.update(sub_sq)
+            return ev_out, al_out, sq_out
         if len(star_indices) == 1 and len(unwrapped_val.elts) >= len(tgt.elts) - 1:
             si = star_indices[0]
             ev_out = {}
             al_out = {}
+            sq_out = {}
             for t_el, v_el in zip(tgt.elts[:si], unwrapped_val.elts[:si]):
-                sub_ev, sub_al = _plan_target_bindings(t_el, v_el, snap_env, snap_aliases)
+                sub_ev, sub_al, sub_sq = _plan_target_bindings(t_el, v_el, snap_env, snap_aliases, s_lens)
                 ev_out.update(sub_ev)
                 al_out.update(sub_al)
+                sq_out.update(sub_sq)
             for nm in _collect_assigned_names([tgt.elts[si]]):
                 ev_out[nm] = None
                 al_out[nm] = None
+                sq_out[nm] = None
             suffix_cnt = len(tgt.elts) - si - 1
             if suffix_cnt > 0:
                 for t_el, v_el in zip(tgt.elts[si + 1 :], unwrapped_val.elts[-suffix_cnt:]):
-                    sub_ev, sub_al = _plan_target_bindings(t_el, v_el, snap_env, snap_aliases)
+                    sub_ev, sub_al, sub_sq = _plan_target_bindings(t_el, v_el, snap_env, snap_aliases, s_lens)
                     ev_out.update(sub_ev)
                     al_out.update(sub_al)
-            return ev_out, al_out
+                    sq_out.update(sub_sq)
+            return ev_out, al_out, sq_out
     killed = _collect_assigned_names([tgt])
-    return {nm: None for nm in killed}, {nm: None for nm in killed}
+    return {nm: None for nm in killed}, {nm: None for nm in killed}, {nm: None for nm in killed}
 
 
 def _apply_planned_bindings(
@@ -576,6 +600,8 @@ def _apply_planned_bindings(
     aliases: Dict[str, str],
     ev_updates: Mapping[str, Optional[IntEval]],
     al_updates: Mapping[str, Optional[str]],
+    seq_lens: Optional[Dict[str, int]] = None,
+    sq_updates: Optional[Mapping[str, Optional[int]]] = None,
 ) -> None:
     for nm, ev in ev_updates.items():
         if ev is not None and ev.kind != "UNKNOWN":
@@ -587,6 +613,96 @@ def _apply_planned_bindings(
             aliases[nm] = al
         else:
             aliases.pop(nm, None)
+    if seq_lens is not None and sq_updates is not None:
+        for nm, sq in sq_updates.items():
+            if sq is not None and sq > 0:
+                seq_lens[nm] = sq
+            else:
+                seq_lens.pop(nm, None)
+
+
+def _literal_iter_worst_int_bound(iter_node: ast.AST, env: Mapping[str, IntEval]) -> Optional[IntEval]:
+    """Extract conservative magnitude upper bound UPPER_POS across finite literal iterables (closes D13)."""
+    u = _unwrap_named_expr(iter_node)
+    if not isinstance(u, (ast.List, ast.Tuple, ast.Set)) or not u.elts:
+        return None
+    evals = [_eval_int_v3(el, env) for el in u.elts]
+    if any(ev.is_overflow for ev in evals):
+        return _OVERFLOW_POS
+    mags = [abs(int(ev.value)) for ev in evals if ev.kind in ("EXACT", "UPPER_POS") and ev.value is not None]
+    if not mags:
+        return None
+    m = max(mags)
+    return _OVERFLOW_POS if m > _DEFAULT_MAX_ABS else IntEval("UPPER_POS", m)
+
+
+def _bounded_comb(n: int, r: int, cap: int) -> int:
+    if r < 0 or r > n:
+        return 0
+    r_eff = min(r, n - r)
+    acc = 1
+    for k in range(1, r_eff + 1):
+        acc = (acc * (n - r_eff + k)) // k
+        if acc > cap:
+            return cap + 1
+    return acc
+
+
+def _bounded_perm(n: int, r: int, cap: int) -> int:
+    if r < 0 or r > n:
+        return 0
+    acc = 1
+    for k in range(r):
+        acc *= (n - k)
+        if acc > cap:
+            return cap + 1
+    return acc
+
+
+def _find_recursive_functions_in_stmts(stmts: Sequence[ast.stmt]) -> List[Tuple[str, ast.AST]]:
+    """Detect direct or mutual recursion cycles among sibling FunctionDef/AsyncFunctionDef nodes (closes D15b)."""
+    fn_defs: Dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    order: List[str] = []
+    for s in stmts:
+        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            fn_defs[s.name] = s
+            if s.name not in order:
+                order.append(s.name)
+    if not fn_defs:
+        return []
+
+    edges: Dict[str, Set[str]] = {nm: set() for nm in order}
+    for nm, fnode in fn_defs.items():
+        shadowed = {a.arg for a in (list(fnode.args.posonlyargs) + list(fnode.args.args) + list(fnode.args.kwonlyargs))}
+        if fnode.args.vararg is not None:
+            shadowed.add(fnode.args.vararg.arg)
+        if fnode.args.kwarg is not None:
+            shadowed.add(fnode.args.kwarg.arg)
+        # Exclude inner nested FunctionDef/ClassDef bodies that redefine their own scope
+        stack: List[ast.AST] = list(fnode.body)
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if isinstance(cur, ast.Call) and isinstance(cur.func, ast.Name):
+                callee = cur.func.id
+                if callee in fn_defs and callee not in shadowed:
+                    edges[nm].add(callee)
+            stack.extend(ast.iter_child_nodes(cur))
+
+    in_cycle: Set[str] = set()
+    for start in order:
+        visited: Set[str] = set()
+        frontier = list(edges[start])
+        while frontier:
+            nxt = frontier.pop()
+            if nxt == start:
+                in_cycle.add(start)
+                break
+            if nxt not in visited:
+                visited.add(nxt)
+                frontier.extend(edges.get(nxt, ()))
+    return [(nm, fn_defs[nm]) for nm in order if nm in in_cycle]
 
 
 def _is_const_folded_expr(expr: Optional[ast.AST], const_locals: Set[str], env: Mapping[str, IntEval]) -> bool:
@@ -711,8 +827,9 @@ def check_python_source_v3(
     max_lshift: int = 4_096,
     max_seq_repeat: int = 100_000,
     check_trystar_contextvar: bool = True,
+    disallow_recursion: bool = True,
 ) -> ASTGateV3Result:
-    """Audit Python source under CloakFEM v3.1 closing PG-AST-V3-D1..D10."""
+    """Audit Python source under CloakFEM v3.2 closing PG-AST-V3-D1..D16."""
     src = python_source or ""
     lines = src.splitlines()
     violations: List[str] = []
@@ -726,17 +843,17 @@ def check_python_source_v3(
         extra: Optional[Mapping[str, Any]] = None,
     ) -> None:
         violations.append(code)
-        if node is not None:
-            span = _node_span(node, lines)
-        else:
-            ln = int(line_override or 1)
-            span = {
-                "line": ln,
+        span = (
+            _node_span(node, lines)
+            if node is not None
+            else {
+                "line": line_override or 1,
                 "col_offset_utf8": 0,
-                "end_line": ln,
-                "end_col_utf8": 0,
-                "snippet": lines[ln - 1].strip() if 1 <= ln <= len(lines) else "",
+                "end_line": line_override or 1,
+                "end_col_utf8": 1,
+                "snippet": lines[(line_override or 1) - 1].strip() if lines and 1 <= (line_override or 1) <= len(lines) else "",
             }
+        )
         rec: Dict[str, Any] = {"code": code, "message": message, **span}
         if extra:
             rec.update(extra)
@@ -766,19 +883,94 @@ def check_python_source_v3(
             estimated_work=0,
         )
 
+    def _itertools_call_trips(
+        call_node: ast.Call,
+        it_fn: str,
+        env: Mapping[str, IntEval],
+        aliases: Mapping[str, str],
+        *,
+        emit_findings: bool = True,
+    ) -> int:
+        cap = max_total_work + 1
+        if it_fn in ("count", "cycle"):
+            if emit_findings:
+                _add("REJECT_AST_UNBOUNDED_LOOP_DOS", f"Unbounded itertools.{it_fn}() iterator rejected", call_node)
+            return cap
+        if it_fn == "repeat":
+            times_node = call_node.args[1] if len(call_node.args) >= 2 else next((kw.value for kw in call_node.keywords if kw.arg == "times"), None)
+            if times_node is None:
+                if emit_findings:
+                    _add("REJECT_AST_UNBOUNDED_LOOP_DOS", "Unbounded itertools.repeat() without times rejected", call_node)
+                return cap
+            tev = _eval_int_v3(times_node, env)
+            if tev.exceeds(max_seq_repeat):
+                if emit_findings:
+                    _add("REJECT_CLOAK_MEMORY_REPEAT_BOMB", f"itertools.repeat() count ({tev.kind}:{tev.value}) exceeds max_seq_repeat={max_seq_repeat}", call_node)
+                return cap
+            return max(0, int(tev.value or 64)) if tev.kind in ("EXACT", "UPPER_POS") else 64
+        if it_fn == "product":
+            rep_node = next((kw.value for kw in call_node.keywords if kw.arg == "repeat"), None)
+            rep_val = 1
+            if rep_node is not None:
+                rev = _eval_int_v3(rep_node, env)
+                if rev.exceeds(64):
+                    if emit_findings:
+                        _add("REJECT_CLOAK_COMBINATORIAL_EXPLOSION", f"itertools.product() repeat ({rev.kind}:{rev.value}) exceeds safety bound", call_node)
+                    return cap
+                rep_val = max(0, int(rev.value or 2)) if rev.kind in ("EXACT", "UPPER_POS") else 2
+            base_prod = 1
+            for a in call_node.args:
+                t_a = _iter_trips(a, env, aliases, emit_findings=False)
+                base_prod *= max(1, t_a)
+                if base_prod > max_total_work:
+                    break
+            tot = 1
+            for _ in range(rep_val):
+                tot *= base_prod
+                if tot > max_total_work:
+                    if emit_findings:
+                        _add("REJECT_CLOAK_COMBINATORIAL_EXPLOSION", f"itertools.product() combinatorial size > max_total_work={max_total_work}", call_node)
+                    return cap
+            return tot
+        if it_fn in ("permutations", "combinations", "combinations_with_replacement"):
+            if not call_node.args:
+                return 0
+            n_it = _iter_trips(call_node.args[0], env, aliases, emit_findings=False)
+            r_node = call_node.args[1] if len(call_node.args) >= 2 else next((kw.value for kw in call_node.keywords if kw.arg == "r"), None)
+            if r_node is None:
+                r_val = n_it if it_fn == "permutations" else 1
+            else:
+                rev = _eval_int_v3(r_node, env)
+                if rev.exceeds(max_total_work):
+                    if emit_findings:
+                        _add("REJECT_CLOAK_COMBINATORIAL_EXPLOSION", f"itertools.{it_fn}() r exceeds safety bound", call_node)
+                    return cap
+                r_val = max(0, int(rev.value or 2)) if rev.kind in ("EXACT", "UPPER_POS") else 2
+            if it_fn == "permutations":
+                cnt = _bounded_perm(n_it, r_val, max_total_work)
+            elif it_fn == "combinations":
+                cnt = _bounded_comb(n_it, r_val, max_total_work)
+            else:
+                cnt = _bounded_comb(n_it + r_val - 1, r_val, max_total_work) if n_it > 0 else 0
+            if cnt > max_total_work:
+                if emit_findings:
+                    _add("REJECT_CLOAK_COMBINATORIAL_EXPLOSION", f"itertools.{it_fn}({n_it}, {r_val}) exceeds max_total_work={max_total_work}", call_node)
+                return cap
+            return cnt
+        return 64
+
     container_aliases: Dict[str, Dict[Any, str]] = {}
 
     def _is_unbounded_iterator_call(iter_node: ast.AST, aliases: Mapping[str, str]) -> Optional[str]:
-        """Detect unbounded iterator generators: 2-arg iter(fn, sentinel), itertools.count/cycle, 1-arg repeat (closes D12a/D12b)."""
         unwrapped = _unwrap_named_expr(iter_node)
         if not isinstance(unwrapped, ast.Call):
             return None
         cname = _resolve_call_name(unwrapped.func, aliases, container_aliases)
         if cname == "iter" and len(unwrapped.args) == 2:
             return "iter(callable, sentinel)"
-        if cname in ("count", "cycle"):
-            return f"itertools.{cname}()"
-        if cname == "repeat":
+        if cname in ("count", "cycle", "itertools:count", "itertools:cycle"):
+            return f"itertools.{cname.split(':')[-1]}()"
+        if cname in ("repeat", "itertools:repeat"):
             has_times = len(unwrapped.args) >= 2 or any(kw.arg == "times" for kw in unwrapped.keywords)
             if not has_times:
                 return "itertools.repeat() without times bound"
@@ -792,127 +984,160 @@ def check_python_source_v3(
         emit_findings: bool = True,
     ) -> int:
         unwrapped_iter = _unwrap_named_expr(iter_node)
-        if isinstance(unwrapped_iter, ast.Call) and _resolve_call_name(unwrapped_iter.func, aliases) == "range":
-            if unwrapped_iter.keywords:
-                if emit_findings:
-                    _add("REJECT_AST_UNANALYZABLE_RANGE", "range() does not accept keyword arguments", unwrapped_iter)
-                return max_range_bound + 1
-            args = unwrapped_iter.args
-            if not (1 <= len(args) <= 3) or any(isinstance(a, ast.Starred) for a in args):
-                if emit_findings:
-                    _add("REJECT_AST_UNANALYZABLE_RANGE", f"Unanalyzable range() arity={len(args)}", unwrapped_iter)
-                return max_range_bound + 1
-            evals = [_eval_int_v3(a, env) for a in args]
-            if any(ev.is_overflow for ev in evals):
-                if emit_findings:
-                    _add(
-                        "REJECT_AST_SAFE_RANGE_LIMIT_EXCEEDED",
-                        "range() argument overflows exact bound (> 10**15)",
-                        unwrapped_iter,
-                    )
-                return max_total_work + 1
-            if any(ev.kind == "UNKNOWN" for ev in evals):
-                for a in args:
-                    ua = _unwrap_named_expr(a)
-                    if isinstance(ua, ast.BinOp) and isinstance(ua.op, (ast.Pow, ast.LShift)):
+        if isinstance(unwrapped_iter, ast.Call):
+            fn_resolved = _resolve_call_name(unwrapped_iter.func, aliases)
+            if fn_resolved == "range":
+                if unwrapped_iter.keywords:
+                    if emit_findings:
+                        _add("REJECT_AST_UNANALYZABLE_RANGE", "range() does not accept keyword arguments", unwrapped_iter)
+                    return max_range_bound + 1
+                args = unwrapped_iter.args
+                if not (1 <= len(args) <= 3) or any(isinstance(a, ast.Starred) for a in args):
+                    if emit_findings:
+                        _add("REJECT_AST_UNANALYZABLE_RANGE", f"Unanalyzable range() arity={len(args)}", unwrapped_iter)
+                    return max_range_bound + 1
+                evals = [_eval_int_v3(a, env) for a in args]
+                if any(ev.is_overflow for ev in evals):
+                    if emit_findings:
+                        _add(
+                            "REJECT_AST_SAFE_RANGE_LIMIT_EXCEEDED",
+                            "range() argument overflows exact bound (> 10**15)",
+                            unwrapped_iter,
+                        )
+                    return max_total_work + 1
+                if any(ev.kind == "UPPER_POS" for ev in evals):
+                    ub = max(abs(int(ev.value or 0)) for ev in evals if ev.value is not None)
+                    if ub > max_range_bound:
                         if emit_findings:
                             _add(
                                 "REJECT_AST_SAFE_RANGE_LIMIT_EXCEEDED",
-                                "range() argument uses unbounded power/shift amplification",
+                                f"range() upper-bound trip count {ub} exceeds max_range_bound={max_range_bound}",
                                 unwrapped_iter,
                             )
-                        return max_total_work + 1
-                return min(256, max_range_bound)
-            vals = [int(ev.value) for ev in evals if ev.value is not None]
-            if len(vals) == 1:
-                start, stop, step = 0, vals[0], 1
-            elif len(vals) == 2:
-                start, stop, step = vals[0], vals[1], 1
-            else:
-                start, stop, step = vals[0], vals[1], vals[2]
-            if step == 0:
-                if emit_findings:
-                    _add("REJECT_AST_ZERO_RANGE_STEP", "range() step cannot be zero", unwrapped_iter)
-                return max_total_work + 1
-            if (step > 0 and stop <= start) or (step < 0 and stop >= start):
-                return 0
-            trips = (abs(stop - start) + abs(step) - 1) // abs(step)
-            if trips > max_range_bound and emit_findings:
-                _add(
-                    "REJECT_AST_SAFE_RANGE_LIMIT_EXCEEDED",
-                    f"range({start}, {stop}, {step}) trip count {trips} exceeds max_range_bound={max_range_bound}",
-                    unwrapped_iter,
-                )
-            return trips
+                    return ub
+                if any(ev.kind == "UNKNOWN" for ev in evals):
+                    for a in args:
+                        ua = _unwrap_named_expr(a)
+                        if isinstance(ua, ast.BinOp) and isinstance(ua.op, (ast.Pow, ast.LShift)):
+                            if emit_findings:
+                                _add(
+                                    "REJECT_AST_SAFE_RANGE_LIMIT_EXCEEDED",
+                                    "range() argument uses unbounded power/shift amplification",
+                                    unwrapped_iter,
+                                )
+                            return max_total_work + 1
+                    return min(256, max_range_bound)
+                vals = [int(ev.value) for ev in evals if ev.value is not None]
+                if len(vals) == 1:
+                    start, stop, step = 0, vals[0], 1
+                elif len(vals) == 2:
+                    start, stop, step = vals[0], vals[1], 1
+                else:
+                    start, stop, step = vals[0], vals[1], vals[2]
+                if step == 0:
+                    if emit_findings:
+                        _add("REJECT_AST_ZERO_RANGE_STEP", "range() step cannot be zero", unwrapped_iter)
+                    return max_total_work + 1
+                if (step > 0 and stop <= start) or (step < 0 and stop >= start):
+                    return 0
+                trips = (abs(stop - start) + abs(step) - 1) // abs(step)
+                if trips > max_range_bound and emit_findings:
+                    _add(
+                        "REJECT_AST_SAFE_RANGE_LIMIT_EXCEEDED",
+                        f"range({start}, {stop}, {step}) trip count {trips} exceeds max_range_bound={max_range_bound}",
+                        unwrapped_iter,
+                    )
+                return trips
+            if fn_resolved.startswith("itertools:"):
+                return _itertools_call_trips(unwrapped_iter, fn_resolved.split(":", 1)[1], env, aliases, emit_findings=emit_findings)
+            if fn_resolved in ("list", "tuple", "set") and len(unwrapped_iter.args) == 1:
+                return _iter_trips(unwrapped_iter.args[0], env, aliases, emit_findings=emit_findings)
         if isinstance(unwrapped_iter, (ast.List, ast.Tuple, ast.Set)):
             return len(unwrapped_iter.elts)
         return 64
+
+    def _audit_format_spec_width(spec_node: Optional[ast.AST], owner: ast.AST, env: Dict[str, IntEval], aliases: Dict[str, str], seq_lens: Dict[str, int], fn_work: Mapping[str, int]) -> int:
+        if spec_node is None:
+            return 0
+        w_acc = 0
+        if isinstance(spec_node, ast.JoinedStr):
+            for part in spec_node.values:
+                if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                    for m in _FMT_SPEC_WIDTH_RE.finditer(part.value):
+                        if int(m.group(1)) > max_seq_repeat:
+                            _add(
+                                "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
+                                f"f-string format width {m.group(1)} exceeds max_seq_repeat={max_seq_repeat}",
+                                owner,
+                            )
+                elif isinstance(part, ast.FormattedValue):
+                    w_acc += _audit_expr_nodes(part.value, env, aliases, seq_lens, fn_work)
+                    wev = _eval_int_v3(part.value, env)
+                    if wev.exceeds(max_seq_repeat):
+                        _add(
+                            "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
+                            f"Dynamic f-string format width ({wev.kind}:{wev.value}) exceeds max_seq_repeat={max_seq_repeat}",
+                            owner,
+                        )
+        return w_acc
 
     def _audit_expr_nodes(
         expr: Optional[ast.AST],
         env: Dict[str, IntEval],
         aliases: Dict[str, str],
+        seq_lens: Dict[str, int],
+        fn_work: Mapping[str, int],
     ) -> int:
-        """Audit security invariants AND compute multiplicative expression work (closes D1, D2, D5, D7, D8, D10)."""
+        """Audit security invariants AND compute multiplicative expression work (closes D1..D16)."""
         if expr is None:
             return 0
 
         if hasattr(ast, "NamedExpr") and isinstance(expr, ast.NamedExpr):
-            val_w = _audit_expr_nodes(expr.value, env, aliases)
-            tgt_w = _audit_expr_nodes(expr.target, env, aliases)
-            ev_up, al_up = _plan_target_bindings(expr.target, expr.value, env, aliases)
-            _apply_planned_bindings(env, aliases, ev_up, al_up)
+            val_w = _audit_expr_nodes(expr.value, env, aliases, seq_lens, fn_work)
+            tgt_w = _audit_expr_nodes(expr.target, env, aliases, seq_lens, fn_work)
+            ev_up, al_up, sq_up = _plan_target_bindings(expr.target, expr.value, env, aliases, seq_lens)
+            _apply_planned_bindings(env, aliases, ev_up, al_up, seq_lens, sq_up)
             return 1 + val_w + tgt_w
 
+        if isinstance(expr, ast.JoinedStr):
+            jw = 1
+            for part in expr.values:
+                if isinstance(part, ast.FormattedValue):
+                    jw += 1 + _audit_expr_nodes(part.value, env, aliases, seq_lens, fn_work)
+                    jw += _audit_format_spec_width(part.format_spec, expr, env, aliases, seq_lens, fn_work)
+            return jw
+
+        if isinstance(expr, ast.FormattedValue):
+            fw = 1 + _audit_expr_nodes(expr.value, env, aliases, seq_lens, fn_work)
+            fw += _audit_format_spec_width(expr.format_spec, expr, env, aliases, seq_lens, fn_work)
+            return fw
+
         if isinstance(expr, ast.IfExp):
-            tw = _audit_expr_nodes(expr.test, env, aliases)
-            b_env, b_al = dict(env), dict(aliases)
-            o_env, o_al = dict(env), dict(aliases)
-            bw = _audit_expr_nodes(expr.body, b_env, b_al)
-            ow = _audit_expr_nodes(expr.orelse, o_env, o_al)
+            tw = _audit_expr_nodes(expr.test, env, aliases, seq_lens, fn_work)
+            b_env, b_al, b_sq = dict(env), dict(aliases), dict(seq_lens)
+            o_env, o_al, o_sq = dict(env), dict(aliases), dict(seq_lens)
+            bw = _audit_expr_nodes(expr.body, b_env, b_al, b_sq, fn_work)
+            ow = _audit_expr_nodes(expr.orelse, o_env, o_al, o_sq, fn_work)
             for nm in _collect_assigned_names([expr.body, expr.orelse]):
                 env.pop(nm, None)
                 aliases.pop(nm, None)
+                seq_lens.pop(nm, None)
             return 1 + tw + max(bw, ow)
 
         if isinstance(expr, ast.BoolOp) and expr.values:
-            w_sum = 1 + _audit_expr_nodes(expr.values[0], env, aliases)
+            w_sum = 1 + _audit_expr_nodes(expr.values[0], env, aliases, seq_lens, fn_work)
             for tail_val in expr.values[1:]:
-                t_env, t_al = dict(env), dict(aliases)
-                w_sum += _audit_expr_nodes(tail_val, t_env, t_al)
+                t_env, t_al, t_sq = dict(env), dict(aliases), dict(seq_lens)
+                w_sum += _audit_expr_nodes(tail_val, t_env, t_al, t_sq, fn_work)
                 for nm in _collect_assigned_names([tail_val]):
                     env.pop(nm, None)
                     aliases.pop(nm, None)
+                    seq_lens.pop(nm, None)
             return w_sum
 
-        if isinstance(expr, ast.FormattedValue):
-            vw = _audit_expr_nodes(expr.value, env, aliases)
-            sw = _audit_expr_nodes(expr.format_spec, env, aliases)
-            if isinstance(expr.format_spec, ast.JoinedStr):
-                static_parts: List[str] = []
-                for part in expr.format_spec.values:
-                    if isinstance(part, ast.Constant) and isinstance(part.value, str):
-                        static_parts.append(part.value)
-                    elif isinstance(part, ast.FormattedValue):
-                        dyn_ev = _eval_int_v3(part.value, env)
-                        if dyn_ev.kind == "OVERFLOW_POS" or (dyn_ev.kind == "EXACT" and (dyn_ev.value or 0) > max_seq_repeat):
-                            _add(
-                                "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
-                                f"f-string dynamic format width ({dyn_ev.kind}:{dyn_ev.value}) exceeds max_seq_repeat={max_seq_repeat}",
-                                expr,
-                            )
-                spec_w = _max_static_format_spec_width("".join(static_parts))
-                if spec_w > max_seq_repeat:
-                    _add(
-                        "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
-                        f"f-string format width {spec_w} exceeds max_seq_repeat={max_seq_repeat}",
-                        expr,
-                    )
-            return 1 + vw + sw
-
         if isinstance(expr, ast.Lambda):
-            dw = sum(_audit_expr_nodes(d, env, aliases) for d in expr.args.defaults)
-            dw += sum(_audit_expr_nodes(kd, env, aliases) for kd in expr.args.kw_defaults if kd is not None)
+            dw = sum(_audit_expr_nodes(d, env, aliases, seq_lens, fn_work) for d in expr.args.defaults)
+            dw += sum(_audit_expr_nodes(kd, env, aliases, seq_lens, fn_work) for kd in expr.args.kw_defaults if kd is not None)
             pnames = {a.arg for a in (list(expr.args.posonlyargs) + list(expr.args.args) + list(expr.args.kwonlyargs))}
             if expr.args.vararg is not None:
                 pnames.add(expr.args.vararg.arg)
@@ -920,14 +1145,15 @@ def check_python_source_v3(
                 pnames.add(expr.args.kwarg.arg)
             lam_env = {k: v for k, v in env.items() if k not in pnames}
             lam_al = {k: v for k, v in aliases.items() if k not in pnames}
+            lam_sq = {k: v for k, v in seq_lens.items() if k not in pnames}
             _bind_default_arg_aliases(expr.args, aliases, lam_al)
-            bw = _audit_expr_nodes(expr.body, lam_env, lam_al)
+            bw = _audit_expr_nodes(expr.body, lam_env, lam_al, lam_sq, fn_work)
             return 1 + dw + bw
 
         if isinstance(expr, ast.Attribute):
             if expr.attr.startswith("__") and expr.attr.endswith("__"):
                 _add("REJECT_AST_DUNDER_ESCAPE", f"Dunder attribute access rejected: {expr.attr}", expr)
-            return 1 + _audit_expr_nodes(expr.value, env, aliases)
+            return 1 + _audit_expr_nodes(expr.value, env, aliases, seq_lens, fn_work)
 
         if isinstance(expr, ast.Name):
             if expr.id in FORBIDDEN_BUILTINS and isinstance(expr.ctx, ast.Load):
@@ -935,16 +1161,33 @@ def check_python_source_v3(
             return 1
 
         if isinstance(expr, ast.Call):
-            fn_w = _audit_expr_nodes(expr.func, env, aliases)
-            arg_w = sum(_audit_expr_nodes(a, env, aliases) for a in expr.args)
-            kw_w = sum(_audit_expr_nodes(kw.value, env, aliases) for kw in expr.keywords)
+            fn_w = _audit_expr_nodes(expr.func, env, aliases, seq_lens, fn_work)
+            arg_w = sum(_audit_expr_nodes(a, env, aliases, seq_lens, fn_work) for a in expr.args)
+            kw_w = sum(_audit_expr_nodes(kw.value, env, aliases, seq_lens, fn_work) for kw in expr.keywords)
             func_name = _resolve_call_name(expr.func, aliases, container_aliases)
             unwrapped_fn = _unwrap_named_expr(expr.func)
+            extra_call_w = 0
 
             if func_name in FORBIDDEN_BUILTINS:
                 _add("REJECT_AST_FORBIDDEN_BUILTIN", f"Call to restricted builtin: {func_name}", expr)
             if func_name == "range":
                 _iter_trips(expr, env, aliases, emit_findings=True)
+            elif func_name.startswith("itertools:"):
+                it_trips = _itertools_call_trips(expr, func_name.split(":", 1)[1], env, aliases, emit_findings=True)
+                extra_call_w += min(it_trips, max_total_work + 1)
+            elif func_name in ("list", "tuple", "set", "frozenset") and len(expr.args) == 1:
+                mat_trips = _iter_trips(expr.args[0], env, aliases, emit_findings=True)
+                if mat_trips > max_total_work:
+                    _add("REJECT_CLOAK_COMBINATORIAL_EXPLOSION", f"{func_name}() materialization size {mat_trips} exceeds max_total_work={max_total_work}", expr)
+                extra_call_w += mat_trips
+            elif func_name in ("map", "filter") and len(expr.args) >= 2:
+                it_t = _iter_trips(expr.args[1], env, aliases, emit_findings=False)
+                callee_node = _unwrap_named_expr(expr.args[0])
+                if isinstance(callee_node, ast.Lambda):
+                    lam_w = max(1, _audit_expr_nodes(callee_node.body, dict(env), dict(aliases), dict(seq_lens), fn_work))
+                    extra_call_w += it_t * lam_w
+                elif isinstance(callee_node, ast.Name) and callee_node.id in fn_work:
+                    extra_call_w += it_t * fn_work[callee_node.id]
             elif func_name == "pow":
                 exp_node = expr.args[1] if len(expr.args) >= 2 else next((kw.value for kw in expr.keywords if kw.arg == "exp"), None)
                 mod_node = expr.args[2] if len(expr.args) >= 3 else next((kw.value for kw in expr.keywords if kw.arg == "mod"), None)
@@ -955,7 +1198,7 @@ def check_python_source_v3(
                     if uexp is not None and isinstance(uexp, ast.BinOp) and isinstance(uexp.op, (ast.Pow, ast.LShift)):
                         _add("REJECT_CLOAK_EXPONENTIAL_BOMB", "Nested exponential/shift tower inside pow() rejected", expr)
                     exp_ev = _eval_int_v3(exp_node, env)
-                    if exp_ev.kind == "OVERFLOW_POS" or (exp_ev.kind == "EXACT" and (exp_ev.value or 0) > max_pow_exp):
+                    if exp_ev.exceeds(max_pow_exp):
                         _add(
                             "REJECT_CLOAK_EXPONENTIAL_BOMB",
                             f"pow() exponent ({exp_ev.kind}:{exp_ev.value}) exceeds max_pow_exp={max_pow_exp}",
@@ -964,33 +1207,14 @@ def check_python_source_v3(
             elif func_name in ("bytes", "bytearray"):
                 size_node = expr.args[0] if expr.args else next((kw.value for kw in expr.keywords if kw.arg == "source"), None)
                 size_ev = _eval_int_v3(size_node, env)
-                if size_ev.kind == "OVERFLOW_POS" or (size_ev.kind == "EXACT" and (size_ev.value or 0) > max_seq_repeat):
+                if size_ev.exceeds(max_seq_repeat):
                     _add(
                         "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
                         f"{func_name}() allocation size ({size_ev.kind}:{size_ev.value}) exceeds max_seq_repeat={max_seq_repeat}",
                         expr,
                     )
-            elif func_name == "format":
-                if isinstance(unwrapped_fn, ast.Attribute):
-                    recv = _unwrap_named_expr(unwrapped_fn.value)
-                    if isinstance(recv, ast.Constant) and isinstance(recv.value, str):
-                        fw = _max_str_format_template_width(recv.value)
-                        if fw > max_seq_repeat:
-                            _add(
-                                "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
-                                f"str.format() width {fw} exceeds max_seq_repeat={max_seq_repeat}",
-                                expr,
-                            )
-                        if "{" in recv.value and ":" in recv.value:
-                            for arg_n in list(expr.args) + [kw.value for kw in expr.keywords]:
-                                a_ev = _eval_int_v3(arg_n, env)
-                                if a_ev.kind == "OVERFLOW_POS" or (a_ev.kind == "EXACT" and (a_ev.value or 0) > max_seq_repeat):
-                                    _add(
-                                        "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
-                                        f"str.format() dynamic width argument ({a_ev.kind}:{a_ev.value}) exceeds max_seq_repeat={max_seq_repeat}",
-                                        expr,
-                                    )
-                elif len(expr.args) >= 2:
+            elif func_name == "format" and not isinstance(unwrapped_fn, ast.Attribute):
+                if len(expr.args) >= 2:
                     spec_n = _unwrap_named_expr(expr.args[1])
                     if isinstance(spec_n, ast.Constant) and isinstance(spec_n.value, str):
                         fw = _max_static_format_spec_width(spec_n.value)
@@ -1003,22 +1227,12 @@ def check_python_source_v3(
             elif func_name in ("factorial", "comb", "perm"):
                 n_node = expr.args[0] if expr.args else None
                 n_ev = _eval_int_v3(n_node, env)
-                if n_ev.kind == "OVERFLOW_POS" or (n_ev.kind == "EXACT" and (n_ev.value or 0) > max_pow_exp):
+                if n_ev.exceeds(max_pow_exp):
                     _add(
                         "REJECT_CLOAK_EXPONENTIAL_BOMB",
                         f"{func_name}() argument ({n_ev.kind}:{n_ev.value}) exceeds max_pow_exp={max_pow_exp}",
                         expr,
                     )
-            elif func_name == "repeat":
-                times_node = expr.args[1] if len(expr.args) >= 2 else next((kw.value for kw in expr.keywords if kw.arg == "times"), None)
-                if times_node is not None:
-                    t_ev = _eval_int_v3(times_node, env)
-                    if t_ev.kind == "OVERFLOW_POS" or (t_ev.kind == "EXACT" and (t_ev.value or 0) > max_range_bound):
-                        _add(
-                            "REJECT_AST_SAFE_RANGE_LIMIT_EXCEEDED",
-                            f"itertools.repeat() times ({t_ev.kind}:{t_ev.value}) exceeds max_range_bound={max_range_bound}",
-                            expr,
-                        )
             else:
                 method_name: Optional[str] = None
                 if isinstance(unwrapped_fn, ast.Attribute) and unwrapped_fn.attr in _ALLOC_WIDTH_METHODS:
@@ -1031,23 +1245,40 @@ def check_python_source_v3(
                     kw_key = _ALLOC_WIDTH_METHODS[method_name]
                     width_node = expr.args[0] if expr.args else next((kw.value for kw in expr.keywords if kw.arg == kw_key), None)
                     width_ev = _eval_int_v3(width_node, env)
-                    if width_ev.kind == "OVERFLOW_POS" or (width_ev.kind == "EXACT" and (width_ev.value or 0) > max_seq_repeat):
+                    if width_ev.exceeds(max_seq_repeat):
                         _add(
                             "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
                             f".{method_name}() allocation width ({width_ev.kind}:{width_ev.value}) exceeds max_seq_repeat={max_seq_repeat}",
                             expr,
                         )
-            return 1 + fn_w + arg_w + kw_w
+                elif isinstance(unwrapped_fn, ast.Attribute) and unwrapped_fn.attr == "format":
+                    recv = _unwrap_named_expr(unwrapped_fn.value)
+                    if isinstance(recv, ast.Constant) and isinstance(recv.value, str):
+                        for m in _STR_FORMAT_WIDTH_RE.finditer(recv.value):
+                            if int(m.group(1)) > max_seq_repeat:
+                                _add(
+                                    "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
+                                    f".format() width {m.group(1)} exceeds max_seq_repeat={max_seq_repeat}",
+                                    expr,
+                                )
+
+            if isinstance(unwrapped_fn, ast.Name) and unwrapped_fn.id in fn_work:
+                extra_call_w += fn_work[unwrapped_fn.id]
+            elif func_name in fn_work:
+                extra_call_w += fn_work[func_name]
+
+            return 1 + fn_w + arg_w + kw_w + extra_call_w
 
         if isinstance(expr, ast.BinOp):
-            lw = _audit_expr_nodes(expr.left, env, aliases)
-            rw = _audit_expr_nodes(expr.right, env, aliases)
+            lw = _audit_expr_nodes(expr.left, env, aliases, seq_lens, fn_work)
+            rw = _audit_expr_nodes(expr.right, env, aliases, seq_lens, fn_work)
             uright = _unwrap_named_expr(expr.right)
+            uleft = _unwrap_named_expr(expr.left)
             if isinstance(expr.op, ast.Pow):
                 if isinstance(uright, ast.BinOp) and isinstance(uright.op, (ast.Pow, ast.LShift)):
                     _add("REJECT_CLOAK_EXPONENTIAL_BOMB", "Nested exponential/shift tower rejected", expr)
                 exp_ev = _eval_int_v3(expr.right, env)
-                if exp_ev.kind == "OVERFLOW_POS" or (exp_ev.kind == "EXACT" and (exp_ev.value or 0) > max_pow_exp):
+                if exp_ev.exceeds(max_pow_exp):
                     _add(
                         "REJECT_CLOAK_EXPONENTIAL_BOMB",
                         f"Exponent ({exp_ev.kind}:{exp_ev.value}) exceeds max_pow_exp={max_pow_exp}",
@@ -1055,7 +1286,7 @@ def check_python_source_v3(
                     )
             elif isinstance(expr.op, ast.LShift):
                 sh_ev = _eval_int_v3(expr.right, env)
-                if sh_ev.is_overflow or (sh_ev.kind == "EXACT" and ((sh_ev.value or 0) < 0 or (sh_ev.value or 0) > max_lshift)):
+                if sh_ev.is_overflow or sh_ev.exceeds(max_lshift) or (sh_ev.kind == "EXACT" and (sh_ev.value or 0) < 0):
                     _add(
                         "REJECT_CLOAK_BITSHIFT_BOMB",
                         f"Left-shift ({sh_ev.kind}:{sh_ev.value}) outside [0, {max_lshift}]",
@@ -1065,36 +1296,45 @@ def check_python_source_v3(
                     _add("REJECT_CLOAK_BITSHIFT_BOMB", "Dynamic compound left-shift amplification rejected", expr)
             elif isinstance(expr.op, ast.Mult):
                 for seq_side, mul_side in ((expr.left, expr.right), (expr.right, expr.left)):
-                    seq_len = _infer_seq_min_len(seq_side)
+                    seq_len = _infer_seq_min_len(seq_side, seq_lens, env)
                     if seq_len is not None and seq_len > 0:
                         rep_ev = _eval_int_v3(mul_side, env)
-                        if rep_ev.kind == "OVERFLOW_POS" or (rep_ev.kind == "EXACT" and (rep_ev.value or 0) * seq_len > max_seq_repeat):
+                        if rep_ev.kind == "OVERFLOW_POS" or (rep_ev.kind in ("EXACT", "UPPER_POS") and (rep_ev.value or 0) * seq_len > max_seq_repeat):
                             _add(
                                 "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
                                 f"Sequence repetition size exceeds max_seq_repeat={max_seq_repeat}",
                                 expr,
                             )
             elif isinstance(expr.op, ast.Mod):
-                uleft = _unwrap_named_expr(expr.left)
-                if isinstance(uleft, ast.Constant) and isinstance(uleft.value, (str, bytes)):
-                    tmpl = uleft.value.decode("latin-1") if isinstance(uleft.value, bytes) else uleft.value
-                    pw, p_ovf = _max_pct_format_width(tmpl, expr.right, env)
-                    if p_ovf or pw > max_seq_repeat:
-                        _add(
-                            "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
-                            f"%-format width ({'OVERFLOW' if p_ovf else pw}) exceeds max_seq_repeat={max_seq_repeat}",
-                            expr,
-                        )
+                if isinstance(uleft, ast.Constant) and isinstance(uleft.value, str):
+                    for m in _PRINTF_WIDTH_RE.finditer(uleft.value):
+                        if int(m.group(1)) > max_seq_repeat:
+                            _add(
+                                "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
+                                f"Printf %-format width {m.group(1)} exceeds max_seq_repeat={max_seq_repeat}",
+                                expr,
+                            )
+                    if _PRINTF_STAR_RE.search(uleft.value):
+                        r_candidates = list(uright.elts) if isinstance(uright, ast.Tuple) else [uright]
+                        for rc in r_candidates:
+                            wev = _eval_int_v3(rc, env)
+                            if wev.exceeds(max_seq_repeat):
+                                _add(
+                                    "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
+                                    f"Dynamic printf %* width ({wev.kind}:{wev.value}) exceeds max_seq_repeat={max_seq_repeat}",
+                                    expr,
+                                )
             return 1 + lw + rw
 
         if isinstance(expr, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
             comp_env = dict(env)
             comp_al = dict(aliases)
+            comp_sq = dict(seq_lens)
             comp_prod = 1
             iter_overhead = 0
             comp_alias_variants: List[Dict[str, str]] = [comp_al]
             for gen in expr.generators:
-                iter_overhead += _audit_expr_nodes(gen.iter, comp_env, comp_al)
+                iter_overhead += _audit_expr_nodes(gen.iter, comp_env, comp_al, comp_sq, fn_work)
                 unb_reason = _is_unbounded_iterator_call(gen.iter, comp_al)
                 if unb_reason is not None:
                     _add(
@@ -1102,9 +1342,14 @@ def check_python_source_v3(
                         f"Unbounded iterator {unb_reason} inside comprehension",
                         expr,
                     )
+                trips = _iter_trips(gen.iter, comp_env, comp_al, emit_findings=False)
+                ub_iter = _literal_iter_worst_int_bound(gen.iter, comp_env)
                 for nm in _collect_assigned_names([gen.target]):
                     comp_env.pop(nm, None)
                     comp_al.pop(nm, None)
+                    comp_sq.pop(nm, None)
+                if isinstance(gen.target, ast.Name) and ub_iter is not None:
+                    comp_env[gen.target.id] = ub_iter
                 u_gen_iter = _unwrap_named_expr(gen.iter)
                 if isinstance(gen.target, ast.Name) and isinstance(u_gen_iter, (ast.Tuple, ast.List, ast.Set)):
                     found_als = [al for el in u_gen_iter.elts if (al := _resolve_alias_rhs(el, comp_al)) is not None]
@@ -1115,8 +1360,7 @@ def check_python_source_v3(
                             alt_map[gen.target.id] = extra_al
                             comp_alias_variants.append(alt_map)
                 for cond in gen.ifs:
-                    iter_overhead += _audit_expr_nodes(cond, comp_env, comp_al)
-                trips = _iter_trips(gen.iter, comp_env, comp_al, emit_findings=False)
+                    iter_overhead += _audit_expr_nodes(cond, comp_env, comp_al, comp_sq, fn_work)
                 comp_prod *= max(1, trips)
                 if comp_prod > max_total_work:
                     _add(
@@ -1127,9 +1371,12 @@ def check_python_source_v3(
             elt_w = 0
             for var_al in comp_alias_variants:
                 w_var = (
-                    _audit_expr_nodes(expr.elt, dict(comp_env), dict(var_al))
+                    _audit_expr_nodes(expr.elt, dict(comp_env), dict(var_al), dict(comp_sq), fn_work)
                     if not isinstance(expr, ast.DictComp)
-                    else (_audit_expr_nodes(expr.key, dict(comp_env), dict(var_al)) + _audit_expr_nodes(expr.value, dict(comp_env), dict(var_al)))
+                    else (
+                        _audit_expr_nodes(expr.key, dict(comp_env), dict(var_al), dict(comp_sq), fn_work)
+                        + _audit_expr_nodes(expr.value, dict(comp_env), dict(var_al), dict(comp_sq), fn_work)
+                    )
                 )
                 elt_w = max(elt_w, w_var)
             comp_total = iter_overhead + comp_prod * max(1, elt_w)
@@ -1144,14 +1391,107 @@ def check_python_source_v3(
         work = 1
         for child in ast.iter_child_nodes(expr):
             if isinstance(child, ast.expr):
-                work += _audit_expr_nodes(child, env, aliases)
+                work += _audit_expr_nodes(child, env, aliases, seq_lens, fn_work)
         return work
 
-    def _block_work_v3(stmts: Sequence[ast.stmt], init_env: Mapping[str, IntEval], init_aliases: Mapping[str, str]) -> int:
-        """Flow-sensitive per-scope block auditor covering all AST expression slots (closes D2, D3, D4, D6, D7, D9)."""
+    def _audit_match_pattern(
+        pat: ast.AST,
+        subj_node: ast.AST,
+        snap_env: Mapping[str, IntEval],
+        snap_aliases: Mapping[str, str],
+        snap_seq_lens: Mapping[str, int],
+        case_env: Dict[str, IntEval],
+        case_aliases: Dict[str, str],
+        case_seq_lens: Dict[str, int],
+        fn_work: Mapping[str, int],
+        *,
+        top_level: bool = False,
+    ) -> int:
+        pw = 1
+        if hasattr(ast, "MatchValue") and isinstance(pat, ast.MatchValue):
+            pw += _audit_expr_nodes(pat.value, case_env, case_aliases, case_seq_lens, fn_work)
+            return pw
+        if hasattr(ast, "MatchClass") and isinstance(pat, ast.MatchClass):
+            pw += _audit_expr_nodes(pat.cls, case_env, case_aliases, case_seq_lens, fn_work)
+            for sp in pat.patterns:
+                pw += _audit_match_pattern(sp, subj_node, snap_env, snap_aliases, snap_seq_lens, case_env, case_aliases, case_seq_lens, fn_work)
+            for kp in pat.kwd_patterns:
+                pw += _audit_match_pattern(kp, subj_node, snap_env, snap_aliases, snap_seq_lens, case_env, case_aliases, case_seq_lens, fn_work)
+            return pw
+        if hasattr(ast, "MatchMapping") and isinstance(pat, ast.MatchMapping):
+            for k in pat.keys:
+                pw += _audit_expr_nodes(k, case_env, case_aliases, case_seq_lens, fn_work)
+            for vp in pat.patterns:
+                pw += _audit_match_pattern(vp, subj_node, snap_env, snap_aliases, snap_seq_lens, case_env, case_aliases, case_seq_lens, fn_work)
+            if pat.rest:
+                case_env.pop(pat.rest, None)
+                case_aliases.pop(pat.rest, None)
+                case_seq_lens.pop(pat.rest, None)
+            return pw
+        if hasattr(ast, "MatchSequence") and isinstance(pat, ast.MatchSequence):
+            usubj = _unwrap_named_expr(subj_node)
+            if (
+                top_level
+                and isinstance(usubj, (ast.Tuple, ast.List))
+                and len(usubj.elts) == len(pat.patterns)
+                and not any(hasattr(ast, "MatchStar") and isinstance(p, ast.MatchStar) for p in pat.patterns)
+                and not any(isinstance(e, ast.Starred) for e in usubj.elts)
+            ):
+                for sp, el in zip(pat.patterns, usubj.elts):
+                    pw += _audit_match_pattern(sp, el, snap_env, snap_aliases, snap_seq_lens, case_env, case_aliases, case_seq_lens, fn_work, top_level=True)
+                return pw
+            for sp in pat.patterns:
+                pw += _audit_match_pattern(sp, subj_node, snap_env, snap_aliases, snap_seq_lens, case_env, case_aliases, case_seq_lens, fn_work)
+            return pw
+        if hasattr(ast, "MatchOr") and isinstance(pat, ast.MatchOr):
+            for sp in pat.patterns:
+                pw += _audit_match_pattern(sp, subj_node, snap_env, snap_aliases, snap_seq_lens, case_env, case_aliases, case_seq_lens, fn_work)
+            for nm in _collect_assigned_names([pat]):
+                case_env.pop(nm, None)
+                case_aliases.pop(nm, None)
+                case_seq_lens.pop(nm, None)
+            return pw
+        if hasattr(ast, "MatchStar") and isinstance(pat, ast.MatchStar):
+            if pat.name:
+                case_env.pop(pat.name, None)
+                case_aliases.pop(pat.name, None)
+                case_seq_lens.pop(pat.name, None)
+            return pw
+        if hasattr(ast, "MatchAs") and isinstance(pat, ast.MatchAs):
+            if pat.pattern is not None:
+                pw += _audit_match_pattern(pat.pattern, subj_node, snap_env, snap_aliases, snap_seq_lens, case_env, case_aliases, case_seq_lens, fn_work, top_level=top_level)
+            if pat.name:
+                if top_level and pat.pattern is None:
+                    ev_up, al_up, sq_up = _plan_target_bindings(ast.Name(id=pat.name, ctx=ast.Store()), subj_node, snap_env, snap_aliases, snap_seq_lens)
+                    _apply_planned_bindings(case_env, case_aliases, ev_up, al_up, case_seq_lens, sq_up)
+                else:
+                    case_env.pop(pat.name, None)
+                    case_aliases.pop(pat.name, None)
+                    case_seq_lens.pop(pat.name, None)
+            return pw
+        return pw
+
+    def _block_work_v3(
+        stmts: Sequence[ast.stmt],
+        init_env: Mapping[str, IntEval],
+        init_aliases: Mapping[str, str],
+        init_seq_lens: Optional[Mapping[str, int]] = None,
+        init_fn_work: Optional[Mapping[str, int]] = None,
+    ) -> int:
+        """Flow-sensitive per-scope block auditor covering all AST slots (closes D2..D16)."""
         env: Dict[str, IntEval] = dict(init_env)
         aliases: Dict[str, str] = dict(init_aliases)
+        seq_lens: Dict[str, int] = dict(init_seq_lens) if init_seq_lens is not None else {}
+        fn_work: Dict[str, int] = dict(init_fn_work) if init_fn_work is not None else {}
         total = 0
+
+        if disallow_recursion:
+            for rec_name, rec_node in _find_recursive_functions_in_stmts(stmts):
+                _add(
+                    "REJECT_CLOAK_RECURSION_AMPLIFICATION",
+                    f"Function '{rec_name}' participates in a direct or mutual recursion cycle",
+                    rec_node,
+                )
 
         for s in stmts:
             if isinstance(s, ast.Import):
@@ -1159,21 +1499,40 @@ def check_python_source_v3(
                     root_mod = alias.name.split(".")[0]
                     if root_mod in FORBIDDEN_MODULES:
                         _add("REJECT_AST_FORBIDDEN_IMPORT", f"Forbidden module import: {alias.name}", s)
+                    bound_nm = alias.asname or root_mod
+                    env.pop(bound_nm, None)
+                    seq_lens.pop(bound_nm, None)
+                    fn_work.pop(bound_nm, None)
+                    if alias.name == "itertools":
+                        aliases[bound_nm] = "mod:itertools"
+                    else:
+                        aliases.pop(bound_nm, None)
                 total += 1
             elif isinstance(s, ast.ImportFrom):
                 mod = (s.module or "").split(".")[0]
                 if mod in FORBIDDEN_MODULES:
                     _add("REJECT_AST_FORBIDDEN_IMPORT", f"Forbidden module import: {s.module}", s)
+                for alias in s.names:
+                    if alias.name == "*":
+                        continue
+                    bound_nm = alias.asname or alias.name
+                    env.pop(bound_nm, None)
+                    seq_lens.pop(bound_nm, None)
+                    fn_work.pop(bound_nm, None)
+                    if (s.module or "") == "itertools" and alias.name in _ITERTOOLS_FNS:
+                        aliases[bound_nm] = f"itertools:{alias.name}"
+                    else:
+                        aliases.pop(bound_nm, None)
                 total += 1
             elif isinstance(s, ast.Assign):
-                stmt_w = 1 + _audit_expr_nodes(s.value, env, aliases)
+                stmt_w = 1 + _audit_expr_nodes(s.value, env, aliases, seq_lens, fn_work)
                 for tgt in s.targets:
-                    stmt_w += _audit_expr_nodes(tgt, env, aliases)
-                snap_env, snap_al = dict(env), dict(aliases)
+                    stmt_w += _audit_expr_nodes(tgt, env, aliases, seq_lens, fn_work)
+                snap_env, snap_al, snap_sq = dict(env), dict(aliases), dict(seq_lens)
                 cmap = _extract_container_alias_map(s.value, snap_al)
                 for tgt in s.targets:
-                    ev_up, al_up = _plan_target_bindings(tgt, s.value, snap_env, snap_al)
-                    _apply_planned_bindings(env, aliases, ev_up, al_up)
+                    ev_up, al_up, sq_up = _plan_target_bindings(tgt, s.value, snap_env, snap_al, snap_sq)
+                    _apply_planned_bindings(env, aliases, ev_up, al_up, seq_lens, sq_up)
                     if isinstance(tgt, ast.Name):
                         if cmap is not None:
                             container_aliases[tgt.id] = cmap
@@ -1182,42 +1541,54 @@ def check_python_source_v3(
                     else:
                         for nm in _collect_assigned_names([tgt]):
                             container_aliases.pop(nm, None)
+                    for nm in _collect_assigned_names([tgt]):
+                        if isinstance(tgt, ast.Name) and isinstance(s.value, ast.Name) and s.value.id in fn_work:
+                            fn_work[tgt.id] = fn_work[s.value.id]
+                        else:
+                            fn_work.pop(nm, None)
                 total += stmt_w
             elif isinstance(s, ast.AnnAssign):
-                stmt_w = 1 + _audit_expr_nodes(s.annotation, env, aliases) + _audit_expr_nodes(s.value, env, aliases)
+                stmt_w = 1 + _audit_expr_nodes(s.annotation, env, aliases, seq_lens, fn_work) + _audit_expr_nodes(s.value, env, aliases, seq_lens, fn_work)
                 if s.value is not None:
-                    ev_up, al_up = _plan_target_bindings(s.target, s.value, dict(env), dict(aliases))
-                    _apply_planned_bindings(env, aliases, ev_up, al_up)
+                    ev_up, al_up, sq_up = _plan_target_bindings(s.target, s.value, dict(env), dict(aliases), dict(seq_lens))
+                    _apply_planned_bindings(env, aliases, ev_up, al_up, seq_lens, sq_up)
+                for nm in _collect_assigned_names([s.target]):
+                    fn_work.pop(nm, None)
                 total += stmt_w
             elif isinstance(s, ast.AugAssign):
-                stmt_w = 1 + _audit_expr_nodes(s.target, env, aliases) + _audit_expr_nodes(s.value, env, aliases)
+                stmt_w = 1 + _audit_expr_nodes(s.target, env, aliases, seq_lens, fn_work) + _audit_expr_nodes(s.value, env, aliases, seq_lens, fn_work)
                 uval = _unwrap_named_expr(s.value)
                 if isinstance(s.op, ast.Pow):
                     if isinstance(uval, ast.BinOp) and isinstance(uval.op, (ast.Pow, ast.LShift)):
                         _add("REJECT_CLOAK_EXPONENTIAL_BOMB", "Nested exponential/shift tower in **= rejected", s)
                     exp_ev = _eval_int_v3(s.value, env)
-                    if exp_ev.kind == "OVERFLOW_POS" or (exp_ev.kind == "EXACT" and (exp_ev.value or 0) > max_pow_exp):
+                    if exp_ev.exceeds(max_pow_exp):
                         _add("REJECT_CLOAK_EXPONENTIAL_BOMB", f"Augmented exponent exceeds max_pow_exp={max_pow_exp}", s)
                 elif isinstance(s.op, ast.LShift):
                     sh_ev = _eval_int_v3(s.value, env)
-                    if sh_ev.is_overflow or (sh_ev.kind == "EXACT" and ((sh_ev.value or 0) < 0 or (sh_ev.value or 0) > max_lshift)):
+                    if sh_ev.is_overflow or sh_ev.exceeds(max_lshift) or (sh_ev.kind == "EXACT" and (sh_ev.value or 0) < 0):
                         _add("REJECT_CLOAK_BITSHIFT_BOMB", f"Augmented left-shift outside [0, {max_lshift}]", s)
                 elif isinstance(s.op, ast.Mult):
                     rep_ev = _eval_int_v3(s.value, env)
-                    if rep_ev.kind == "OVERFLOW_POS" or (rep_ev.kind == "EXACT" and (rep_ev.value or 0) > max_seq_repeat):
+                    base_len = seq_lens.get(s.target.id, 1) if isinstance(s.target, ast.Name) else 1
+                    if rep_ev.kind == "OVERFLOW_POS" or (rep_ev.kind in ("EXACT", "UPPER_POS") and (rep_ev.value or 0) * max(1, base_len) > max_seq_repeat):
                         _add("REJECT_CLOAK_MEMORY_REPEAT_BOMB", f"Augmented repetition factor exceeds max_seq_repeat={max_seq_repeat}", s)
                 for nm in _collect_assigned_names([s.target]):
                     env.pop(nm, None)
                     aliases.pop(nm, None)
+                    seq_lens.pop(nm, None)
+                    fn_work.pop(nm, None)
                 total += stmt_w
             elif isinstance(s, ast.Delete):
-                stmt_w = 1 + sum(_audit_expr_nodes(t, env, aliases) for t in s.targets)
+                stmt_w = 1 + sum(_audit_expr_nodes(t, env, aliases, seq_lens, fn_work) for t in s.targets)
                 for nm in _collect_assigned_names([s]):
                     env.pop(nm, None)
                     aliases.pop(nm, None)
+                    seq_lens.pop(nm, None)
+                    fn_work.pop(nm, None)
                 total += stmt_w
             elif isinstance(s, (ast.For, ast.AsyncFor)):
-                iter_w = _audit_expr_nodes(s.iter, env, aliases)
+                iter_w = _audit_expr_nodes(s.iter, env, aliases, seq_lens, fn_work)
                 unb_for = _is_unbounded_iterator_call(s.iter, aliases)
                 if unb_for is not None and not _has_own_loop_exit(s.body):
                     _add(
@@ -1226,11 +1597,16 @@ def check_python_source_v3(
                         s,
                     )
                 trips = _iter_trips(s.iter, env, aliases, emit_findings=False)
+                ub_iter = _literal_iter_worst_int_bound(s.iter, env)
                 mutated = _collect_assigned_names([s])
                 loop_env = {k: v for k, v in env.items() if k not in mutated}
                 loop_aliases = {k: v for k, v in aliases.items() if k not in mutated}
-                inner = max(1, _block_work_v3(s.body, loop_env, loop_aliases))
-                orelse_w = _block_work_v3(s.orelse, loop_env, loop_aliases)
+                loop_seq = {k: v for k, v in seq_lens.items() if k not in mutated}
+                loop_fnw = {k: v for k, v in fn_work.items() if k not in mutated}
+                if isinstance(s.target, ast.Name) and ub_iter is not None and s.target.id not in _collect_assigned_names(s.body):
+                    loop_env[s.target.id] = ub_iter
+                inner = max(1, _block_work_v3(s.body, loop_env, loop_aliases, loop_seq, loop_fnw))
+                orelse_w = _block_work_v3(s.orelse, loop_env, loop_aliases, loop_seq, loop_fnw)
                 loop_work = iter_w + trips * inner + orelse_w
                 if loop_work > max_total_work:
                     _add(
@@ -1241,12 +1617,16 @@ def check_python_source_v3(
                 for nm in mutated:
                     env.pop(nm, None)
                     aliases.pop(nm, None)
+                    seq_lens.pop(nm, None)
+                    fn_work.pop(nm, None)
                 total += loop_work
             elif isinstance(s, ast.While):
                 mutated = _collect_assigned_names(s.body)
                 test_env = {k: v for k, v in env.items() if k not in mutated}
                 test_aliases = {k: v for k, v in aliases.items() if k not in mutated}
-                test_w = _audit_expr_nodes(s.test, test_env, test_aliases)
+                test_seq = {k: v for k, v in seq_lens.items() if k not in mutated}
+                test_fnw = {k: v for k, v in fn_work.items() if k not in mutated}
+                test_w = _audit_expr_nodes(s.test, test_env, test_aliases, test_seq, test_fnw)
                 const_bool = _eval_bool_v3(s.test, test_env)
                 if const_bool is True and not _has_own_loop_exit(s.body):
                     _add(
@@ -1254,53 +1634,92 @@ def check_python_source_v3(
                         "Unbounded constant-true while loop without scope-local break/return/raise",
                         s,
                     )
-                inner = max(1, _block_work_v3(s.body, test_env, test_aliases))
-                orelse_w = _block_work_v3(s.orelse, test_env, test_aliases)
+                inner = max(1, _block_work_v3(s.body, test_env, test_aliases, test_seq, test_fnw))
+                orelse_w = _block_work_v3(s.orelse, test_env, test_aliases, test_seq, test_fnw)
                 for nm in mutated | _collect_assigned_names([s.test]):
                     env.pop(nm, None)
                     aliases.pop(nm, None)
+                    seq_lens.pop(nm, None)
+                    fn_work.pop(nm, None)
                 total += test_w + 256 * inner + orelse_w
             elif isinstance(s, ast.If):
-                test_w = _audit_expr_nodes(s.test, env, aliases)
-                bw = _block_work_v3(s.body, env, aliases)
-                ow = _block_work_v3(s.orelse, env, aliases)
+                test_w = _audit_expr_nodes(s.test, env, aliases, seq_lens, fn_work)
+                bw = _block_work_v3(s.body, env, aliases, seq_lens, fn_work)
+                ow = _block_work_v3(s.orelse, env, aliases, seq_lens, fn_work)
                 for nm in _collect_assigned_names(s.body) | _collect_assigned_names(s.orelse):
                     env.pop(nm, None)
                     aliases.pop(nm, None)
+                    seq_lens.pop(nm, None)
+                    fn_work.pop(nm, None)
                 total += 1 + test_w + max(bw, ow)
             elif isinstance(s, ast.Try) or (hasattr(ast, "TryStar") and isinstance(s, ast.TryStar)):
-                try_w = _block_work_v3(s.body, env, aliases) + _block_work_v3(s.orelse, env, aliases) + _block_work_v3(s.finalbody, env, aliases)
+                try_w = (
+                    _block_work_v3(s.body, env, aliases, seq_lens, fn_work)
+                    + _block_work_v3(s.orelse, env, aliases, seq_lens, fn_work)
+                    + _block_work_v3(s.finalbody, env, aliases, seq_lens, fn_work)
+                )
                 for handler in s.handlers:
-                    try_w += _block_work_v3(handler.body, env, aliases)
+                    if handler.type is not None:
+                        try_w += _audit_expr_nodes(handler.type, env, aliases, seq_lens, fn_work)
+                    h_env, h_al, h_sq = dict(env), dict(aliases), dict(seq_lens)
+                    if handler.name:
+                        h_env.pop(handler.name, None)
+                        h_al.pop(handler.name, None)
+                        h_sq.pop(handler.name, None)
+                    try_w += _block_work_v3(handler.body, h_env, h_al, h_sq, fn_work)
                 for nm in _collect_assigned_names([s]):
                     env.pop(nm, None)
                     aliases.pop(nm, None)
+                    seq_lens.pop(nm, None)
+                    fn_work.pop(nm, None)
                 total += max(1, try_w)
             elif isinstance(s, (ast.With, ast.AsyncWith)):
                 with_w = 1
                 for item in s.items:
-                    with_w += _audit_expr_nodes(item.context_expr, env, aliases)
-                with_w += _block_work_v3(s.body, env, aliases)
+                    with_w += _audit_expr_nodes(item.context_expr, env, aliases, seq_lens, fn_work)
+                with_w += _block_work_v3(s.body, env, aliases, seq_lens, fn_work)
                 for nm in _collect_assigned_names([s]):
                     env.pop(nm, None)
                     aliases.pop(nm, None)
+                    seq_lens.pop(nm, None)
+                    fn_work.pop(nm, None)
                 total += with_w
             elif hasattr(ast, "Match") and isinstance(s, ast.Match):
-                subj_w = _audit_expr_nodes(s.subject, env, aliases)
-                case_w = max((_block_work_v3(c.body, env, aliases) for c in s.cases), default=0)
+                subj_w = _audit_expr_nodes(s.subject, env, aliases, seq_lens, fn_work)
+                snap_env, snap_al, snap_sq = dict(env), dict(aliases), dict(seq_lens)
+                max_case_w = 0
+                for c in s.cases:
+                    c_env, c_al, c_sq = dict(snap_env), dict(snap_al), dict(snap_sq)
+                    pat_w = _audit_match_pattern(
+                        c.pattern,
+                        s.subject,
+                        snap_env,
+                        snap_al,
+                        snap_sq,
+                        c_env,
+                        c_al,
+                        c_sq,
+                        fn_work,
+                        top_level=True,
+                    )
+                    guard_w = _audit_expr_nodes(c.guard, c_env, c_al, c_sq, fn_work) if c.guard is not None else 0
+                    body_w = _block_work_v3(c.body, c_env, c_al, c_sq, fn_work)
+                    max_case_w = max(max_case_w, pat_w + guard_w + body_w)
                 for nm in _collect_assigned_names([s]):
                     env.pop(nm, None)
                     aliases.pop(nm, None)
-                total += 1 + subj_w + case_w
+                    seq_lens.pop(nm, None)
+                    fn_work.pop(nm, None)
+                total += 1 + subj_w + max_case_w
             elif isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 hdr_w = 0
                 for dec in s.decorator_list:
-                    hdr_w += _audit_expr_nodes(dec, env, aliases)
+                    hdr_w += _audit_expr_nodes(dec, env, aliases, seq_lens, fn_work)
                 for dft in s.args.defaults:
-                    hdr_w += _audit_expr_nodes(dft, env, aliases)
+                    hdr_w += _audit_expr_nodes(dft, env, aliases, seq_lens, fn_work)
                 for kdft in s.args.kw_defaults:
                     if kdft is not None:
-                        hdr_w += _audit_expr_nodes(kdft, env, aliases)
+                        hdr_w += _audit_expr_nodes(kdft, env, aliases, seq_lens, fn_work)
                 if _is_dead_param_constant_oracle_v3(s, env):
                     _add(
                         "REJECT_AST_TRIVIAL_CONSTANT_ORACLE_SPOOF",
@@ -1315,7 +1734,10 @@ def check_python_source_v3(
                 fn_env = {k: v for k, v in env.items() if k not in param_names}
                 fn_aliases = {k: v for k, v in aliases.items() if k not in param_names}
                 _bind_default_arg_aliases(s.args, aliases, fn_aliases)
-                fn_w = hdr_w + _block_work_v3(s.body, fn_env, fn_aliases)
+                fn_seq = {k: v for k, v in seq_lens.items() if k not in param_names}
+                fn_inner_w = {k: v for k, v in fn_work.items() if k not in param_names and k != s.name}
+                body_only_w = _block_work_v3(s.body, fn_env, fn_aliases, fn_seq, fn_inner_w)
+                fn_w = hdr_w + body_only_w
                 if fn_w > max_total_work:
                     _add(
                         "REJECT_CLOAK_NESTED_WORK_AMPLIFICATION",
@@ -1324,24 +1746,28 @@ def check_python_source_v3(
                     )
                 env.pop(s.name, None)
                 aliases.pop(s.name, None)
+                seq_lens.pop(s.name, None)
+                fn_work[s.name] = max(1, body_only_w)
                 total += fn_w
             elif isinstance(s, ast.ClassDef):
                 cls_w = 0
                 for dec in s.decorator_list:
-                    cls_w += _audit_expr_nodes(dec, env, aliases)
+                    cls_w += _audit_expr_nodes(dec, env, aliases, seq_lens, fn_work)
                 for base in s.bases:
-                    cls_w += _audit_expr_nodes(base, env, aliases)
+                    cls_w += _audit_expr_nodes(base, env, aliases, seq_lens, fn_work)
                 for kw in s.keywords:
-                    cls_w += _audit_expr_nodes(kw.value, env, aliases)
-                cls_w += _block_work_v3(s.body, env, aliases)
+                    cls_w += _audit_expr_nodes(kw.value, env, aliases, seq_lens, fn_work)
+                cls_w += _block_work_v3(s.body, env, aliases, seq_lens, fn_work)
                 env.pop(s.name, None)
                 aliases.pop(s.name, None)
+                seq_lens.pop(s.name, None)
+                fn_work.pop(s.name, None)
                 total += cls_w
             else:
                 stmt_w = 1
                 for sub in ast.iter_child_nodes(s):
                     if isinstance(sub, ast.expr):
-                        stmt_w += _audit_expr_nodes(sub, env, aliases)
+                        stmt_w += _audit_expr_nodes(sub, env, aliases, seq_lens, fn_work)
                 total += stmt_w
 
             if total > max_total_work:
@@ -1373,7 +1799,7 @@ def check_python_source_v3(
                 },
             )
 
-    est_work = _block_work_v3(tree.body, {}, {})
+    est_work = _block_work_v3(tree.body, {}, {}, {}, {})
     unique_v = sorted(set(violations))
     if unique_v:
         return ASTGateV3Result(
@@ -2039,7 +2465,411 @@ def run_ast_v31_self_test() -> Dict[str, Any]:
     }
 
 
+
+# ---------------------------------------------------------------------------
+# KONU-4 v3.2: GapScore (arXiv:2610.20162v2), VAS_1/VAS_2 (arXiv:2611.12871v1),
+# and Exact Rational Closed e-BH (arXiv:2610.35821v2 & arXiv:2610.11279v3)
+# ---------------------------------------------------------------------------
+
+def compute_vendi_vs1_vs2_vas1_vas2(sim_matrix: Sequence[Sequence[float]]) -> Dict[str, Any]:
+    """Compute exact Shannon VS_1, Frobenius VS_2, Leave-One-Out VAS_1, and O(N) VAS_2."""
+    base = compute_vendi_vs1_vs2_vas2(sim_matrix)
+    n = len(sim_matrix)
+    if n <= 1:
+        return {**base, "vas1": [0.0] * n}
+    vs1_full = float(base["vs1"])
+    vas1: List[float] = []
+    for i in range(n):
+        sub_mat = [
+            [float(sim_matrix[r][c]) for c in range(n) if c != i]
+            for r in range(n)
+            if r != i
+        ]
+        sub_res = compute_vendi_vs1_vs2_vas2(sub_mat)
+        vas1.append(vs1_full - float(sub_res["vs1"]))
+    return {**base, "vas1": vas1}
+
+
+def compute_gap_detection_scores(
+    demands: Sequence[float],
+    sim_matrix: Sequence[Sequence[float]],
+) -> Dict[str, Any]:
+    """Compute Gap Detection metrics (Yu et al. Oct 2026, arXiv:2610.20162v2).
+
+    GapScore_i = Demand_i * Defensibility_i, where Defensibility_i = 1 - max_{j != i} |K_{ij}|.
+    """
+    n = len(sim_matrix)
+    if len(demands) != n:
+        raise ValueError(f"demands length {len(demands)} != sim_matrix size {n}")
+    if n == 0:
+        return {"defensibility": [], "gap_scores": [], "mean_gap_score": 0.0, "min_gap_score": 0.0}
+    defensibilities: List[float] = []
+    gap_scores: List[float] = []
+    for i in range(n):
+        d_i = max(0.0, min(1.0, float(demands[i])))
+        if n == 1:
+            def_i = 1.0 if float(sim_matrix[0][0]) > 0.0 else 0.0
+        else:
+            max_abs = max(abs(float(sim_matrix[i][j])) for j in range(n) if j != i)
+            def_i = 0.0 if float(sim_matrix[i][i]) <= 0.0 else max(0.0, 1.0 - min(1.0, max_abs))
+        defensibilities.append(def_i)
+        gap_scores.append(d_i * def_i)
+    return {
+        "defensibility": defensibilities,
+        "gap_scores": gap_scores,
+        "mean_gap_score": sum(gap_scores) / n,
+        "min_gap_score": min(gap_scores),
+    }
+
+
+def _to_exact_fraction(val: int | float | str | Fraction) -> Fraction:
+    if isinstance(val, bool):
+        raise TypeError("Boolean is not a valid e-value or alpha level")
+    if isinstance(val, (int, Fraction)):
+        return Fraction(val)
+    if isinstance(val, str):
+        return Fraction(val)
+    if isinstance(val, float):
+        if math.isnan(val) or math.isinf(val):
+            raise ValueError("NaN/Inf is not a valid e-value or alpha level")
+        return Fraction(str(val))
+    raise TypeError(f"Unsupported numeric type: {type(val).__name__}")
+
+
+def closed_ebh_select_exact(
+    evals: Sequence[int | float | str | Fraction],
+    alpha: int | float | str | Fraction = Fraction(1, 10),
+) -> Dict[str, Any]:
+    """Exact rational O(m^2) Closed e-BH / e-Closure selector (Bai & Ramdas 2026 arXiv:2610.35821v2;
+    Ramdas 2026 arXiv:2610.11279v3).
+
+    Certifies the largest prefix R_r = {(1), ..., (r)} in sorted e-value order such that for EVERY
+    non-empty null subset H_0 subseteq [m] (partitioned into u = |H_0 cap R_r| >= 1 and v = |H_0 \\ R_r| >= 0):
+        (u + v) * u <= alpha * r * sum_{i in H_0} E_i.
+    Guarantees exact finite-sample FDR <= alpha under ARBITRARY dependence and strictly dominates
+    baseline Wang-Ramdas e-BH (R_eBH subseteq R_ceBH).
+    """
+    q_alpha = _to_exact_fraction(alpha)
+    if q_alpha <= 0 or q_alpha > 1:
+        raise ValueError(f"alpha must lie in (0, 1], got {alpha}")
+    m = len(evals)
+    if m == 0:
+        return {
+            "m": 0,
+            "alpha": str(q_alpha),
+            "baseline_ebh_k": 0,
+            "closed_ebh_k": 0,
+            "strict_gain": 0,
+            "baseline_ebh_indices": [],
+            "closed_ebh_indices": [],
+            "certificates": {},
+        }
+    exact_e = [_to_exact_fraction(x) for x in evals]
+    if any(ev < 0 for ev in exact_e):
+        raise ValueError("e-values must be non-negative")
+
+    order = sorted(range(m), key=lambda idx: (exact_e[idx], -idx), reverse=True)
+    sorted_e = [exact_e[idx] for idx in order]
+
+    base_k = 0
+    for r in range(1, m + 1):
+        if sorted_e[r - 1] * q_alpha * r >= m:
+            base_k = r
+
+    closed_k = 0
+    certs: Dict[int, Dict[str, Any]] = {}
+    for r in range(1, m + 1):
+        inside = sorted_e[:r]
+        outside = sorted_e[r:]
+        # Suffix sums of smallest u inside elements and smallest v outside elements
+        in_small_sum = [Fraction(0)] * (r + 1)
+        for u in range(1, r + 1):
+            in_small_sum[u] = in_small_sum[u - 1] + inside[r - u]
+        out_len = m - r
+        out_small_sum = [Fraction(0)] * (out_len + 1)
+        for v in range(1, out_len + 1):
+            out_small_sum[v] = out_small_sum[v - 1] + outside[out_len - v]
+
+        admissible = True
+        tightest_slack: Optional[Fraction] = None
+        tightest_uv: Tuple[int, int] = (1, 0)
+        for u in range(1, r + 1):
+            for v in range(0, out_len + 1):
+                lhs = Fraction((u + v) * u)
+                rhs = q_alpha * r * (in_small_sum[u] + out_small_sum[v])
+                slack = rhs - lhs
+                if tightest_slack is None or slack < tightest_slack:
+                    tightest_slack = slack
+                    tightest_uv = (u, v)
+                if slack < 0:
+                    admissible = False
+                    break
+            if not admissible:
+                break
+        if admissible:
+            closed_k = r
+            certs[r] = {
+                "admissible": True,
+                "tightest_u": tightest_uv[0],
+                "tightest_v": tightest_uv[1],
+                "min_slack_exact": str(tightest_slack),
+            }
+
+    return {
+        "m": m,
+        "alpha": str(q_alpha),
+        "baseline_ebh_k": base_k,
+        "closed_ebh_k": closed_k,
+        "strict_gain": closed_k - base_k,
+        "baseline_ebh_indices": order[:base_k],
+        "closed_ebh_indices": order[:closed_k],
+        "certificates": certs,
+    }
+
+
+def build_ast_v32_gap_vas_showcase_pool() -> List[Dict[str, Any]]:
+    """10-operator CreativeDC + IaI + GapScore + Closed e-BH showcase portfolio."""
+    base8 = build_ast_v31_creativedc_iai_showcase_pool()
+    enriched: List[Dict[str, Any]] = []
+    default_evals = ["60", "22", "15", "11", "9", "7", "5", "4"]
+    for idx, item in enumerate(base8):
+        enriched.append({
+            "id": item["id"],
+            "source": item["source"],
+            "demand": 0.95,
+            "e_value": default_evals[idx],
+        })
+    enriched.append({
+        "id": "op9_closed_ebh_suffix_admissibility",
+        "demand": 0.96,
+        "e_value": "4",
+        "source": (
+            "def closed_ebh_rank_admissible(sorted_milli_e, r_cand, alpha_bps):\n"
+            "    m = min(len(sorted_milli_e), 32)\n"
+            "    if r_cand <= 0 or r_cand > m or alpha_bps <= 0:\n"
+            "        return False\n"
+            "    in_suf = [0] * 33\n"
+            "    for u in range(1, 33):\n"
+            "        if u <= r_cand:\n"
+            "            in_suf[u] = in_suf[u - 1] + sorted_milli_e[r_cand - u]\n"
+            "    out_cnt = m - r_cand\n"
+            "    out_suf = [0] * 33\n"
+            "    for v in range(1, 33):\n"
+            "        if v <= out_cnt:\n"
+            "            out_suf[v] = out_suf[v - 1] + sorted_milli_e[m - v]\n"
+            "    for u in range(1, 33):\n"
+            "        if u <= r_cand:\n"
+            "            for v in range(33):\n"
+            "                if v <= out_cnt and (u + v) * u * 10000000 > alpha_bps * r_cand * (in_suf[u] + out_suf[v]):\n"
+            "                    return False\n"
+            "    return True\n"
+        ),
+    })
+    enriched.append({
+        "id": "op10_gap_defensibility_sphere_selector",
+        "demand": 0.96,
+        "e_value": "3",
+        "source": (
+            "def select_max_gap_candidate(demands_bps, cos_matrix_bps):\n"
+            "    best_idx = -1\n"
+            "    best_gap = -1\n"
+            "    n = min(len(demands_bps), len(cos_matrix_bps), 64)\n"
+            "    for i in range(64):\n"
+            "        if i < n:\n"
+            "            max_cos = 0\n"
+            "            row = cos_matrix_bps[i]\n"
+            "            for j in range(64):\n"
+            "                if j < n and i != j:\n"
+            "                    val = row[j] if row[j] >= 0 else -row[j]\n"
+            "                    if val > max_cos:\n"
+            "                        max_cos = val\n"
+            "            defens = 10000 - (max_cos if max_cos <= 10000 else 10000)\n"
+            "            score = (demands_bps[i] * defens) // 10000\n"
+            "            if score > best_gap:\n"
+            "                best_gap = score\n"
+            "                best_idx = i\n"
+            "    return best_idx, best_gap\n"
+        ),
+    })
+    return enriched
+
+
+def audit_ast_operator_gap_vas_ebh_v32(
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    min_qvs2: float = 3.0,
+    min_mean_gap_score: float = 0.45,
+    dyadic_clone_threshold: float = 0.90,
+    ebh_alpha: int | float | str | Fraction = Fraction(1, 5),
+    max_range_bound: int = 10_000,
+) -> Dict[str, Any]:
+    """Audit AST operator portfolio with CloakFEM v3.2, qVS_2, VAS_1/VAS_2, GapScore, and Closed e-BH."""
+    base_rep = audit_ast_operator_vendi_portfolio_v31(
+        candidates,
+        min_qvs2=min_qvs2,
+        dyadic_clone_threshold=dyadic_clone_threshold,
+        strict_all_safe=True,
+        max_range_bound=max_range_bound,
+    )
+    if not candidates:
+        return {
+            **base_rep,
+            "mean_gap_score": 0.0,
+            "min_gap_score": 0.0,
+            "vas1_loo": [],
+            "closed_ebh": closed_ebh_select_exact([], ebh_alpha),
+        }
+
+    wl_maps: List[Dict[str, float]] = []
+    demands: List[float] = []
+    evals: List[Fraction] = []
+    for idx, item in enumerate(candidates):
+        code = str(item.get("source", ""))
+        is_safe = base_rep["members"][idx]["verdict"] == "ACCEPT"
+        try:
+            wl_maps.append(extract_envelope_pruned_wl_features(code))
+        except SyntaxError:
+            wl_maps.append({})
+        raw_d = float(item.get("demand", 1.0 if is_safe else 0.0))
+        demands.append(raw_d if is_safe else 0.0)
+        raw_ev = _to_exact_fraction(item.get("e_value", 10 if is_safe else 0))
+        evals.append(raw_ev if is_safe else Fraction(0))
+
+    sim_wl = _tfidf_cosine_matrix(wl_maps)
+    vas_full = compute_vendi_vs1_vs2_vas1_vas2(sim_wl)
+    gap_rep = compute_gap_detection_scores(demands, sim_wl)
+    ebh_rep = closed_ebh_select_exact(evals, alpha=ebh_alpha)
+
+    violations = list(base_rep["violations"])
+    findings = list(base_rep["findings"])
+    if gap_rep["mean_gap_score"] + 1e-12 < min_mean_gap_score:
+        violations.append("REJECT_AST_VENDI_LOW_GAP_SCORE")
+        findings.append({
+            "code": "REJECT_AST_VENDI_LOW_GAP_SCORE",
+            "message": f"Portfolio mean GapScore={gap_rep['mean_gap_score']:.4f} below min_mean_gap_score={min_mean_gap_score:.4f}",
+            "line": 1,
+        })
+
+    uniq_v = sorted(set(violations))
+    verdict = "ACCEPT" if not uniq_v else "REJECT"
+    return {
+        **base_rep,
+        "verdict": verdict,
+        "primary_code": "AST_V32_GAP_EBH_PORTFOLIO_ACCEPT" if verdict == "ACCEPT" else uniq_v[0],
+        "violations": uniq_v,
+        "findings": findings,
+        "vas1_loo": [round(x, 6) for x in vas_full["vas1"]],
+        "defensibility": [round(x, 6) for x in gap_rep["defensibility"]],
+        "gap_scores": [round(x, 6) for x in gap_rep["gap_scores"]],
+        "mean_gap_score": round(gap_rep["mean_gap_score"], 6),
+        "min_gap_score": round(gap_rep["min_gap_score"], 6),
+        "min_mean_gap_score": min_mean_gap_score,
+        "closed_ebh": ebh_rep,
+        "version": CLOAKFEM_AST_V3_VERSION,
+    }
+
+
+def proofgate_ast_v32_cloudrun_gap_gate_bps(r1, r2, r3, r4, r5, r6):
+    """Pure-AST zero-call/zero-attr/zero-subscript/zero-loop 6-ring supermodular gate for AST v3.2 (bps).
+
+    Matches Lean 4.36.0 `astV32CloudRunGapGateBps`:
+    bool/non-int -> -34000, OOD (<0 or >100 across ALL integers) -> -31000, sub-60 -> -28000,
+    anchors 60^6=6200, 80^6=32360, 100^6=68120, cliff=34200, unit_step>=178, 6-cycle Hessian=+2,
+    live witness (100,100,100,96,98,100)=66108.
+    """
+    if (
+        r1 is True or r1 is False or r2 is True or r2 is False
+        or r3 is True or r3 is False or r4 is True or r4 is False
+        or r5 is True or r5 is False or r6 is True or r6 is False
+    ):
+        return -34000
+    z = 0
+    try:
+        if (
+            (r1 ^ z) != r1 or ((r1 ^ z) * z) is not z
+            or (r2 ^ z) != r2 or ((r2 ^ z) * z) is not z
+            or (r3 ^ z) != r3 or ((r3 ^ z) * z) is not z
+            or (r4 ^ z) != r4 or ((r4 ^ z) * z) is not z
+            or (r5 ^ z) != r5 or ((r5 ^ z) * z) is not z
+            or (r6 ^ z) != r6 or ((r6 ^ z) * z) is not z
+        ):
+            return -34000
+    except:
+        return -34000
+    if r1 < 0 or r1 > 100 or r2 < 0 or r2 > 100 or r3 < 0 or r3 > 100 or r4 < 0 or r4 > 100 or r5 < 0 or r5 > 100 or r6 < 0 or r6 > 100:
+        return -31000
+    if r1 < 60 or r2 < 60 or r3 < 60 or r4 < 60 or r5 < 60 or r6 < 60:
+        return -28000
+    x1 = r1 - 60
+    x2 = r2 - 60
+    x3 = r3 - 60
+    x4 = r4 - 60
+    x5 = r5 - 60
+    x6 = r6 - 60
+    return (
+        6200
+        + 178 * (x1 + x2 + x3 + x4 + x5 + x6)
+        + 2 * (x1 * x2 + x2 * x3 + x3 * x4 + x4 * x5 + x5 * x6 + x6 * x1)
+    )
+
+
+def run_ast_v32_self_test() -> Dict[str, Any]:
+    """Deterministic self-test verifying D7..D16 (18 escapes), GapScore, VAS_1/VAS_2, and Closed e-BH."""
+    v31 = run_ast_v31_self_test()
+    d11_d16_cases = [
+        ("D11b_match_capture_repeat_bomb", "match 10_000_000:\n    case N:\n        [0] * N\n", "REJECT_CLOAK_MEMORY_REPEAT_BOMB"),
+        ("D11c_match_guard_eval_escape", "match 1:\n    case _ if eval('1+1'):\n        pass\n", "REJECT_AST_FORBIDDEN_BUILTIN"),
+        ("D11d_match_pattern_dunder_escape", "x = 1\nmatch 1:\n    case x.__class__:\n        pass\n", "REJECT_AST_DUNDER_ESCAPE"),
+        ("D12a_var_seq_repeat_bomb", "buf = [0]\ny = buf * 10_000_000\n", "REJECT_CLOAK_MEMORY_REPEAT_BOMB"),
+        ("D12b_expandtabs_alloc_bomb", "s = '\t'.expandtabs(100_000_000)\n", "REJECT_CLOAK_MEMORY_REPEAT_BOMB"),
+        ("D13_comp_literal_binding_smuggling", "xs = [i for N in [5_000_000] for i in range(N)]\n", "REJECT_CLOAK_COMPREHENSION_AMPLIFICATION"),
+        ("D14a_fstring_width_alloc_bomb", "s = f'{1:100000000d}'\n", "REJECT_CLOAK_MEMORY_REPEAT_BOMB"),
+        ("D14b_printf_width_alloc_bomb", "s = '%100000000d' % 1\n", "REJECT_CLOAK_MEMORY_REPEAT_BOMB"),
+        ("D15a_func_call_loop_amplification", "def step():\n    return [j for j in range(5000)]\nres = [step() for _ in range(5000)]\n", "REJECT_CLOAK_COMPREHENSION_AMPLIFICATION"),
+        ("D15b_direct_exponential_recursion", "def fib_bomb(k):\n    return 1 if k <= 1 else fib_bomb(k - 1) + fib_bomb(k - 2)\nfib_bomb(80)\n", "REJECT_CLOAK_RECURSION_AMPLIFICATION"),
+        ("D16_itertools_product_explosion", "import itertools\nout = list(itertools.product(range(500), repeat=3))\n", "REJECT_CLOAK_COMBINATORIAL_EXPLOSION"),
+    ]
+    d11_d16_closed = 0
+    for _, code, expected in d11_d16_cases:
+        res = check_python_source_v3(code)
+        if res.verdict == "REJECT" and expected in res.violations:
+            d11_d16_closed += 1
+
+    pool10 = build_ast_v32_gap_vas_showcase_pool()
+    port_rep = audit_ast_operator_gap_vas_ebh_v32(pool10, min_qvs2=3.0, min_mean_gap_score=0.45, ebh_alpha=Fraction(1, 5))
+    sep_witness = closed_ebh_select_exact([10, 3, 2, 0], alpha=Fraction(1, 2))
+    gate_bps = proofgate_ast_v32_cloudrun_gap_gate_bps(100, 100, 100, 96, 98, 100)
+    ok = (
+        v31["verdict"] == "ACCEPT"
+        and d11_d16_closed == len(d11_d16_cases)
+        and port_rep["verdict"] == "ACCEPT"
+        and port_rep["closed_ebh"]["closed_ebh_k"] > port_rep["closed_ebh"]["baseline_ebh_k"]
+        and sep_witness["baseline_ebh_k"] == 1
+        and sep_witness["closed_ebh_k"] == 3
+        and gate_bps == 66108
+    )
+    return {
+        "verdict": "ACCEPT" if ok else "REJECT",
+        "primary_code": "AST_V32_SELFTEST_PASS" if ok else "REJECT_AST_V32_SELFTEST",
+        "violations": [] if ok else ["REJECT_AST_V32_SELFTEST"],
+        "findings": [],
+        "version": CLOAKFEM_AST_V3_VERSION,
+        "d7_d10_closed": v31["d7_d10_closed"],
+        "d11_d16_closed": d11_d16_closed,
+        "d11_d16_total": len(d11_d16_cases),
+        "portfolio_v32": port_rep,
+        "closed_ebh_witness_10_3_2_0": sep_witness,
+        "gate_bps": gate_bps,
+    }
+
 __all__ = [
+    "audit_ast_operator_gap_vas_ebh_v32",
+    "build_ast_v32_gap_vas_showcase_pool",
+    "closed_ebh_select_exact",
+    "compute_gap_detection_scores",
+    "compute_vendi_vs1_vs2_vas1_vas2",
+    "proofgate_ast_v32_cloudrun_gap_gate_bps",
+    "run_ast_v32_self_test",
     "ASTGateV3Result",
     "CLOAKFEM_AST_V3_VERSION",
     "IntEval",

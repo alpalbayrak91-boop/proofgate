@@ -1,0 +1,17 @@
+# Changelog
+
+All notable changes to ProofGate are documented in this file.
+
+## [2.1.0] - 2026-11-29
+
+### Added
+- **Omni-Gate v2.1.0 Multi-Pipeline Stable FDR (`sFDR`) & Bose-Bartroff Certified E-Value Auditor** (`proofgate/v210_sfdr_bose_bartroff_omnigate_auditor.py`, CLI `proofgate check-sfdr-v210`, Action `INPUT_MODE=check-sfdr-v210`): implements inverse-count normalized continuous multi-pipeline allocations with abstention reserve mass (`sFDR <= alpha`, closing `PG-SFDR-D1` naive-frequency inflation and `PG-SFDR-D2` empty-run active-only inflation per Ramdas, arXiv:2611.19585v1) and exact optimal conditional e-value inclusion probabilities `pi_i*(x) = min(1, (alpha/K) * sum_j min(x_i, x_j))` dominating standard `e-BH` (Bose & Bartroff, arXiv:2611.01333v1), plus `ProofGateV210SfdrBoseBartroffOmniGateSoundness.lean` (24/24 Pure-Init Lean 4.36.0 `--trust=0 -DwarningAsError=true` theorems, C++ `leanchecker` verified).
+- **CloakFEM AST v3.2.0 Full Unification (`a385885` + `4c86c2b`)**: combines `D11..D16` static/dynamic format-width bombs, `expandtabs`, 2-arg `iter(callable, sentinel)`, `math.factorial`/`comb`/`perm`, default-argument/container/subscript/comprehension builtin aliasing, PEP 634 `ast.Match` guard/pattern/capture propagation, sequence-variable length tracking, intra-scope recursion amplification (`PG-AST-018`), `itertools` combinatorial explosion (`PG-AST-019`), and `GapScore` + `VAS_1`/`VAS_2` + `Closed e-BH` portfolio gating (`--showcase-v32`, `ProofGateAstV32CloudRunGapVendiSoundness.lean` 23/23 declarations).
+- **RepoReuse AST v2.3.0 Hardened (`16f9e72`)**: `PG-REPOR-001..004` wheel-reinvention gate, `D1..D13` dead-branch/local-receiver/dotted-alias/lambda/async closures, `iai_refactor_clone_to_delegation` AST rewriter, `qVS_1`/`qVS_2` Quality-Weighted Vendi gating (arXiv:2405.02449v1), multi-file UTF-16 SARIF v2.1.0 `source_by_uri` exporter, and `ProofGateRepoReuseCliSarifV23Soundness.lean` (24/24 theorems).
+- **Gate G77 v2.0.0 Hardened & HRD v2.1.1 (`cc55b3b` / `1b70ba1`)**: Lean 4 SemantEq proof-term auditor, Entailment-Graph frontier residue, AuXSpec truth-table agreement, CreativeDC + IaI `qVS_2` showcase (`proofgate check-g77 --v2`), Inventa-JevRSI-AutoQS Harness RPC Durable `check-harness-rpc-durable`, and 78 Pure-Init Lean 4.36.0 theorems across 4 formal modules.
+- **PG-34 CI v2 & v4 Paranoid `.olean` Replay (`ee95935`)**: certified `.olean` SHA-256 cache key, `StatementPin.lean`, TOCTOU digest verification, C++ `leanchecker` replay, and PEP 562 lazy CLI re-export compatible with `python -W error -m proofgate.cli`.
+
+## [2.0.0] - 2026-11-26
+
+### Added
+- Initial 6-layer Omni-Gate suite (Lean 4 faithfulness/vacuity/substance/diff/kernel-replay, Trajectory DIFC + HMAC-SHA256 Macaroons, CloakFEM AST, RFC 6962/8785 Merkle receipts, SLSA v1.0 DSSEv1, SARIF v2.1.0).
