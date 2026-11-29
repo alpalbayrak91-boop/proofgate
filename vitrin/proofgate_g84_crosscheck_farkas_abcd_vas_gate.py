@@ -318,11 +318,13 @@ class FarkasCertVerification:
     tropical_envelope_valid: bool
     total_certified_step_cost: int
     reasons: List[str]
+    farkas_valid: bool = True
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "cert_id": self.cert_id,
             "valid": self.valid,
+            "farkas_valid": self.farkas_valid,
             "tropical_envelope_valid": self.tropical_envelope_valid,
             "total_certified_step_cost": self.total_certified_step_cost,
             "reasons": list(self.reasons),
@@ -335,19 +337,22 @@ def verify_farkas_cost_certificate(
 ) -> FarkasCertVerification:
     """CrossCheck I integer-arithmetic-only Farkas + tropical (max,+) certificate checker.
     Strictly rejects bool/float spoofs, negative Farkas multipliers, negative guard
-    slacks, violated potential decrease inequalities, and tropical max understatements."""
-    reasons: List[str] = []
-    tropical_ok = True
+    slacks, non-telescoping potential jumps (G84-CM-D2), violated potential decrease
+    inequalities, and tropical max understatements."""
+    farkas_reasons: List[str] = []
+    tropical_reasons: List[str] = []
     total_step_cost = 0
 
     if not _is_strict_int(cert.initial_bound) or not _is_strict_int(cert.potential_init):
-        reasons.append("NON_INT_BOUND_OR_POTENTIAL")
-        return FarkasCertVerification(cert.cert_id, False, False, 0, reasons)
+        farkas_reasons.append("NON_INT_BOUND_OR_POTENTIAL")
+        return FarkasCertVerification(cert.cert_id, False, False, 0, farkas_reasons, farkas_valid=False)
 
     if cert.potential_init < 0:
-        reasons.append("NEGATIVE_INITIAL_POTENTIAL")
+        farkas_reasons.append("NEGATIVE_INITIAL_POTENTIAL")
     if cert.initial_bound < cert.potential_init:
-        reasons.append("INITIAL_BOUND_BELOW_POTENTIAL")
+        farkas_reasons.append("INITIAL_BOUND_BELOW_POTENTIAL")
+
+    cur_phi: Optional[int] = cert.potential_init if cert.potential_init >= 0 else None
 
     for tr in cert.transitions:
         ints_ok = (
@@ -358,19 +363,24 @@ def verify_farkas_cost_certificate(
             and all(_is_strict_int(s) for s in tr.guard_slacks)
         )
         if not ints_ok:
-            reasons.append(f"NON_INT_TRANSITION:{tr.name}")
+            farkas_reasons.append(f"NON_INT_TRANSITION:{tr.name}")
             continue
         if len(tr.farkas_multipliers) != len(tr.guard_slacks):
-            reasons.append(f"FARKAS_ARITY_MISMATCH:{tr.name}")
+            farkas_reasons.append(f"FARKAS_ARITY_MISMATCH:{tr.name}")
             continue
         if tr.phi_before < 0 or tr.phi_after < 0 or tr.step_cost < 0:
-            reasons.append(f"NEGATIVE_POTENTIAL_OR_COST:{tr.name}")
+            farkas_reasons.append(f"NEGATIVE_POTENTIAL_OR_COST:{tr.name}")
             continue
         if any(m < 0 for m in tr.farkas_multipliers):
-            reasons.append(f"NEGATIVE_FARKAS_MULTIPLIER:{tr.name}")
+            farkas_reasons.append(f"NEGATIVE_FARKAS_MULTIPLIER:{tr.name}")
             continue
         if any(s < 0 for s in tr.guard_slacks):
-            reasons.append(f"NEGATIVE_GUARD_SLACK:{tr.name}")
+            farkas_reasons.append(f"NEGATIVE_GUARD_SLACK:{tr.name}")
+            continue
+        if cur_phi is not None and tr.phi_before > cur_phi:
+            farkas_reasons.append(
+                f"FARKAS_NON_TELESCOPING_POTENTIAL:{tr.name}(phi_before={tr.phi_before}>cur_phi={cur_phi})"
+            )
             continue
 
         farkas_slack = sum(
@@ -378,37 +388,44 @@ def verify_farkas_cost_certificate(
         )
         # Soundness inequality: phi_after + step_cost + sum(lambda_k * slack_k) <= phi_before
         if tr.phi_after + tr.step_cost + farkas_slack > tr.phi_before:
-            reasons.append(f"FARKAS_STEP_INEQUALITY_VIOLATED:{tr.name}")
+            farkas_reasons.append(f"FARKAS_STEP_INEQUALITY_VIOLATED:{tr.name}")
             continue
+        cur_phi = tr.phi_after
         total_step_cost += tr.step_cost
+
+    if cert.initial_bound >= 0 and total_step_cost > cert.initial_bound:
+        farkas_reasons.append(
+            f"TOTAL_STEP_COST_EXCEEDS_INITIAL_BOUND({total_step_cost}>{cert.initial_bound})"
+        )
 
     for br in cert.tropical_branches:
         if not _is_strict_int(br.claimed_envelope) or not all(_is_strict_int(c) for c in br.arm_costs):
-            tropical_ok = False
-            reasons.append(f"NON_INT_TROPICAL_BRANCH:{br.branch_id}")
+            tropical_reasons.append(f"NON_INT_TROPICAL_BRANCH:{br.branch_id}")
             continue
         if not br.arm_costs:
             continue
         required_max = max(br.arm_costs)
         if br.claimed_envelope < required_max:
-            tropical_ok = False
-            reasons.append(
+            tropical_reasons.append(
                 f"TROPICAL_MAX_UNDERSTATED:{br.branch_id}(claimed={br.claimed_envelope}<max={required_max})"
             )
 
     if ast_fp is not None and not ast_fp.is_stub_or_empty:
         if cert.initial_bound < ast_fp.tropical_min_envelope:
-            tropical_ok = False
-            reasons.append(
+            tropical_reasons.append(
                 f"AST_TROPICAL_ENVELOPE_UNDERSTATED(bound={cert.initial_bound}<ast_min={ast_fp.tropical_min_envelope})"
             )
 
+    farkas_ok = len(farkas_reasons) == 0
+    tropical_ok = len(tropical_reasons) == 0
+    reasons = farkas_reasons + tropical_reasons
     return FarkasCertVerification(
         cert_id=cert.cert_id,
-        valid=(len(reasons) == 0),
+        valid=(farkas_ok and tropical_ok),
         tropical_envelope_valid=tropical_ok,
         total_certified_step_cost=total_step_cost,
         reasons=reasons,
+        farkas_valid=farkas_ok,
     )
 
 
@@ -543,8 +560,8 @@ def evaluate_abcd_debate(
     naive_counts: Counter[str] = Counter(s.answer_key for s in submissions)
     naive_winner = naive_counts.most_common(1)[0][0] if naive_counts else ""
 
-    # Track (family_id, canonical_hash) to detect homogeneous Sybil collusion
-    seen_family_hash: Dict[Tuple[str, str], float] = {}
+    # Track global canonical AST hash + family collisions (closes G84-CM-D3 cross-family Sybil hijack)
+    seen_canonical_hash: Dict[str, str] = {}
     family_dup_counts: Counter[str] = Counter()
     sybil_deduped = 0
 
@@ -553,12 +570,11 @@ def evaluate_abcd_debate(
         conf = max(0.0, min(1.0, float(sub.confidence)))
         if not chk.valid or fp.is_stub_or_empty:
             continue
-        key = (sub.family_id, fp.canonical_hash)
-        if key in seen_family_hash:
+        if fp.canonical_hash in seen_canonical_hash:
             sybil_deduped += 1
             family_dup_counts[sub.family_id] += 1
             continue
-        seen_family_hash[key] = conf
+        seen_canonical_hash[fp.canonical_hash] = sub.family_id
         cluster_scores[sub.answer_key] = cluster_scores.get(sub.answer_key, 0.0) + conf
 
     if not cluster_scores:
@@ -656,27 +672,26 @@ def audit_g84_crosscheck_abcd_vas_pool(
     findings: List[G84Finding] = []
 
     for sub, chk in zip(submissions, cert_checks):
-        if not chk.valid:
-            if not chk.tropical_envelope_valid:
-                findings.append(
-                    G84Finding(
-                        rule_id="PG-G84-TROPICAL-ENVELOPE-VIOLATION",
-                        level="error",
-                        sample_id=sub.submission_id,
-                        message=f"Tropical (max,+) cost envelope understated: {chk.reasons}",
-                        metrics={"cert_id": chk.cert_id, "reasons": chk.reasons},
-                    )
+        if not chk.farkas_valid:
+            findings.append(
+                G84Finding(
+                    rule_id="PG-G84-FARKAS-CERT-INVALID",
+                    level="error",
+                    sample_id=sub.submission_id,
+                    message=f"CrossCheck I integer Farkas certificate rejected: {chk.reasons}",
+                    metrics={"cert_id": chk.cert_id, "reasons": chk.reasons},
                 )
-            else:
-                findings.append(
-                    G84Finding(
-                        rule_id="PG-G84-FARKAS-CERT-INVALID",
-                        level="error",
-                        sample_id=sub.submission_id,
-                        message=f"CrossCheck I integer Farkas certificate rejected: {chk.reasons}",
-                        metrics={"cert_id": chk.cert_id, "reasons": chk.reasons},
-                    )
+            )
+        if not chk.tropical_envelope_valid:
+            findings.append(
+                G84Finding(
+                    rule_id="PG-G84-TROPICAL-ENVELOPE-VIOLATION",
+                    level="error",
+                    sample_id=sub.submission_id,
+                    message=f"Tropical (max,+) cost envelope understated: {chk.reasons}",
+                    metrics={"cert_id": chk.cert_id, "reasons": chk.reasons},
                 )
+            )
 
     gram = build_similarity_gram(fps)
     vs2 = vendi_score_ord2(gram)

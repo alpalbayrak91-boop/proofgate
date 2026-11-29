@@ -4,6 +4,11 @@ Wires vitrin/proofgate_g84_crosscheck_farkas_abcd_vas_gate.py (CrossCheck I inte
 Farkas/tropical verification + AbCD confidence-weighted equivalence debate +
 leave-one-out VAS_2) to a fail-closed Cloud Run HTTP handler, FastAPI APIRouter,
 and pure-stdlib ASGI 3.0 entrypoint.
+
+Hardened in FLEX-202611291224-ED27BA (KONU-3-LEAN4-META-DENETIM):
+- G84-CM-D1: Exact 5-rule catalog parity between /rules and SARIF v2.1.0 driver.
+- G84-CM-D5: RFC 8259 duplicate JSON key rejection, KURAL-3 zero-chr(36) URI/body
+  enforcement, Content-Type media-type gate, and 512 KiB limit across all POST routes.
 """
 from __future__ import annotations
 
@@ -13,13 +18,14 @@ import math
 import sys
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
-# Ensure repo-root vitrin/ is importable whether invoked from repo root or installed package
-_REPO_ROOT = Path(__file__).resolve().parent.parent
-_VITRIN_DIR = _REPO_ROOT / "vitrin"
-if str(_VITRIN_DIR) not in sys.path:
-    sys.path.insert(0, str(_VITRIN_DIR))
+# Ensure vitrin/ or container /app is importable from repo root, package, or Cloud Run
+_THIS_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _THIS_DIR.parent
+for _cand_dir in (_REPO_ROOT / "vitrin", _REPO_ROOT, _THIS_DIR):
+    if _cand_dir.is_dir() and str(_cand_dir) not in sys.path:
+        sys.path.insert(0, str(_cand_dir))
 
 from proofgate_g84_crosscheck_farkas_abcd_vas_gate import (  # type: ignore[import-not-found]
     DEFAULT_MAX_SYBIL_RATIO,
@@ -36,7 +42,7 @@ from proofgate_g84_crosscheck_farkas_abcd_vas_gate import (  # type: ignore[impo
     run_g84_benchmark,
 )
 
-G84_ROUTER_VERSION = "1.0.0"
+G84_ROUTER_VERSION = "1.1.0"
 G84_BASE_PATH = "/v2/audit/g84-farkas-abcd-vas"
 G84_MAX_BODY_BYTES = 524_288  # 512 KiB fail-closed cap
 G84_MAX_SUBMISSIONS = 64
@@ -53,27 +59,27 @@ G84_RULE_CATALOG: Tuple[Dict[str, str], ...] = (
     {
         "id": "PG-G84-FARKAS-CERT-INVALID",
         "level": "error",
-        "summary": "CrossCheck I integer Farkas certificate failed non-negativity, potential, or linear inequality check.",
+        "summary": "CrossCheck I integer-only Farkas cost certificate failed soundness check.",
     },
     {
         "id": "PG-G84-TROPICAL-ENVELOPE-VIOLATION",
         "level": "error",
-        "summary": "Tropical (max, +) branch cost envelope understated relative to branch arm costs.",
+        "summary": "Tropical (max,+) cost envelope understated a branch or AST lower bound.",
     },
     {
         "id": "PG-G84-HOMOGENEOUS-SYBIL-COLLUSION",
         "level": "error",
-        "summary": "Homogeneous Sybil AST clones detected above policy threshold or colluding within a model family.",
+        "summary": "Homogeneous committee submitted alpha-renamed Sybil clones to inflate vote.",
     },
     {
-        "id": "PG-G84-LOW-VENDI-DIVERSITY",
-        "level": "warning",
-        "summary": "Pool order-2 Vendi score (VS_2) fell below configured diversity floor.",
+        "id": "PG-G84-LOW-VENDI",
+        "level": "error",
+        "summary": "Order-2 Vendi score fell below KONU-4 floor.",
     },
     {
-        "id": "PG-G84-LOW-DEBATE-MARGIN",
+        "id": "PG-G84-LOW-CONFIDENCE-DISAGREEMENT",
         "level": "warning",
-        "summary": "AbCD equivalence-cluster confidence margin fell below minimum threshold.",
+        "summary": "AbCD confidence-weighted margin fell below threshold.",
     },
 )
 
@@ -86,15 +92,40 @@ class G84RequestError(ValueError):
         self.status_code = status_code
 
 
+def assert_kural3_zero_chr36(text: str) -> None:
+    """Enforce KURAL-3 zero ASCII-36 invariant across serialized outputs."""
+    if text.encode("utf-8", errors="replace").count(36) != 0:
+        raise ValueError("KURAL-3 violation: forbidden ASCII-36 byte in output")
+
+
+def _has_uri_chr36(url_or_path: str) -> bool:
+    dec = unquote(url_or_path or "")
+    return (
+        (url_or_path or "").encode("utf-8", errors="replace").count(36) != 0
+        or dec.encode("utf-8", errors="replace").count(36) != 0
+    )
+
+
 def canonical_json_bytes_g84(payload: Any) -> bytes:
-    """Deterministic UTF-8 JSON serialization rejecting NaN/Infinity."""
-    return json.dumps(
+    """Deterministic UTF-8 JSON serialization rejecting NaN/Infinity and ASCII-36."""
+    txt = json.dumps(
         payload,
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
         allow_nan=False,
-    ).encode("utf-8")
+    )
+    assert_kural3_zero_chr36(txt)
+    return txt.encode("utf-8")
+
+
+def _reject_duplicate_json_keys(pairs: Sequence[Tuple[str, Any]]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise G84RequestError(f"Duplicate JSON key rejected: {k!r}", status_code=400)
+        out[k] = v
+    return out
 
 
 def _require_strict_int(val: Any, field: str) -> int:
@@ -179,11 +210,30 @@ def _parse_farkas_cert(raw: Any, prefix: str) -> FarkasCostCertificate:
     )
 
 
+def _check_optional_json_content_type(headers: Mapping[str, str]) -> None:
+    ct_val: Optional[str] = None
+    for k, v in headers.items():
+        if k.lower() == "content-type":
+            ct_val = v
+            break
+    if ct_val is None or not ct_val.strip():
+        return
+    media = ct_val.split(";", 1)[0].strip().lower()
+    if media != "application/json" and not (media.startswith("application/") and media.endswith("+json")):
+        raise G84RequestError(
+            "Unsupported Media Type: expected application/json", status_code=415
+        )
+
+
 def parse_g84_audit_request(raw_body: bytes) -> Dict[str, Any]:
     """Parse and strictly validate a G84 audit JSON payload."""
     if len(raw_body) > G84_MAX_BODY_BYTES:
         raise G84RequestError(
             f"Request body exceeds {G84_MAX_BODY_BYTES} byte limit.", status_code=413
+        )
+    if raw_body.count(36) != 0:
+        raise G84RequestError(
+            "KURAL-3 violation: forbidden ASCII-36 byte; write USD only.", status_code=422
         )
     try:
         text = raw_body.decode("utf-8")
@@ -194,7 +244,13 @@ def parse_g84_audit_request(raw_body: bytes) -> Dict[str, Any]:
         raise G84RequestError(f"Non-finite JSON constant rejected: {token}")
 
     try:
-        obj = json.loads(text, parse_constant=_reject_constant)
+        obj = json.loads(
+            text,
+            parse_constant=_reject_constant,
+            object_pairs_hook=_reject_duplicate_json_keys,
+        )
+    except G84RequestError:
+        raise
     except json.JSONDecodeError as exc:
         raise G84RequestError(f"Malformed JSON body: {exc}") from exc
 
@@ -275,6 +331,8 @@ def build_g84_health_payload() -> Dict[str, Any]:
         "gate": "G84-CrossCheckI-Farkas-AbCD-VAS2",
         "router_version": G84_ROUTER_VERSION,
         "schema_version": G84_SCHEMA_VERSION,
+        "currency": "USD",
+        "kural3_chr36_bytes": 0,
         "endpoints": list(G84_ENDPOINTS),
         "rule_count": len(G84_RULE_CATALOG),
     }
@@ -284,6 +342,8 @@ def build_g84_rules_payload() -> Dict[str, Any]:
     return {
         "schema_version": G84_SCHEMA_VERSION,
         "router_version": G84_ROUTER_VERSION,
+        "sarif_version": "2.1.0",
+        "rule_count": len(G84_RULE_CATALOG),
         "rules": [dict(r) for r in G84_RULE_CATALOG],
     }
 
@@ -304,7 +364,18 @@ def handle_g84_farkas_abcd_vas_http(
     raw_body: bytes,
 ) -> Tuple[int, Dict[str, str], bytes]:
     """Cloud Run / ASGI HTTP handler for /v2/audit/g84-farkas-abcd-vas*."""
-    _ = headers  # reserved for future auth/header policies
+    if _has_uri_chr36(url_or_path):
+        return (
+            422,
+            _json_headers(),
+            canonical_json_bytes_g84(
+                {
+                    "error": "KURAL-3 violation: forbidden ASCII-36 byte in URI; write USD only.",
+                    "gate": "G84",
+                    "verdict": "REJECT",
+                }
+            ),
+        )
     verb = (method or "").upper()
     parsed_url = urlsplit(url_or_path or "")
     path = parsed_url.path.rstrip("/") or "/"
@@ -324,6 +395,30 @@ def handle_g84_farkas_abcd_vas_http(
     if path == f"{G84_BASE_PATH}/benchmark":
         if verb != "POST":
             return 405, _json_headers(), canonical_json_bytes_g84({"error": "Method Not Allowed", "allowed": ["POST"]})
+        if len(raw_body) > G84_MAX_BODY_BYTES:
+            return (
+                413,
+                _json_headers(),
+                canonical_json_bytes_g84(
+                    {
+                        "error": f"Request body exceeds {G84_MAX_BODY_BYTES} byte limit.",
+                        "gate": "G84",
+                        "verdict": "ERROR",
+                    }
+                ),
+            )
+        if raw_body.count(36) != 0:
+            return (
+                422,
+                _json_headers(),
+                canonical_json_bytes_g84(
+                    {
+                        "error": "KURAL-3 violation: forbidden ASCII-36 byte; write USD only.",
+                        "gate": "G84",
+                        "verdict": "REJECT",
+                    }
+                ),
+            )
         bench = run_g84_benchmark()
         body = canonical_json_bytes_g84(bench)
         return 200, _json_headers(), body
@@ -332,12 +427,13 @@ def handle_g84_farkas_abcd_vas_http(
         if verb != "POST":
             return 405, _json_headers(), canonical_json_bytes_g84({"error": "Method Not Allowed", "allowed": ["POST"]})
         try:
+            _check_optional_json_content_type(headers)
             req = parse_g84_audit_request(raw_body)
         except G84RequestError as exc:
             return (
                 exc.status_code,
                 _json_headers(),
-                canonical_json_bytes_g84({"error": str(exc), "gate": "G84", "verdict": "ERROR"}),
+                canonical_json_bytes_g84({"error": str(exc), "gate": "G84", "verdict": "REJECT" if exc.status_code == 422 else "ERROR"}),
             )
 
         report: G84AuditReport = audit_g84_crosscheck_abcd_vas_pool(
