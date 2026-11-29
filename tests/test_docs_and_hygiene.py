@@ -30,7 +30,7 @@ class TestDocsAndHygiene(unittest.TestCase):
             if path.is_dir():
                 continue
             rel = path.relative_to(REPO_ROOT).as_posix()
-            if rel.startswith(".git/") or "__pycache__/" in rel or ".egg-info/" in rel:
+            if rel == ".git" or rel.startswith(".git/") or "__pycache__/" in rel or ".egg-info/" in rel:
                 continue
             cnt = path.read_bytes().count(36)
             if cnt:
@@ -103,6 +103,15 @@ class TestDocsAndHygiene(unittest.TestCase):
         for thm in difc_theorems:
             self.assertIn(f"#print axioms {thm}", difc_lean)
 
+        trystar_lean = (REPO_ROOT / "formal" / "ProofGateTryStarContextVarV2Soundness.lean").read_text(encoding="utf-8")
+        self.assertNotIn("sorry", trystar_lean.lower())
+        self.assertIn("set_option autoImplicit false", trystar_lean)
+        self.assertIn("set_option warningAsError true", trystar_lean)
+        trystar_theorems = re.findall(r"(?m)^theorem\s+([A-Za-z0-9_]+)\b", trystar_lean)
+        self.assertGreaterEqual(len(trystar_theorems), 11)
+        for thm in trystar_theorems:
+            self.assertIn(f"#print axioms {thm}", trystar_lean)
+
     def test_repo_wide_zero_host_path_opsec_leaks(self) -> None:
         forbidden_prefix = "/" + "home" + "/" + "alp"
         leaks = []
@@ -110,7 +119,7 @@ class TestDocsAndHygiene(unittest.TestCase):
             if path.is_dir():
                 continue
             rel = path.relative_to(REPO_ROOT).as_posix()
-            if rel.startswith(".git/") or "__pycache__/" in rel or ".pytest_cache/" in rel:
+            if rel == ".git" or rel.startswith(".git/") or "__pycache__/" in rel or ".pytest_cache/" in rel:
                 continue
             txt = path.read_text(encoding="utf-8", errors="ignore")
             if forbidden_prefix in txt:

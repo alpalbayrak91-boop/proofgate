@@ -58,6 +58,14 @@ _RULE_CATALOG: Dict[str, Tuple[str, str, str, str]] = {
     "REJECT_AST_SAFE_RANGE_LIMIT_EXCEEDED": ("PG-AST-005", "Bounded range limit exceeded", "error", "Static range(...) bound exceeds configured deterministic limit."),
     "REJECT_AST_UNBOUNDED_LOOP_DOS": ("PG-AST-006", "Unbounded while loop DoS risk", "error", "Constant-true while loop without break statement rejected."),
     "REJECT_AST_TRIVIAL_CONSTANT_ORACLE_SPOOF": ("PG-AST-007", "Trivial constant-return stub oracle", "error", "Multi-argument function immediately returns a constant literal."),
+    "REJECT_AST_UNANALYZABLE_RANGE": ("PG-AST-008", "Unanalyzable range() call arity", "error", "range() call has invalid arity outside 1..3 arguments."),
+    "REJECT_AST_ZERO_RANGE_STEP": ("PG-AST-009", "Zero step in range()", "error", "range() call uses step=0 which raises ValueError or breaks static bound proofs."),
+    "REJECT_CLOAK_NESTED_WORK_AMPLIFICATION": ("PG-AST-010", "CloakFEM multiplicative loop work amplification", "error", "Nested loop or block multiplicative work exceeds max_total_work envelope."),
+    "REJECT_CLOAK_COMPREHENSION_AMPLIFICATION": ("PG-AST-011", "CloakFEM comprehension product amplification", "error", "Nested comprehension trip product exceeds max_total_work envelope."),
+    "REJECT_CLOAK_EXPONENTIAL_BOMB": ("PG-AST-012", "CloakFEM exponential power ceiling", "error", "Power tower or exponent exceeds max_pow_exp safety ceiling."),
+    "REJECT_CLOAK_BITSHIFT_BOMB": ("PG-AST-013", "CloakFEM bitshift memory amplification", "error", "Bitshift operand exceeds max_lshift safety ceiling."),
+    "REJECT_CLOAK_MEMORY_REPEAT_BOMB": ("PG-AST-014", "CloakFEM sequence repetition allocation ceiling", "error", "Sequence repetition allocation exceeds max_seq_repeat safety ceiling."),
+    "REJECT_AST_TRYSTAR_CONTEXTVAR_LEAK": ("PG-OCEMI-TRYSTAR-CTX-01", "PEP 654 except* cross-clause ContextVar leak", "error", "Unguarded ContextVar mutation/read across consecutive PEP 654 except* handlers without isolated Context.run or unconditional finally reset."),
     "REJECT_THEOREM_DROPPED": ("PG-DIFF-001", "Public theorem dropped across revision", "error", "A theorem from base revision was dropped without an alpha-equivalent counterpart."),
     "REJECT_THEOREM_STATEMENT_CHANGED": ("PG-DIFF-002", "Theorem specification statement mutated", "error", "Theorem kept its name but changed its alpha-normalized proposition."),
     "REJECT_THEOREM_RENAMED": ("PG-DIFF-003", "Theorem renamed under strict diff mode", "warning", "Theorem was alpha-equivalently renamed while rename policy is strict."),
@@ -141,7 +149,7 @@ def span_to_utf16_region(source: str, start_idx: int, end_idx: int) -> Dict[str,
 def rule_id_for_violation(violation_code: str) -> str:
     if violation_code in _RULE_CATALOG:
         return _RULE_CATALOG[violation_code][0]
-    if "AST" in violation_code:
+    if "AST" in violation_code or "CLOAK" in violation_code:
         return "PG-AST-999"
     if "THEOREM" in violation_code or "DIFF" in violation_code:
         return "PG-DIFF-999"
