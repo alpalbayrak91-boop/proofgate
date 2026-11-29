@@ -82,6 +82,16 @@ _RULE_CATALOG: Dict[str, Tuple[str, str, str, str]] = {
     "MACAROON_CAPABILITY_VIOLATION": ("PG-TRAJ-003", "Macaroon HMAC capability or caveat violation", "error", "Trajectory step violated active Macaroon contextual caveats, attempted scope rollback/escalation, or carried a tampered HMAC-SHA256 chain."),
     "MID_TRAJECTORY_SCHEMA_RUGPULL": ("PG-TRAJ-004", "Mid-trajectory MCP tool schema rug-pull", "error", "Tool schema/prompt RFC 8785 JCS SHA-256 mutated mid-trajectory without an explicit TRUSTED_SYSTEM epoch bump."),
     "KNAPSACK_HORIZON_BUDGET_EXCEEDED": ("PG-TRAJ-005", "Multi-dimensional trajectory horizon budget exceeded", "error", "Cumulative multi-step trajectory cost exceeded configured risk_score, external_bytes, or tool_calls horizon budget."),
+    "REJECT_PG34_INVALID_CACHE_KEY": ("PG-PG34-001", "PG-34 CI v2 invalid or poisoned .olean cache key", "error", "Certified .olean SHA-256 cache key is missing mandatory binary/manifest digests or injects linker/compiler environment variables."),
+    "REJECT_PG34_STALE_OLEAN_INVOCATION": ("PG-PG34-002", "PG-34 CI v2 stale .olean or unsafe Lean invocation", "error", "Lean/Lake/env invocation risks loading stale .olean artifacts on dirty upstream or smuggles --trust / -D skip-kernel flags."),
+    "REJECT_PG34_IMPORT_CYCLE_OR_DIGEST": ("PG-PG34-003", "PG-34 CI v2 import cycle or .olean digest mismatch", "error", "Module import graph contains a cycle or candidate module failed import-closed source/.olean SHA-256 cache invariant."),
+    "REJECT_PG34_STATEMENT_PIN_DRIFT": ("PG-PG34-004", "PG-34 CI v2 theorem statement pin drift or vacuous pin", "error", "Pinned theorem specification is empty, malformed, missing, or drifted from its pinned Lean proposition."),
+    "REJECT_PG34_CLAIM_MAP_TAMPER": ("PG-PG34-005", "PG-34 CI v2 Claim-Map path or SHA-256 tamper", "error", "Claim-Map entry contains path traversal, duplicate canonical path, non-int size_bytes, or SHA-256/size mismatch."),
+    "REJECT_PG34_OLEAN_COMPILE_OR_REPLAY": ("PG-PG34-006", "PG-34 CI v2 Lean --trust=0 StatementPin or leanchecker failure", "error", "Live Lean --trust=0 -DwarningAsError=true StatementPin compilation, #print axioms audit, or C++ leanchecker replay failed."),
+    "REJECT_PG34_TOCTOU_OLEAN_MUTATION": ("PG-PG34-007", "PG-34 CI v2 pre/post-replay .olean SHA-256 TOCTOU mutation", "error", "Compiled .olean binary digest mutated between Lean --trust=0 compilation and C++ leanchecker kernel replay."),
+    "REJECT_PG34_LOW_PROOF_VENDI": ("PG-PG34-008", "PG-34 CI v2 proof/operator portfolio qVS_2 or clone failure", "error", "Candidate proof/operator portfolio fell below quality-gated Vendi qVS_2 floor or contained a structural WL-AST clone."),
+    "REJECT_PG34_GATE_FLOOR": ("PG-PG34-009", "PG-34 CI v2 6-ring supermodular gate floor rejection", "error", "6-ring pure-AST supermodular certification score fell below mandatory 5600 bps acceptance floor."),
+    "REJECT_PG34_CI_V2_SELFTEST": ("PG-PG34-010", "PG-34 CI v2 deterministic self-test failure", "error", "Built-in PG-34 CI v2 28-case matrix, Vendi/VAS_2 audit, or live .olean replay self-test failed."),
 }
 
 
@@ -160,6 +170,8 @@ def rule_id_for_violation(violation_code: str) -> str:
         return "PG-EVAL-999"
     if "TRAJ" in violation_code or "TRIFECTA" in violation_code or "MACAROON" in violation_code or "BIBA" in violation_code or "RUGPULL" in violation_code:
         return "PG-TRAJ-999"
+    if "PG34" in violation_code:
+        return "PG-PG34-999"
     return "PG-LEAN-999"
 
 

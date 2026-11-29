@@ -20,6 +20,17 @@ from .ast_v3_hardened_gate import (
 from .diff_gate import diff_lean_sources
 from .lean_gate import check_lean_source
 from .leanchecker_bridge import replay_lean_kernel
+from .pg34_ci_v2_olean_replay_vendi_gate import (
+    audit_pg34_ci_v2_bundle,
+    audit_pg34_proof_and_ci_vendi_pool,
+    build_pg34_ci_v2_adversarial_demo_bundle,
+    build_pg34_ci_v2_showcase_operator_pool,
+    extract_lean_statement_pins,
+    pg34_ci_v2_6ring_gate_bps,
+    run_live_olean_statement_pin_replay,
+    run_pg34_ci_v2_self_test,
+    run_pg34_ci_v2_suite_28,
+)
 from .muhur_rfc6962 import MerkleTree, canonical_json_bytes, verify_inclusion_proof
 from .sarif_export import export_sarif, findings_from_gate_result
 from .slsa_provenance import build_in_toto_slsa_statement, dsse_sign_hmac_sha256, verify_slsa_provenance
@@ -246,6 +257,12 @@ def run_cli_self_test() -> Dict[str, Any]:
             and "PG-TRAJ-001" in traj_trifecta.triggered_rule_ids
         ),
         "rfc6962_trajectory_receipt": merkle_ok,
+        "pg34_ci_v2_gate": (
+            run_pg34_ci_v2_suite_28()["all_passed"]
+            and audit_pg34_proof_and_ci_vendi_pool(build_pg34_ci_v2_showcase_operator_pool())["verdict"] == "ACCEPT"
+            and audit_pg34_ci_v2_bundle(build_pg34_ci_v2_adversarial_demo_bundle()).verdict == "REJECT"
+            and pg34_ci_v2_6ring_gate_bps(100, 100, 100, 100, 100, 100) == 66080
+        ),
     }
     return {
         "version": "2.0.0",
@@ -336,6 +353,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_kern.add_argument("--require-toolchain", action="store_true", help="Fail closed if lean/leanchecker binaries are unavailable")
     p_kern.add_argument("--also-static-gate", action="store_true", help="Run ProofGate static Lean faithfulness gate in addition to kernel replay")
     p_kern.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_pg34 = sub.add_parser(
+        "check-pg34-ci-v2",
+        aliases=["check-pg34", "pg34-ci-v2"],
+        help="Audit certified .olean SHA-256 cache, StatementPin.lean, C++ leanchecker replay & Vendi/VAS_2",
+    )
+    p_pg34.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_pg34.add_argument("--base-lean", type=pathlib.Path, default=None, help="Optional baseline Lean specification file for StatementPin")
+    p_pg34.add_argument("--pins-json", type=pathlib.Path, default=None, help="Optional JSON mapping theorem FQN -> expected Lean proposition")
+    p_pg34.add_argument("--module-name", default="Pg34CandidateTarget", help="Clean Lean module identifier for temporary .olean replay")
+    p_pg34.add_argument("--fresh", action="store_true", help="Pass --fresh to C++ leanchecker")
+    p_pg34.add_argument("--require-toolchain", action="store_true", help="Fail closed if lean/leanchecker binaries are unavailable")
+    p_pg34.add_argument("--min-vs2", type=float, default=3.0, help="Minimum Quality-Gated Vendi qVS_2 threshold (default: 3.0)")
+    p_pg34.add_argument("--self-test", action="store_true", help="Run 28-case PG-34 CI v2 matrix + Vendi/VAS_2 + live .olean replay self-test")
+    p_pg34.add_argument("--adversarial-demo", action="store_true", help="Run adversarial PG-34 CI v2 bundle returning exit code 1")
+    p_pg34.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 SARIF v2.1.0 output file path")
+    p_pg34.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     p_sub = sub.add_parser("check-substance", help="Audit Lean 4 theorems for mathematical substance vs trivial filler")
     p_sub.add_argument("path", type=pathlib.Path)
@@ -708,6 +742,132 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             suite_name="ProofGate.TrajectoryDIFC",
         )
         return 0 if t_res.verdict == "ACCEPT" else 1
+
+    if args.cmd in ("check-pg34-ci-v2", "check-pg34", "pg34-ci-v2"):
+        if args.adversarial_demo:
+            adv_bundle = build_pg34_ci_v2_adversarial_demo_bundle()
+            adv_res = audit_pg34_ci_v2_bundle(adv_bundle, min_qvs2=args.min_vs2)
+            _emit_gate_output(
+                adv_res.to_dict(),
+                fmt=args.format,
+                artifact_uri="proofgate/adversarial_pg34_ci_v2_bundle.json",
+                source=json.dumps(adv_bundle, indent=2),
+                suite_name="ProofGate.PG34CiV2",
+                sarif_out=args.sarif_out,
+                zero_chr36=True,
+            )
+            return 0 if adv_res.verdict == "ACCEPT" else 1
+
+        if args.self_test:
+            st_pg34 = run_pg34_ci_v2_self_test(
+                fresh=args.fresh,
+                require_toolchain=args.require_toolchain,
+            )
+            _emit_gate_output(
+                st_pg34,
+                fmt=args.format,
+                artifact_uri="proofgate/pg34_ci_v2_olean_replay_vendi_gate.py",
+                source="",
+                suite_name="ProofGate.PG34CiV2",
+                sarif_out=args.sarif_out,
+                zero_chr36=True,
+            )
+            return 0 if st_pg34["verdict"] == "ACCEPT" else 1
+
+        if args.path is None:
+            return _emit_cli_error(
+                "REJECT_PG34_MISSING_TARGET",
+                "check-pg34-ci-v2 requires a .lean or .json target path, --self-test, or --adversarial-demo",
+                fmt=args.format,
+                artifact_uri="unknown",
+                suite_name="ProofGate.PG34CiV2",
+                sarif_out=args.sarif_out,
+            )
+        if not args.path.is_file():
+            return _emit_cli_error(
+                "REJECT_PG34_MISSING_FILE",
+                f"Target file not found: {args.path}",
+                fmt=args.format,
+                artifact_uri=str(args.path),
+                suite_name="ProofGate.PG34CiV2",
+                sarif_out=args.sarif_out,
+            )
+        raw_target = args.path.read_text(encoding="utf-8")
+        if args.path.suffix.lower() == ".json":
+            try:
+                bundle_obj = _strict_json_loads_cli(raw_target)
+            except ValueError as exc:
+                return _emit_cli_error(
+                    "REJECT_PG34_INVALID_JSON",
+                    str(exc),
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.PG34CiV2",
+                    sarif_out=args.sarif_out,
+                )
+            if not isinstance(bundle_obj, dict):
+                return _emit_cli_error(
+                    "REJECT_PG34_INVALID_JSON",
+                    "PG-34 CI v2 bundle JSON must be an object",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.PG34CiV2",
+                    sarif_out=args.sarif_out,
+                )
+            b_res = audit_pg34_ci_v2_bundle(
+                bundle_obj,
+                fresh=args.fresh,
+                require_toolchain=args.require_toolchain,
+                min_qvs2=args.min_vs2,
+            )
+            _emit_gate_output(
+                b_res.to_dict(),
+                fmt=args.format,
+                artifact_uri=str(args.path),
+                source=raw_target,
+                suite_name="ProofGate.PG34CiV2",
+                sarif_out=args.sarif_out,
+                zero_chr36=True,
+            )
+            return 0 if b_res.verdict == "ACCEPT" else 1
+
+        # .lean file mode: extract pins from --pins-json, --base-lean, or candidate file itself
+        if args.pins_json is not None:
+            pins_map = _strict_json_loads_cli(args.pins_json.read_text(encoding="utf-8"))
+        elif args.base_lean is not None:
+            pins_map = extract_lean_statement_pins(args.base_lean.read_text(encoding="utf-8"))
+        else:
+            pins_map = extract_lean_statement_pins(raw_target)
+
+        live_out = run_live_olean_statement_pin_replay(
+            raw_target,
+            pins_map,
+            module_name=args.module_name,
+            fresh=args.fresh,
+            require_toolchain=args.require_toolchain,
+        )
+        live_out_findings = []
+        for v_code in live_out.get("violations", []):
+            live_out_findings.append(
+                {
+                    "code": v_code,
+                    "line": 1,
+                    "column": 1,
+                    "level": "error",
+                    "message": f"PG-34 CI v2 live .olean / StatementPin / leanchecker violation: {v_code}",
+                }
+            )
+        live_out["findings"] = live_out_findings
+        _emit_gate_output(
+            live_out,
+            fmt=args.format,
+            artifact_uri=str(args.path),
+            source=raw_target,
+            suite_name="ProofGate.PG34CiV2",
+            sarif_out=args.sarif_out,
+            zero_chr36=True,
+        )
+        return 0 if live_out["verdict"] in ("ACCEPT", "SKIPPED_NO_TOOLCHAIN") and (not args.require_toolchain or live_out["verdict"] == "ACCEPT") else 1
 
     return 2
 

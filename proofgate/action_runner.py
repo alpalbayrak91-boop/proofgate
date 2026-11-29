@@ -19,6 +19,7 @@ ALLOWED_ACTION_MODES = frozenset({
     "slsa-attest",
     "eval-agents",
     "check-kernel",
+    "check-pg34-ci-v2",
     "check-substance",
     "check-trajectory",
 })
@@ -30,6 +31,7 @@ SARIF_OUT_MODES = frozenset({
     "check-ast",
     "check-ast-v3",
     "diff-lean",
+    "check-pg34-ci-v2",
 })
 
 
@@ -103,6 +105,14 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
             cmd_args.extend(["--sarif-out", sarif_out])
         return _invoke_cli_safe(cmd_args)
 
+    if mode == "check-pg34-ci-v2" and target == "--self-test":
+        pg34_args: List[str] = ["check-pg34-ci-v2", "--self-test", "--format", fmt]
+        if fresh:
+            pg34_args.append("--fresh")
+        if sarif_out:
+            pg34_args.extend(["--sarif-out", sarif_out])
+        return _invoke_cli_safe(pg34_args)
+
     if not target:
         return _reject_json("REJECT_MISSING_TARGET", "INPUT_TARGET is required")
     if target.startswith("-"):
@@ -139,6 +149,11 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
             args.append("--fresh")
         if strict:
             args.append("--also-static-gate")
+    if mode == "check-pg34-ci-v2":
+        if fresh:
+            args.append("--fresh")
+        if strict and base_path:
+            args.extend(["--base-lean", base_path])
     if sarif_out and mode in SARIF_OUT_MODES:
         args.extend(["--sarif-out", sarif_out])
     args.extend(["--format", fmt])

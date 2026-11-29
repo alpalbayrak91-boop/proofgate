@@ -90,6 +90,8 @@ class TestDocsAndHygiene(unittest.TestCase):
             ("ProofGateTrajectoryDIFC.lean", 15),
             ("ProofGateTryStarContextVarV2Soundness.lean", 11),
             ("ProofGateCliAstV3ActionVendiSoundness.lean", 20),
+            ("StatementPin.lean", 2),
+            ("ProofGatePg34CiV2LiveOleanReplayVendiSoundness.lean", 22),
         ]
         for fname, min_thms in specs:
             lean_text = (REPO_ROOT / "formal" / fname).read_text(encoding="utf-8")

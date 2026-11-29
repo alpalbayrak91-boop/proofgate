@@ -76,3 +76,8 @@ jobs:
         env:
           PROOFGATE_REQUIRE_LEAN_TESTS: "1"
           PROOFGATE_REQUIRE_MCP_TESTS: "1"
+      - name: Verify PG-34 CI v2 certified .olean SHA-256 + StatementPin + C++ leanchecker replay
+        run: |
+          ~/.elan/bin/elan default leanprover/lean4:v4.36.0
+          python -W error -m proofgate.cli check-pg34-ci-v2 --self-test --require-toolchain --sarif-out pg34_ci_v2_selftest.sarif.json --format json
+          python -W error -m proofgate.cli check-pg34-ci-v2 formal/StatementPin.lean --require-toolchain --format json

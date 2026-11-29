@@ -22,6 +22,7 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "slsa-attest",
     "eval-agents",
     "check-kernel",
+    "check-pg34-ci-v2",
     "check-substance",
     "check-trajectory",
 )
@@ -68,6 +69,7 @@ class TestCliSubcommandRegistry(unittest.TestCase):
             "slsa-attest",
             "eval-agents",
             "check-kernel",
+    "check-pg34-ci-v2",
             "check-substance",
             "check-trajectory",
         ):
