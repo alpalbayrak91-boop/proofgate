@@ -1,4 +1,4 @@
-"""ProofGate v2.0.0 Omni-Gate: 6-layer formal verification & multi-step agent trajectory security suite."""
+"""ProofGate v2.1.0 Omni-Gate: 6-layer formal verification, KONU-4 AST/Vendi synthesis & DIFC trajectory suite."""
 from __future__ import annotations
 
 from .agent_eval import (
@@ -16,16 +16,33 @@ from .ast_gate import ASTGateResult, check_python_source
 from .ast_v3_hardened_gate import (
     ASTGateV3Result,
     CLOAKFEM_AST_V3_VERSION,
+    audit_ast_operator_gap_vas_ebh_v32,
     audit_ast_operator_vendi_portfolio_v31,
     build_ast_v31_creativedc_iai_showcase_pool,
+    build_ast_v32_gap_vas_showcase_pool,
     check_python_cloak_ast_v3,
     check_python_source_v3,
+    closed_ebh_select_exact,
+    compute_gap_detection_scores,
+    compute_vendi_vs1_vs2_vas1_vas2,
+    proofgate_ast_v32_cloudrun_gap_gate_bps,
     proofgate_ast_v3_hardened_gate_bps,
     proofgate_cli_ast_v31_action_gate_bps,
+    run_ast_v32_self_test,
 )
 from .diff_gate import LeanDiffResult, alpha_canonicalize_signature, diff_lean_sources, extract_theorem_specs
 from .lean_gate import LeanGateResult, check_lean_source, lex_lean_source, strip_lean_comments_and_strings
 from .leanchecker_bridge import KernelReplayResult, LeanToolchain, discover_lean_toolchain, replay_lean_kernel
+from .muhur_rfc6962 import (
+    MerkleTree,
+    build_consistency_proof,
+    canonical_json_bytes,
+    canonical_json_dumps,
+    hash_leaf,
+    hash_node,
+    verify_consistency_proof,
+    verify_inclusion_proof,
+)
 from .pg34_ci_v2_olean_replay_vendi_gate import (
     PG34_CI_V2_VERSION,
     PG34CiV2Result,
@@ -45,15 +62,16 @@ from .pg34_ci_v2_olean_replay_vendi_gate import (
     run_pg34_ci_v2_suite_28,
     verify_statement_pin_and_claim_map_ci_v2,
 )
-from .muhur_rfc6962 import (
-    MerkleTree,
-    build_consistency_proof,
-    canonical_json_bytes,
-    canonical_json_dumps,
-    hash_leaf,
-    hash_node,
-    verify_consistency_proof,
-    verify_inclusion_proof,
+from .reporeuse_iai_vendi_gate import (
+    RepoReuseAuditReport,
+    RepoReuseFinding,
+    audit_reporeuse_pr,
+    iai_refactor_clone_to_delegation,
+    proofgate_reporeuse_v2_6ring_gate_bps,
+    reporeuse_supermodular_gate_bps,
+    verify_iai_differential_equivalence,
+    verify_v23_hardening_closures,
+    verify_v24_hardening_closures,
 )
 from .sarif_export import (
     SarifFinding,
@@ -113,7 +131,7 @@ from .trajectory_difc_gate import (
     verify_macaroon,
 )
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 __all__ = [
     "ASTGateResult",
@@ -134,10 +152,12 @@ __all__ = [
     "MacaroonToken",
     "MacaroonVerificationResult",
     "MerkleTree",
-    "PROTECTED_TYPECLASSES",
     "PG34CiV2Result",
     "PG34_CI_V2_VERSION",
+    "PROTECTED_TYPECLASSES",
     "PageCusumDetector",
+    "RepoReuseAuditReport",
+    "RepoReuseFinding",
     "SLSAVerificationResult",
     "STANDARD_LEAN_AXIOMS",
     "STANDARD_SECRECY_TAGS",
@@ -149,13 +169,21 @@ __all__ = [
     "TrajectoryLatticeState",
     "__version__",
     "alpha_canonicalize_signature",
+    "audit_ast_operator_gap_vas_ebh_v32",
     "audit_ast_operator_vendi_portfolio_v31",
+    "audit_ci_invocation_mode_ci_v2",
     "audit_kernel_axioms",
     "audit_lean_substance",
+    "audit_pg34_ci_v2_bundle",
+    "audit_pg34_proof_and_ci_vendi_pool",
+    "audit_reporeuse_pr",
     "audit_spec_vs_candidate_submission",
     "build_ast_v31_creativedc_iai_showcase_pool",
+    "build_ast_v32_gap_vas_showcase_pool",
     "build_consistency_proof",
     "build_in_toto_slsa_statement",
+    "build_pg34_ci_v2_adversarial_demo_bundle",
+    "build_pg34_ci_v2_showcase_operator_pool",
     "canonical_json_bytes",
     "canonical_json_dumps",
     "check_lean_source",
@@ -163,9 +191,15 @@ __all__ = [
     "check_python_cloak_ast_v3",
     "check_python_source",
     "check_python_source_v3",
+    "closed_ebh_select_exact",
+    "compute_certified_cache_key_ci_v2",
+    "compute_gap_detection_scores",
+    "compute_largest_import_closed_restorable_ci_v2",
     "compute_partial_fingerprints",
     "compute_secrecy_tags_hash",
     "compute_tool_schema_digest",
+    "compute_vendi_vs1_vs2_vas1_vas2",
+    "detect_import_cycle_ci_v2",
     "diff_lean_sources",
     "discover_lean_toolchain",
     "dsse_pae",
@@ -179,10 +213,12 @@ __all__ = [
     "export_junit_xml",
     "export_promptfoo_json",
     "export_sarif",
+    "extract_lean_statement_pins",
     "extract_theorem_specs",
     "findings_from_gate_result",
     "hash_leaf",
     "hash_node",
+    "iai_refactor_clone_to_delegation",
     "integrity_meet",
     "lex_lean_source",
     "lexicographic_4gate_bps",
@@ -192,24 +228,18 @@ __all__ = [
     "parse_integrity_level",
     "parse_lean_declarations",
     "parse_print_axioms_output",
+    "pg34_ci_v2_6ring_gate_bps",
+    "proofgate_ast_v32_cloudrun_gap_gate_bps",
     "proofgate_ast_v3_hardened_gate_bps",
     "proofgate_cli_ast_v31_action_gate_bps",
-    "audit_ci_invocation_mode_ci_v2",
-    "audit_pg34_ci_v2_bundle",
-    "audit_pg34_proof_and_ci_vendi_pool",
-    "build_pg34_ci_v2_adversarial_demo_bundle",
-    "build_pg34_ci_v2_showcase_operator_pool",
-    "compute_certified_cache_key_ci_v2",
-    "compute_largest_import_closed_restorable_ci_v2",
-    "detect_import_cycle_ci_v2",
-    "extract_lean_statement_pins",
-    "pg34_ci_v2_6ring_gate_bps",
+    "proofgate_reporeuse_v2_6ring_gate_bps",
     "render_statement_pin_lean",
     "replay_lean_kernel",
+    "reporeuse_supermodular_gate_bps",
+    "run_ast_v32_self_test",
     "run_live_olean_statement_pin_replay",
     "run_pg34_ci_v2_self_test",
     "run_pg34_ci_v2_suite_28",
-    "verify_statement_pin_and_claim_map_ci_v2",
     "secrecy_join",
     "span_to_utf16_region",
     "strip_lean_comments",
@@ -219,15 +249,22 @@ __all__ = [
     "validate_unique_feat_branch_slug",
     "verify_consistency_proof",
     "verify_declassification_endorsement",
+    "verify_iai_differential_equivalence",
     "verify_inclusion_proof",
     "verify_macaroon",
     "verify_slsa_provenance",
+    "verify_statement_pin_and_claim_map_ci_v2",
+    "verify_v23_hardening_closures",
+    "verify_v24_hardening_closures",
     "wilson_ci_bps",
     "wilson_lcb_bps",
 ]
+
+
 def __getattr__(name: str):
     """PEP 562 lazy re-export to prevent eager proofgate.cli import under `python -W error -m proofgate.cli`."""
     if name == "validate_unique_feat_branch_slug":
         from .cli import validate_unique_feat_branch_slug
+
         return validate_unique_feat_branch_slug
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

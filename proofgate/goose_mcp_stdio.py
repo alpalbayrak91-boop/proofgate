@@ -38,7 +38,7 @@ from .muhur_rfc6962 import (
 from .trajectory_difc_gate import evaluate_trajectory_difc
 
 SERVER_NAME = "proofgate-goose-mcp"
-SERVER_VERSION = "2.0.0"
+SERVER_VERSION = "2.1.0"
 LICENSE_SPDX = "MIT"
 MCP_PROTOCOL_VERSION = "2025-03-26"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset({"2024-11-05", "2025-03-26"})

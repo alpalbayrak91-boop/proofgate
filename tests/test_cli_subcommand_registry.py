@@ -23,6 +23,9 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "eval-agents",
     "check-kernel",
     "check-pg34-ci-v2",
+    "check-reporeuse",
+    "check-g77",
+    "check-harness-rpc-durable",
     "check-substance",
     "check-trajectory",
 )
@@ -70,6 +73,9 @@ class TestCliSubcommandRegistry(unittest.TestCase):
             "eval-agents",
             "check-kernel",
     "check-pg34-ci-v2",
+    "check-reporeuse",
+    "check-g77",
+    "check-harness-rpc-durable",
             "check-substance",
             "check-trajectory",
         ):

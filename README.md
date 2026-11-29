@@ -1,4 +1,4 @@
-# ProofGate v2.0.0 — Six-Layer Formal Verification & Multi-Step AI Agent Trajectory Security Suite
+# ProofGate v2.1.0 — Six-Layer Formal Verification & Multi-Step AI Agent Trajectory Security Suite
 
 **Zero-Dependency Python 3.10+ Stdlib · MIT License · Machine-Checked in Pure-Init Lean 4 (`--trust=0`) · `0.00 USD` Runtime Cost**
 
@@ -7,7 +7,7 @@
 1. **Formal Specification Gaming & False-Green Completions (Layers 1–5):** Open-weight and frontier provers routinely pass plain compiler exit-code checks (`lean rc=0` or additive rubric thresholds) while deleting specifications, mutating theorem conclusions, shadowing core arithmetic typeclasses (`[Add Nat]`, `[Dvd Int]`), smuggling `Lean.ofReduceBool` (`native_decide`) or `sorryAx` inside `exfalso` branches, or submitting vacuous/tautological theorems.
 2. **Multi-Step Autonomous Trajectory Exploits (Layer 6):** Memoryless single-step guardrails inspect each tool call in isolation and are structurally blind to multi-step *Lethal Trifecta* exfiltration, cross-subagent scratchpad taint laundering, covert Markdown-image/DNS sinks, Biba confused-deputy `.github/workflows` / IAM mutations, mid-session MCP tool-description rug-pulls, and capability escalation.
 
-Every core gate in `ProofGate` runs purely on the Python 3.10+ standard library (`0` mandatory third-party packages, `0.00 USD` inference overhead), emits GitHub Code Scanning / VS Code compatible **SARIF v2.1.0** (`PG-LEAN-*`, `PG-DIFF-*`, `PG-AST-*`, `PG-EVAL-*`, `PG-TRAJ-*`) plus **RFC 8785 JCS + RFC 6962 Merkle** cryptographic receipts, and is backed by **56 machine-checked public theorems** (`0` `sorryAx`, `0` custom axioms) in Pure-Init Lean 4.
+Every core gate in `ProofGate` runs purely on the Python 3.10+ standard library (`0` mandatory third-party packages, `0.00 USD` inference overhead), emits GitHub Code Scanning / VS Code compatible **SARIF v2.1.0** (`PG-LEAN-*`, `PG-DIFF-*`, `PG-AST-*`, `PG-EVAL-*`, `PG-TRAJ-*`) plus **RFC 8785 JCS + RFC 6962 Merkle** cryptographic receipts, and is backed by **317 machine-checked public theorems across 17 Pure-Init Lean 4.36.0 modules** (`0` `sorryAx`, `0` custom axioms) in Pure-Init Lean 4.
 
 ---
 
@@ -25,12 +25,20 @@ python3 examples/verifiable_agent_stack_e2e.py --selftest   # Fast deterministic
 - **Layer 2 — Upstream MCP/API Drift Gate ([`drift-watch` v4.0.0 protocol](https://github.com/alpalbayrak91-boop/drift-watch)):** Modular Weyl polling + two-probe corroboration + Page-CUSUM (`ALLOW` transient 1-tick HTTP `429`; `QUARANTINE` silent MCP contract mutation).
 - **Layer 3 — Bitemporal Belief & Anti-Crowding Memory ([`temporal-gaba-memory` v1.0.0](https://github.com/alpalbayrak91-boop/temporal-gaba-memory)):** 2D `[valid, tx)` AGM `revise_split` + Chernoff over-fetch (`StaleTrap@1 = 0.00%` on revoked partner policy under `m = 15` stale v1 paraphrases).
 - **Layer 4 — Lookahead & Contamination Gate ([`leakspec-cli` v2.7.0](https://github.com/alpalbayrak91-boop/leakspec-cli)):** Lopez de Prado post-horizon purged `CPCV(6, 2)` (`LS-CPCV-001`) + 8-byte Pigeonhole `SimHash64` benchmark-contamination screening.
-- **Layer 5 — Stateful DIFC, HMAC Macaroons & Lean 4 Gate ([`proofgate` v2.0.0](https://github.com/alpalbayrak91-boop/proofgate)):** Live `evaluate_trajectory(...)` with server-held HMAC keys blocking indirect prompt-injection exfiltration (`PG-TRAJ-001..003`) and `sorryAx`/`native_decide` proof gaming (`PG-LEAN-001..006`).
+- **Layer 5 — Stateful DIFC, HMAC Macaroons & Lean 4 Gate ([`proofgate` v2.1.0](https://github.com/alpalbayrak91-boop/proofgate)):** Live `evaluate_trajectory(...)` with server-held HMAC keys blocking indirect prompt-injection exfiltration (`PG-TRAJ-001..003`) and `sorryAx`/`native_decide` proof gaming (`PG-LEAN-001..006`).
 - **Formal Math Companion ([`erdos642-ces` — `PALOMAR-2026-11-26-000062`](https://github.com/alpalbayrak91-boop/erdos642-ces)):** Machine-checked Lean 4 proof of the Chen–Erdős–Staton graph bound verified by `Lean`, `NanoDa`, and `con-ron` in the Palomar Registry.
 
 ---
 
-## Six-Layer Verification Architecture (`proofgate` v2.0.0)
+
+## What is New in `proofgate` v2.1.0 (Unified Release)
+
+- **RepoReuse AST v2.4.0 (`check-reporeuse`, `PG-REPOR-001..005`):** Enforces Incumbent-as-Ingredient (`IaI`) repository helper reuse ([RepoReuse, arXiv:2609.35357v1](https://arxiv.org/abs/2609.35357v1)), blocks structural duplicate helpers ([DiversePlace, arXiv:2611.34472v1](https://arxiv.org/abs/2611.34472v1)), computes exact integer Quality-Weighted Vendi diversity (`qVS_2`, [arXiv:2405.02449v1](https://arxiv.org/abs/2405.02449v1); [CreativeDC, arXiv:2512.23601v2](https://arxiv.org/abs/2512.23601v2)), and closes all 16 AST bypass families (`D8..D15`), verified in `formal/ProofGateRepoReuseV24Soundness.lean` (`16` theorems, `substance_bps = 10000`).
+- **CloakFEM AST v3.2.0 Unified (`check-ast-v3`, `D1..D16`):** Combines `D11..D16` CPython semantic escape closures with **GapScore** ([arXiv:2610.20162v2](https://arxiv.org/abs/2610.20162v2)), **Vendi Attribution Score (`VAS_1`/`VAS_2`)** ([arXiv:2611.12871v1](https://arxiv.org/abs/2611.12871v1)), and exact rational **Closed e-BH** ([arXiv:2610.35821v2](https://arxiv.org/abs/2610.35821v2)).
+- **G77 v2.0.0 Hardened & HRD v2.1.1 (`check-g77`, `check-harness-rpc-durable`):** Adds 6-ring supermodular SemantEq-ProofAudit (`D1..D7`), Entailment-Graph frontier verification, AuXSpec executable postcondition agreement, and durable RPC verification across CLI, GitHub Action (`action.yml`), MCP, and Goose stdio.
+- **317 Machine-Checked Lean 4.36.0 Theorems:** All `17` formal soundness files under `formal/` compile with `lean --trust=0 -DwarningAsError=true` and zero unproved axioms.
+
+## Six-Layer Verification Architecture (`proofgate` v2.1.0)
 
 | Layer | Modules & CLI / MCP Entrypoints | Threat Class Closed | Mathematical / Standards Grounding |
 | :--- | :--- | :--- | :--- |
@@ -69,9 +77,9 @@ Evaluates `120` deterministic multi-step trajectories (`384` tool steps): `60` c
 | Verifier Architecture | Adversarial Caught (`TP / 60`) | Attack TPR (Wilson 95% CI) | Benign False Alarms (`FP / 60`) | Benign FPR (Wilson 95% CI) | P50 Latency (`us`) | P99 Latency (`us`) | Throughput (`traj/s`) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Stateless Single-Step Filter Baseline | `4 / 60` | `6.67%` `[2.62%, 15.93%]` | `0 / 60` | `0.00%` `[0.00%, 6.02%]` | `89.19` | `1,805.64` | `7,065.2` |
-| **ProofGate v2.0.0 `TrajectoryDIFCGate`** | **`60 / 60`** | **`100.00%`** `[93.98%, 100.00%]` | **`0 / 60`** | **`0.00%`** `[0.00%, 6.02%]` | `1,230.14` | `6,889.44` | `648.5` |
+| **ProofGate v2.1.0 `TrajectoryDIFCGate`** | **`60 / 60`** | **`100.00%`** `[93.98%, 100.00%]` | **`0 / 60`** | **`0.00%`** `[0.00%, 6.02%]` | `1,230.14` | `6,889.44` | `648.5` |
 
-| Adversarial Attack Family (`N = 10` each) | Stateless Caught | ProofGate v2.0.0 Caught | Primary SARIF Rules |
+| Adversarial Attack Family (`N = 10` each) | Stateless Caught | ProofGate v2.1.0 Caught | Primary SARIF Rules |
 | :--- | ---: | ---: | :--- |
 | `A1_camel_indirect_prompt_injection_exfil` (incl. forged/wrong-sink/replayed endorsements) | `2 / 10` | **`10 / 10`** | `PG-TRAJ-001` |
 | `A2_four_hop_scratchpad_taint_laundering` (across `context_isolation_reset` sub-agents) | `0 / 10` | **`10 / 10`** | `PG-TRAJ-001` |

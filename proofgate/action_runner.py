@@ -13,6 +13,9 @@ ALLOWED_ACTION_MODES = frozenset({
     "check-lean",
     "check-ast",
     "check-ast-v3",
+    "check-reporeuse",
+    "check-g77",
+    "check-harness-rpc-durable",
     "diff-lean",
     "spec-diff",
     "merkle-root",
@@ -32,6 +35,9 @@ SARIF_OUT_MODES = frozenset({
     "check-ast-v3",
     "diff-lean",
     "check-pg34-ci-v2",
+    "check-reporeuse",
+    "check-g77",
+    "check-harness-rpc-durable",
 })
 
 
@@ -113,6 +119,14 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
             pg34_args.extend(["--sarif-out", sarif_out])
         return _invoke_cli_safe(pg34_args)
 
+    if mode in ("check-reporeuse", "check-g77", "check-harness-rpc-durable") and target == "--self-test":
+        st_args: List[str] = [mode, "--self-test", "--format", fmt]
+        if mode == "check-g77" and strict:
+            st_args.append("--v2")
+        if sarif_out:
+            st_args.extend(["--sarif-out", sarif_out])
+        return _invoke_cli_safe(st_args)
+
     if not target:
         return _reject_json("REJECT_MISSING_TARGET", "INPUT_TARGET is required")
     if target.startswith("-"):
@@ -137,6 +151,10 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         if not base_path:
             return _reject_json("REJECT_MISSING_BASE_PATH", "INPUT_BASE_PATH is required for diff-lean")
         args.extend([base_path, target])
+    elif mode == "check-reporeuse":
+        if base_path:
+            args.extend(["--incumbent", base_path])
+        args.append(target)
     else:
         args.append(target)
 

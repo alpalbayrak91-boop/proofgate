@@ -1,4 +1,4 @@
-"""Optional FastMCP v2.0.0 server exposing ProofGate verification gates cleanly to AI agents."""
+"""Optional FastMCP v2.1.0 server exposing ProofGate verification gates cleanly to AI agents."""
 from __future__ import annotations
 
 import argparse
@@ -109,7 +109,7 @@ proofgate_check_trajectory_difc = check_trajectory_difc
 
 
 def create_fastmcp_server() -> Any:
-    """Instantiate FastMCP server with ProofGate v2.0.0 tools (lazy-imports `mcp` optional extra)."""
+    """Instantiate FastMCP server with ProofGate v2.1.0 tools (lazy-imports `mcp` optional extra)."""
     try:
         from mcp.server.fastmcp import FastMCP
     except ImportError:
@@ -171,7 +171,7 @@ async def _self_test() -> Dict[str, Any]:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="ProofGate v2.0.0 FastMCP Verification Server")
+    parser = argparse.ArgumentParser(description="ProofGate v2.1.0 FastMCP Verification Server")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
     if args.self_test:
