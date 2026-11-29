@@ -30,6 +30,15 @@ from .ast_v3_hardened_gate import (
     proofgate_cli_ast_v31_action_gate_bps,
     run_ast_v32_self_test,
 )
+from .decl_axiom_parity_v8_hardened_gate import (
+    MODULE_VERSION_DECL_AXIOM_PARITY_V8,
+    ParityAuditResultV8,
+    ParityInputsV8,
+    export_decl_axiom_parity_v8_sarif_v210,
+    is_parity_clean_v8,
+    score_decl_axiom_parity_v8,
+    verify_proof_decl_axiom_parity_v8,
+)
 from .diff_gate import LeanDiffResult, alpha_canonicalize_signature, diff_lean_sources, extract_theorem_specs
 from .g46_v47_hardened_guardaware_schurvendi_gate import (
     FORMAL_SOUNDNESS_LEAN_PATH as G46_V47_FORMAL_SOUNDNESS_LEAN_PATH,
@@ -222,6 +231,13 @@ __all__ = [
     "TrajectoryDIFCGate",
     "TrajectoryGateResult",
     "TrajectoryLatticeState",
+    "MODULE_VERSION_DECL_AXIOM_PARITY_V8",
+    "ParityAuditResultV8",
+    "ParityInputsV8",
+    "export_decl_axiom_parity_v8_sarif_v210",
+    "is_parity_clean_v8",
+    "score_decl_axiom_parity_v8",
+    "verify_proof_decl_axiom_parity_v8",
     "__version__",
     "alpha_canonicalize_signature",
     "audit_g46_v47_guardaware_bundle",

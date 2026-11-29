@@ -36,6 +36,7 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "check-g77",
     "check-harness-rpc-durable",
     "check-g46-guardaware",
+    "check-parity-v8",
 )
 
 
