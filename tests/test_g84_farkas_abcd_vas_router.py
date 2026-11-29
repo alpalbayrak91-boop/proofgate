@@ -550,7 +550,83 @@ class TestG84FarkasAbcdVasRouter(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
         self.assertNotIn("sorryAx", proc.stdout)
-        self.assertEqual(proc.stdout.count("depends on axioms") + proc.stdout.count("does not depend on any axioms"), 18)
+        self.assertEqual(proc.stdout.count("depends on axioms") + proc.stdout.count("does not depend on any axioms"), 22)
+
+
+    def test_v12_d1_d2_d3_d4_countermodel_closures(self) -> None:
+        from vitrin.proofgate_g84_crosscheck_farkas_abcd_vas_gate import (
+            DebateSubmission,
+            FarkasCostCertificate,
+            FarkasTransition,
+            TropicalBranchSpec,
+            evaluate_abcd_debate,
+            extract_ast_cost_fingerprint,
+            verify_farkas_cost_certificate,
+        )
+
+        # G84-V12-D1: SyntaxError and trivial stub ASTs fail closed
+        fp_err = extract_ast_cost_fingerprint("def broken(:")
+        chk_err = verify_farkas_cost_certificate(
+            FarkasCostCertificate("c_err", 10, 10, (FarkasTransition("t", 10, 8, 2, (1,), (0,)),)),
+            fp_err,
+        )
+        self.assertFalse(chk_err.valid)
+        self.assertFalse(chk_err.farkas_valid)
+        self.assertFalse(chk_err.tropical_envelope_valid)
+
+        fp_stub = extract_ast_cost_fingerprint("def f():\n  pass\n")
+        chk_stub = verify_farkas_cost_certificate(
+            FarkasCostCertificate("c_stub", 10, 10, ()),
+            fp_stub,
+        )
+        self.assertFalse(chk_stub.valid)
+        self.assertIn("AST_STUB_OR_EMPTY_REJECTED", chk_stub.reasons)
+
+        # G84-V12-D2: Iterative loop code with transitions=() rejected
+        fp_loop = extract_ast_cost_fingerprint("def f(xs):\n  s = 0\n  for x in xs:\n    s += x\n  return s\n")
+        chk_empty_loop = verify_farkas_cost_certificate(
+            FarkasCostCertificate("c_empty_tr", 10, 10, (), ()),
+            fp_loop,
+        )
+        self.assertFalse(chk_empty_loop.valid)
+        self.assertFalse(chk_empty_loop.farkas_valid)
+        self.assertTrue(any("MISSING_LOOP_FARKAS_TRANSITIONS" in r for r in chk_empty_loop.reasons))
+
+        # G84-V12-D3: Tropical branch claimed_envelope > initial_bound & empty/negative arms rejected
+        chk_trop_exceed = verify_farkas_cost_certificate(
+            FarkasCostCertificate(
+                "c_trop_100",
+                10,
+                10,
+                (FarkasTransition("t1", 10, 8, 2, (1,), (0,)),),
+                (
+                    TropicalBranchSpec("b_big", (50, 100), 100),
+                    TropicalBranchSpec("b_neg", (-5, -2), -2),
+                    TropicalBranchSpec("b_empty", (), 0),
+                ),
+            ),
+            fp_loop,
+        )
+        self.assertFalse(chk_trop_exceed.valid)
+        self.assertFalse(chk_trop_exceed.tropical_envelope_valid)
+        self.assertTrue(any("TROPICAL_ENVELOPE_EXCEEDS_INITIAL_BOUND" in r for r in chk_trop_exceed.reasons))
+        self.assertTrue(any("NEGATIVE_TROPICAL_BRANCH_COST" in r for r in chk_trop_exceed.reasons))
+        self.assertTrue(any("EMPTY_TROPICAL_BRANCH_ARMS" in r for r in chk_trop_exceed.reasons))
+
+        # G84-V12-D4: First-mover low-confidence Sybil hijack defeated & order-invariant
+        src_shared = "def f(xs):\n  return sum([x * x for x in xs if x % 2 == 0])\n"
+        valid_c = FarkasCostCertificate(
+            "c_ok", 10, 10, (FarkasTransition("t", 10, 8, 2, (1,), (0,)),)
+        )
+        sub_att = DebateSubmission("att_0", "fam_attacker", "wrong_ans", 0.05, src_shared, valid_c)
+        sub_hon = DebateSubmission("hon_1", "fam_honest", "ans_42", 0.99, src_shared, valid_c)
+        for order in ([sub_att, sub_hon], [sub_hon, sub_att]):
+            fps_o = [extract_ast_cost_fingerprint(s.source) for s in order]
+            chks_o = [verify_farkas_cost_certificate(s.cost_cert, fp) for s, fp in zip(order, fps_o)]
+            abcd_o = evaluate_abcd_debate(order, fps_o, chks_o)
+            self.assertEqual(abcd_o.abcd_winner_answer, "ans_42")
+            self.assertEqual(abcd_o.abcd_cluster_scores, {"ans_42": 0.99})
+            self.assertEqual(abcd_o.homogeneous_collusion_families, ["fam_attacker"])
 
 
 if __name__ == "__main__":

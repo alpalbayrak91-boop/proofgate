@@ -398,23 +398,52 @@ def verify_farkas_cost_certificate(
             f"TOTAL_STEP_COST_EXCEEDS_INITIAL_BOUND({total_step_cost}>{cert.initial_bound})"
         )
 
+    total_tropical_claimed = 0
     for br in cert.tropical_branches:
         if not _is_strict_int(br.claimed_envelope) or not all(_is_strict_int(c) for c in br.arm_costs):
             tropical_reasons.append(f"NON_INT_TROPICAL_BRANCH:{br.branch_id}")
             continue
         if not br.arm_costs:
+            tropical_reasons.append(f"EMPTY_TROPICAL_BRANCH_ARMS:{br.branch_id}")
+            continue
+        if br.claimed_envelope < 0 or any(c < 0 for c in br.arm_costs):
+            tropical_reasons.append(f"NEGATIVE_TROPICAL_BRANCH_COST:{br.branch_id}")
             continue
         required_max = max(br.arm_costs)
         if br.claimed_envelope < required_max:
             tropical_reasons.append(
                 f"TROPICAL_MAX_UNDERSTATED:{br.branch_id}(claimed={br.claimed_envelope}<max={required_max})"
             )
-
-    if ast_fp is not None and not ast_fp.is_stub_or_empty:
-        if cert.initial_bound < ast_fp.tropical_min_envelope:
+        if cert.initial_bound >= 0 and br.claimed_envelope > cert.initial_bound:
             tropical_reasons.append(
-                f"AST_TROPICAL_ENVELOPE_UNDERSTATED(bound={cert.initial_bound}<ast_min={ast_fp.tropical_min_envelope})"
+                f"TROPICAL_ENVELOPE_EXCEEDS_INITIAL_BOUND:{br.branch_id}(claimed={br.claimed_envelope}>bound={cert.initial_bound})"
             )
+        total_tropical_claimed += br.claimed_envelope
+
+    if cert.initial_bound >= 0 and total_tropical_claimed > cert.initial_bound:
+        tropical_reasons.append(
+            f"TOTAL_TROPICAL_ENVELOPE_EXCEEDS_INITIAL_BOUND({total_tropical_claimed}>{cert.initial_bound})"
+        )
+
+    if ast_fp is not None:
+        if ast_fp.parse_error is not None:
+            farkas_reasons.append(f"AST_PARSE_ERROR:{ast_fp.parse_error}")
+            tropical_reasons.append(f"AST_PARSE_ERROR:{ast_fp.parse_error}")
+        elif ast_fp.is_stub_or_empty:
+            farkas_reasons.append("AST_STUB_OR_EMPTY_REJECTED")
+        else:
+            if cert.initial_bound < ast_fp.tropical_min_envelope:
+                tropical_reasons.append(
+                    f"AST_TROPICAL_ENVELOPE_UNDERSTATED(bound={cert.initial_bound}<ast_min={ast_fp.tropical_min_envelope})"
+                )
+            req_loops = ast_fp.loop_count + (1 if "recursive_call" in ast_fp.detected_modes and ast_fp.loop_count == 0 else 0)
+            if req_loops > 0:
+                if len(cert.transitions) < req_loops:
+                    farkas_reasons.append(
+                        f"MISSING_LOOP_FARKAS_TRANSITIONS(have={len(cert.transitions)}<required={req_loops})"
+                    )
+                elif total_step_cost <= 0:
+                    farkas_reasons.append("ZERO_CERTIFIED_LOOP_STEP_COST")
 
     farkas_ok = len(farkas_reasons) == 0
     tropical_ok = len(tropical_reasons) == 0
@@ -560,22 +589,27 @@ def evaluate_abcd_debate(
     naive_counts: Counter[str] = Counter(s.answer_key for s in submissions)
     naive_winner = naive_counts.most_common(1)[0][0] if naive_counts else ""
 
-    # Track global canonical AST hash + family collisions (closes G84-CM-D3 cross-family Sybil hijack)
-    seen_canonical_hash: Dict[str, str] = {}
-    family_dup_counts: Counter[str] = Counter()
-    sybil_deduped = 0
-
-    cluster_scores: Dict[str, float] = {}
-    for sub, fp, chk in zip(submissions, fps, cert_checks):
+    # Order-invariant max-confidence canonical AST representative (closes G84-CM-D3 & G84-V12-D4)
+    by_canonical_hash: Dict[str, List[Tuple[int, DebateSubmission, float]]] = {}
+    for idx, (sub, fp, chk) in enumerate(zip(submissions, fps, cert_checks)):
         conf = max(0.0, min(1.0, float(sub.confidence)))
         if not chk.valid or fp.is_stub_or_empty:
             continue
-        if fp.canonical_hash in seen_canonical_hash:
-            sybil_deduped += 1
-            family_dup_counts[sub.family_id] += 1
-            continue
-        seen_canonical_hash[fp.canonical_hash] = sub.family_id
-        cluster_scores[sub.answer_key] = cluster_scores.get(sub.answer_key, 0.0) + conf
+        by_canonical_hash.setdefault(fp.canonical_hash, []).append((idx, sub, conf))
+
+    family_dup_counts: Counter[str] = Counter()
+    sybil_deduped = 0
+    cluster_scores: Dict[str, float] = {}
+    for _chash, group in by_canonical_hash.items():
+        best_idx, best_sub, best_conf = max(
+            group, key=lambda item: (item[2], item[1].answer_key, -item[0])
+        )
+        cluster_scores[best_sub.answer_key] = cluster_scores.get(best_sub.answer_key, 0.0) + best_conf
+        if len(group) > 1:
+            sybil_deduped += len(group) - 1
+            for idx, sub, _conf in group:
+                if idx != best_idx:
+                    family_dup_counts[sub.family_id] += 1
 
     if not cluster_scores:
         return AbcdDebateResult(

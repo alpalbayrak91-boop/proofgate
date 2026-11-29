@@ -42,7 +42,7 @@ from proofgate_g84_crosscheck_farkas_abcd_vas_gate import (  # type: ignore[impo
     run_g84_benchmark,
 )
 
-G84_ROUTER_VERSION = "1.1.0"
+G84_ROUTER_VERSION = "1.2.0"
 G84_BASE_PATH = "/v2/audit/g84-farkas-abcd-vas"
 G84_MAX_BODY_BYTES = 524_288  # 512 KiB fail-closed cap
 G84_MAX_SUBMISSIONS = 64
