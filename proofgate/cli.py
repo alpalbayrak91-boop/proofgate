@@ -452,6 +452,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_hrd.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
     p_hrd.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_g46 = sub.add_parser(
+        "check-g46-guardaware",
+        help="Audit Lean 4 source or portfolio via Gate 4.6 v4.7.0 Hardened Guard-Aware + Exact Interval + Schur-Safe Vendi VS_2 + SARIF v2.1.0",
+    )
+    p_g46.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_g46.add_argument("--self-test", dest="g46_self_test", action="store_true", help="Run canonical clean 5-candidate Gate 4.6 v4.7.0 portfolio self-test")
+    p_g46.add_argument("--spectral-mirage-demo", action="store_true", help="Run adversarial D1/D2/D4 spectral-mirage demo returning exit code 1")
+    p_g46.add_argument("--adversarial-d1-d5-demo", action="store_true", help="Run adversarial G46-V47-D1..D5 demo returning exit code 1")
+    p_g46.add_argument("--min-vs2", type=float, default=3.0, help="Minimum Schur-Safe anti-inflationary Vendi VS_2 floor for portfolios")
+    p_g46.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path")
+    p_g46.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     return parser
 
 
@@ -1345,6 +1357,51 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(res_hrd, indent=2, ensure_ascii=False)))
         return 0 if passed_hrd else 1
+
+    if args.cmd == "check-g46-guardaware":
+        from .g46_v47_hardened_guardaware_schurvendi_gate import (
+            audit_g46_v47_guardaware_bundle,
+            build_g46_v47_adversarial_d1_d5_demo_bundle,
+            build_g46_v47_selftest_bundle,
+            build_g46_v47_spectral_mirage_demo_bundle,
+            export_g46_v47_guardaware_sarif_v210,
+            strict_json_loads_g46_v47,
+        )
+
+        if args.adversarial_d1_d5_demo:
+            g46_obj: Dict[str, Any] = build_g46_v47_adversarial_d1_d5_demo_bundle()
+            g46_uri = "formal/g46_v47_d1_d5_demo.lean"
+        elif args.spectral_mirage_demo:
+            g46_obj = build_g46_v47_spectral_mirage_demo_bundle()
+            g46_uri = "formal/g46_v47_spectral_mirage_demo.lean"
+        elif args.g46_self_test or args.path is None:
+            g46_obj = build_g46_v47_selftest_bundle()
+            g46_uri = "formal/g46_v47_selftest_portfolio.lean"
+        else:
+            raw_g46 = args.path.read_text(encoding="utf-8")
+            if args.path.suffix.lower() == ".json":
+                g46_obj = strict_json_loads_g46_v47(raw_g46)
+                g46_uri = str(g46_obj.get("artifact_uri", args.path.name))
+            else:
+                g46_obj = {"lean_source": raw_g46, "artifact_uri": args.path.name}
+                g46_uri = args.path.name
+        res_g46 = audit_g46_v47_guardaware_bundle(
+            g46_obj,
+            default_uri=g46_uri,
+            min_vs2=args.min_vs2,
+        )
+        sarif_g46 = export_g46_v47_guardaware_sarif_v210(res_g46, artifact_uri=g46_uri)
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            sarif_txt = json.dumps(sarif_g46, indent=2, ensure_ascii=False)
+            args.sarif_out.write_text(sarif_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(json.dumps(sarif_g46, indent=2, ensure_ascii=False))
+        elif args.format == "junit":
+            print(export_junit_xml(res_g46, suite_name="ProofGate.G46GuardAwareSchurVendiGate"))
+        else:
+            print(json.dumps(res_g46, indent=2, ensure_ascii=False))
+        return 0 if res_g46.get("verdict") == "ACCEPT" else 1
 
     return 2
 

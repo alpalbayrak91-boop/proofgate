@@ -30,6 +30,7 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "check-trajectory",
     "check-g77",
     "check-harness-rpc-durable",
+    "check-g46-guardaware",
 )
 
 
@@ -106,6 +107,10 @@ class TestCliSubcommandRegistry(unittest.TestCase):
             "check-pg34-ci-v2",
             "check-substance",
             "check-trajectory",
+            "check-lean-v3",
+            "check-g77",
+            "check-harness-rpc-durable",
+            "check-g46-guardaware",
         ):
             self.assertIn(mode, ALLOWED_ACTION_MODES)
 
