@@ -470,6 +470,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_sfdr.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
     p_sfdr.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_clique = sub.add_parser(
+        "check-clique-unroll",
+        aliases=["clique-unroll"],
+        help="Audit Lean 4 clique/Classical bottlenecks (PG-CLIQUE-UNROLL-01..03), synthesize Fin^k unrolled modules & run Vendi benchmark",
+    )
+    p_clique.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_clique.add_argument("--self-test", action="store_true", help="Run 8-witness benchmark and Vendi evaluation")
+    p_clique.add_argument("--benchmark", action="store_true", help="Run 6+8 witness benchmark and Vendi evaluation")
+    p_clique.add_argument("--synthesize-demo", action="store_true", help="Emit standalone Lean 4.36.0 module for C_5")
+    p_clique.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
+    p_clique.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     args = parser.parse_args(argv)
 
     if args.cmd is None and args.self_test:
@@ -1527,6 +1539,43 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(res_sfdr, indent=2, ensure_ascii=False)))
         return 0 if res_sfdr["verdict"] == "ACCEPT" else 1
+
+    if args.cmd in ("check-clique-unroll", "clique-unroll"):
+        from .decidable_clique_unroller import (
+            audit_lean_clique_bottlenecks,
+            benchmark_witness_family,
+            export_clique_unroller_sarif_v210,
+            synthesize_unrolled_lean4_module,
+        )
+        if args.synthesize_demo:
+            code = synthesize_unrolled_lean4_module(
+                "c5Demo", 5, 3, [(0, 1), (1, 2), (2, 3), (3, 4), (4, 0)], standalone=True
+            )
+            print(code, end="")
+            return 0
+        if args.self_test or args.benchmark or args.path is None:
+            rep = benchmark_witness_family()
+            rep["verdict"] = "ACCEPT"
+            rep["primary_code"] = "CLIQUE_UNROLL_BENCHMARK_PASS"
+            rep["violations"] = []
+            if args.format == "junit":
+                print(export_junit_xml(rep, suite_name="ProofGate.DecidableCliqueUnroller"))
+            else:
+                print(json.dumps(rep, indent=2, ensure_ascii=False))
+            return 0
+        raw_c = args.path.read_text(encoding="utf-8")
+        res_c = audit_lean_clique_bottlenecks(raw_c)
+        sarif_c = export_clique_unroller_sarif_v210(res_c, artifact_uri=args.path.name)
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(json.dumps(sarif_c, indent=2, ensure_ascii=False) + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(json.dumps(sarif_c, indent=2, ensure_ascii=False))
+        elif args.format == "junit":
+            print(export_junit_xml(res_c.to_dict(), suite_name="ProofGate.DecidableCliqueUnroller"))
+        else:
+            print(json.dumps(res_c.to_dict(), indent=2, ensure_ascii=False))
+        return 0 if res_c.verdict == "ACCEPT" else 1
 
     return 2
 

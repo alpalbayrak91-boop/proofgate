@@ -14,6 +14,7 @@ ALLOWED_ACTION_MODES = frozenset({
     "check-ast",
     "check-ast-v3",
     "check-reporeuse",
+    "check-clique-unroll",
     "check-g77",
     "check-sfdr-v210",
     "check-pg34-ci-v2",
