@@ -30,7 +30,7 @@ class TestDocsAndHygiene(unittest.TestCase):
             if path.is_dir():
                 continue
             rel = path.relative_to(REPO_ROOT).as_posix()
-            if rel.startswith(".git/") or "__pycache__/" in rel or ".egg-info/" in rel:
+            if rel == ".git" or rel.startswith(".git/") or "__pycache__/" in rel or ".egg-info/" in rel:
                 continue
             cnt = path.read_bytes().count(36)
             if cnt:
@@ -110,7 +110,7 @@ class TestDocsAndHygiene(unittest.TestCase):
             if path.is_dir():
                 continue
             rel = path.relative_to(REPO_ROOT).as_posix()
-            if rel.startswith(".git/") or "__pycache__/" in rel or ".pytest_cache/" in rel:
+            if rel == ".git" or rel.startswith(".git/") or "__pycache__/" in rel or ".pytest_cache/" in rel:
                 continue
             txt = path.read_text(encoding="utf-8", errors="ignore")
             if forbidden_prefix in txt:
