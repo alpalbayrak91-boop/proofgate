@@ -5,7 +5,7 @@ branding:
   color: "green"
 inputs:
   mode:
-    description: "Verification mode: check-lean, check-ast, diff-lean, spec-diff, check-kernel, check-substance, check-trajectory, eval-agents"
+    description: "Verification mode: check-lean, check-ast, diff-lean, spec-diff, check-kernel, check-substance, check-trajectory, check-reporeuse, eval-agents"
     required: true
     default: "check-lean"
   target:
@@ -23,6 +23,10 @@ inputs:
     description: "Enable strict fail-closed checks (true/false)"
     required: false
     default: "true"
+  sarif_out:
+    description: "Optional SARIF v2.1.0 output file path (KURAL-3 zero-ASCII-36)"
+    required: false
+    default: ""
 runs:
   using: "docker"
   image: "Dockerfile"

@@ -35,6 +35,20 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0 if res.get("verdict") == "FAITHFUL_PASS" else 1
 
+    sarif_out = (os.environ.get("INPUT_SARIF_OUT") or "").strip()
+    if mode == "check-reporeuse":
+        repor_args: List[str] = ["check-reporeuse"]
+        if target == "--self-test":
+            repor_args.append("--self-test")
+        else:
+            if base_path:
+                repor_args.extend(["--incumbent", base_path])
+            repor_args.append(target)
+        if sarif_out:
+            repor_args.extend(["--sarif-out", sarif_out])
+        repor_args.extend(["--format", fmt])
+        return cli_main(repor_args)
+
     args: List[str] = [mode]
     if mode in ("diff-lean",):
         if not base_path:
