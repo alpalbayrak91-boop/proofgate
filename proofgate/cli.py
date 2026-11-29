@@ -507,6 +507,17 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_clique.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
     p_clique.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_bhd = sub.add_parser(
+        "synth-bhdago-dag",
+        aliases=["check-bhdago-v39", "bhdago-v39"],
+        help="Audit BHDAGO-DAG v3.9.1 AST operator synthesis bundle (D1..D6 hardened + Dual-Vendi >= 3.0 + SARIF v2.1.0)",
+    )
+    p_bhd.add_argument("path", nargs="?", type=pathlib.Path, default=None, help="JSON bundle path (omit with --self-test)")
+    p_bhd.add_argument("--self-test", action="store_true", help="Run diverse 5-operator self-test bundle")
+    p_bhd.add_argument("--adversarial-demo", action="store_true", help="Run D1..D6 adversarial bundle")
+    p_bhd.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    p_bhd.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     p_g46 = sub.add_parser(
         "check-g46-guardaware",
         help="Audit Lean 4 source or portfolio via Gate 4.6 v4.7.0 Hardened Guard-Aware + Exact Interval + Schur-Safe Vendi VS_2 + SARIF v2.1.0",
@@ -1757,6 +1768,36 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(res_g46, indent=2, ensure_ascii=False))
         return 0 if res_g46.get("verdict") == "ACCEPT" else 1
 
+
+    if args.cmd in ("synth-bhdago-dag", "check-bhdago-v39", "bhdago-v39"):
+        from .bhdago_dag_sarif_gate import (
+            audit_bhdago_dag_bundle,
+            build_bhdago_v39_adversarial_demo_bundle,
+            build_bhdago_v39_selftest_bundle,
+            export_bhdago_dag_sarif_v210,
+            strict_json_loads,
+        )
+        if args.adversarial_demo:
+            bhd_obj = build_bhdago_v39_adversarial_demo_bundle()
+            bhd_uri = "src/bhdago_adversarial.py"
+        elif args.self_test or args.path is None:
+            bhd_obj = build_bhdago_v39_selftest_bundle()
+            bhd_uri = str(bhd_obj.get("artifact_uri", "src/bhdago_v39_portfolio.py"))
+        else:
+            bhd_obj = strict_json_loads(args.path.read_text(encoding="utf-8"))
+            bhd_uri = str(bhd_obj.get("artifact_uri", args.path.name))
+        res_bhd = audit_bhdago_dag_bundle(bhd_obj)
+        sarif_bhd = export_bhdago_dag_sarif_v210(res_bhd, artifact_uri=bhd_uri)
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(json.dumps(sarif_bhd, indent=2, ensure_ascii=False) + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(json.dumps(sarif_bhd, indent=2, ensure_ascii=False))
+        elif args.format == "junit":
+            print(export_junit_xml(res_bhd, suite_name="ProofGate.BhdagoDagV39Hardened"))
+        else:
+            print(json.dumps(res_bhd, indent=2, ensure_ascii=False))
+        return 0 if res_bhd.get("verdict") == "ACCEPT" else 1
 
     return 2
 

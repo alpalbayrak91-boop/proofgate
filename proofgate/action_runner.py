@@ -30,6 +30,8 @@ ALLOWED_ACTION_MODES = frozenset({
     "check-g77",
     "check-harness-rpc-durable",
     "check-g46-guardaware",
+    "synth-bhdago-dag",
+    "check-bhdago-v39",
 })
 
 ALLOWED_ACTION_FORMATS = frozenset({"json", "sarif", "junit", "promptfoo"})
@@ -46,6 +48,8 @@ SARIF_OUT_MODES = frozenset({
     "diff-lean",
     "check-harness-rpc-durable",
     "check-g46-guardaware",
+    "synth-bhdago-dag",
+    "check-bhdago-v39",
 })
 
 
