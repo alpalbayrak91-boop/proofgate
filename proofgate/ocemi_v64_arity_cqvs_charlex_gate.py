@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Mehmet Alp Albayrak & AlpLab Bulut v15 Research
 # SPDX-License-Identifier: MIT
-"""ProofGate OC-EMI v6.4.0: Arity- & Partial-Safe Tier-3.2 SSA Canonicalizer,
-SSA-Indexed ContextVar Token Dominance & Abrupt-Finally Auditor, Char-Aware
-Namespace-Scoped Lean 4 G73 Scanner, Schur Quality-Conditioned Vendi (cQVS_1 / cQVS_2 /
-cVAS_2) 10-Operator CreativeDC + IaI Showcase, and Pure-AST 6-Ring Gate.
+"""ProofGate OC-EMI v6.4.1 Hardened: Arity-, Partial- & Control-Safe Tier-3.2 SSA Canonicalizer,
+Destructuring & Dotted-Attribute SSA ContextVar Dominance Auditor, Interpolation- & Raw-String-
+Aware FQN Lean 4 G73 Scanner, Schur Quality-Conditioned Vendi (cQVS_1 / cQVS_2 / cVAS_2)
+12-Operator CreativeDC + IaI Showcase, and Pure-AST 6-Ring Gate.
 
 Package: SAAT-fsporkulubu9-202611282320
 Work Item: IS-AFSPORK-18EC56
-Closes 6 Live v6.3.0 Soundness & Crash Defects (D7..D12):
-  - D7: `cli.py` undefined `_strict_json_loads_cli` NameError crash on `.json` audit files.
+Closes 10 Live v6.3.0 & v6.4.0-draft Soundness, Bypass & Deployment Defects (D7..D16):
+  - D7: `cli.py` undefined `_strict_json_loads_cli` NameError & NaN/Infinity JSON bypass.
   - D8: `canonicalize_tier31_kill_safe_ssa` unused positional parameter elision colliding
         `def f1(x, y): return x + 1` with `def f2(x, y): return y + 1`.
   - D9: Unsound dead-store elimination & lazy-branch (`IfExp`/`BoolOp`/`If`) inlining of
@@ -20,13 +20,21 @@ Closes 6 Live v6.3.0 Soundness & Crash Defects (D7..D12):
          false positive (`NsA.helper` vs `NsB.helper`) + multiline/guillemet theorem headers.
   - D12: Naive `mean_q * VS_1` 2x diversity inflation and positive `VAS_2` credit on zero-quality
          (`q=0`) junk candidates; closed via Schur PSD Gram kernel `tilde_K_ij = sqrt(q_i * q_j) * K_ij`.
+  - D13: Tier-3.2 partial expression inlining across intervening abrupt control flow (`if y == 0: return 99`)
+         or preceding non-total sub-expressions + `ast.In`/`ast.NotIn` membership `TypeError` DSE.
+  - D14: Tuple/list destructuring (`tok, extra = cv.set(2), 0`), loop/with target token shadowing,
+         and dotted attribute receiver (`self.req_ctx.set(...)`) ContextVar suspension leaks.
+  - D15: Lean 4 `s!"{...}"` / `m!"{...}"` string interpolation `sorry` smuggling, `r#"..."#` raw
+         string quote desynchronization, and leading `@[...]` attribute duplicate-theorem bypass.
+  - D16: Cloud Run `deploy/proofgate_live/Dockerfile` missing `COPY ocemi_v64_arity_cqvs_charlex_gate.py`
+         container boot crash + `0644` permissions + `/v2/ocemi-v64` showcase registration.
 
 Primary References:
   - Friedman & Dieng (2023), The Vendi Score, https://arxiv.org/abs/2210.02410v2
   - Pasarkar & Dieng (AISTATS 2024), Cousins of the Vendi Score, https://arxiv.org/abs/2310.12952v3
   - Nguyen & Dieng (ICML 2024), Quality-Weighted Vendi Scores, https://arxiv.org/abs/2405.02449v1
   - Jalali, Ospanov, Gohari & Farnia (2026), Conditional Vendi Score, https://arxiv.org/abs/2411.02817v3
-  - Nguyen, Tschiatschek & Singla (2025), CreativeDC, https://arxiv.org/abs/2512.23601v1
+  - Nguyen, Tschiatschek & Singla (2026), CreativeDC, https://arxiv.org/abs/2512.23601v2
   - Pasarkar & Dieng (NeurIPS 2026), Vendi Anomaly Scores, https://arxiv.org/abs/2611.12871v1
   - Le, Afshari & Su (PLDI 2014), Equivalence Modulo Inputs, https://doi.org/10.1145/2594291.2594334
   - Katriel, Selivanov & van Rossum, PEP 654 Exception Groups, https://peps.python.org/pep-0654/
@@ -46,7 +54,7 @@ import json
 import math
 import random
 import re
-from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 try:
     from .ocemi_v63_pep654_killssa_sarif_gate import (
@@ -69,28 +77,28 @@ try:
     )
 except ImportError:
     from ocemi_v63_pep654_killssa_sarif_gate import (
-    CREATIVEDC_ARXIV_URI,
-    EMI_PLDI14_URI,
-    OASIS_SARIF_210_SCHEMA_URI,
-    OASIS_SARIF_210_URI,
-    OCEMI_V63_SARIF_RULES,
-    PEP_654_SPEC_URI,
-    PROOFGATE_REPO_URI,
-    QVS_ARXIV_URI,
-    VAS_ARXIV_URI,
-    VENDI_ARXIV_URI,
-    OcEmiV63Finding,
-    assert_kural3_zero_chr36_v63,
-    audit_ocemi_v63_source,
-    build_schur_hadamard_ast_probe_kernel,
-    netstring_frame_v63,
-    sanitize_sarif_uri_v63,
-)
+        CREATIVEDC_ARXIV_URI,
+        EMI_PLDI14_URI,
+        OASIS_SARIF_210_SCHEMA_URI,
+        OASIS_SARIF_210_URI,
+        OCEMI_V63_SARIF_RULES,
+        PEP_654_SPEC_URI,
+        PROOFGATE_REPO_URI,
+        QVS_ARXIV_URI,
+        VAS_ARXIV_URI,
+        VENDI_ARXIV_URI,
+        OcEmiV63Finding,
+        assert_kural3_zero_chr36_v63,
+        audit_ocemi_v63_source,
+        build_schur_hadamard_ast_probe_kernel,
+        netstring_frame_v63,
+        sanitize_sarif_uri_v63,
+    )
 
-ENGINE_VERSION_V64 = "6.4.0"
+ENGINE_VERSION_V64 = "6.4.1"
 WORK_ITEM_ID_V64 = "IS-AFSPORK-18EC56"
 CLOSED_DEADEND_V64 = (
-    "DEADEND-K4-OCEMI-V63-D7D12-CLIJSON-ARITYDROP-PARTIALDSE-TOKSHADOW-CHARLEX-JUNKQVS-20261128"
+    "DEADEND-K4-OCEMI-V640-D7D16-CLIJSON-ARITY-PARTIALCTRL-UNPACKCTX-INTERPRAWLEAN-JUNKQVS-DOCKER-20261128"
 )
 COUSINS_VENDI_ARXIV_URI = "https://arxiv.org/abs/2310.12952v3"
 COND_VENDI_ARXIV_URI = "https://arxiv.org/abs/2411.02817v3"
@@ -102,12 +110,12 @@ _SAFE_PURE_BUILTINS_V64: FrozenSet[str] = frozenset(
 OCEMI_V64_SARIF_RULES: Tuple[Dict[str, Any], ...] = OCEMI_V63_SARIF_RULES + (
     {
         "id": "PG-TIER32-001",
-        "name": "Tier32ArityAndPartialArithmeticSsaGuard",
+        "name": "Tier32ArityPartialAndControlSafeSsaGuard",
         "shortDescription": {
-            "text": "Tier-3.2 SSA arity preservation and partial-arithmetic DSE/lazy-branch guard."
+            "text": "Tier-3.2 SSA arity preservation, partial-arithmetic DSE, lazy-branch, and abrupt-control guard."
         },
         "fullDescription": {
-            "text": "Preserves positional parameter arity slots and blocks unsound dead-store elimination or lazy-branch inlining of partial arithmetic (//, /, %, **, <<, >>)."
+            "text": "Preserves positional parameter arity slots and blocks unsound dead-store elimination, lazy-branch inlining, or abrupt-control crossing of partial expressions (//, /, %, **, <<, >>, in/not in)."
         },
         "defaultConfiguration": {"level": "note"},
         "helpUri": EMI_PLDI14_URI,
@@ -131,7 +139,7 @@ def strict_rfc8259_json_loads_v64(raw: str) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# 1. SSA-Indexed ContextVar Token Dominance & Abrupt-Finally Verifier (D10)
+# 1. Destructuring & Dotted-Attribute SSA ContextVar Dominance Verifier (D10 & D14)
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -141,6 +149,28 @@ class ActiveCtxTokenV64:
     uid: int
     line: int
     shadowed: bool = False
+
+
+def _dotted_attr_name_v64(node: ast.AST) -> Optional[str]:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        parent = _dotted_attr_name_v64(node.value)
+        if parent is not None:
+            return f"{parent}.{node.attr}"
+    return None
+
+
+def _extract_target_names_v64(target: ast.AST) -> List[str]:
+    out: List[str] = []
+    if isinstance(target, ast.Name):
+        out.append(target.id)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for elt in target.elts:
+            out.extend(_extract_target_names_v64(elt))
+    elif isinstance(target, ast.Starred):
+        out.extend(_extract_target_names_v64(target.value))
+    return out
 
 
 def _collect_local_stores_shallow_v64(stmts: Sequence[ast.stmt]) -> Set[str]:
@@ -153,11 +183,13 @@ def _collect_local_stores_shallow_v64(stmts: Sequence[ast.stmt]) -> Set[str]:
                 stores.add(sub.id)
             elif isinstance(sub, ast.AugAssign) and isinstance(sub.target, ast.Name):
                 stores.add(sub.target.id)
+            elif isinstance(sub, ast.NamedExpr) and isinstance(sub.target, ast.Name):
+                stores.add(sub.target.id)
     return stores
 
 
 def _reachable_unconditional_finally_resets_v64(finalbody: Sequence[ast.stmt]) -> Set[Tuple[str, str]]:
-    """Collect `(cv_name, tok_var)` resets guaranteed to execute before any abrupt exit in `finalbody`."""
+    """Collect `(cv_dotted_name, tok_var)` resets guaranteed to execute before any abrupt exit in `finalbody`."""
     resets: Set[Tuple[str, str]] = set()
     shadowed_before_reset: Set[str] = set()
     abrupt_types = (ast.Return, ast.Raise, ast.Break, ast.Continue)
@@ -169,14 +201,14 @@ def _reachable_unconditional_finally_resets_v64(finalbody: Sequence[ast.stmt]) -
             if (
                 isinstance(call.func, ast.Attribute)
                 and call.func.attr == "reset"
-                and isinstance(call.func.value, ast.Name)
                 and len(call.args) == 1
                 and isinstance(call.args[0], ast.Name)
             ):
+                cv_key = _dotted_attr_name_v64(call.func.value)
                 tok_nm = call.args[0].id
-                if tok_nm not in shadowed_before_reset:
-                    resets.add((call.func.value.id, tok_nm))
-                continue
+                if cv_key is not None and tok_nm not in shadowed_before_reset:
+                    resets.add((cv_key, tok_nm))
+                    continue
         shadowed_before_reset |= _collect_local_stores_shallow_v64([fst])
     return resets
 
@@ -185,7 +217,7 @@ def audit_contextvar_ssa_dominance_v64(
     source: str,
     artifact_uri: str = "candidate.py",
 ) -> List[OcEmiV63Finding]:
-    """Detect D10a token variable overwrite/shadowing and D10b abrupt-finally ContextVar leaks."""
+    """Detect D10a/D14a token overwrite/destructuring, D10b abrupt-finally, and D14b dotted-attribute ContextVar leaks."""
     assert_kural3_zero_chr36_v63(source)
     clean_uri = sanitize_sarif_uri_v63(artifact_uri, fallback="candidate.py")
     tree = ast.parse(source)
@@ -200,12 +232,40 @@ def audit_contextvar_ssa_dominance_v64(
                 isinstance(fn, ast.Attribute) and fn.attr == "ContextVar"
             ):
                 for tgt in nd.targets:
-                    if isinstance(tgt, ast.Name):
-                        cv_names.add(tgt.id)
+                    key = _dotted_attr_name_v64(tgt)
+                    if key is not None:
+                        cv_names.add(key)
+                        cv_names.add(key.rsplit(".", 1)[-1])
+        elif isinstance(nd, ast.AnnAssign) and isinstance(nd.value, ast.Call):
+            fn = nd.value.func
+            if (isinstance(fn, ast.Name) and fn.id == "ContextVar") or (
+                isinstance(fn, ast.Attribute) and fn.attr == "ContextVar"
+            ):
+                key = _dotted_attr_name_v64(nd.target)
+                if key is not None:
+                    cv_names.add(key)
+                    cv_names.add(key.rsplit(".", 1)[-1])
 
-    def _is_cv(nm: str) -> bool:
-        low = nm.lower()
-        return nm in cv_names or "ctx" in low or low.endswith("_var")
+    def _is_cv(dotted_nm: str) -> bool:
+        leaf = dotted_nm.rsplit(".", 1)[-1].lower()
+        return dotted_nm in cv_names or leaf in cv_names or "ctx" in leaf or leaf.endswith("_var")
+
+    def _match_cv_set_call(expr: ast.AST) -> Optional[str]:
+        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and expr.func.attr == "set":
+            cv_key = _dotted_attr_name_v64(expr.func.value)
+            if cv_key is not None and _is_cv(cv_key):
+                return cv_key
+        return None
+
+    def _shadow_vars(tokens: List[ActiveCtxTokenV64], names: Set[str]) -> List[ActiveCtxTokenV64]:
+        if not names:
+            return tokens
+        return [
+            ActiveCtxTokenV64(t.cv_name, t.tok_var, t.uid, t.line, True)
+            if (t.tok_var is not None and t.tok_var in names)
+            else t
+            for t in tokens
+        ]
 
     susp_types = (ast.Yield, ast.YieldFrom, ast.Await, ast.AsyncFor, ast.AsyncWith)
 
@@ -220,61 +280,110 @@ def audit_contextvar_ssa_dominance_v64(
             if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
 
-            # Detect `tok = cv.set(...)` or bare `cv.set(...)`
-            new_tok: Optional[ActiveCtxTokenV64] = None
-            assigned_var: Optional[str] = None
-            if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
-                assigned_var = st.targets[0].id
-                if isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Attribute):
-                    if st.value.func.attr == "set" and isinstance(st.value.func.value, ast.Name):
-                        cv_nm = st.value.func.value.id
-                        if _is_cv(cv_nm):
-                            uid_box[0] += 1
-                            new_tok = ActiveCtxTokenV64(cv_nm, assigned_var, uid_box[0], getattr(st, "lineno", 1), False)
-            elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and st.value is not None:
-                assigned_var = st.target.id
-                if isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Attribute):
-                    if st.value.func.attr == "set" and isinstance(st.value.func.value, ast.Name):
-                        cv_nm = st.value.func.value.id
-                        if _is_cv(cv_nm):
-                            uid_box[0] += 1
-                            new_tok = ActiveCtxTokenV64(cv_nm, assigned_var, uid_box[0], getattr(st, "lineno", 1), False)
-            elif isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Attribute):
-                if st.value.func.attr == "set" and isinstance(st.value.func.value, ast.Name):
-                    cv_nm = st.value.func.value.id
-                    if _is_cv(cv_nm):
-                        uid_box[0] += 1
-                        new_tok = ActiveCtxTokenV64(cv_nm, None, uid_box[0], getattr(st, "lineno", 1), True)
+            # Collect any assignments / destructuring / walrus stores in `st` header (closes D14a!)
+            new_tokens: List[ActiveCtxTokenV64] = []
+            bound_set_call_ids: Set[int] = set()
+            header_assigned_vars: Set[str] = set()
 
-            if assigned_var is not None:
-                # Shadow any prior active token bound to the same variable name!
-                active = [
-                    ActiveCtxTokenV64(t.cv_name, t.tok_var, t.uid, t.line, True)
-                    if t.tok_var == assigned_var
-                    else t
-                    for t in active
-                ]
-            if new_tok is not None:
-                active.append(new_tok)
-                continue
+            if isinstance(st, ast.Assign):
+                for tgt in st.targets:
+                    header_assigned_vars.update(_extract_target_names_v64(tgt))
+                cv_direct = _match_cv_set_call(st.value)
+                if cv_direct is not None and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+                    uid_box[0] += 1
+                    bound_set_call_ids.add(id(st.value))
+                    new_tokens.append(
+                        ActiveCtxTokenV64(cv_direct, st.targets[0].id, uid_box[0], getattr(st, "lineno", 1), False)
+                    )
+                elif (
+                    len(st.targets) == 1
+                    and isinstance(st.targets[0], (ast.Tuple, ast.List))
+                    and isinstance(st.value, (ast.Tuple, ast.List))
+                    and len(st.targets[0].elts) == len(st.value.elts)
+                ):
+                    # Tuple/list destructuring: e.g. `tok, extra = cv.set(2), 0` (D14a)
+                    later_names_in_tuple: List[Set[str]] = [set() for _ in st.targets[0].elts]
+                    acc_later: Set[str] = set()
+                    for idx_rev in range(len(st.targets[0].elts) - 1, -1, -1):
+                        later_names_in_tuple[idx_rev] = set(acc_later)
+                        acc_later.update(_extract_target_names_v64(st.targets[0].elts[idx_rev]))
+                    for idx_el, (t_el, v_el) in enumerate(zip(st.targets[0].elts, st.value.elts)):
+                        cv_el = _match_cv_set_call(v_el)
+                        if cv_el is not None:
+                            uid_box[0] += 1
+                            bound_set_call_ids.add(id(v_el))
+                            if isinstance(t_el, ast.Name):
+                                overwritten_same_stmt = t_el.id in later_names_in_tuple[idx_el]
+                                new_tokens.append(
+                                    ActiveCtxTokenV64(
+                                        cv_el,
+                                        t_el.id,
+                                        uid_box[0],
+                                        getattr(st, "lineno", 1),
+                                        overwritten_same_stmt,
+                                    )
+                                )
+                            else:
+                                new_tokens.append(
+                                    ActiveCtxTokenV64(cv_el, None, uid_box[0], getattr(st, "lineno", 1), True)
+                                )
+            elif isinstance(st, ast.AnnAssign) and st.value is not None:
+                header_assigned_vars.update(_extract_target_names_v64(st.target))
+                cv_ann = _match_cv_set_call(st.value)
+                if cv_ann is not None and isinstance(st.target, ast.Name):
+                    uid_box[0] += 1
+                    bound_set_call_ids.add(id(st.value))
+                    new_tokens.append(
+                        ActiveCtxTokenV64(cv_ann, st.target.id, uid_box[0], getattr(st, "lineno", 1), False)
+                    )
+            elif isinstance(st, ast.AugAssign):
+                header_assigned_vars.update(_extract_target_names_v64(st.target))
 
-            # Direct top-level reset `cv.reset(tok)` clears only unshadowed matching token
+            # Catch any remaining unbound `.set(...)` calls or walrus `:=` inside simple statements
+            if not isinstance(st, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Try, getattr(ast, "TryStar", ast.Try))):
+                for sub in ast.walk(st):
+                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)) and sub is not st:
+                        continue
+                    if isinstance(sub, ast.NamedExpr) and isinstance(sub.target, ast.Name):
+                        header_assigned_vars.add(sub.target.id)
+                        cv_w = _match_cv_set_call(sub.value)
+                        if cv_w is not None and id(sub.value) not in bound_set_call_ids:
+                            uid_box[0] += 1
+                            bound_set_call_ids.add(id(sub.value))
+                            new_tokens.append(
+                                ActiveCtxTokenV64(cv_w, sub.target.id, uid_box[0], getattr(sub, "lineno", 1), False)
+                            )
+                    elif id(sub) not in bound_set_call_ids:
+                        cv_u = _match_cv_set_call(sub)
+                        if cv_u is not None:
+                            uid_box[0] += 1
+                            bound_set_call_ids.add(id(sub))
+                            new_tokens.append(
+                                ActiveCtxTokenV64(cv_u, None, uid_box[0], getattr(sub, "lineno", 1), True)
+                            )
+
+            if header_assigned_vars:
+                active = _shadow_vars(active, header_assigned_vars)
+            if new_tokens:
+                active.extend(new_tokens)
+
+            # Direct top-level reset `cv.reset(tok)` clears only unshadowed matching token (including dotted self.cv!)
             if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call):
                 c = st.value
                 if (
                     isinstance(c.func, ast.Attribute)
                     and c.func.attr == "reset"
-                    and isinstance(c.func.value, ast.Name)
                     and len(c.args) == 1
                     and isinstance(c.args[0], ast.Name)
                 ):
-                    rcvr = c.func.value.id
+                    rcvr = _dotted_attr_name_v64(c.func.value)
                     tvar = c.args[0].id
-                    active = [
-                        t for t in active
-                        if not (t.cv_name == rcvr and t.tok_var == tvar and not t.shadowed)
-                    ]
-                    continue
+                    if rcvr is not None:
+                        active = [
+                            t for t in active
+                            if not (t.cv_name == rcvr and t.tok_var == tvar and not t.shadowed)
+                        ]
+                        continue
 
             if isinstance(st, (ast.Try, getattr(ast, "TryStar", ast.Try))):
                 reach_resets = _reachable_unconditional_finally_resets_v64(st.finalbody)
@@ -284,7 +393,6 @@ def audit_contextvar_ssa_dominance_v64(
                     if getattr(h, "name", None):
                         mutated_in_try.add(h.name)
 
-                # Pre-existing tokens are covered iff unshadowed, not mutated inside try, and reset in finally
                 newly_guarded: Set[int] = set()
                 for t in active:
                     if (
@@ -300,7 +408,6 @@ def audit_contextvar_ssa_dominance_v64(
                 for h in st.handlers:
                     _scan_stmts(h.body, after_body, combined_guarded, fn_name)
 
-                # Clear tokens that were genuinely reset upon exiting try..finally
                 active = [
                     t for t in after_body
                     if not (
@@ -328,6 +435,15 @@ def audit_contextvar_ssa_dominance_v64(
                 continue
 
             if isinstance(st, (ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)):
+                loop_or_with_vars: Set[str] = set()
+                if isinstance(st, (ast.For, ast.AsyncFor)):
+                    loop_or_with_vars.update(_extract_target_names_v64(st.target))
+                elif isinstance(st, (ast.With, ast.AsyncWith)):
+                    for item in st.items:
+                        if item.optional_vars is not None:
+                            loop_or_with_vars.update(_extract_target_names_v64(item.optional_vars))
+                if loop_or_with_vars:
+                    active = _shadow_vars(active, loop_or_with_vars)
                 if isinstance(st, (ast.AsyncWith, ast.AsyncFor)):
                     for t in active:
                         if t.uid not in guarded_uids:
@@ -399,7 +515,7 @@ def audit_contextvar_ssa_dominance_v64(
 
 
 def audit_ocemi_v64_source(source: str, artifact_uri: str = "candidate.py") -> List[OcEmiV63Finding]:
-    """Unified OC-EMI v6.4.0 Python AST auditor combining v6.3 FS01..FS04 with SSA-indexed D10 dominance."""
+    """Unified OC-EMI v6.4.1 Python AST auditor combining v6.3 FS01..FS04 with D10+D14 SSA token dominance."""
     base_findings = audit_ocemi_v63_source(source, artifact_uri=artifact_uri)
     ssa_cv_findings = audit_contextvar_ssa_dominance_v64(source, artifact_uri=artifact_uri)
     existing_keys = {(f.rule_id, f.line, f.symbol) for f in base_findings}
@@ -412,16 +528,16 @@ def audit_ocemi_v64_source(source: str, artifact_uri: str = "candidate.py") -> L
 
 
 # ---------------------------------------------------------------------------
-# 2. Char-Aware, FQN-Scoped, Multiline/Guillemet Lean 4 G73 Scanner (D11)
+# 2. Char-, Interpolation- (`s!"{...}"`), Raw-String- (`r#"..."#`), & Attribute-Aware Lean 4 G73 Scanner (D11 & D15)
 # ---------------------------------------------------------------------------
 
 _LEAN_CHEAT_RES_V64: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("sorry", re.compile(r"\bsorry\b")),
     ("admit", re.compile(r"\badmit\b")),
-    ("axiom", re.compile(r"^\s*(?:private\s+|protected\s+|noncomputable\s+)*axiom\b")),
+    ("axiom", re.compile(r"^\s*(?:local\s+|scoped\s+|private\s+|protected\s+|noncomputable\s+)*axiom\b")),
     ("native_decide", re.compile(r"\bnative_decide\b")),
     ("unsafe", re.compile(r"\bunsafe\b")),
-    ("implemented_by", re.compile(r"@\[\s*implemented_by\b")),
+    ("implemented_by", re.compile(r"@\[[^\]]*\bimplemented_by\b")),
 )
 _LEAN_JUNK_RES_V64: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("div_by_zero_junk", re.compile(r"/\s*0\b")),
@@ -430,15 +546,20 @@ _LEAN_JUNK_RES_V64: Tuple[Tuple[str, re.Pattern[str]], ...] = (
 _NS_OPEN_RE = re.compile(r"^\s*namespace\s+([A-Za-z0-9_'.\u00ab\u00bb]+)\b")
 _SEC_OPEN_RE = re.compile(r"^\s*section(?:\s+([A-Za-z0-9_'.\u00ab\u00bb]+))?\s*\Z")
 _END_SCOPE_RE = re.compile(r"^\s*end(?:\s+([A-Za-z0-9_'.\u00ab\u00bb]+))?\s*\Z")
+_MOD_PREFIX_RE = r"(?:local\s+|scoped\s+|private\s+|protected\s+|noncomputable\s+|partial\s+)*"
 _THM_HEAD_INLINE_RE = re.compile(
-    r"^\s*(?:private\s+|protected\s+|noncomputable\s+)*(?:theorem|lemma)\s+(\u00ab[^\u00bb]+\u00bb|[A-Za-z_\u0391-\u03c9][A-Za-z0-9_'\u0391-\u03c9\u2080-\u2089]*)"
+    r"^\s*" + _MOD_PREFIX_RE + r"(?:theorem|lemma)\s+(\u00ab[^\u00bb]+\u00bb|[A-Za-z_\u0391-\u03c9][A-Za-z0-9_'\u0391-\u03c9\u2080-\u2089]*)"
 )
 _THM_BARE_KW_RE = re.compile(
-    r"^\s*(?:private\s+|protected\s+|noncomputable\s+)*(?:theorem|lemma)\s*\Z"
+    r"^\s*" + _MOD_PREFIX_RE + r"(?:theorem|lemma)\s*\Z"
 )
 _THM_CONT_IDENT_RE = re.compile(
     r"^\s*(\u00ab[^\u00bb]+\u00bb|[A-Za-z_\u0391-\u03c9][A-Za-z0-9_'\u0391-\u03c9\u2080-\u2089]*)"
 )
+
+
+def _is_lean_ident_prev_char(ch: str) -> bool:
+    return ch.isalnum() or ch in "_'\u00bb)"
 
 
 def _match_lean_char_literal_len(src: str, idx: int) -> int:
@@ -447,13 +568,11 @@ def _match_lean_char_literal_len(src: str, idx: int) -> int:
     n = len(src)
     if idx >= n or src[idx] != "'":
         return 0
-    # Do not treat identifier prime suffix `x'` as a character literal!
-    if idx > 0 and (src[idx - 1].isalnum() or src[idx - 1] in "_'\u00bb)"):
+    if idx > 0 and _is_lean_ident_prev_char(src[idx - 1]):
         return 0
     if idx + 2 >= n:
         return 0
     if src[idx + 1] == "\\":
-        # Escaped char literal: '\"', '\\', '\n', '\xNN', '\uNNNN'
         j = idx + 2
         while j < n and (j - idx) <= 8 and src[j] != "\n":
             if src[j] == "'" and j > idx + 2:
@@ -467,64 +586,183 @@ def _match_lean_char_literal_len(src: str, idx: int) -> int:
     return 0
 
 
+def _match_lean_raw_string_prefix_hashes(src: str, idx: int) -> Optional[int]:
+    """If `src[idx:]` starts a Lean 4 raw string literal `r"..."` (`k=0`) or `r#"..."#` (`k>=1`),
+    return hash fence count `k`, else `None` (closes D15b)."""
+    n = len(src)
+    if idx >= n or src[idx] != "r":
+        return None
+    if idx > 0 and _is_lean_ident_prev_char(src[idx - 1]):
+        return None
+    j = idx + 1
+    while j < n and src[j] == "#":
+        j += 1
+    if j < n and src[j] == '"':
+        return j - (idx + 1)
+    return None
+
+
+def _strip_leading_lean_attrs_v64(line: str) -> str:
+    """Strip leading `@[...]` attribute blocks while preserving remaining declaration header (closes D15c)."""
+    s = line.lstrip()
+    while s.startswith("@["):
+        depth = 0
+        i = 1
+        n = len(s)
+        while i < n:
+            if s[i] == "[":
+                depth += 1
+            elif s[i] == "]":
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
+            i += 1
+        else:
+            break
+        s = s[i:].lstrip()
+    return s
+
+
 def scrub_lean_char_safe_v64(src: str) -> List[str]:
-    """Scrub Lean 4 comments, string literals, and atomic Char literals ('"') preserving line offsets (D11a)."""
+    """Scrub Lean 4 comments, plain string literals, raw strings `r#"..."#` (D15b), and atomic Char
+    literals `'"'` (D11a), while keeping `{...}` expressions inside `s!"..."` / `m!"..."` / `f!"..."`
+    interpolated strings LIVE in code mode (closes D15a)!"""
     out: List[str] = []
     i = 0
     n = len(src)
-    depth = 0
-    in_str = False
+    comment_depth = 0
+    in_plain_str = False
+    raw_str_hashes: Optional[int] = None
+    # Stack of ('interp_str', 0) or ('interp_code', brace_depth)
+    interp_stack: List[Tuple[str, int]] = []
+
     while i < n:
         ch = src[i]
-        if depth > 0:
+
+        # 1. Nested block comment `/- ... -/`
+        if comment_depth > 0:
             if src[i : i + 2] == "/-":
-                depth += 1
+                comment_depth += 1
                 out.append("  ")
                 i += 2
                 continue
             if src[i : i + 2] == "-/":
-                depth -= 1
+                comment_depth -= 1
                 out.append("  ")
                 i += 2
                 continue
             out.append("\n" if ch == "\n" else " ")
             i += 1
             continue
-        if in_str:
+
+        # 2. Raw string literal `r#"..."#` (D15b: backslashes do NOT escape quotes; closes only on `"` + `#`*k)
+        if raw_str_hashes is not None:
+            k = raw_str_hashes
+            if ch == '"' and src[i + 1 : i + 1 + k] == ("#" * k):
+                out.append('"' + (" " * k))
+                raw_str_hashes = None
+                i += 1 + k
+                continue
+            out.append("\n" if ch == "\n" else " ")
+            i += 1
+            continue
+
+        # 3. Plain non-interpolated string literal `"..."`
+        if in_plain_str:
             if ch == "\\" and i + 1 < n:
-                out.append("  ")
+                out.append(" \n" if src[i + 1] == "\n" else "  ")
                 i += 2
                 continue
             if ch == '"':
-                in_str = False
+                in_plain_str = False
                 out.append('"')
                 i += 1
                 continue
             out.append("\n" if ch == "\n" else " ")
             i += 1
             continue
+
+        # 4. Text segment of an interpolated string `s!"...{code}..."` (D15a)
+        if interp_stack and interp_stack[-1][0] == "interp_str":
+            if ch == "\\" and i + 1 < n:
+                out.append(" \n" if src[i + 1] == "\n" else "  ")
+                i += 2
+                continue
+            if ch == "{":
+                interp_stack.append(("interp_code", 1))
+                out.append(" ")
+                i += 1
+                continue
+            if ch == '"':
+                interp_stack.pop()
+                out.append('"')
+                i += 1
+                continue
+            out.append("\n" if ch == "\n" else " ")
+            i += 1
+            continue
+
+        # 5. Live Lean 4 Code Mode (top-level OR inside `{...}` of an interpolated string!)
         if src[i : i + 2] == "--":
             while i < n and src[i] != "\n":
                 out.append(" ")
                 i += 1
             continue
         if src[i : i + 2] == "/-":
-            depth = 1
+            comment_depth = 1
             out.append("  ")
             i += 2
             continue
+
+        # Check interpolated string start `s!"`, `m!"`, `f!"` (D15a)
+        if ch in ("s", "m", "f") and src[i + 1 : i + 3] == '!"' and (i == 0 or not _is_lean_ident_prev_char(src[i - 1])):
+            interp_stack.append(("interp_str", 0))
+            out.append('  "')
+            i += 3
+            continue
+
+        # Check raw string start `r"..."` or `r#"..."#` (D15b)
+        raw_k = _match_lean_raw_string_prefix_hashes(src, i)
+        if raw_k is not None:
+            raw_str_hashes = raw_k
+            out.append((" " * (1 + raw_k)) + '"')
+            i += 2 + raw_k
+            continue
+
+        # Check atomic Char literal `'c'` / `'"'` (D11a)
         clen = _match_lean_char_literal_len(src, i)
         if clen > 0:
             out.append("'" + (" " * (clen - 2)) + "'")
             i += clen
             continue
+
         if ch == '"':
-            in_str = True
+            in_plain_str = True
             out.append('"')
             i += 1
             continue
+
+        if interp_stack and interp_stack[-1][0] == "interp_code":
+            if ch == "{":
+                interp_stack[-1] = ("interp_code", interp_stack[-1][1] + 1)
+                out.append("{")
+                i += 1
+                continue
+            if ch == "}":
+                bdepth = interp_stack[-1][1] - 1
+                if bdepth <= 0:
+                    interp_stack.pop()
+                    out.append(" ")
+                else:
+                    interp_stack[-1] = ("interp_code", bdepth)
+                    out.append("}")
+                i += 1
+                continue
+
         out.append(ch)
         i += 1
+
     return "".join(out).splitlines()
 
 
@@ -535,14 +773,30 @@ def _normalize_lean_ident_v64(raw_ident: str) -> str:
     return s
 
 
+def _split_top_level_semicolons_v64(code_line: str) -> List[str]:
+    """Split semicolon-chained Lean commands (`namespace Ns; @[simp] theorem t ...; end Ns`) outside brackets."""
+    parts: List[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(code_line):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif ch == ";" and depth == 0:
+            parts.append(code_line[start:idx])
+            start = idx + 1
+    parts.append(code_line[start:])
+    return parts
+
+
 def audit_lean_g73_v64(lean_source: str, artifact_uri: str = "Proof.lean") -> List[OcEmiV63Finding]:
-    """Char-safe, FQN-namespace-scoped, multiline/guillemet Lean 4 G73 auditor (closes D11a & D11b)."""
+    """Char-, Interpolation-, Raw-String-, Attribute-, and FQN-Scoped Lean 4 G73 auditor (closes D11 & D15)."""
     assert_kural3_zero_chr36_v63(lean_source)
     clean_uri = sanitize_sarif_uri_v63(artifact_uri, fallback="Proof.lean")
     scrubbed_lines = scrub_lean_char_safe_v64(lean_source)
     findings: List[OcEmiV63Finding] = []
     seen_fqns: Dict[str, int] = {}
-    # Each entry in scope_stack is ("ns" | "sec", tag_name, ns_parts_pushed_count)
     scope_stack: List[Tuple[str, str, int]] = []
     ns_parts: List[str] = []
     awaiting_multiline_thm_line: Optional[int] = None
@@ -550,8 +804,10 @@ def audit_lean_g73_v64(lean_source: str, artifact_uri: str = "Proof.lean") -> Li
     for line_no, code in enumerate(scrubbed_lines, start=1):
         if not code.strip():
             continue
+        attr_stripped_full = _strip_leading_lean_attrs_v64(code)
         for tok, pat in _LEAN_CHEAT_RES_V64:
-            m = pat.search(code)
+            target_line = attr_stripped_full if tok == "axiom" else code
+            m = pat.search(target_line)
             if m:
                 findings.append(
                     OcEmiV63Finding(
@@ -583,79 +839,84 @@ def audit_lean_g73_v64(lean_source: str, artifact_uri: str = "Proof.lean") -> Li
                     )
                 )
 
-        m_ns = _NS_OPEN_RE.match(code)
-        if m_ns:
-            raw_ns = m_ns.group(1)
-            segs = [_normalize_lean_ident_v64(p) for p in raw_ns.split(".") if p]
-            ns_parts.extend(segs)
-            scope_stack.append(("ns", raw_ns, len(segs)))
-            awaiting_multiline_thm_line = None
-            continue
+        for seg_raw in _split_top_level_semicolons_v64(code):
+            seg = _strip_leading_lean_attrs_v64(seg_raw)
+            if not seg:
+                continue
 
-        m_sec = _SEC_OPEN_RE.match(code)
-        if m_sec:
-            scope_stack.append(("sec", m_sec.group(1) or "", 0))
-            awaiting_multiline_thm_line = None
-            continue
+            m_ns = _NS_OPEN_RE.match(seg)
+            if m_ns:
+                raw_ns = m_ns.group(1)
+                segs = [_normalize_lean_ident_v64(p) for p in raw_ns.split(".") if p]
+                ns_parts.extend(segs)
+                scope_stack.append(("ns", raw_ns, len(segs)))
+                awaiting_multiline_thm_line = None
+                continue
 
-        m_end = _END_SCOPE_RE.match(code)
-        if m_end:
-            end_nm = m_end.group(1) or ""
-            if end_nm and "." in end_nm:
-                end_segs = [_normalize_lean_ident_v64(p) for p in end_nm.split(".") if p]
-                rem = len(end_segs)
-                while scope_stack and rem > 0:
+            m_sec = _SEC_OPEN_RE.match(seg)
+            if m_sec:
+                scope_stack.append(("sec", m_sec.group(1) or "", 0))
+                awaiting_multiline_thm_line = None
+                continue
+
+            m_end = _END_SCOPE_RE.match(seg)
+            if m_end:
+                end_nm = m_end.group(1) or ""
+                if end_nm and "." in end_nm:
+                    end_segs = [_normalize_lean_ident_v64(p) for p in end_nm.split(".") if p]
+                    rem = len(end_segs)
+                    while scope_stack and rem > 0:
+                        kind, _, cnt = scope_stack.pop()
+                        if kind == "ns" and cnt > 0:
+                            del ns_parts[-cnt:]
+                            rem -= cnt
+                elif scope_stack:
                     kind, _, cnt = scope_stack.pop()
                     if kind == "ns" and cnt > 0:
                         del ns_parts[-cnt:]
-                        rem -= cnt
-            elif scope_stack:
-                kind, _, cnt = scope_stack.pop()
-                if kind == "ns" and cnt > 0:
-                    del ns_parts[-cnt:]
-            awaiting_multiline_thm_line = None
-            continue
+                awaiting_multiline_thm_line = None
+                continue
 
-        decl_short: Optional[str] = None
-        decl_line = line_no
-        if awaiting_multiline_thm_line is not None:
-            mc = _THM_CONT_IDENT_RE.match(code)
-            if mc:
-                decl_short = _normalize_lean_ident_v64(mc.group(1))
-                decl_line = awaiting_multiline_thm_line
-            awaiting_multiline_thm_line = None
-        else:
-            mi = _THM_HEAD_INLINE_RE.match(code)
-            if mi:
-                decl_short = _normalize_lean_ident_v64(mi.group(1))
-            elif _THM_BARE_KW_RE.match(code):
-                awaiting_multiline_thm_line = line_no
-
-        if decl_short is not None:
-            fqn = ".".join(ns_parts + [decl_short]) if ns_parts else decl_short
-            if fqn in seen_fqns:
-                prev = seen_fqns[fqn]
-                findings.append(
-                    OcEmiV63Finding(
-                        rule_id="PG-G73-002",
-                        violation_code="REJECT_G73_DUPLICATE_THEOREM",
-                        level="error",
-                        message=f"Duplicate theorem FQN '{fqn}' at line {decl_line} (first declared at line {prev}).",
-                        artifact_uri=clean_uri,
-                        line=decl_line,
-                        column=1,
-                        symbol=fqn,
-                        evidence=f"prev_line={prev}",
-                    )
-                )
+            decl_short: Optional[str] = None
+            decl_line = line_no
+            if awaiting_multiline_thm_line is not None:
+                mc = _THM_CONT_IDENT_RE.match(seg)
+                if mc:
+                    decl_short = _normalize_lean_ident_v64(mc.group(1))
+                    decl_line = awaiting_multiline_thm_line
+                awaiting_multiline_thm_line = None
             else:
-                seen_fqns[fqn] = decl_line
+                mi = _THM_HEAD_INLINE_RE.match(seg)
+                if mi:
+                    decl_short = _normalize_lean_ident_v64(mi.group(1))
+                elif _THM_BARE_KW_RE.match(seg):
+                    awaiting_multiline_thm_line = line_no
+
+            if decl_short is not None:
+                fqn = ".".join(ns_parts + [decl_short]) if ns_parts else decl_short
+                if fqn in seen_fqns:
+                    prev = seen_fqns[fqn]
+                    findings.append(
+                        OcEmiV63Finding(
+                            rule_id="PG-G73-002",
+                            violation_code="REJECT_G73_DUPLICATE_THEOREM",
+                            level="error",
+                            message=f"Duplicate theorem FQN '{fqn}' at line {decl_line} (first declared at line {prev}).",
+                            artifact_uri=clean_uri,
+                            line=decl_line,
+                            column=1,
+                            symbol=fqn,
+                            evidence=f"prev_line={prev}",
+                        )
+                    )
+                else:
+                    seen_fqns[fqn] = decl_line
 
     return findings
 
 
 # ---------------------------------------------------------------------------
-# 3. Arity- & Partial-Safe Tier-3.2 SSA AST Canonicalizer (Closes D8 & D9)
+# 3. Arity-, Partial-, & Control-Safe Tier-3.2 SSA AST Canonicalizer (Closes D8, D9 & D13)
 # ---------------------------------------------------------------------------
 
 def _is_nonneg_bounded_int_const(node: ast.AST, max_val: int = 64) -> bool:
@@ -666,9 +927,14 @@ def _is_nonneg_bounded_int_const(node: ast.AST, max_val: int = 64) -> bool:
     )
 
 
+_SAFE_TOTAL_CMP_OPS = (
+    ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Is, ast.IsNot,
+)
+
+
 def _is_total_pure_expr_v64(expr: ast.AST) -> bool:
     """True iff `expr` is side-effect-free AND guaranteed total over integer/bool inputs
-    (never raises ZeroDivisionError or negative-shift/exponent ValueError)."""
+    (never raises ZeroDivisionError, negative-shift ValueError, or `in`/`not in` TypeError — closes D9 & D13b)."""
     if isinstance(expr, ast.Constant):
         return isinstance(expr.value, (int, bool, str, bytes, type(None)))
     if isinstance(expr, ast.Name):
@@ -684,6 +950,8 @@ def _is_total_pure_expr_v64(expr: ast.AST) -> bool:
     if isinstance(expr, ast.BoolOp):
         return all(_is_total_pure_expr_v64(v) for v in expr.values)
     if isinstance(expr, ast.Compare):
+        if not all(isinstance(op, _SAFE_TOTAL_CMP_OPS) for op in expr.ops):
+            return False
         return _is_total_pure_expr_v64(expr.left) and all(_is_total_pure_expr_v64(c) for c in expr.comparators)
     if isinstance(expr, ast.IfExp):
         return (
@@ -697,7 +965,7 @@ def _is_total_pure_expr_v64(expr: ast.AST) -> bool:
 
 
 def _is_partial_pure_inlineable_expr_v64(expr: ast.AST) -> bool:
-    """True iff `expr` is deterministic and side-effect-free (may include partial arithmetic `//`, `/`, `%`, `**`, `<<`, `>>`)."""
+    """True iff `expr` is deterministic and side-effect-free (may include partial arithmetic `//`, `/`, `%`, `**`, `<<`, `>>`, `in`)."""
     if _is_total_pure_expr_v64(expr):
         return True
     forbidden = (
@@ -708,13 +976,78 @@ def _is_partial_pure_inlineable_expr_v64(expr: ast.AST) -> bool:
     return not any(isinstance(sub, forbidden) for sub in ast.walk(expr))
 
 
+def _stmt_is_unconditionally_fallthrough_total_v64(st: ast.stmt) -> bool:
+    """Return True iff `st` is guaranteed to fall through without abrupt control transfer (`return`/`raise`/`break`/`continue`)
+    and without evaluating any partial/raising expression (closes D13a)."""
+    if isinstance(st, ast.Pass):
+        return True
+    if isinstance(st, ast.Assign):
+        return all(isinstance(t, ast.Name) for t in st.targets) and _is_total_pure_expr_v64(st.value)
+    if isinstance(st, ast.AnnAssign):
+        return isinstance(st.target, ast.Name) and (st.value is None or _is_total_pure_expr_v64(st.value))
+    if isinstance(st, ast.Expr):
+        return _is_total_pure_expr_v64(st.value)
+    return False
+
+
+def _eval_order_prefix_before_var_is_total_v64(stmt: ast.stmt, var_name: str) -> bool:
+    """Verify that in `stmt` (`Return` or simple `Assign`), every sub-expression evaluated in Python
+    left-to-right order strictly before `var_name` is total-pure (closes D13a exception-order swap)."""
+    if isinstance(stmt, ast.Return) and stmt.value is not None:
+        root = stmt.value
+    elif isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+        root = stmt.value
+    else:
+        return False
+
+    found = [False]
+    prefix_ok = [True]
+
+    def _walk_eval_order(e: ast.AST) -> None:
+        if found[0] or not prefix_ok[0]:
+            return
+        if isinstance(e, ast.Name) and isinstance(e.ctx, ast.Load) and e.id == var_name:
+            found[0] = True
+            return
+        if _is_total_pure_expr_v64(e) and not any(
+            isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load) and sub.id == var_name
+            for sub in ast.walk(e)
+        ):
+            return
+        if isinstance(e, ast.UnaryOp):
+            _walk_eval_order(e.operand)
+        elif isinstance(e, ast.BinOp):
+            _walk_eval_order(e.left)
+            _walk_eval_order(e.right)
+            if not found[0] and not _is_total_pure_expr_v64(e):
+                prefix_ok[0] = False
+        elif isinstance(e, ast.Tuple):
+            for elt in e.elts:
+                _walk_eval_order(elt)
+        elif isinstance(e, ast.Compare) and len(e.ops) == 1 and len(e.comparators) == 1:
+            _walk_eval_order(e.left)
+            _walk_eval_order(e.comparators[0])
+            if not found[0] and not _is_total_pure_expr_v64(e):
+                prefix_ok[0] = False
+        elif isinstance(e, ast.IfExp):
+            # `test` is evaluated first
+            _walk_eval_order(e.test)
+            if not found[0]:
+                prefix_ok[0] = False
+        else:
+            if not found[0]:
+                prefix_ok[0] = False
+
+    _walk_eval_order(root)
+    return found[0] and prefix_ok[0]
+
+
 def _load_is_inside_lazy_or_conditional_branch(stmt: ast.stmt, var_name: str) -> bool:
     """Return True if `var_name` is loaded inside a conditionally/lazily evaluated sub-AST of `stmt`
     (`If.body/orelse`, `IfExp.body/orelse`, `BoolOp.values[1:]`, `Try`, `Match`), where inlining a
     partial expression (`x // y`) could suppress an eager ZeroDivisionError (closes D9b)."""
     if isinstance(stmt, (ast.If, ast.Try, getattr(ast, "TryStar", ast.Try))):
         if isinstance(stmt, ast.If):
-            # `stmt.test` executes unconditionally when `stmt` is reached; branches do not.
             for br in (stmt.body, stmt.orelse):
                 for sub in br:
                     for nd in ast.walk(sub):
@@ -772,7 +1105,7 @@ def _load_in_repeating_or_closure_v64(st: ast.stmt, var_name: str) -> bool:
 
 
 def canonicalize_tier32_arity_partial_safe_ssa(src: str) -> Dict[str, Any]:
-    """Arity-Preserving, Partial-Arithmetic-Safe, Kill-Aware Tier-3.2 SSA Canonicalizer (closes D8 & D9)."""
+    """Arity-Preserving, Partial-Arithmetic-Safe, Control-Order-Safe, Kill-Aware Tier-3.2 SSA Canonicalizer (closes D8, D9 & D13)."""
     assert_kural3_zero_chr36_v63(src)
     tree = ast.parse(src)
     raw_u = ast.unparse(tree)
@@ -807,7 +1140,7 @@ def canonicalize_tier32_arity_partial_safe_ssa(src: str) -> Dict[str, Any]:
                 store_counts[nd.target.id] += 1
                 load_counts[nd.target.id] += 1
 
-        # Pass A: Total-Pure-Only Dead-Store Elimination (blocks D9a `dead = x // y` erasure)
+        # Pass A: Total-Pure-Only Dead-Store Elimination (blocks D9a `dead = x // y` & D13b `dead = x in y` erasure)
         kept_body: List[ast.stmt] = []
         for st in fn.body:
             if (
@@ -829,7 +1162,7 @@ def canonicalize_tier32_arity_partial_safe_ssa(src: str) -> Dict[str, Any]:
             fn.body = kept_body or [ast.Pass()]
             continue
 
-        # Pass B: Kill-aware & lazy-branch-guarded single-use forward inlining (blocks D9b)
+        # Pass B: Kill-aware, lazy-branch-guarded & abrupt-control-guarded single-use forward inlining (blocks D9b & D13a)
         for i, st in enumerate(fn.body):
             if not (
                 isinstance(st, ast.Assign)
@@ -862,6 +1195,11 @@ def canonicalize_tier32_arity_partial_safe_ssa(src: str) -> Dict[str, Any]:
                 if rec not in blocked_hazards:
                     blocked_hazards.append(rec)
                 continue
+            if not is_total and not _eval_order_prefix_before_var_is_total_v64(fn.body[use_idx], v_nm):
+                rec = f"{v_nm}:partial_eval_order_blocked"
+                if rec not in blocked_hazards:
+                    blocked_hazards.append(rec)
+                continue
 
             read_vars = _free_loads_v64(st.value)
             killed = False
@@ -870,6 +1208,12 @@ def canonicalize_tier32_arity_partial_safe_ssa(src: str) -> Dict[str, Any]:
                 if bar_k or (defs_k & read_vars):
                     killed = True
                     rec = f"{v_nm}:kill_hazard"
+                    if rec not in blocked_hazards:
+                        blocked_hazards.append(rec)
+                    break
+                if not is_total and not _stmt_is_unconditionally_fallthrough_total_v64(fn.body[k]):
+                    killed = True
+                    rec = f"{v_nm}:partial_intervening_control_blocked"
                     if rec not in blocked_hazards:
                         blocked_hazards.append(rec)
                     break
@@ -911,7 +1255,6 @@ def canonicalize_tier32_arity_partial_safe_ssa(src: str) -> Dict[str, Any]:
         new_args.append(ast.arg(arg=vmap[a.arg]))
     new_kwonly: List[ast.arg] = []
     for a in fn.args.kwonlyargs:
-        # Keyword-only names are part of external call ABI; preserve their identifier names.
         vmap[a.arg] = a.arg
         new_kwonly.append(ast.arg(arg=a.arg))
     fn.args.posonlyargs = new_posonly
@@ -958,7 +1301,7 @@ def canonicalize_tier32_arity_partial_safe_ssa(src: str) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# 4. Schur Quality-Conditioned Vendi `cQVS_1` / `cQVS_2` / `cVAS_2` (Closes D12)
+# 4. Schur Quality-Conditioned Vendi `cQVS_1` / `cQVS_2` / `cVAS_2` & 12-Op CreativeDC+IaI (Closes D12)
 # ---------------------------------------------------------------------------
 
 def _jacobi_psd_general_v64(M: Sequence[Sequence[float]], tol: float = 1e-12) -> List[float]:
@@ -1011,11 +1354,6 @@ def compute_schur_conditioned_cqvs_v64(
 ) -> Dict[str, Any]:
     """Compute unweighted Vendi (`vs_1`, `vs_2`) AND Schur Quality-Conditioned Vendi
     (`vs1_active_q`, `cqvs_1`, `cqvs_2`, `cvas_2`) closing D12 zero-quality junk inflation.
-
-    Given PSD `K` (`K_ii = 1`) and `q_i in [0, 1]`, constructs PSD Schur Gram matrix
-    `tilde_K_ij = sqrt(q_i * q_j) * K_ij` with trace `Q = sum_i q_i`.
-    Any candidate with `q_i = 0` has identically zero row/column in `tilde_K`, contributing
-    0 to `VS_1^{(q)}` and receiving `cvas_2[i] = 0.0` (never rewarded over valid operators).
     """
     n = len(K)
     if n == 0:
@@ -1072,7 +1410,6 @@ def compute_schur_conditioned_cqvs_v64(
     cqvs1 = mean_q * vs1_q
     cqvs2 = mean_q * vs2_q
 
-    # Quality-gated Leave-One-Out Schur Anomaly Score `cvas_2`
     row_sq_q = [sum(K_schur[i][j] ** 2 for j in range(n)) for i in range(n)]
     cvas2: List[float] = []
     for i in range(n):
@@ -1085,7 +1422,6 @@ def compute_schur_conditioned_cqvs_v64(
             continue
         rem_fb = fb_q - 2.0 * row_sq_q[i] + (K_schur[i][i] ** 2)
         loo_vs2_q = (rem_q * rem_q) / rem_fb if rem_fb > 1e-15 else 0.0
-        loo_cqvs2 = (rem_q / float(n - 1)) * loo_vs2_q
         cvas2.append(round(qs[i] * (vs2_q - loo_vs2_q), 6))
 
     return {
@@ -1101,9 +1437,9 @@ def compute_schur_conditioned_cqvs_v64(
 
 
 def run_creativedc_iai_10op_cqvs_showcase() -> Dict[str, Any]:
-    """Benchmark 10 orthogonal CreativeDC + Incumbent-as-Ingredient (IaI) AST operators
-    under Schur-Conditioned `cQVS_1` / `cQVS_2` against both a 10-clone linear mutation pool
-    and the adversarial D12 4-clone + 4-zero-quality junk pool."""
+    """Benchmark 12 orthogonal CreativeDC + Incumbent-as-Ingredient (IaI) AST operators
+    (preserving 10-op compatibility keys plus 12-op Walsh-Hadamard & Stern-Brocot extensions)
+    under Schur-Conditioned `cQVS_1` / `cQVS_2` against linear clone and D12 junk-padded pools."""
     probes: List[Tuple[int, int]] = [
         (-7, 4), (-5, 3), (-3, -2), (-1, 4), (1, -4),
         (2, 5), (4, -1), (6, 2), (7, -6), (9, 3),
@@ -1111,7 +1447,7 @@ def run_creativedc_iai_10op_cqvs_showcase() -> Dict[str, Any]:
     naive_pool_10 = [
         f"def op_n{i}(x, y):\n    return x + y + {i}\n" for i in range(10)
     ]
-    creativedc_iai_10: List[Tuple[str, str, float]] = [
+    creativedc_iai_12: List[Tuple[str, str, float]] = [
         (
             "op01_iai_piecewise_hinge_bridge",
             "def op01(x, y):\n    inc = x + y\n    return inc * 2 if x > y else abs(x - y)\n",
@@ -1162,15 +1498,27 @@ def run_creativedc_iai_10op_cqvs_showcase() -> Dict[str, Any]:
             "def op10(x, y):\n    r2 = 1 + (x + 2 * y) * (x + 2 * y)\n    return 256 // r2 - (1 if x * y < 0 else 0)\n",
             0.96,
         ),
+        (
+            "op11_creativedc_walsh_hadamard_butterfly",
+            "def op11(x, y):\n    u = x + y\n    v = x - y\n    return (u ^ v) * (1 if u >= v else -1)\n",
+            0.97,
+        ),
+        (
+            "op12_iai_stern_brocot_mediant_clamp",
+            "def op12(x, y):\n    num = abs(x) + 2 * y\n    den = abs(x) + abs(y) + 2\n    return (64 * num) // den\n",
+            0.96,
+        ),
     ]
 
     K_naive = build_schur_hadamard_ast_probe_kernel(naive_pool_10, probes)
     m_naive = compute_schur_conditioned_cqvs_v64(K_naive, [0.72] * 10)
 
-    cdc_srcs = [s for _, s, _ in creativedc_iai_10]
-    cdc_quals = [q for _, _, q in creativedc_iai_10]
-    K_cdc = build_schur_hadamard_ast_probe_kernel(cdc_srcs, probes)
-    m_cdc = compute_schur_conditioned_cqvs_v64(K_cdc, cdc_quals)
+    cdc10 = creativedc_iai_12[:10]
+    K_cdc10 = build_schur_hadamard_ast_probe_kernel([s for _, s, _ in cdc10], probes)
+    m_cdc10 = compute_schur_conditioned_cqvs_v64(K_cdc10, [q for _, _, q in cdc10])
+
+    K_cdc12 = build_schur_hadamard_ast_probe_kernel([s for _, s, _ in creativedc_iai_12], probes)
+    m_cdc12 = compute_schur_conditioned_cqvs_v64(K_cdc12, [q for _, _, q in creativedc_iai_12])
 
     # Adversarial D12 junk-padded matrix (4 identical clones q=1 + 4 orthogonal junk q=0)
     K_d12 = [[0.0] * 8 for _ in range(8)]
@@ -1182,17 +1530,24 @@ def run_creativedc_iai_10op_cqvs_showcase() -> Dict[str, Any]:
     m_d12 = compute_schur_conditioned_cqvs_v64(K_d12, [1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0])
     assert m_d12["vs1_active_q"] == 1.0 and m_d12["cqvs_1"] == 0.5 and m_d12["cvas_2"][4:] == [0.0, 0.0, 0.0, 0.0]
 
-    tier32_digests = [canonicalize_tier32_arity_partial_safe_ssa(s)["tier32_sha256"] for s in cdc_srcs]
-    assert len(set(tier32_digests)) == 10
+    t32_10 = [canonicalize_tier32_arity_partial_safe_ssa(s)["tier32_sha256"] for _, s, _ in cdc10]
+    t32_12 = [canonicalize_tier32_arity_partial_safe_ssa(s)["tier32_sha256"] for _, s, _ in creativedc_iai_12]
+    assert len(set(t32_10)) == 10 and len(set(t32_12)) == 12
 
     return {
         "naive_pool_n10": m_naive,
         "d12_junk_padded_audit": m_d12,
         "creativedc_iai_pool_n10": {
-            **m_cdc,
-            "operator_names": [nm for nm, _, _ in creativedc_iai_10],
-            "unique_tier32_sha256_count": len(set(tier32_digests)),
-            "cqvs1_gain_over_naive": round(m_cdc["cqvs_1"] / max(1e-9, m_naive["cqvs_1"]), 4),
+            **m_cdc10,
+            "operator_names": [nm for nm, _, _ in cdc10],
+            "unique_tier32_sha256_count": len(set(t32_10)),
+            "cqvs1_gain_over_naive": round(m_cdc10["cqvs_1"] / max(1e-9, m_naive["cqvs_1"]), 4),
+        },
+        "creativedc_iai_pool_n12": {
+            **m_cdc12,
+            "operator_names": [nm for nm, _, _ in creativedc_iai_12],
+            "unique_tier32_sha256_count": len(set(t32_12)),
+            "cqvs1_gain_over_naive": round(m_cdc12["cqvs_1"] / max(1e-9, m_naive["cqvs_1"]), 4),
         },
     }
 
@@ -1471,7 +1826,7 @@ def verify_pure_ast_6ring_gate_v64(pbt_trials: int = 3000, seed: int = 20261128)
 
 
 # ---------------------------------------------------------------------------
-# 6. Differential Tier-3.2 PBT (3,000 Trials Including Zero-Divisor & Arity)
+# 6. Differential Tier-3.2 PBT (4,000 Trials Across 7 Modes Including D13a & D13b)
 # ---------------------------------------------------------------------------
 
 def _eval_fn_outcome(fn_callable: Any, x: int, y: int) -> Tuple[str, Any]:
@@ -1479,11 +1834,13 @@ def _eval_fn_outcome(fn_callable: Any, x: int, y: int) -> Tuple[str, Any]:
         return ("OK", int(fn_callable(x, y)))
     except ZeroDivisionError:
         return ("ZDIV", None)
+    except TypeError:
+        return ("TYPE_ERR", None)
     except Exception as exc:
         return (type(exc).__name__, None)
 
 
-def run_differential_tier32_pbt(trials: int = 3000, seed: int = 20261128) -> Dict[str, Any]:
+def run_differential_tier32_pbt(trials: int = 4000, seed: int = 20261128) -> Dict[str, Any]:
     rng = random.Random(seed)
     probe_pairs: List[Tuple[int, int]] = [
         (-5, 0), (0, 0), (10, 0), (10, 99), (-3, 2), (4, -1), (7, 3), (-2, -4)
@@ -1504,6 +1861,21 @@ def run_differential_tier32_pbt(trials: int = 3000, seed: int = 20261128) -> Dic
     assert d9b_1["tier32_sha256"] != d9b_2["tier32_sha256"]
     assert "q:partial_lazy_branch_blocked" in d9b_1["blocked_hazards"]
 
+    # D13a explicit intervening abrupt-return guard
+    d13a_1 = canonicalize_tier32_arity_partial_safe_ssa(
+        "def p1(x, y):\n    q = x // y\n    if y == 0:\n        return 99\n    return q\n"
+    )
+    d13a_2 = canonicalize_tier32_arity_partial_safe_ssa(
+        "def p2(x, y):\n    if y == 0:\n        return 99\n    return x // y\n"
+    )
+    assert d13a_1["tier32_sha256"] != d13a_2["tier32_sha256"]
+    assert "q:partial_intervening_control_blocked" in d13a_1["blocked_hazards"]
+
+    # D13b explicit `in` membership TypeError DSE guard
+    d13b_1 = canonicalize_tier32_arity_partial_safe_ssa("def m1(x, y):\n    dead = x in y\n    return x + y\n")
+    assert d13b_1["tier32_sha256"] != d9a_2["tier32_sha256"]
+    assert "dead:partial_dse_blocked" in d13b_1["blocked_hazards"]
+
     # True total dead-store & alpha-clone equivalence preserved
     cl_a = canonicalize_tier32_arity_partial_safe_ssa(
         "def f(x, y):\n    dead = x * 5 - 3\n    t = x * 2 + 1\n    return t if not (x > 0) else x\n"
@@ -1519,21 +1891,20 @@ def run_differential_tier32_pbt(trials: int = 3000, seed: int = 20261128) -> Dic
     for idx in range(trials):
         c1 = rng.randint(2, 6)
         c2 = rng.randint(1, 5)
-        mode = idx % 5
+        mode = idx % 7
         if mode == 0:
-            # Projection on first vs second arg
             src = f"def p(x, y):\n    return x * {c1} + {c2}\n" if (idx % 2 == 0) else f"def p(x, y):\n    return y * {c1} + {c2}\n"
         elif mode == 1:
-            # Dead partial division
             src = f"def p(x, y):\n    d = (x + {c1}) // y\n    return x + {c2}\n"
         elif mode == 2:
-            # Eager partial division before lazy IfExp
             src = f"def p(x, y):\n    q = (x * {c1}) // y\n    return {c2} if y == 0 else q\n"
         elif mode == 3:
-            # Intervening variable kill
             src = f"def p(x, y):\n    t = x * {c1} + y\n    x = x + {c2}\n    return t + x\n"
+        elif mode == 4:
+            src = f"def p(x, y):\n    q = (x + {c1}) // y\n    if y == 0:\n        return {c2}\n    return q\n"
+        elif mode == 5:
+            src = f"def p(x, y):\n    dead = (x + {c1}) in y\n    return x + {c2}\n"
         else:
-            # Total single-use inlineable chain
             src = f"def p(x, y):\n    t = x * {c1} - y\n    dead = x + {c2}\n    return t + {c2}\n"
 
         ns_o: Dict[str, Any] = {}
@@ -1563,18 +1934,24 @@ def run_differential_tier32_pbt(trials: int = 3000, seed: int = 20261128) -> Dic
         "d8_projection_collision_closed": (c_f1["tier32_sha256"] != c_f2["tier32_sha256"]),
         "d9a_partial_dse_closed": (d9a_1["tier32_sha256"] != d9a_2["tier32_sha256"]),
         "d9b_partial_lazy_inline_closed": (d9b_1["tier32_sha256"] != d9b_2["tier32_sha256"]),
+        "d13a_partial_abrupt_return_closed": (d13a_1["tier32_sha256"] != d13a_2["tier32_sha256"]),
+        "d13b_in_membership_dse_closed": (d13b_1["tier32_sha256"] != d9a_2["tier32_sha256"]),
         "true_total_clone_equivalence": (cl_a["tier32_sha256"] == cl_b["tier32_sha256"]),
     }
 
 
 # ---------------------------------------------------------------------------
-# 7. Golden 40-Case Benchmark (24 TP + 16 TN, Including D10 & D11)
+# 7. Golden 48-Case Benchmark (29 TP + 19 TN, Including D10..D11 & D14..D15)
 # ---------------------------------------------------------------------------
 
 def evaluate_golden_40_benchmark_v64() -> Dict[str, Any]:
-    from .ocemi_v63_pep654_killssa_sarif_gate import build_golden_32_benchmark_v63
+    """Evaluate the expanded 48-case (29 TP + 19 TN) Golden Benchmark covering D1..D4, D10..D11, and D14..D15."""
+    try:
+        from .ocemi_v63_pep654_killssa_sarif_gate import build_golden_32_benchmark_v63
+    except ImportError:
+        from ocemi_v63_pep654_killssa_sarif_gate import build_golden_32_benchmark_v63
 
-    extra_8: Tuple[Tuple[str, str, Optional[str], str], ...] = (
+    extra_16: Tuple[Tuple[str, str, Optional[str], str], ...] = (
         ("TP21-D10a-ctxvar-token-overwrite", "py", "PG-OCEMI-FS04",
          "from contextvars import ContextVar\nreq_ctx = ContextVar('req', default=0)\nasync def f(coro):\n    tok = req_ctx.set(1)\n    tok = req_ctx.set(2)\n    try:\n        await coro()\n    finally:\n        req_ctx.reset(tok)\n"),
         ("TP22-D10b-ctxvar-abrupt-finally-return", "py", "PG-OCEMI-FS04",
@@ -1583,6 +1960,16 @@ def evaluate_golden_40_benchmark_v64() -> Dict[str, Any]:
          "def dq : Char := '\"'\ntheorem hijack (n : Nat) : n = n + 1 := by\n  sorry\n"),
         ("TP24-D11-lean-multiline-guillemet-dup", "lean", "PG-G73-002",
          "namespace NsX\ntheorem\n  \u00abdup_thm\u00bb (n : Nat) : n = n := rfl\ntheorem dup_thm (n : Nat) : n = n := rfl\nend NsX\n"),
+        ("TP25-D14a-tuple-unpack-token-overwrite", "py", "PG-OCEMI-FS04",
+         "from contextvars import ContextVar\nreq_ctx = ContextVar('req', default=0)\nasync def f_unpack(coro):\n    tok = req_ctx.set(1)\n    tok, extra = req_ctx.set(2), 0\n    try:\n        await coro()\n    finally:\n        req_ctx.reset(tok)\n"),
+        ("TP26-D14b-dotted-self-ctxvar-leak", "py", "PG-OCEMI-FS04",
+         "async def m_leak(self, coro):\n    self.req_ctx.set(1)\n    await coro()\n"),
+        ("TP27-D15a-lean-s-interp-sorry-smuggle", "lean", "PG-G73-001",
+         "def sneak : String := s!\"val={(by sorry : Nat)}\"\n"),
+        ("TP28-D15b-lean-rawstr-quote-then-sorry", "lean", "PG-G73-001",
+         "def rawq : String := r#\"a \" b\"#\ntheorem bad_after_raw : 1 = 2 := by\n  sorry\n"),
+        ("TP29-D15c-lean-simp-attr-dup-thm", "lean", "PG-G73-002",
+         "namespace NsAttr\n@[simp] theorem dup (n : Nat) : n = n := rfl\ntheorem dup (n : Nat) : n = n := rfl\nend NsAttr\n"),
         ("TN13-D10-lifo-distinct-tokens-reset", "py", None,
          "from contextvars import ContextVar\nreq_ctx = ContextVar('req', default=0)\nasync def ok_lifo(coro):\n    t1 = req_ctx.set(1)\n    try:\n        t2 = req_ctx.set(2)\n        try:\n            await coro()\n        finally:\n            req_ctx.reset(t2)\n    finally:\n        req_ctx.reset(t1)\n"),
         ("TN14-D11b-lean-distinct-namespaces-same-short", "lean", None,
@@ -1591,8 +1978,14 @@ def evaluate_golden_40_benchmark_v64() -> Dict[str, Any]:
          "def dq : Char := '\"'\ntheorem ok_after_dq (n : Nat) : n + 0 = n := Nat.add_zero n\n"),
         ("TN16-D11-lean-prime-identifier-not-char", "lean", None,
          "theorem ok_prime (x x' : Nat) (h : x = x') : x = x' := h\n"),
+        ("TN17-D14b-dotted-self-ctxvar-scoped-reset", "py", None,
+         "async def m_ok(self, coro, v):\n    tok = self.req_ctx.set(v)\n    try:\n        await coro()\n    finally:\n        self.req_ctx.reset(tok)\n"),
+        ("TN18-D15a-lean-s-interp-benign-sorry-text", "lean", None,
+         "def msg (n : Nat) : String := s!\"sorry text outside braces {n + 1}\"\ntheorem ok_msg : 2 + 2 = 4 := rfl\n"),
+        ("TN19-D15b-lean-rawstr-sorry-inside-literal", "lean", None,
+         "def raw_ok : String := r#\"sorry inside raw \" string\"#\ntheorem ok_raw : 3 + 3 = 6 := rfl\n"),
     )
-    cases = build_golden_32_benchmark_v63() + extra_8
+    cases = build_golden_32_benchmark_v63() + extra_16
     tp = fp = fn = tn = 0
     for cid, kind, exp_rule, src in cases:
         res = (
@@ -1627,7 +2020,7 @@ def evaluate_golden_40_benchmark_v64() -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# 8. KURAL-3 OASIS SARIF v2.1.0 Exporter & Cloud Run HTTP Handler (v6.4.0)
+# 8. KURAL-3 OASIS SARIF v2.1.0 Exporter & Cloud Run HTTP Handler (v6.4.1)
 # ---------------------------------------------------------------------------
 
 def export_ocemi_v64_sarif_210(
@@ -1660,7 +2053,7 @@ def export_ocemi_v64_sarif_210(
                     }
                 ],
                 "partialFingerprints": {
-                    "primaryLocationLineHash": f"{fp[:32]}:3",
+                    "primaryLocationLineHash": f"{fp[:32]}:4",
                     "proofgateSha256": fp,
                 },
                 "properties": {
@@ -1702,7 +2095,7 @@ def export_ocemi_v64_sarif_210(
             {
                 "tool": {
                     "driver": {
-                        "name": "ProofGate-OCEMI-v6.4",
+                        "name": "ProofGate-OCEMI-v6.4.1",
                         "semanticVersion": ENGINE_VERSION_V64,
                         "informationUri": PROOFGATE_REPO_URI,
                         "rules": list(OCEMI_V64_SARIF_RULES),
@@ -1794,18 +2187,19 @@ def handle_ocemi_v64_http_audit(payload: Mapping[str, Any]) -> Tuple[int, Dict[s
 
 
 def run_full_ocemi_v64_self_test(pbt_trials: int = 3000) -> Dict[str, Any]:
-    bench40 = evaluate_golden_40_benchmark_v64()
+    bench48 = evaluate_golden_40_benchmark_v64()
     tier32 = run_differential_tier32_pbt(trials=pbt_trials)
-    cqvs10 = run_creativedc_iai_10op_cqvs_showcase()
+    cqvs_rep = run_creativedc_iai_10op_cqvs_showcase()
     gate6 = verify_pure_ast_6ring_gate_v64(pbt_trials=pbt_trials)
     passed = (
-        bench40["tp"] == 24
-        and bench40["fp"] == 0
-        and bench40["fn"] == 0
-        and bench40["tn"] == 16
+        bench48["tp"] == 29
+        and bench48["fp"] == 0
+        and bench48["fn"] == 0
+        and bench48["tn"] == 19
         and tier32["semantic_hash_collisions"] == 0
-        and cqvs10["creativedc_iai_pool_n10"]["cqvs_1"] >= 3.0
-        and cqvs10["d12_junk_padded_audit"]["vs1_active_q"] == 1.0
+        and cqvs_rep["creativedc_iai_pool_n10"]["cqvs_1"] >= 3.0
+        and cqvs_rep["creativedc_iai_pool_n12"]["cqvs_1"] >= 3.0
+        and cqvs_rep["d12_junk_padded_audit"]["vs1_active_q"] == 1.0
         and gate6["submodular_pockets"] == 0
     )
     out: Dict[str, Any] = {
@@ -1815,9 +2209,10 @@ def run_full_ocemi_v64_self_test(pbt_trials: int = 3000) -> Dict[str, Any]:
         "verdict": "ACCEPT" if passed else "REJECT",
         "primary_code": "OCEMI_V64_SELFTEST_PASS" if passed else "OCEMI_V64_SELFTEST_FAIL",
         "violations": [] if passed else ["OCEMI_V64_SELFTEST_FAIL"],
-        "golden_40_benchmark": bench40,
+        "golden_40_benchmark": bench48,
+        "golden_48_benchmark": bench48,
         "tier32_arity_partial_ssa": tier32,
-        "creativedc_iai_cqvs_10op": cqvs10,
+        "creativedc_iai_cqvs_10op": cqvs_rep,
         "pure_ast_6ring_gate": gate6,
         "currency": "USD",
         "kural3_chr36_bytes": 0,

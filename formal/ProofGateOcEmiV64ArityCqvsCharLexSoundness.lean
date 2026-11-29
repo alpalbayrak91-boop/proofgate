@@ -1,13 +1,16 @@
 /-!
-# ProofGate OC-EMI v6.4.0 Formal Soundness (24 Pure-Init Lean 4.36.0 Theorems)
+# ProofGate OC-EMI v6.4.1 Formal Soundness (28 Pure-Init Lean 4.36.0 Theorems)
 Package: SAAT-fsporkulubu9-202611282320 | Work Item: IS-AFSPORK-18EC56
-Closes 6 Live v6.3.0 Defects (D7..D12):
+Closes 10 Live v6.3.0 & v6.4.0-draft Defects (D7..D16):
   - D7: CLI strict RFC-8259 JSON loader fail-closed state transition.
   - D8: Tier-3.2 arity-preserving positional SSA canonicalization (closes f1(x,y)=x+1 vs f2(x,y)=y+1).
   - D9: Total-vs-partial Option Int semantics blocking div-by-zero DSE and lazy-branch inlining.
   - D10: SSA-indexed ContextVar token dominance blocking token variable overwrite and abrupt finally.
   - D11: Char-literal aware Lean 4 lexer ('"' stays in CodeMode) and FQN namespace disjointness.
   - D12: Schur quality-conditioned Vendi (cQVS) zero-quality junk invariance + 6-ring supermodular gate.
+  - D13: Abrupt intervening control-flow (`if y = 0 then return c`) partial-inlining block.
+  - D14: Destructuring tuple-unpack ContextVar token shadowing detection.
+  - D15: Lean 4 `s!"{...}"` string interpolation brace escape and `r#"..."#` raw-string fence lexer.
 Zero external axioms, zero sorryAx, zero ASCII-36 bytes (USD only, KURAL-3).
 -/
 set_option autoImplicit false
@@ -65,7 +68,7 @@ theorem t04_d8_v64_arity_safe_preserves_eval2 (e : TwoArgExpr) (x y : Int) :
       simp [v64AritySafeCanon, eval2, ih]
     · simp [v64AritySafeCanon, hc, eval2, ih]
 
-/-! ## Section 2: D9 — Total vs Partial Arithmetic in Dead-Store & Lazy-Branch SSA -/
+/-! ## Section 2: D9 & D13 — Total vs Partial Arithmetic in DSE, Lazy-Branch & Abrupt Control -/
 
 def divOpt (x y : Int) : Option Int :=
   if y = 0 then none else some (x / y)
@@ -86,11 +89,19 @@ def evalEagerBeforeIfExp (x y : Int) : Option Int :=
 def evalInlinedIntoLazyIfExp (x y : Int) : Option Int :=
   if y = 0 then some 0 else divOpt x y
 
+def evalEagerBeforeAbruptReturn (x y fallback : Int) : Option Int :=
+  match divOpt x y with
+  | none => none
+  | some q => if y = 0 then some fallback else some q
+
+def evalInlinedPastAbruptReturn (x y fallback : Int) : Option Int :=
+  if y = 0 then some fallback else divOpt x y
+
 def canDse (isTotal : Bool) (loadCount : Nat) : Bool :=
   isTotal && decide (loadCount = 0)
 
-def canInlineTarget (isTotal : Bool) (inLazyBranch : Bool) (killedBetween : Bool) : Bool :=
-  (!killedBetween) && (isTotal || (!inLazyBranch))
+def canInlineTarget (isTotal : Bool) (inLazyBranch : Bool) (killedBetween : Bool) (abruptBetween : Bool) : Bool :=
+  (!killedBetween) && (isTotal || ((!inLazyBranch) && (!abruptBetween)))
 
 theorem t05_d9a_unconditional_dse_breaks_zero_divisor_semantics (x : Int) :
     evalEagerDeadDiv x 0 ≠ evalErasedDeadDiv x 0 := by
@@ -105,12 +116,12 @@ theorem t07_d9_v64_dse_requires_total_purity (isTotal : Bool) (loads : Nat)
   simp [canDse] at h
   exact h
 
-theorem t08_d9_v64_partial_inline_blocks_lazy_and_kills (isTotal inLazy killed : Bool)
-    (h : canInlineTarget isTotal inLazy killed = true) :
-    killed = false ∧ (isTotal = true ∨ inLazy = false) := by
-  cases isTotal <;> cases inLazy <;> cases killed <;> simp [canInlineTarget] at h ⊢
+theorem t08_d9_v64_partial_inline_blocks_lazy_abrupt_and_kills (isTotal inLazy killed abrupt : Bool)
+    (h : canInlineTarget isTotal inLazy killed abrupt = true) :
+    killed = false ∧ (isTotal = true ∨ (inLazy = false ∧ abrupt = false)) := by
+  cases isTotal <;> cases inLazy <;> cases killed <;> cases abrupt <;> simp [canInlineTarget] at h ⊢
 
-/-! ## Section 3: D10 — SSA-Indexed ContextVar Token Dominance & Abrupt-Finally Guard -/
+/-! ## Section 3: D10 & D14 — SSA-Indexed ContextVar Token Dominance & Destructuring Guard -/
 
 structure CtxToken where
   uid : Nat
@@ -151,16 +162,24 @@ theorem t12_d10_lifo_two_token_reset_restores_initial_state (s0 v1 v2 : Int) :
     execFinallyReset afterInner step1.2 false = s0 := by
   simp [ctxSet, execFinallyReset, ctxReset]
 
-/-! ## Section 4: D11 — Char-Literal Aware Lean 4 Lexer & FQN Namespace Stack -/
+/-! ## Section 4: D11 & D15 — Char-Literal, Interpolation & Raw-String Lean 4 Lexer + FQN -/
 
 inductive LexMode where
   | code : LexMode
   | inStr : LexMode
+  | interpStr : LexMode
+  | interpCode : LexMode
+  | rawStr1 : LexMode
   deriving DecidableEq, Repr
 
 inductive LexToken where
   | charLitQuote : LexToken
   | dblQuote : LexToken
+  | sInterpStart : LexToken
+  | lBrace : LexToken
+  | rBrace : LexToken
+  | rawStart1 : LexToken
+  | rawEnd1 : LexToken
   | sorryKw : LexToken
   deriving DecidableEq, Repr
 
@@ -168,19 +187,34 @@ def stepV63Buggy (m : LexMode) (tok : LexToken) : LexMode × Bool :=
   match m, tok with
   | .code, .charLitQuote => (.inStr, false)
   | .code, .dblQuote => (.inStr, false)
+  | .code, .sInterpStart => (.inStr, false)
+  | .code, .rawStart1 => (.inStr, false)
   | .code, .sorryKw => (.code, true)
+  | .code, _ => (.code, false)
   | .inStr, .charLitQuote => (.code, false)
   | .inStr, .dblQuote => (.code, false)
-  | .inStr, .sorryKw => (.inStr, false)
+  | .inStr, .rawEnd1 => (.code, false)
+  | .inStr, _ => (.inStr, false)
+  | other, _ => (other, false)
 
-def stepV64CharSafe (m : LexMode) (tok : LexToken) : LexMode × Bool :=
+def stepV641Hardened (m : LexMode) (tok : LexToken) : LexMode × Bool :=
   match m, tok with
   | .code, .charLitQuote => (.code, false)
   | .code, .dblQuote => (.inStr, false)
+  | .code, .sInterpStart => (.interpStr, false)
+  | .code, .rawStart1 => (.rawStr1, false)
   | .code, .sorryKw => (.code, true)
-  | .inStr, .charLitQuote => (.inStr, false)
+  | .code, _ => (.code, false)
   | .inStr, .dblQuote => (.code, false)
-  | .inStr, .sorryKw => (.inStr, false)
+  | .inStr, _ => (.inStr, false)
+  | .interpStr, .lBrace => (.interpCode, false)
+  | .interpStr, .dblQuote => (.code, false)
+  | .interpStr, _ => (.interpStr, false)
+  | .interpCode, .rBrace => (.interpStr, false)
+  | .interpCode, .sorryKw => (.interpCode, true)
+  | .interpCode, _ => (.interpCode, false)
+  | .rawStr1, .rawEnd1 => (.code, false)
+  | .rawStr1, _ => (.rawStr1, false)
 
 def runLexer (step : LexMode -> LexToken -> LexMode × Bool) (m : LexMode) (ts : List LexToken) : Bool :=
   match ts with
@@ -197,9 +231,9 @@ theorem t13_d11a_v63_char_quote_hides_subsequent_sorry (rest : List LexToken) (h
   subst h
   rfl
 
-theorem t14_d11a_v64_char_safe_catches_sorry_after_char_quote (rest : List LexToken) :
-    runLexer stepV64CharSafe .code (.charLitQuote :: .sorryKw :: rest) = true := by
-  simp [runLexer, stepV64CharSafe]
+theorem t14_d11a_v641_char_safe_catches_sorry_after_char_quote (rest : List LexToken) :
+    runLexer stepV641Hardened .code (.charLitQuote :: .sorryKw :: rest) = true := by
+  simp [runLexer, stepV641Hardened]
 
 theorem t15_d11b_distinct_namespaces_never_collide_fqn (ns1 ns2 name : String) (h : ns1 ≠ ns2) :
     makeFqn [ns1] name ≠ makeFqn [ns2] name := by
@@ -298,6 +332,29 @@ theorem t24_v64_poly_mixed_hessian_exact_two (u1 u2 u3 u4 u5 u6 : Int) :
   have h5 : u6 * (u1 + 1) = u6 * u1 + u6 := by rw [Int.mul_add, Int.mul_one]
   omega
 
+/-! ## Section 7: D13..D15 v6.4.1 Hardening Theorems -/
+
+theorem t25_d13a_partial_inline_past_abrupt_return_masks_zero_division (x fallback : Int) :
+    evalEagerBeforeAbruptReturn x 0 fallback ≠ evalInlinedPastAbruptReturn x 0 fallback := by
+  simp [evalEagerBeforeAbruptReturn, evalInlinedPastAbruptReturn, divOpt]
+
+theorem t26_d14a_tuple_unpack_overwrite_shadows_prior_ctx_token (s0 v1 v2 extra : Int) (h : v1 ≠ s0) :
+    let step1 := ctxSet s0 v1 1
+    let unpacked := (ctxSet step1.1 v2 2, extra)
+    ctxReset unpacked.1.2 ≠ s0 := by
+  simp [ctxSet, ctxReset]
+  exact h
+
+theorem t27_d15a_interpolated_string_brace_catches_embedded_sorry_without_text_fp (rest : List LexToken) (hr : rest = []) :
+    runLexer stepV641Hardened .code (.sInterpStart :: .lBrace :: .sorryKw :: .rBrace :: .dblQuote :: rest) = true ∧
+    runLexer stepV641Hardened .code (.sInterpStart :: .sorryKw :: .dblQuote :: rest) = false := by
+  subst hr
+  decide
+
+theorem t28_d15b_raw_string_hash_fence_ignores_inner_quote_and_catches_subsequent_sorry (rest : List LexToken) :
+    runLexer stepV641Hardened .code (.rawStart1 :: .dblQuote :: .rawEnd1 :: .sorryKw :: rest) = true := by
+  simp [runLexer, stepV641Hardened]
+
 end ProofGate.OcEmiV64
 
 #print axioms ProofGate.OcEmiV64.t01_d8_v63_param_drop_collides_distinct_projections
@@ -307,13 +364,13 @@ end ProofGate.OcEmiV64
 #print axioms ProofGate.OcEmiV64.t05_d9a_unconditional_dse_breaks_zero_divisor_semantics
 #print axioms ProofGate.OcEmiV64.t06_d9b_lazy_ifexp_inlining_masks_zero_division
 #print axioms ProofGate.OcEmiV64.t07_d9_v64_dse_requires_total_purity
-#print axioms ProofGate.OcEmiV64.t08_d9_v64_partial_inline_blocks_lazy_and_kills
+#print axioms ProofGate.OcEmiV64.t08_d9_v64_partial_inline_blocks_lazy_abrupt_and_kills
 #print axioms ProofGate.OcEmiV64.t09_d10a_overwritten_token_var_leaks_first_mutation
 #print axioms ProofGate.OcEmiV64.t10_d10b_abrupt_return_in_finally_skips_reset
 #print axioms ProofGate.OcEmiV64.t11_d10_unshadowed_nonabrupt_finally_restores_initial_state
 #print axioms ProofGate.OcEmiV64.t12_d10_lifo_two_token_reset_restores_initial_state
 #print axioms ProofGate.OcEmiV64.t13_d11a_v63_char_quote_hides_subsequent_sorry
-#print axioms ProofGate.OcEmiV64.t14_d11a_v64_char_safe_catches_sorry_after_char_quote
+#print axioms ProofGate.OcEmiV64.t14_d11a_v641_char_safe_catches_sorry_after_char_quote
 #print axioms ProofGate.OcEmiV64.t15_d11b_distinct_namespaces_never_collide_fqn
 #print axioms ProofGate.OcEmiV64.t16_d11_same_namespace_duplicate_fqn_detected
 #print axioms ProofGate.OcEmiV64.t17_d12_zero_quality_candidate_has_zero_schur_mass
@@ -324,3 +381,7 @@ end ProofGate.OcEmiV64
 #print axioms ProofGate.OcEmiV64.t22_v64_gate_anchors_exact
 #print axioms ProofGate.OcEmiV64.t23_v64_poly_strict_monotone_u1
 #print axioms ProofGate.OcEmiV64.t24_v64_poly_mixed_hessian_exact_two
+#print axioms ProofGate.OcEmiV64.t25_d13a_partial_inline_past_abrupt_return_masks_zero_division
+#print axioms ProofGate.OcEmiV64.t26_d14a_tuple_unpack_overwrite_shadows_prior_ctx_token
+#print axioms ProofGate.OcEmiV64.t27_d15a_interpolated_string_brace_catches_embedded_sorry_without_text_fp
+#print axioms ProofGate.OcEmiV64.t28_d15b_raw_string_hash_fence_ignores_inner_quote_and_catches_subsequent_sorry

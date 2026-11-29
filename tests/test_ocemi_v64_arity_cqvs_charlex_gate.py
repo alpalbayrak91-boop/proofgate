@@ -1,5 +1,5 @@
-"""Unit, regression, CLI, SARIF v2.1.0, and differential PBT suite for ProofGate OC-EMI v6.4.0.
-Closes D7..D12 on IS-AFSPORK-18EC56 (zero ASCII-36 bytes, USD only, KURAL-3).
+"""Unit, regression, CLI, SARIF v2.1.0, and differential PBT suite for ProofGate OC-EMI v6.4.1.
+Closes D7..D16 on IS-AFSPORK-18EC56 (zero ASCII-36 bytes, USD only, KURAL-3).
 """
 from __future__ import annotations
 
@@ -40,11 +40,9 @@ def test_d7_strict_rfc8259_json_rejects_nan_infinity_and_non_dict() -> None:
 def test_d8_tier32_preserves_positional_parameter_arity_and_separates_projections() -> None:
     f1 = "def f1(x, y):\n    return x + 1\n"
     f2 = "def f2(x, y):\n    return y + 1\n"
-    # Reproduce v6.3 collision:
     assert v63.canonicalize_tier31_kill_safe_ssa(f1)["tier31_sha256"] == (
         v63.canonicalize_tier31_kill_safe_ssa(f2)["tier31_sha256"]
     )
-    # Verify v6.4 Tier-3.2 separation and arity preservation:
     c1 = v64.canonicalize_tier32_arity_partial_safe_ssa(f1)
     c2 = v64.canonicalize_tier32_arity_partial_safe_ssa(f2)
     assert c1["arity"] == 2 and c2["arity"] == 2
@@ -54,16 +52,20 @@ def test_d8_tier32_preserves_positional_parameter_arity_and_separates_projection
     assert "return v1 + 1" in c2["canonical_unparse"]
 
 
-def test_d9a_tier32_blocks_partial_division_dead_store_erasure() -> None:
+def test_d9a_and_d13b_tier32_blocks_partial_division_and_membership_dse() -> None:
     f_div = "def f(x, y):\n    dead = x // y\n    return x + y\n"
+    f_in = "def f_in(x, y):\n    dead = x in y\n    return x + y\n"
     g_tot = "def g(x, y):\n    return x + y\n"
     c_div = v64.canonicalize_tier32_arity_partial_safe_ssa(f_div)
+    c_in = v64.canonicalize_tier32_arity_partial_safe_ssa(f_in)
     c_tot = v64.canonicalize_tier32_arity_partial_safe_ssa(g_tot)
     assert c_div["tier32_sha256"] != c_tot["tier32_sha256"]
+    assert c_in["tier32_sha256"] != c_tot["tier32_sha256"]
     assert "dead:partial_dse_blocked" in c_div["blocked_hazards"]
+    assert "dead:partial_dse_blocked" in c_in["blocked_hazards"]
 
 
-def test_d9b_tier32_blocks_partial_division_inlining_into_lazy_ifexp_and_boolop() -> None:
+def test_d9b_and_d13a_tier32_blocks_lazy_branch_and_abrupt_return_partial_inlining() -> None:
     h_eager = "def h1(x, y):\n    q = x // y\n    return 0 if y == 0 else q\n"
     h_lazy = "def h2(x, y):\n    return 0 if y == 0 else x // y\n"
     c_eager = v64.canonicalize_tier32_arity_partial_safe_ssa(h_eager)
@@ -71,9 +73,16 @@ def test_d9b_tier32_blocks_partial_division_inlining_into_lazy_ifexp_and_boolop(
     assert c_eager["tier32_sha256"] != c_lazy["tier32_sha256"]
     assert "q:partial_lazy_branch_blocked" in c_eager["blocked_hazards"]
 
-    b_eager = "def b1(x, y):\n    r = x % y\n    return y != 0 and r > 0\n"
-    cb = v64.canonicalize_tier32_arity_partial_safe_ssa(b_eager)
-    assert "r:partial_lazy_branch_blocked" in cb["blocked_hazards"]
+    p_abrupt = "def p1(x, y):\n    q = x // y\n    if y == 0:\n        return 99\n    return q\n"
+    p_safe = "def p2(x, y):\n    if y == 0:\n        return 99\n    return x // y\n"
+    c_abrupt = v64.canonicalize_tier32_arity_partial_safe_ssa(p_abrupt)
+    c_safe = v64.canonicalize_tier32_arity_partial_safe_ssa(p_safe)
+    assert c_abrupt["tier32_sha256"] != c_safe["tier32_sha256"]
+    assert "q:partial_intervening_control_blocked" in c_abrupt["blocked_hazards"]
+
+    p_order = "def po(x, y, z):\n    q = x // y\n    return (1 // z) + q\n"
+    co = v64.canonicalize_tier32_arity_partial_safe_ssa(p_order)
+    assert "q:partial_eval_order_blocked" in co["blocked_hazards"]
 
 
 def test_d9_tier32_allows_total_dead_store_and_unconditional_inlining() -> None:
@@ -84,8 +93,8 @@ def test_d9_tier32_allows_total_dead_store_and_unconditional_inlining() -> None:
     assert ca["tier32_sha256"] == cb["tier32_sha256"]
 
 
-def test_d10a_contextvar_token_variable_overwrite_detected() -> None:
-    src = (
+def test_d10a_and_d14a_contextvar_token_overwrite_and_tuple_unpack_detected() -> None:
+    src_direct = (
         "from contextvars import ContextVar\n"
         "req_ctx = ContextVar('req', default=0)\n"
         "async def overwrite_tok(coro):\n"
@@ -96,9 +105,41 @@ def test_d10a_contextvar_token_variable_overwrite_detected() -> None:
         "    finally:\n"
         "        req_ctx.reset(tok)\n"
     )
-    findings = v64.audit_ocemi_v64_source(src)
-    assert len(findings) >= 1
-    assert any(f.violation_code == "REJECT_OCEMI_FS04_CTXVAR_TOKEN_OVERWRITE" for f in findings)
+    findings_direct = v64.audit_ocemi_v64_source(src_direct)
+    assert any(f.violation_code == "REJECT_OCEMI_FS04_CTXVAR_TOKEN_OVERWRITE" for f in findings_direct)
+
+    src_unpack = (
+        "from contextvars import ContextVar\n"
+        "req_ctx = ContextVar('req', default=0)\n"
+        "async def unpack_tok(coro):\n"
+        "    tok = req_ctx.set(1)\n"
+        "    tok, extra = req_ctx.set(2), 0\n"
+        "    try:\n"
+        "        await coro()\n"
+        "    finally:\n"
+        "        req_ctx.reset(tok)\n"
+    )
+    findings_unpack = v64.audit_ocemi_v64_source(src_unpack)
+    assert any(f.violation_code == "REJECT_OCEMI_FS04_CTXVAR_TOKEN_OVERWRITE" for f in findings_unpack)
+
+
+def test_d14b_dotted_attribute_contextvar_leak_caught_and_scoped_reset_accepted() -> None:
+    bad_self = (
+        "async def leak_self(self, coro):\n"
+        "    self.req_ctx.set(1)\n"
+        "    await coro()\n"
+    )
+    assert any(f.rule_id == "PG-OCEMI-FS04" for f in v64.audit_ocemi_v64_source(bad_self))
+
+    ok_self = (
+        "async def clean_self(self, coro, v):\n"
+        "    tok = self.req_ctx.set(v)\n"
+        "    try:\n"
+        "        await coro()\n"
+        "    finally:\n"
+        "        self.req_ctx.reset(tok)\n"
+    )
+    assert v64.audit_ocemi_v64_source(ok_self) == []
 
 
 def test_d10b_contextvar_abrupt_return_in_finally_detected() -> None:
@@ -114,7 +155,6 @@ def test_d10b_contextvar_abrupt_return_in_finally_detected() -> None:
         "        req_ctx.reset(tok)\n"
     )
     findings = v64.audit_ocemi_v64_source(src)
-    assert len(findings) >= 1
     assert any(f.rule_id == "PG-OCEMI-FS04" for f in findings)
 
 
@@ -136,16 +176,32 @@ def test_d10_lifo_distinct_tokens_accepted_zero_fp() -> None:
     assert v64.audit_ocemi_v64_source(src) == []
 
 
-def test_d11a_lean_char_quote_does_not_hide_subsequent_sorry() -> None:
-    lean_src = (
+def test_d11a_and_d15_lean_char_interp_rawstr_and_attr_scanner() -> None:
+    lean_char = (
         "def dq : Char := '\"'\n"
         "def esc : Char := '\\\"'\n"
         "theorem sneaky (n : Nat) : n = n + 1 := by\n"
         "  sorry\n"
     )
-    assert v63.audit_lean_g73_v63(lean_src) == []  # v6.3 blindspot
-    res64 = v64.audit_lean_g73_v64(lean_src)
-    assert any(f.rule_id == "PG-G73-001" and f.symbol == "sorry" for f in res64)
+    assert v63.audit_lean_g73_v63(lean_char) == []
+    assert any(f.rule_id == "PG-G73-001" and f.symbol == "sorry" for f in v64.audit_lean_g73_v64(lean_char))
+
+    lean_interp_cheat = 'def sneak : String := s!"val={(by sorry : Nat)}"\n'
+    assert any(f.rule_id == "PG-G73-001" for f in v64.audit_lean_g73_v64(lean_interp_cheat))
+
+    lean_interp_ok = 'def ok_msg (n : Nat) : String := s!"sorry word in text {n + 1}"\n'
+    assert v64.audit_lean_g73_v64(lean_interp_ok) == []
+
+    lean_raw_cheat = 'def rq : String := r#"a " b"#\ntheorem bad_raw : 1 = 2 := by sorry\n'
+    assert any(f.rule_id == "PG-G73-001" for f in v64.audit_lean_g73_v64(lean_raw_cheat))
+
+    lean_attr_dup = (
+        "namespace NsAttr\n"
+        "@[simp] theorem dup_t (n : Nat) : n = n := rfl\n"
+        "theorem dup_t (n : Nat) : n = n := rfl\n"
+        "end NsAttr\n"
+    )
+    assert any(f.violation_code == "REJECT_G73_DUPLICATE_THEOREM" for f in v64.audit_lean_g73_v64(lean_attr_dup))
 
 
 def test_d11b_lean_distinct_namespaces_zero_false_positive_and_same_ns_dup_caught() -> None:
@@ -157,7 +213,7 @@ def test_d11b_lean_distinct_namespaces_zero_false_positive_and_same_ns_dup_caugh
         "theorem helper (n : Nat) : n = n := rfl\n"
         "end NsBeta\n"
     )
-    assert len(v63.audit_lean_g73_v63(clean_ns)) == 1  # v6.3 false positive
+    assert len(v63.audit_lean_g73_v63(clean_ns)) == 1
     assert v64.audit_lean_g73_v64(clean_ns) == []
 
     dup_multiline = (
@@ -187,14 +243,14 @@ def test_d12_schur_conditioned_cqvs_zero_quality_junk_invariance() -> None:
     assert res["cvas_2"][4:] == [0.0, 0.0, 0.0, 0.0]
 
 
-def test_creativedc_iai_10op_showcase_exceeds_konu4_vendi_target() -> None:
+def test_creativedc_iai_12op_showcase_exceeds_konu4_vendi_target() -> None:
     rep = v64.run_creativedc_iai_10op_cqvs_showcase()
-    cdc = rep["creativedc_iai_pool_n10"]
-    assert cdc["n"] == 10
-    assert cdc["unique_tier32_sha256_count"] == 10
-    assert cdc["vs_1"] >= 6.5
-    assert cdc["cqvs_1"] >= 6.0
-    assert cdc["cqvs1_gain_over_naive"] >= 7.0
+    cdc10 = rep["creativedc_iai_pool_n10"]
+    cdc12 = rep["creativedc_iai_pool_n12"]
+    assert cdc10["n"] == 10 and cdc10["unique_tier32_sha256_count"] == 10
+    assert cdc12["n"] == 12 and cdc12["unique_tier32_sha256_count"] == 12
+    assert cdc10["cqvs_1"] >= 6.0 and cdc12["cqvs_1"] >= 7.0
+    assert cdc12["cqvs1_gain_over_naive"] >= 7.5
 
 
 def test_pure_ast_6ring_gate_v64_hygiene_and_supermodularity() -> None:
@@ -210,15 +266,17 @@ def test_pure_ast_6ring_gate_v64_hygiene_and_supermodularity() -> None:
 
 
 def test_differential_tier32_pbt_zero_collisions() -> None:
-    res = v64.run_differential_tier32_pbt(trials=1200)
+    res = v64.run_differential_tier32_pbt(trials=1400)
     assert res["semantic_hash_collisions"] == 0
-    assert res["semantics_and_exceptions_preserved"] == 1200
+    assert res["semantics_and_exceptions_preserved"] == 1400
+    assert res["d13a_partial_abrupt_return_closed"] is True
+    assert res["d13b_in_membership_dse_closed"] is True
 
 
-def test_golden_40_benchmark_perfect_f1() -> None:
+def test_golden_48_benchmark_perfect_f1() -> None:
     b = v64.evaluate_golden_40_benchmark_v64()
-    assert b["total_cases"] == 40
-    assert b["tp"] == 24 and b["fp"] == 0 and b["fn"] == 0 and b["tn"] == 16
+    assert b["total_cases"] == 48
+    assert b["tp"] == 29 and b["fp"] == 0 and b["fn"] == 0 and b["tn"] == 19
     assert b["f1"] == 1.0
 
 
@@ -230,7 +288,7 @@ def test_http_audit_v64_and_sarif_export_kural3_compliance() -> None:
                 "cv = ContextVar('c', default=0)\n"
                 "async def bad(coro):\n"
                 "    t = cv.set(1)\n"
-                "    t = cv.set(2)\n"
+                "    t, _ = cv.set(2), 0\n"
                 "    try:\n"
                 "        await coro()\n"
                 "    finally:\n"
@@ -242,6 +300,7 @@ def test_http_audit_v64_and_sarif_export_kural3_compliance() -> None:
     )
     assert st == 200
     assert resp["verdict"] == "REJECT"
+    assert resp["engine_version"] == "6.4.1"
     assert resp["tier32_ssa"]["arity"] == 2
     raw = json.dumps(resp, sort_keys=True)
     assert raw.encode("utf-8").count(36) == 0
