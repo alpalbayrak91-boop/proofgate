@@ -1,0 +1,45 @@
+name: ProofGate G78 v2.0.0 Hardened FlashProve-Next + SARIF v2.1.0 Gate
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  proofgate-g78-v2-flashprove-sarif:
+    name: ProofGate G78 v2.0.0 FlashProve-Next 14-Matrix & SARIF Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify KURAL-3 Zero-Chr36 Invariant on G78 v2.0.0 Artifacts
+        run: |
+          python3 -c "import pathlib; files=['formal/ProofGateG78V2HardenedSoundness.lean','proofgate/g78_v2_hardened_flashprove_sarif_gate.py','proofgate/cli.py','proofgate/action_runner.py','proofgate/bhdago_dag_sarif_gate.py','tests/test_g78_v2_hardened_flashprove_sarif_gate.py']; bad=[f for f in files if pathlib.Path(f).read_bytes().count(36)>0]; assert not bad, bad; print('KURAL-3 chr(36)==0 PASS')"
+
+      - name: Run ProofGate G78 v2.0.0 Unit, 5000-PBT & Cloud Run SARIF Suite
+        run: |
+          python3 -m pytest -W error tests/test_g78_v2_hardened_flashprove_sarif_gate.py -v
+
+      - name: Generate ProofGate G78 v2.0.0 OASIS SARIF v2.1.0 Report
+        run: |
+          python3 -m proofgate.cli check-g78-v2 --self-test --format sarif --sarif-out proofgate-g78-v2.sarif
+          python3 -c "import json, pathlib; raw=pathlib.Path('proofgate-g78-v2.sarif').read_text(encoding='utf-8'); assert raw.count(chr(36))==0; doc=json.loads(raw); assert doc['version']=='2.1.0'; print('G78 v2.0.0 SARIF v2.1.0 verified')"
+
+      - name: Upload SARIF v2.1.0 to GitHub Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: proofgate-g78-v2.sarif
+          category: proofgate-g78-v2-flashprove

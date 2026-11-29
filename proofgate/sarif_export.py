@@ -24,6 +24,9 @@ class SarifFinding:
     char_length_utf16: int = 0
     level: str = "error"
     snippet: str = ""
+    decl_name: str = ""
+    lean_version: str = ""
+    error_name: str = ""
 
 
 _RULE_CATALOG: Dict[str, Tuple[str, str, str, str]] = {
@@ -356,3 +359,136 @@ def export_sarif(
             }
         ],
     }
+
+
+def _sanitize_sarif_level(level: str) -> str:
+    lvl = str(level).strip().lower()
+    return lvl if lvl in {"error", "warning", "note", "none"} else "error"
+
+def _safe_int(value: Any, default: int, *, minimum: int = 0) -> int:
+    """Convert non-bool integer-like values fail-closed to bounded ints (PG-SARIF-D1)."""
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, parsed)
+
+
+
+def _split_lines_lf_crlf(source: str) -> List[str]:
+    """Split lines strictly on LF/CRLF/CR (never Unicode U+2028/U+0085) for span parity."""
+    if not source:
+        return []
+    out: List[str] = []
+    start = 0
+    n = len(source)
+    i = 0
+    while i < n:
+        if source[i] == "\n":
+            out.append(source[start : i + 1])
+            start = i + 1
+            i += 1
+        elif source[i] == "\r":
+            if i + 1 < n and source[i + 1] == "\n":
+                out.append(source[start : i + 2])
+                start = i + 2
+                i += 2
+            else:
+                out.append(source[start : i + 1])
+                start = i + 1
+                i += 1
+        else:
+            i += 1
+    if start < n:
+        out.append(source[start:])
+    return out
+
+
+
+def filter_sarif_lake_wrappers(findings: Sequence[SarifFinding]) -> List[SarifFinding]:
+    """Filter pure info-level Lake exit wrapper findings while preserving all kernel-critical findings."""
+    from .pg33_diagnostic_equiv import filter_diagnostics_batch as pg33_filter_batch, normalize_diagnostic as pg33_normalize
+    diags = [pg33_normalize(f.message, severity=f.level) for f in findings]
+    kept = pg33_filter_batch(diags)
+    if len(kept) == len(diags):
+        return list(findings)
+    out: List[SarifFinding] = []
+    for f, d in zip(findings, diags):
+        if not (d.get("is_wrapper") is True and d.get("fault") == "LAKE_EXIT_WRAPPER" and d.get("severity_rank", 2) == 0):
+            out.append(f)
+    return out if out else list(findings)
+
+
+def findings_from_g78_report(
+    g78_report: Any,
+    *,
+    artifact_uri: str,
+    source: str = "",
+) -> List[SarifFinding]:
+    """Convert a ProofGate G78 GateReport (Lean rounding contract or Vendi VS_2 audit) into SarifFinding items."""
+    raw_findings = (
+        g78_report.get("findings") or []
+        if isinstance(g78_report, Mapping)
+        else getattr(g78_report, "findings", None) or []
+    )
+    out: List[SarifFinding] = []
+    lines = _split_lines_lf_crlf(source) if source else []
+    for item in raw_findings:
+        if isinstance(item, Mapping):
+            raw_rid = str(item.get("rule_id") or item.get("code") or "G78-UNKNOWN")
+            raw_sev = str(item.get("severity") or item.get("level") or "error").lower()
+            line_no = _safe_int(item.get("line", 1), 1, minimum=1)
+            detail = str(item.get("detail") or item.get("message") or raw_rid)
+        else:
+            raw_rid = str(getattr(item, "rule_id", None) or getattr(item, "code", None) or "G78-UNKNOWN")
+            raw_sev = str(getattr(item, "severity", None) or getattr(item, "level", None) or "error").lower()
+            line_no = _safe_int(getattr(item, "line", 1), 1, minimum=1)
+            detail = str(getattr(item, "detail", None) or getattr(item, "message", None) or raw_rid)
+        norm = raw_rid.strip().upper().replace("-", "_")
+        vcode = norm if norm.startswith("REJECT_") else f"REJECT_{norm}"
+        rid = rule_id_for_violation(vcode)
+        c_off, scol = utf16_offset_for_line_col(source, line_no, 1)
+        snippet = lines[line_no - 1].strip() if (lines and 1 <= line_no <= len(lines)) else ""
+        out.append(
+            SarifFinding(
+                rule_id=rid,
+                violation_code=vcode,
+                message=f"[{raw_rid}] {detail}",
+                artifact_uri=artifact_uri,
+                start_line=line_no,
+                start_column=scol,
+                end_line=line_no,
+                end_column=scol,
+                char_utf16=c_off,
+                char_length_utf16=0,
+                level=_sanitize_sarif_level(raw_sev),
+                snippet=snippet,
+            )
+        )
+    return out
+
+
+
+_RULE_CATALOG.update({
+    "REJECT_G78_JUNK_NATSUB": ("PG-G78-001", "G78 Nat saturating subtraction in rounding bound", "error", "Nat saturating subtraction in rounding error bound can collapse negative residual to 0 (FlashProve-Next)."),
+    "REJECT_G78_JUNK_DIVZERO": ("PG-G78-002", "G78 unguarded division by zero", "error", "Unguarded division by 0 evaluates to junk value 0 in Lean 4/Mathlib."),
+    "REJECT_G78_JUNK_REALLOG": ("PG-G78-003", "G78 non-positive Real.log junk value", "error", "Real.log of non-positive constant or unguarded variable yields junk value 0."),
+    "REJECT_G78_REFUSAL_CLAMP": ("PG-G78-004", "G78 silent refusal-bit clamping", "error", "Silent clamping or refusal-bit masking (if ... > eps then 0) hides out-of-contract rounding errors."),
+    "REJECT_G78_VACUOUS_EPS": ("PG-G78-005", "G78 vacuous negative tolerance hypothesis", "error", "Vacuous negative tolerance hypothesis (eps/tol/err_bound < 0) makes rounding bounds trivially true."),
+    "REJECT_G78_SORRY_OR_ADMIT": ("PG-G78-006", "G78 sorry/admit/axiom escape in rounding contract", "error", "Unverified sorry, admit, or custom axiom escape detected inside rounding contract."),
+    "REJECT_G78_EMPTY_KERNEL": ("PG-G78-007", "G78 empty Vendi similarity kernel", "error", "Empty similarity matrix rejected by G78 Vendi VS_2 audit."),
+    "REJECT_G78_NON_PSD_KERNEL": ("PG-G78-008", "G78 non-PSD similarity kernel", "error", "Non-PSD similarity matrix (lambda_min < psd_tol) rejected without eigenvalue clamping."),
+    "REJECT_G78_DYADIC_CLONE": ("PG-G78-009", "G78 dyadic clone pair in Vendi pool", "error", "Dyadic clone pair exceeded similarity threshold (closes VAS_2 dyadic positive paradox)."),
+    "REJECT_G78_LOW_VS2": ("PG-G78-010", "G78 low order-2 Vendi Score VS_2", "error", "Order-2 Vendi Score VS_2 fell below configured diversity threshold."),
+    "REJECT_G78_FPN_LENGTH": ("PG-G78-011", "G78 FlashProve-Next FPNZK2 envelope length mismatch (E_LENGTH)", "error", "FPNZK2 proof envelope size does not match trusted profile size."),
+    "REJECT_G78_FPN_PADDING": ("PG-G78-012", "G78 FlashProve-Next FPNZK2 non-zero tail padding (E_PADDING)", "error", "Non-zero byte detected in FPNZK2 tail padding."),
+    "REJECT_G78_FPN_REDUCED_SECURITY": ("PG-G78-013", "G78 FlashProve-Next downgraded security queries (E_REDUCED_SECURITY)", "error", "Spot-check query count fell below minimum security parameter."),
+    "REJECT_G78_FPN_CPRE_UNPINNED": ("PG-G78-014", "G78 FlashProve-Next unpinned c_pre/c_ext commitment (E_CPRE_UNPINNED)", "error", "External-seed verification missing pre-recorded expected_c_pre or expected_c_ext."),
+    "REJECT_G78_FPN_CPRE_MISMATCH": ("PG-G78-015", "G78 FlashProve-Next c_pre commitment mismatch (E_CPRE_MISMATCH)", "error", "Statement c_pre differs from committed base core or pre-recorded commitment."),
+    "REJECT_G78_FPN_CEXT_MISMATCH": ("PG-G78-016", "G78 FlashProve-Next external seed mismatch (E_CEXT_MISMATCH)", "error", "Statement c_ext differs from released external seed."),
+    "REJECT_G78_FPN_SUMCHECK": ("PG-G78-017", "G78 FlashProve-Next sumcheck round mismatch (E_SUMCHECK)", "error", "Sumcheck verification failed due to perturbed weights, int4 quantization, skipped layers, truncated KV, or tampered hidden prompt."),
+    "REJECT_G78_RULE_CA_ZERO_SKIP": ("PG-G78-018", "G78 FlashProve-Next Rule CA zero-operand layer skip", "error", "Consumer-lineage depth-h billing flagged zero-operand sublayer skip."),
+    "REJECT_G78_ROUNDING_EXCEEDED": ("PG-G78-019", "G78 FlashProve-Next per-operator rounding contract exceeded", "error", "Measured operator residual exceeded local per-operator rounding bound."),
+})

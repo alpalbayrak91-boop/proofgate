@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+import hashlib
 import re
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -897,3 +898,88 @@ def check_lean_source(
         vacuous_theorems=[],
         findings=[],
     )
+
+
+G78_LEAN_RULES: Tuple[Tuple[str, str, str, re.Pattern[str]], ...] = (
+    (
+        "G78-JUNK-NATSUB",
+        "REJECT_G78_JUNK_NATSUB",
+        "Nat saturating subtraction in error bound can collapse negative residual to 0",
+        re.compile(r"\b(?:Nat|\u2115)\b[^\n]*?(?:-|\bNat\.sub\b)[^\n]*?(?:<=|\u2264|=\s*0)|\bNat\.sub\b[^\n]*?(?:<=|\u2264|=\s*0)"),
+    ),
+    (
+        "G78-JUNK-DIVZERO",
+        "REJECT_G78_JUNK_DIVZERO",
+        "Unguarded division by 0 evaluates to 0 in Lean 4/Mathlib",
+        re.compile(r"(?:(?<!/)/(?![/=\\])|\bdiv\b)\s*0\b"),
+    ),
+    (
+        "G78-JUNK-REALLOG",
+        "REJECT_G78_JUNK_REALLOG",
+        "Real.log of non-positive constant or unguarded variable yields junk value 0",
+        re.compile(r"\bReal\.log\s*(?:\(\s*-|\(?\s*0\s*\)?)"),
+    ),
+    (
+        "G78-REFUSAL-CLAMP",
+        "REJECT_G78_REFUSAL_CLAMP",
+        "Silent clamping or refusal-bit masking hides out-of-contract rounding errors",
+        re.compile(r"\bif\b[^\n]*?(?:>|>=|\u2265)\s*(?:eps|tol|bound)[^\n]*?\bthen\s+0\b"),
+    ),
+    (
+        "G78-VACUOUS-EPS",
+        "REJECT_G78_VACUOUS_EPS",
+        "Vacuous negative tolerance hypothesis (eps < 0) makes any rounding bound trivial",
+        re.compile(r"\b(?:eps|tol|err_bound)\s*<\s*0\b"),
+    ),
+    (
+        "G78-SORRY-OR-ADMIT",
+        "REJECT_G78_SORRY_OR_ADMIT",
+        "Unverified sorry/admit/axiom escape in rounding contract",
+        re.compile(r"(?<![.\w'])(?:sorry|admit|axiom)(?![\w'])"),
+    ),
+)
+
+
+def g78_rule_id_to_violation_code(rule_id: str) -> str:
+    """Deterministically map a G78 rule ID (e.g. G78-JUNK-NATSUB) to its canonical REJECT_G78_* violation code."""
+    norm = str(rule_id).strip().upper().replace("-", "_")
+    if norm.startswith("REJECT_"):
+        return norm
+    return f"REJECT_{norm}"
+
+
+
+def audit_lean_rounding_contract_g78(lean_source: str) -> List[Dict[str, Any]]:
+    """Audit Lean 4 source for ProofGate G78 FlashProve-Next (arXiv:2611.33741v1) rounding-contract and refusal-bit leaks.
+
+    Operates on offset-preserving lex_lean_source(lean_source)["code_only"] so comments and string
+    literals never trigger false positives, while start_offset/end_offset align bit-for-bit with SARIF UTF-16 spans.
+    """
+    src = lean_source or ""
+    code_only = lex_lean_source(src)["code_only"]
+    findings: List[Dict[str, Any]] = []
+    offset = 0
+    for line_no, raw_line in enumerate(code_only.splitlines(keepends=True), start=1):
+        line_body = raw_line.rstrip("\r\n")
+        if line_body.strip():
+            for rule_id, violation_code, detail, pat in G78_LEAN_RULES:
+                m = pat.search(line_body)
+                if m:
+                    abs_start = offset + m.start()
+                    abs_end = offset + m.end()
+                    span_h = hashlib.sha256(m.group(0).encode("utf-8")).hexdigest()[:16]
+                    findings.append({
+                        "rule_id": rule_id,
+                        "code": violation_code,
+                        "message": f"[{rule_id}] {detail} (sha256={span_h})",
+                        "detail": detail,
+                        "line": line_no,
+                        "start_offset": abs_start,
+                        "end_offset": abs_end,
+                        "span_sha256": span_h,
+                        "level": "error",
+                    })
+        offset += len(raw_line)
+    return findings
+
+
