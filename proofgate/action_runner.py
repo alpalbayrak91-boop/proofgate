@@ -1,4 +1,4 @@
-"""Docker GitHub Action entrypoint for ProofGate (zero chr(36) environment interface, AST v3.1 hardened)."""
+"""Docker GitHub Action entrypoint for ProofGate (zero chr(36) environment interface, AST v3.2 hardened, D14 no-downgrade)."""
 from __future__ import annotations
 
 import json
@@ -93,6 +93,8 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
 
     if sarif_out.startswith("-"):
         return _reject_json("REJECT_ACTION_OPTION_INJECTION", f"INPUT_SARIF_OUT must not start with '-': {sarif_out!r}")
+    if "\x00" in sarif_out or ".." in pathlib.PurePosixPath(sarif_out.replace("\\", "/")).parts:
+        return _reject_json("REJECT_ACTION_PATH_TRAVERSAL", f"INPUT_SARIF_OUT must not contain path traversal or NUL: {sarif_out!r}")
 
     ast_selftest_allowed = (mode == "check-ast-v3") or (mode == "check-ast" and bool(ast_v3))
     if ast_selftest_allowed and target == "--self-test":
@@ -128,7 +130,7 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
     else:
         args.append(target)
 
-    if mode in ("check-ast", "check-ast-v3") and ast_v3:
+    if mode == "check-ast-v3" or (mode == "check-ast" and ast_v3):
         args.append("--ast-v3")
     if mode == "check-lean" and strict:
         args.append("--strict")

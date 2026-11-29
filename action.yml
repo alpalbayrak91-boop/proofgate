@@ -1,5 +1,5 @@
 name: "ProofGate Omni-Gate Action"
-description: "Fail-closed Lean 4 faithfulness/spec-diff, Python CloakFEM AST v3.1, SARIF v2.1.0, and multi-agent eval verification."
+description: "Fail-closed Lean 4 faithfulness/spec-diff, Python CloakFEM AST v3.2, SARIF v2.1.0, and multi-agent eval verification."
 branding:
   icon: "shield"
   color: "green"
@@ -24,7 +24,7 @@ inputs:
     required: false
     default: "true"
   ast_v3:
-    description: "Enable hardened CloakFEM AST v3.1 engine (check_python_source_v3) on check-ast mode (true/false)"
+    description: "Enable hardened CloakFEM AST v3.2 engine (check_python_source_v3, D1..D14) on check-ast mode (true/false; mode check-ast-v3 always enforces --ast-v3)"
     required: false
     default: "false"
   sarif_out:

@@ -28,7 +28,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 class TestCloakFemAstV31CliActionAndVendi(unittest.TestCase):
     def test_version_is_3_1_0(self) -> None:
-        self.assertEqual(CLOAKFEM_AST_V3_VERSION, "3.1.0")
+        self.assertEqual(CLOAKFEM_AST_V3_VERSION, "3.2.0")
 
     def test_d7_d10_all_eight_live_v30_bypasses_now_rejected(self) -> None:
         exploits = [
@@ -311,6 +311,108 @@ class TestCloakFemAstV31CliActionAndVendi(unittest.TestCase):
             )
             self.assertEqual(cross, 2)
 
+
+    def test_v32_d11_format_and_expandtabs_memory_bombs_rejected(self) -> None:
+        payloads = [
+            ('D11a_fstring', 'x = f"{\'a\':>10000000}"'),
+            ('D11a_fstring_dyn', 'w = 10000000\nx = f"{\'a\':>{w}}"'),
+            ('D11b_str_format', 'x = "{:>10000000}".format("a")'),
+            ('D11b_builtin_format', 'x = format("a", ">10000000")'),
+            ('D11c_pct_static', 'x = "%10000000s" % "a"'),
+            ('D11c_pct_star', 'x = "%*s" % (10000000, "a")'),
+            ('D11d_expandtabs', 'x = "\\t".expandtabs(10000000)'),
+            ('D11d_expandtabs_alias', 'et = "\\t".expandtabs\nx = et(10000000)'),
+        ]
+        for name, src in payloads:
+            res = check_python_source_v3(src)
+            self.assertEqual(res.verdict, "REJECT", msg=f"{name} escaped v3.2.0")
+            self.assertIn("REJECT_CLOAK_MEMORY_REPEAT_BOMB", res.violations, msg=name)
+
+        for safe_src in [
+            'x = f"{\'a\':>16}"',
+            'x = "{:>16}".format("a")',
+            'x = "%16s" % "a"',
+            'x = "\\t".expandtabs(8)',
+        ]:
+            res = check_python_source_v3(safe_src)
+            self.assertEqual(res.verdict, "ACCEPT", msg=f"False positive on {safe_src}")
+
+    def test_v32_d12_unbounded_iterators_and_combinatorial_dos_rejected(self) -> None:
+        for src in [
+            'for _ in iter(int, 1):\n    pass',
+            'import itertools\nfor _ in itertools.count():\n    pass',
+            'import itertools\nfor _ in itertools.cycle([1]):\n    pass',
+            'import itertools\nfor _ in itertools.repeat(1):\n    pass',
+            'xs = [x for x in iter(int, 1)]',
+        ]:
+            res = check_python_source_v3(src)
+            self.assertEqual(res.verdict, "REJECT", msg=f"Escaped D12 loop: {src}")
+            self.assertIn("REJECT_AST_UNBOUNDED_LOOP_DOS", res.violations)
+
+        for src in [
+            'import math\nx = math.factorial(1000000)',
+            'from math import comb\nx = comb(1000000, 500000)',
+            'from math import perm\nx = perm(1000000, 10)',
+        ]:
+            res = check_python_source_v3(src)
+            self.assertEqual(res.verdict, "REJECT", msg=f"Escaped D12 comb: {src}")
+            self.assertIn("REJECT_CLOAK_EXPONENTIAL_BOMB", res.violations)
+
+        for safe_src in [
+            'for _ in iter(int, 1):\n    break',
+            'import math\nx = math.factorial(12)',
+            'import itertools\nfor _ in itertools.repeat(1, 5):\n    pass',
+        ]:
+            res = check_python_source_v3(safe_src)
+            self.assertEqual(res.verdict, "ACCEPT", msg=f"False positive on {safe_src}")
+
+    def test_v32_d13_indirect_builtin_aliasing_rejected(self) -> None:
+        for name, src in [
+            ('D13a_fn_default', 'def f(p=pow):\n    return p(2, 10000000)'),
+            ('D13b_lambda_default', 'x = (lambda p=pow: p(2, 10000000))()'),
+            ('D13c_list_subscript', 'x = [pow][0](2, 10000000)'),
+            ('D13d_dict_subscript', 'd = {"p": pow}\nx = d["p"](2, 10000000)'),
+            ('D13e_star_unpack', 'p, *_ = [pow, 1]\nx = p(2, 10000000)'),
+            ('D13f_comp_alias', 'x = [f(2, 10000000) for f in (pow,)]'),
+        ]:
+            res = check_python_source_v3(src)
+            self.assertEqual(res.verdict, "REJECT", msg=f"{name} escaped v3.2.0")
+            self.assertIn("REJECT_CLOAK_EXPONENTIAL_BOMB", res.violations, msg=name)
+
+        res_safe = check_python_source_v3('def f(p=pow):\n    return p(2, 10)')
+        self.assertEqual(res_safe.verdict, "ACCEPT")
+
+    def test_v32_d14_action_check_ast_v3_no_silent_downgrade_and_sarif_traversal(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cand = pathlib.Path(td) / "d11_bomb.py"
+            cand.write_text('x = f"{\'a\':>10000000}"\n', encoding="utf-8")
+            env = {
+                "INPUT_MODE": "check-ast-v3",
+                "INPUT_TARGET": str(cand),
+                "INPUT_AST_V3": "false",
+                "INPUT_FORMAT": "json",
+            }
+            buf = io.StringIO()
+            with mock.patch.dict(os.environ, env, clear=False), contextlib.redirect_stdout(buf):
+                rc = run_from_env()
+            self.assertEqual(rc, 1, msg="check-ast-v3 silently downgraded to legacy v2.1 when INPUT_AST_V3=false!")
+            out = json.loads(buf.getvalue())
+            self.assertEqual(out["verdict"], "REJECT")
+            self.assertEqual(out["version"], "3.2.0")
+            self.assertIn("REJECT_CLOAK_MEMORY_REPEAT_BOMB", out["violations"])
+
+            env_trav = {
+                "INPUT_MODE": "check-ast-v3",
+                "INPUT_TARGET": str(cand),
+                "INPUT_SARIF_OUT": "../../escape.sarif",
+                "INPUT_FORMAT": "json",
+            }
+            buf2 = io.StringIO()
+            with mock.patch.dict(os.environ, env_trav, clear=False), contextlib.redirect_stdout(buf2):
+                rc2 = run_from_env()
+            self.assertEqual(rc2, 1)
+            out2 = json.loads(buf2.getvalue())
+            self.assertEqual(out2["primary_code"], "REJECT_ACTION_PATH_TRAVERSAL")
 
 if __name__ == "__main__":
     unittest.main()

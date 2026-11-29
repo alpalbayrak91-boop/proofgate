@@ -22,6 +22,7 @@ Zero external dependencies. Zero chr(36) policy compliant (USD only).
 from __future__ import annotations
 
 import ast
+import re
 from dataclasses import asdict, dataclass, field
 import math
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
@@ -33,16 +34,17 @@ except ImportError:  # pragma: no cover
     from proofgate.trystar_contextvar_gate import TryStarContextVarAuditorV2
     from proofgate.ast_gate import FORBIDDEN_BUILTINS, FORBIDDEN_MODULES, _has_own_loop_exit, _node_span
 
-CLOAKFEM_AST_V3_VERSION: str = "3.1.0"
+CLOAKFEM_AST_V3_VERSION: str = "3.2.0"
 _DEFAULT_MAX_ABS: int = 10**15
 
-_TRACKED_ALLOC_BUILTINS: frozenset[str] = frozenset({"pow", "range", "bytes", "bytearray"})
+_TRACKED_ALLOC_BUILTINS: frozenset[str] = frozenset({"pow", "range", "bytes", "bytearray", "format", "iter", "factorial", "comb", "perm", "count", "cycle", "repeat"})
 _ALLOC_WIDTH_METHODS: Dict[str, str] = {
     "zfill": "width",
     "ljust": "width",
     "rjust": "width",
     "center": "width",
     "to_bytes": "length",
+    "expandtabs": "tabsize",
 }
 _ENVELOPE_AST_NODES: frozenset[str] = frozenset({
     "Module",
@@ -343,7 +345,150 @@ def _unwrap_named_expr(node: ast.AST) -> ast.AST:
     return cur
 
 
-def _resolve_call_name(fn_node: ast.AST, aliases: Mapping[str, str]) -> str:
+
+_FORMAT_SPEC_WIDTH_RE = re.compile(r"^(?:[^<>=^]?[<>=^])?[+\- ]?z?#?0?(\d+)")
+_PCT_FMT_WIDTH_RE = re.compile(r"%(?:\([^)]*\))?[#0\- +]*(\*|\d+)(?:\.(\*|\d+))?[hlL]?[diouxXeEfFgGcrsa%]")
+
+
+def _max_static_format_spec_width(spec: str) -> int:
+    """Extract maximum static numeric width from a Python format specification (closes D11a/D11b)."""
+    m = _FORMAT_SPEC_WIDTH_RE.match(spec)
+    if not m:
+        return 0
+    try:
+        return int(m.group(1))
+    except ValueError:
+        return 0
+
+
+def _max_str_format_template_width(template: str) -> int:
+    """Extract maximum static numeric width from str.format() replacement fields (closes D11b)."""
+    max_w = 0
+    i = 0
+    n = len(template)
+    while i < n:
+        ch = template[i]
+        if ch == "{":
+            if i + 1 < n and template[i + 1] == "{":
+                i += 2
+                continue
+            depth = 1
+            j = i + 1
+            while j < n and depth > 0:
+                if template[j] == "{":
+                    depth += 1
+                elif template[j] == "}":
+                    depth -= 1
+                j += 1
+            field_body = template[i + 1 : j - 1] if depth == 0 else template[i + 1 :]
+            if ":" in field_body:
+                spec = field_body.split(":", 1)[1]
+                max_w = max(max_w, _max_static_format_spec_width(spec))
+            i = j
+        else:
+            i += 1
+    return max_w
+
+
+def _max_pct_format_width(template: str, rhs_node: ast.AST, env: Mapping[str, IntEval]) -> Tuple[int, bool]:
+    """Check printf-style % format string for static or *-argument width bombs (closes D11c)."""
+    max_w = 0
+    overflow = False
+    rhs_unwrapped = _unwrap_named_expr(rhs_node)
+    rhs_elts: List[ast.AST] = (
+        list(rhs_unwrapped.elts)
+        if isinstance(rhs_unwrapped, (ast.Tuple, ast.List))
+        else [rhs_unwrapped]
+    )
+    arg_idx = 0
+    for m in _PCT_FMT_WIDTH_RE.finditer(template):
+        if m.group(0).endswith("%"):
+            continue
+        w_tok = m.group(1)
+        if w_tok == "*":
+            if arg_idx < len(rhs_elts):
+                ev = _eval_int_v3(rhs_elts[arg_idx], env)
+                if ev.kind == "OVERFLOW_POS":
+                    overflow = True
+                elif ev.kind == "EXACT" and ev.value is not None:
+                    max_w = max(max_w, abs(ev.value))
+            arg_idx += 1
+        elif w_tok and w_tok.isdigit():
+            max_w = max(max_w, int(w_tok))
+        if m.group(2) == "*":
+            arg_idx += 1
+        arg_idx += 1
+    return max_w, overflow
+
+
+def _extract_container_alias_map(val_node: ast.AST, aliases: Mapping[str, str]) -> Optional[Dict[Any, str]]:
+    """Extract constant-keyed builtin/method alias map from list/tuple/dict literals (closes D13c/D13d)."""
+    cur = _unwrap_named_expr(val_node)
+    if isinstance(cur, (ast.List, ast.Tuple)):
+        cmap: Dict[Any, str] = {}
+        for idx, elt in enumerate(cur.elts):
+            if isinstance(elt, ast.Starred):
+                continue
+            al = _resolve_alias_rhs(elt, aliases)
+            if al is not None:
+                cmap[idx] = al
+                cmap[idx - len(cur.elts)] = al
+        return cmap if cmap else None
+    if isinstance(cur, ast.Dict):
+        cmap = {}
+        for k_node, v_node in zip(cur.keys, cur.values):
+            if isinstance(k_node, ast.Constant) and isinstance(k_node.value, (str, int, bytes)):
+                al = _resolve_alias_rhs(v_node, aliases)
+                if al is not None:
+                    cmap[k_node.value] = al
+        return cmap if cmap else None
+    return None
+
+
+def _resolve_subscript_alias(
+    sub_node: ast.Subscript,
+    aliases: Mapping[str, str],
+    container_aliases: Mapping[str, Mapping[Any, str]],
+) -> Optional[str]:
+    """Resolve inline or named list/tuple/dict subscript to tracked builtin/method alias (closes D13c/D13d)."""
+    val = _unwrap_named_expr(sub_node.value)
+    slc = _unwrap_named_expr(sub_node.slice)
+    if not isinstance(slc, ast.Constant) or not isinstance(slc.value, (str, int, bytes)):
+        return None
+    key = slc.value
+    if isinstance(val, ast.Name) and val.id in container_aliases:
+        return container_aliases[val.id].get(key)
+    inline_map = _extract_container_alias_map(val, aliases)
+    if inline_map is not None:
+        return inline_map.get(key)
+    return None
+
+
+def _bind_default_arg_aliases(
+    args_obj: ast.arguments,
+    parent_aliases: Mapping[str, str],
+    target_aliases: Dict[str, str],
+) -> None:
+    """Propagate tracked builtin/method aliases from function/lambda default arguments (closes D13a/D13b)."""
+    pos_params = list(args_obj.posonlyargs) + list(args_obj.args)
+    if args_obj.defaults:
+        offset = len(pos_params) - len(args_obj.defaults)
+        for param, dft in zip(pos_params[offset:], args_obj.defaults):
+            al = _resolve_alias_rhs(dft, parent_aliases)
+            if al is not None:
+                target_aliases[param.arg] = al
+    for param, kdft in zip(args_obj.kwonlyargs, args_obj.kw_defaults):
+        if kdft is not None:
+            al = _resolve_alias_rhs(kdft, parent_aliases)
+            if al is not None:
+                target_aliases[param.arg] = al
+
+
+def _resolve_call_name(
+    fn_node: ast.AST,
+    aliases: Mapping[str, str],
+    container_aliases: Optional[Mapping[str, Mapping[Any, str]]] = None,
+) -> str:
     cur_node = _unwrap_named_expr(fn_node)
     if isinstance(cur_node, ast.Name):
         cur = cur_node.id
@@ -352,6 +497,10 @@ def _resolve_call_name(fn_node: ast.AST, aliases: Mapping[str, str]) -> str:
             seen.add(cur)
             cur = aliases[cur]
         return cur
+    if isinstance(cur_node, ast.Subscript):
+        sub_al = _resolve_subscript_alias(cur_node, aliases, container_aliases or {})
+        if sub_al is not None:
+            return sub_al
     if isinstance(cur_node, ast.Attribute):
         return cur_node.attr
     return ""
@@ -389,17 +538,35 @@ def _plan_target_bindings(
     if (
         isinstance(tgt, (ast.Tuple, ast.List))
         and isinstance(unwrapped_val, (ast.Tuple, ast.List))
-        and len(tgt.elts) == len(unwrapped_val.elts)
-        and not any(isinstance(x, ast.Starred) for x in tgt.elts)
         and not any(isinstance(y, ast.Starred) for y in unwrapped_val.elts)
     ):
-        ev_out: Dict[str, Optional[IntEval]] = {}
-        al_out: Dict[str, Optional[str]] = {}
-        for t_el, v_el in zip(tgt.elts, unwrapped_val.elts):
-            sub_ev, sub_al = _plan_target_bindings(t_el, v_el, snap_env, snap_aliases)
-            ev_out.update(sub_ev)
-            al_out.update(sub_al)
-        return ev_out, al_out
+        star_indices = [i for i, x in enumerate(tgt.elts) if isinstance(x, ast.Starred)]
+        if not star_indices and len(tgt.elts) == len(unwrapped_val.elts):
+            ev_out: Dict[str, Optional[IntEval]] = {}
+            al_out: Dict[str, Optional[str]] = {}
+            for t_el, v_el in zip(tgt.elts, unwrapped_val.elts):
+                sub_ev, sub_al = _plan_target_bindings(t_el, v_el, snap_env, snap_aliases)
+                ev_out.update(sub_ev)
+                al_out.update(sub_al)
+            return ev_out, al_out
+        if len(star_indices) == 1 and len(unwrapped_val.elts) >= len(tgt.elts) - 1:
+            si = star_indices[0]
+            ev_out = {}
+            al_out = {}
+            for t_el, v_el in zip(tgt.elts[:si], unwrapped_val.elts[:si]):
+                sub_ev, sub_al = _plan_target_bindings(t_el, v_el, snap_env, snap_aliases)
+                ev_out.update(sub_ev)
+                al_out.update(sub_al)
+            for nm in _collect_assigned_names([tgt.elts[si]]):
+                ev_out[nm] = None
+                al_out[nm] = None
+            suffix_cnt = len(tgt.elts) - si - 1
+            if suffix_cnt > 0:
+                for t_el, v_el in zip(tgt.elts[si + 1 :], unwrapped_val.elts[-suffix_cnt:]):
+                    sub_ev, sub_al = _plan_target_bindings(t_el, v_el, snap_env, snap_aliases)
+                    ev_out.update(sub_ev)
+                    al_out.update(sub_al)
+            return ev_out, al_out
     killed = _collect_assigned_names([tgt])
     return {nm: None for nm in killed}, {nm: None for nm in killed}
 
@@ -599,6 +766,24 @@ def check_python_source_v3(
             estimated_work=0,
         )
 
+    container_aliases: Dict[str, Dict[Any, str]] = {}
+
+    def _is_unbounded_iterator_call(iter_node: ast.AST, aliases: Mapping[str, str]) -> Optional[str]:
+        """Detect unbounded iterator generators: 2-arg iter(fn, sentinel), itertools.count/cycle, 1-arg repeat (closes D12a/D12b)."""
+        unwrapped = _unwrap_named_expr(iter_node)
+        if not isinstance(unwrapped, ast.Call):
+            return None
+        cname = _resolve_call_name(unwrapped.func, aliases, container_aliases)
+        if cname == "iter" and len(unwrapped.args) == 2:
+            return "iter(callable, sentinel)"
+        if cname in ("count", "cycle"):
+            return f"itertools.{cname}()"
+        if cname == "repeat":
+            has_times = len(unwrapped.args) >= 2 or any(kw.arg == "times" for kw in unwrapped.keywords)
+            if not has_times:
+                return "itertools.repeat() without times bound"
+        return None
+
     def _iter_trips(
         iter_node: ast.AST,
         env: Mapping[str, IntEval],
@@ -700,6 +885,45 @@ def check_python_source_v3(
                     aliases.pop(nm, None)
             return w_sum
 
+        if isinstance(expr, ast.FormattedValue):
+            vw = _audit_expr_nodes(expr.value, env, aliases)
+            sw = _audit_expr_nodes(expr.format_spec, env, aliases)
+            if isinstance(expr.format_spec, ast.JoinedStr):
+                static_parts: List[str] = []
+                for part in expr.format_spec.values:
+                    if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                        static_parts.append(part.value)
+                    elif isinstance(part, ast.FormattedValue):
+                        dyn_ev = _eval_int_v3(part.value, env)
+                        if dyn_ev.kind == "OVERFLOW_POS" or (dyn_ev.kind == "EXACT" and (dyn_ev.value or 0) > max_seq_repeat):
+                            _add(
+                                "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
+                                f"f-string dynamic format width ({dyn_ev.kind}:{dyn_ev.value}) exceeds max_seq_repeat={max_seq_repeat}",
+                                expr,
+                            )
+                spec_w = _max_static_format_spec_width("".join(static_parts))
+                if spec_w > max_seq_repeat:
+                    _add(
+                        "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
+                        f"f-string format width {spec_w} exceeds max_seq_repeat={max_seq_repeat}",
+                        expr,
+                    )
+            return 1 + vw + sw
+
+        if isinstance(expr, ast.Lambda):
+            dw = sum(_audit_expr_nodes(d, env, aliases) for d in expr.args.defaults)
+            dw += sum(_audit_expr_nodes(kd, env, aliases) for kd in expr.args.kw_defaults if kd is not None)
+            pnames = {a.arg for a in (list(expr.args.posonlyargs) + list(expr.args.args) + list(expr.args.kwonlyargs))}
+            if expr.args.vararg is not None:
+                pnames.add(expr.args.vararg.arg)
+            if expr.args.kwarg is not None:
+                pnames.add(expr.args.kwarg.arg)
+            lam_env = {k: v for k, v in env.items() if k not in pnames}
+            lam_al = {k: v for k, v in aliases.items() if k not in pnames}
+            _bind_default_arg_aliases(expr.args, aliases, lam_al)
+            bw = _audit_expr_nodes(expr.body, lam_env, lam_al)
+            return 1 + dw + bw
+
         if isinstance(expr, ast.Attribute):
             if expr.attr.startswith("__") and expr.attr.endswith("__"):
                 _add("REJECT_AST_DUNDER_ESCAPE", f"Dunder attribute access rejected: {expr.attr}", expr)
@@ -714,7 +938,7 @@ def check_python_source_v3(
             fn_w = _audit_expr_nodes(expr.func, env, aliases)
             arg_w = sum(_audit_expr_nodes(a, env, aliases) for a in expr.args)
             kw_w = sum(_audit_expr_nodes(kw.value, env, aliases) for kw in expr.keywords)
-            func_name = _resolve_call_name(expr.func, aliases)
+            func_name = _resolve_call_name(expr.func, aliases, container_aliases)
             unwrapped_fn = _unwrap_named_expr(expr.func)
 
             if func_name in FORBIDDEN_BUILTINS:
@@ -746,6 +970,55 @@ def check_python_source_v3(
                         f"{func_name}() allocation size ({size_ev.kind}:{size_ev.value}) exceeds max_seq_repeat={max_seq_repeat}",
                         expr,
                     )
+            elif func_name == "format":
+                if isinstance(unwrapped_fn, ast.Attribute):
+                    recv = _unwrap_named_expr(unwrapped_fn.value)
+                    if isinstance(recv, ast.Constant) and isinstance(recv.value, str):
+                        fw = _max_str_format_template_width(recv.value)
+                        if fw > max_seq_repeat:
+                            _add(
+                                "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
+                                f"str.format() width {fw} exceeds max_seq_repeat={max_seq_repeat}",
+                                expr,
+                            )
+                        if "{" in recv.value and ":" in recv.value:
+                            for arg_n in list(expr.args) + [kw.value for kw in expr.keywords]:
+                                a_ev = _eval_int_v3(arg_n, env)
+                                if a_ev.kind == "OVERFLOW_POS" or (a_ev.kind == "EXACT" and (a_ev.value or 0) > max_seq_repeat):
+                                    _add(
+                                        "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
+                                        f"str.format() dynamic width argument ({a_ev.kind}:{a_ev.value}) exceeds max_seq_repeat={max_seq_repeat}",
+                                        expr,
+                                    )
+                elif len(expr.args) >= 2:
+                    spec_n = _unwrap_named_expr(expr.args[1])
+                    if isinstance(spec_n, ast.Constant) and isinstance(spec_n.value, str):
+                        fw = _max_static_format_spec_width(spec_n.value)
+                        if fw > max_seq_repeat:
+                            _add(
+                                "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
+                                f"format() width {fw} exceeds max_seq_repeat={max_seq_repeat}",
+                                expr,
+                            )
+            elif func_name in ("factorial", "comb", "perm"):
+                n_node = expr.args[0] if expr.args else None
+                n_ev = _eval_int_v3(n_node, env)
+                if n_ev.kind == "OVERFLOW_POS" or (n_ev.kind == "EXACT" and (n_ev.value or 0) > max_pow_exp):
+                    _add(
+                        "REJECT_CLOAK_EXPONENTIAL_BOMB",
+                        f"{func_name}() argument ({n_ev.kind}:{n_ev.value}) exceeds max_pow_exp={max_pow_exp}",
+                        expr,
+                    )
+            elif func_name == "repeat":
+                times_node = expr.args[1] if len(expr.args) >= 2 else next((kw.value for kw in expr.keywords if kw.arg == "times"), None)
+                if times_node is not None:
+                    t_ev = _eval_int_v3(times_node, env)
+                    if t_ev.kind == "OVERFLOW_POS" or (t_ev.kind == "EXACT" and (t_ev.value or 0) > max_range_bound):
+                        _add(
+                            "REJECT_AST_SAFE_RANGE_LIMIT_EXCEEDED",
+                            f"itertools.repeat() times ({t_ev.kind}:{t_ev.value}) exceeds max_range_bound={max_range_bound}",
+                            expr,
+                        )
             else:
                 method_name: Optional[str] = None
                 if isinstance(unwrapped_fn, ast.Attribute) and unwrapped_fn.attr in _ALLOC_WIDTH_METHODS:
@@ -801,6 +1074,17 @@ def check_python_source_v3(
                                 f"Sequence repetition size exceeds max_seq_repeat={max_seq_repeat}",
                                 expr,
                             )
+            elif isinstance(expr.op, ast.Mod):
+                uleft = _unwrap_named_expr(expr.left)
+                if isinstance(uleft, ast.Constant) and isinstance(uleft.value, (str, bytes)):
+                    tmpl = uleft.value.decode("latin-1") if isinstance(uleft.value, bytes) else uleft.value
+                    pw, p_ovf = _max_pct_format_width(tmpl, expr.right, env)
+                    if p_ovf or pw > max_seq_repeat:
+                        _add(
+                            "REJECT_CLOAK_MEMORY_REPEAT_BOMB",
+                            f"%-format width ({'OVERFLOW' if p_ovf else pw}) exceeds max_seq_repeat={max_seq_repeat}",
+                            expr,
+                        )
             return 1 + lw + rw
 
         if isinstance(expr, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
@@ -808,11 +1092,28 @@ def check_python_source_v3(
             comp_al = dict(aliases)
             comp_prod = 1
             iter_overhead = 0
+            comp_alias_variants: List[Dict[str, str]] = [comp_al]
             for gen in expr.generators:
                 iter_overhead += _audit_expr_nodes(gen.iter, comp_env, comp_al)
+                unb_reason = _is_unbounded_iterator_call(gen.iter, comp_al)
+                if unb_reason is not None:
+                    _add(
+                        "REJECT_AST_UNBOUNDED_LOOP_DOS",
+                        f"Unbounded iterator {unb_reason} inside comprehension",
+                        expr,
+                    )
                 for nm in _collect_assigned_names([gen.target]):
                     comp_env.pop(nm, None)
                     comp_al.pop(nm, None)
+                u_gen_iter = _unwrap_named_expr(gen.iter)
+                if isinstance(gen.target, ast.Name) and isinstance(u_gen_iter, (ast.Tuple, ast.List, ast.Set)):
+                    found_als = [al for el in u_gen_iter.elts if (al := _resolve_alias_rhs(el, comp_al)) is not None]
+                    if found_als:
+                        comp_al[gen.target.id] = found_als[0]
+                        for extra_al in found_als[1:]:
+                            alt_map = dict(comp_al)
+                            alt_map[gen.target.id] = extra_al
+                            comp_alias_variants.append(alt_map)
                 for cond in gen.ifs:
                     iter_overhead += _audit_expr_nodes(cond, comp_env, comp_al)
                 trips = _iter_trips(gen.iter, comp_env, comp_al, emit_findings=False)
@@ -823,11 +1124,14 @@ def check_python_source_v3(
                         f"Comprehension product {comp_prod} exceeds max_total_work={max_total_work}",
                         expr,
                     )
-            elt_w = (
-                _audit_expr_nodes(expr.elt, comp_env, comp_al)
-                if not isinstance(expr, ast.DictComp)
-                else (_audit_expr_nodes(expr.key, comp_env, comp_al) + _audit_expr_nodes(expr.value, comp_env, comp_al))
-            )
+            elt_w = 0
+            for var_al in comp_alias_variants:
+                w_var = (
+                    _audit_expr_nodes(expr.elt, dict(comp_env), dict(var_al))
+                    if not isinstance(expr, ast.DictComp)
+                    else (_audit_expr_nodes(expr.key, dict(comp_env), dict(var_al)) + _audit_expr_nodes(expr.value, dict(comp_env), dict(var_al)))
+                )
+                elt_w = max(elt_w, w_var)
             comp_total = iter_overhead + comp_prod * max(1, elt_w)
             if comp_total > max_total_work:
                 _add(
@@ -866,9 +1170,18 @@ def check_python_source_v3(
                 for tgt in s.targets:
                     stmt_w += _audit_expr_nodes(tgt, env, aliases)
                 snap_env, snap_al = dict(env), dict(aliases)
+                cmap = _extract_container_alias_map(s.value, snap_al)
                 for tgt in s.targets:
                     ev_up, al_up = _plan_target_bindings(tgt, s.value, snap_env, snap_al)
                     _apply_planned_bindings(env, aliases, ev_up, al_up)
+                    if isinstance(tgt, ast.Name):
+                        if cmap is not None:
+                            container_aliases[tgt.id] = cmap
+                        else:
+                            container_aliases.pop(tgt.id, None)
+                    else:
+                        for nm in _collect_assigned_names([tgt]):
+                            container_aliases.pop(nm, None)
                 total += stmt_w
             elif isinstance(s, ast.AnnAssign):
                 stmt_w = 1 + _audit_expr_nodes(s.annotation, env, aliases) + _audit_expr_nodes(s.value, env, aliases)
@@ -905,6 +1218,13 @@ def check_python_source_v3(
                 total += stmt_w
             elif isinstance(s, (ast.For, ast.AsyncFor)):
                 iter_w = _audit_expr_nodes(s.iter, env, aliases)
+                unb_for = _is_unbounded_iterator_call(s.iter, aliases)
+                if unb_for is not None and not _has_own_loop_exit(s.body):
+                    _add(
+                        "REJECT_AST_UNBOUNDED_LOOP_DOS",
+                        f"Unbounded {unb_for} loop without scope-local break/return/raise",
+                        s,
+                    )
                 trips = _iter_trips(s.iter, env, aliases, emit_findings=False)
                 mutated = _collect_assigned_names([s])
                 loop_env = {k: v for k, v in env.items() if k not in mutated}
@@ -994,6 +1314,7 @@ def check_python_source_v3(
                     param_names.add(s.args.kwarg.arg)
                 fn_env = {k: v for k, v in env.items() if k not in param_names}
                 fn_aliases = {k: v for k, v in aliases.items() if k not in param_names}
+                _bind_default_arg_aliases(s.args, aliases, fn_aliases)
                 fn_w = hdr_w + _block_work_v3(s.body, fn_env, fn_aliases)
                 if fn_w > max_total_work:
                     _add(
