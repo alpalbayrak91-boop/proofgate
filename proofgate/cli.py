@@ -519,6 +519,17 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_g46.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path")
     p_g46.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_vaieg = sub.add_parser(
+        "check-vaieg-v3-webcrypto",
+        aliases=["vaieg-v3-webcrypto"],
+        help="Audit VAIEG v3.1 Strict-CSP3 WebCrypto Ed25519 Playwright E2E 16-scenario parity, Schur-PSD Vendi/VAS_2 & SARIF v2.1.0",
+    )
+    p_vaieg.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_vaieg.add_argument("--require-playwright", action="store_true", help="Require real Headless Chromium Playwright E2E execution")
+    p_vaieg.add_argument("--min-vs1", type=float, default=3.0, help="Minimum Schur-PSD Vendi VS_1 floor")
+    p_vaieg.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
+    p_vaieg.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     return parser
 
 
@@ -1757,6 +1768,32 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(res_g46, indent=2, ensure_ascii=False))
         return 0 if res_g46.get("verdict") == "ACCEPT" else 1
 
+
+    if args.cmd in ("check-vaieg-v3-webcrypto", "vaieg-v3-webcrypto"):
+        from .vaieg_v3_webcrypto_ci_gate import (
+            DEFAULT_VAIEG_V31_HTML_PATH,
+            export_vaieg_v31_sarif_v210,
+            run_vaieg_v31_ci_audit,
+        )
+        target_html = args.path if args.path is not None else pathlib.Path(DEFAULT_VAIEG_V31_HTML_PATH)
+        res_vaieg = run_vaieg_v31_ci_audit(
+            target_html if target_html.is_file() else args.path,
+            require_playwright=args.require_playwright,
+            min_vs1=args.min_vs1,
+        )
+        uri_vaieg = str(target_html) if args.path is not None else DEFAULT_VAIEG_V31_HTML_PATH
+        sarif_vaieg = export_vaieg_v31_sarif_v210(res_vaieg, artifact_uri=uri_vaieg)
+        sarif_vaieg_txt = _strip_chr36(json.dumps(sarif_vaieg, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_vaieg_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_vaieg_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(res_vaieg, suite_name="ProofGate.VaiegV31WebCryptoCI")))
+        else:
+            print(_strip_chr36(json.dumps(res_vaieg, indent=2, ensure_ascii=False)))
+        return 0 if res_vaieg.get("verdict") == "ACCEPT" else 1
 
     return 2
 

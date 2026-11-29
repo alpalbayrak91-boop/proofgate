@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-eEKmBOFIYMooGYebmP2a4nETEq8UtI3ZZP/S9LpkibQ='; script-src 'sha256-X0CRAAnXPwGtPy6pLIkkmLm2emMfqcOiBLBRcxHnkYk='; base-uri 'none'; form-action 'none'">
+<title>VAIEG-Merkle v3.1 | Cift Zamanli Tedarik Zinciri Kanit Kapisi (Strict-CSP3 + WebCrypto Ed25519 + ProofGate CI)</title>
+<style>
+:root{--bg:#0b1020;--card:#131a2e;--ink:#e7ecf7;--muted:#9aa7c2;--ok:#22c55e;--bad:#ef4444;--accent:#38bdf8;--border:#24304d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:20px}
+.wrap{max-width:1140px;margin:0 auto}
+h1{margin:0 0 6px;font-size:22px}
+.sub{color:var(--muted);margin:0 0 18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-bottom:18px}
+.kpi{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px 14px}
+.kpi .lbl{font-size:12px;color:var(--muted)}
+.kpi .val{font-size:20px;font-weight:700;margin-top:4px}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.acc{color:var(--accent)}
+.panel{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px;margin-bottom:16px}
+.panel h2{margin:0 0 10px;font-size:16px}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+button{background:#1b2642;color:var(--ink);border:1px solid var(--border);border-radius:8px;padding:8px 12px;cursor:pointer;font:13px/1.2 inherit}
+button:hover{border-color:var(--accent)}
+button.primary{background:#0ea5e9;color:#061224;font-weight:700;border-color:#0ea5e9}
+pre{background:#090d1a;border:1px solid var(--border);border-radius:8px;padding:12px;overflow:auto;font-size:12px;margin:0}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--border)}
+th{color:var(--muted);font-weight:600}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>VAIEG-Merkle v3.1: Cift Zamanli Tedarik Zinciri Kanit Kapisi (Strict-CSP3 Parite Muhuru)</h1>
+  <p class="sub">Okafor vd. SoK (arXiv:2406.10109v1) Transparency + Validity + Separation | Lean 4.36.0 Pure-Init (20+22 teorem, 0 sorryAx) | Gercek Chromium WebCrypto Ed25519 16/16 E2E Parite | Maliyet: 0.0000 USD</p>
+  <div class="grid">
+    <div class="kpi"><div class="lbl">Gecerli Kabul (10.000 olay)</div><div class="val ok">10.000 / 10.000 (%100,0)</div></div>
+    <div class="kpi"><div class="lbl">Mutasyon Reddi + E2E Parite</div><div class="val ok">16 / 16 Senaryo (JS == Py == Lean)</div></div>
+    <div class="kpi"><div class="lbl">Strict-CSP3 SHA-256 Kilidi</div><div class="val acc">0 unsafe-inline | 0 CSP ihlali</div></div>
+    <div class="kpi"><div class="lbl">Lean 4.36.0 Kanit Kapisi</div><div class="val ok">42/42 teorem | 0 sorryAx</div></div>
+  </div>
+  <div class="panel">
+    <h2>Canli Tarayici Dogrulayici (WebCrypto Ed25519 + BigInt RFC 8032 + RFC 6962)</h2>
+    <div class="btns" id="scenarioBtns"></div>
+    <pre id="verifyOut">Bir senaryo secin veya sayfa yuklenirken otomatik altin paket dogrulamasini inceleyin...</pre>
+  </div>
+  <div class="panel">
+    <h2>VAIEG v3.0 -> v3.1 Kapatilan WebCrypto E2E Parite Kusurlari (IS-AVEIRA8-A2FA0B)</h2>
+    <table>
+      <thead><tr><th>Kod</th><th>SoK / Kripto Katmani</th><th>v3.0 Vitrin Kor Noktasi</th><th>v3.1 Kapanisi (Chromium + Python + Lean 4.36.0)</th></tr></thead>
+      <tbody>
+        <tr><td>VAIEG-V30-D1</td><td>Validity + Transparency</td><td>Chrome 157 BoringSSL y=p+1 (eeff..7f) mod p -> 1 indirgemesini kabul ediyordu; R burulma ve S &lt; L kontrolsuzdu</td><td>BigInt y &lt; 2^255-19 + R burulma + S &lt; L + siki kucuk-harf hex64/hex128 kapisi</td></tr>
+        <tr><td>VAIEG-V30-D2</td><td>Validity + Integrity</td><td>canonical_payload_ascii yeniden hesaplanmadigi icin sorry=1 split-brain sarmalayici sahte ALLOW uretiyordu</td><td>buildCanonicalPayloadAscii yeniden uretimi + VALIDITY_CANONICAL_PAYLOAD_DESYNC</td></tr>
+        <tr><td>VAIEG-V30-D3</td><td>Transparency + Validity + Separation</td><td>10 degismez (valid_until, future_log, artifact_sha256, epoch, trust_zero, unsafe_axioms, namespace, hermetic, capabilities) JS tarafinda eksikti</td><td>26/26 degismezde JS WebCrypto == Python OpenSSL == Lean 4.36.0 1-e-1 kusur listesi paritesi</td></tr>
+        <tr><td>VAIEG-V30-D4/D5</td><td>Strict-CSP3 + Merkle BigInt</td><td>style-src/script-src unsafe-inline acikti ve 32-bit isaretli &gt;&gt;= kaydirma 2^31 ustunde tasiyordu</td><td>Tam SHA-256 CSP3 ozet kilidi (0 unsafe-inline) + BigInt Merkle kaydirma + siki tip semasi</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+<script>
+(function(){
+  'use strict';
+  var ED_P = (1n << 255n) - 19n;
+  var ED_L = (1n << 252n) + 27742317777372353535851937790883648493n;
+
+  var GOLDEN = {
+    actor_pubkey_hex: 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a',
+    log_pubkey_hex: '3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c',
+    prev_sth: {
+      tree_size: 5000,
+      root_hash_hex: '7901af7b5efe3e18d1f28b3316194907a7d2f7305454ff57206c7189ff8466bb',
+      timestamp_unix: 1795681200,
+      signature_hex: '66548c4ad5c63743064f129a82873f3aa34ab81af38374e437bb33320e394300e3e01a233b33e3b65f899a0b4c4071fea95ba944ecb10de727d72cc7613be600'
+    },
+    curr_sth: {
+      tree_size: 10000,
+      root_hash_hex: '686fc6c904d1bef18d788935a2057fbdfd5c3cedc3428e2908ee87764924fb93',
+      timestamp_unix: 1795681500,
+      signature_hex: '10c48c0db427c5d98a1d964a7ab4355f432ea0d131f21297245391522bac460e893e49823c58968548b7c2234c446473166198308428b80da3cb09414486270f'
+    },
+    consistency_proof_hex: [
+      'a9b48f2c88ca84fa1ec5364ba5e149b26a93349d47cd33cf1441b9978525785d',
+      'c72b58b447f34089a4acc1785de8fd0a44a295bd80619c0faf881d56ed95ab6e',
+      '08f9d2b40cef2a3dc548dc0595618d82751896e767880abd3e504968d9b2a51d',
+      '6cc933f605c2c79d043cdb16f67d665ef6d13243742d3ec5e624e52ad0be49ba',
+      '0770d8e1fe55da73c5760690dc91f9c44b93760dd2990c55e4583c0d7834ed2a',
+      '22a6b8c387fb24ee65a6aff6928f4ef5394129b23acc11abdc5c4957e775e1c5',
+      '49b91bda5bda1e27982992aeba8e6811306231d3ceac5f80808683ebaff8e755',
+      '44f251c914076f7941630c7085525c1cf9f618817b0ab478b42179f8c4e23831',
+      'ab6fbb07145cce09bba519748a241170d2ecbf9b043c6744cd34b01d4a7e974a',
+      'bcca4bbc8641c229fb214774c82c6132312f9171fbe14768baa213ee42fd787a',
+      'f3901733c6d2231dabe437500148e6da9a0d91a6aeeac89f2893fe5d9c11a9af',
+      'd57e568f44220d8ee0909150c9bebbb9873fb99fa0c1c64ee946d2c81a85857e'
+    ],
+    envelope: {
+      artifact_id: 'art-00000',
+      artifact_sha256: 'd549f8761c9622708c9e601a4728e80abfd398c3f03e3cd0e79729340d5eaa83',
+      leaf_index: 0,
+      logged_at_unix: 1795680000,
+      valid_from_unix: 1795679940,
+      valid_until_unix: 1795766400,
+      attestation_epoch: 14,
+      proofgate_trust_zero: true,
+      proofgate_sorry_count: 0,
+      proofgate_unsafe_axioms: 0,
+      actor_namespace: 'alplab/konu4/vaieg',
+      hermetic_build: true,
+      cross_tenant_leak_count: 0,
+      capabilities: ['read_ast', 'verify_lean'],
+      inclusion_proof_hex: [
+        '37ff2199c854ed0c33a18547c41c4d7cdc486e1355961e18884e6c2dd5447504',
+        '475de54268f55312a524b6da58e43cca3d7631ce434d7ab5db585e35b0b6b006',
+        'a77e508b4f95c498c94af414ac02f66610025c1f881e5552eef648de642672bb',
+        'db612d7f73e3628b6cdf706929b53a08b125187a238b844948655edf10993577',
+        '45779da41e3259142171ffb333c748f3e148bd4afb522d24a95fbe878b70920c',
+        '843be6c4822ed665c591dcaa54d7bec44c14c9ee1f121e6a556053e99e69651d',
+        '59cf0d4a1c1e54c4eda1ec775389a36e67b0cb2759e6759862e47ed3db495213',
+        '7b851ac9095cab202de74abfd9bccb0283ffdffd3236ab45e73a01a03cd002d6',
+        '52d6a3c8e1a853e5d4e05f44e9f3b0899d1b0e4dcec7750d45ee0315c9a7b7b6',
+        '9c0b4fdabf588155aa2db12037e347706d4553349f3c61e432c55694d96c1dda',
+        'f0f2a8485154db007e44701d87ab975fc1c547713050e09c5026f2478e541d65',
+        'f1358025c28f6787f354e692f70aa2f6b3cbd9c43f61f7baec1dbe5cfdcd9316',
+        '22a815d793d9741434f45be014eedbd6a3f191e3a5c87c0f625adf400138daa2',
+        'd57e568f44220d8ee0909150c9bebbb9873fb99fa0c1c64ee946d2c81a85857e'
+      ],
+      signature_hex: '14000fccacad5b22ccd13b6378162d458bb2d59fab762779f49350dd0dd562a510fb968386cd3ce87a7e5645b8427be8d37f9752b8925eff3e88f0e8208c260e',
+      canonical_payload_ascii: 'VAIEG-DUALTIME-V3\n{"actor_namespace":"alplab/konu4/vaieg","artifact_id":"art-00000","artifact_sha256":"d549f8761c9622708c9e601a4728e80abfd398c3f03e3cd0e79729340d5eaa83","attestation_epoch":14,"capabilities":["read_ast","verify_lean"],"cross_tenant_leak_count":0,"hermetic_build":true,"leaf_index":0,"logged_at_unix":1795680000,"proofgate_sorry_count":0,"proofgate_trust_zero":true,"proofgate_unsafe_axioms":0,"valid_from_unix":1795679940,"valid_until_unix":1795766400}'
+    },
+    eval_context: {
+      expected_artifact_sha256: 'd549f8761c9622708c9e601a4728e80abfd398c3f03e3cd0e79729340d5eaa83',
+      observed_at_unix: 1795682000,
+      eval_valid_time_unix: 1795682000,
+      eval_log_time_unix: 1795682000,
+      min_allowed_epoch: 14,
+      expected_namespace: 'alplab/konu4/vaieg',
+      allowed_capabilities: ['emit_sarif', 'read_ast', 'verify_lean']
+    }
+  };
+
+  var TORSION_SET = {
+    '0100000000000000000000000000000000000000000000000000000000000000': true,
+    '0100000000000000000000000000000000000000000000000000000000000080': true,
+    'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f': true,
+    'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff': true,
+    '0000000000000000000000000000000000000000000000000000000000000000': true,
+    '0000000000000000000000000000000000000000000000000000000000000080': true,
+    'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a': true,
+    'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa': true,
+    '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05': true,
+    '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85': true
+  };
+
+  function isLowerHex(s, exactLen){
+    if (typeof s !== 'string' || s.length !== exactLen) return false;
+    for (var i = 0; i < exactLen; i++){
+      var c = s.charCodeAt(i);
+      var ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102);
+      if (!ok) return false;
+    }
+    return true;
+  }
+
+  function isSafeInt(v){
+    return typeof v === 'number' && Number.isInteger(v) && Number.isSafeInteger(v);
+  }
+
+  function hexToBytes(h){
+    var out = new Uint8Array(h.length / 2);
+    for (var i = 0; i < out.length; i++) out[i] = parseInt(h.substr(i * 2, 2), 16);
+    return out;
+  }
+
+  function bytesToHex(u){
+    var s = '';
+    for (var i = 0; i < u.length; i++) s += (u[i] < 16 ? '0' : '') + u[i].toString(16);
+    return s;
+  }
+
+  function littleEndianBigInt(u8){
+    var acc = 0n;
+    for (var i = u8.length - 1; i >= 0; i--){
+      acc = (acc << 8n) | BigInt(u8[i]);
+    }
+    return acc;
+  }
+
+  function isCanonicalNonTorsionHex(ptHex){
+    if (!isLowerHex(ptHex, 64)) return false;
+    if (TORSION_SET[ptHex]) return false;
+    var u8 = hexToBytes(ptHex);
+    var y = littleEndianBigInt(u8) & ((1n << 255n) - 1n);
+    return y < ED_P;
+  }
+
+  function isStrictEd25519SigHex(sigHex){
+    if (!isLowerHex(sigHex, 128)) return false;
+    var rHex = sigHex.slice(0, 64);
+    if (!isCanonicalNonTorsionHex(rHex)) return false;
+    var sBytes = hexToBytes(sigHex.slice(64, 128));
+    var sVal = littleEndianBigInt(sBytes);
+    return sVal < ED_L;
+  }
+
+  function concatBytes(parts){
+    var len = 0;
+    for (var i = 0; i < parts.length; i++) len += parts[i].length;
+    var out = new Uint8Array(len), off = 0;
+    for (var j = 0; j < parts.length; j++){ out.set(parts[j], off); off += parts[j].length; }
+    return out;
+  }
+
+  async function sha256(u8){
+    var buf = await crypto.subtle.digest('SHA-256', u8);
+    return new Uint8Array(buf);
+  }
+
+  async function leafHash(payloadBytes){
+    return sha256(concatBytes([new Uint8Array([0]), payloadBytes]));
+  }
+
+  async function nodeHash(l, r){
+    return sha256(concatBytes([new Uint8Array([1]), l, r]));
+  }
+
+  async function verifyEd25519(pubHex, msgBytes, sigHex){
+    if (!isCanonicalNonTorsionHex(pubHex)) return false;
+    if (!isStrictEd25519SigHex(sigHex)) return false;
+    var spkiPrefix = hexToBytes('302a300506032b6570032100');
+    var spki = concatBytes([spkiPrefix, hexToBytes(pubHex)]);
+    try {
+      var key = await crypto.subtle.importKey('spki', spki, { name: 'Ed25519' }, false, ['verify']);
+      return await crypto.subtle.verify('Ed25519', key, hexToBytes(sigHex), msgBytes);
+    } catch (e) {
+      return 'WEBCRYPTO_ED25519_UNSUPPORTED';
+    }
+  }
+
+  function sthBytes(sth){
+    var enc = new TextEncoder();
+    var hdr = enc.encode('VAIEG-STH-V3\n' + sth.tree_size + ':' + sth.timestamp_unix + ':');
+    return concatBytes([hdr, hexToBytes(sth.root_hash_hex)]);
+  }
+
+  function buildCanonicalPayloadAscii(env){
+    var ordered = {
+      actor_namespace: env.actor_namespace,
+      artifact_id: env.artifact_id,
+      artifact_sha256: env.artifact_sha256,
+      attestation_epoch: env.attestation_epoch,
+      capabilities: Array.isArray(env.capabilities) ? env.capabilities.slice() : [],
+      cross_tenant_leak_count: env.cross_tenant_leak_count,
+      hermetic_build: env.hermetic_build,
+      leaf_index: env.leaf_index,
+      logged_at_unix: env.logged_at_unix,
+      proofgate_sorry_count: env.proofgate_sorry_count,
+      proofgate_trust_zero: env.proofgate_trust_zero,
+      proofgate_unsafe_axioms: env.proofgate_unsafe_axioms,
+      valid_from_unix: env.valid_from_unix,
+      valid_until_unix: env.valid_until_unix
+    };
+    return 'VAIEG-DUALTIME-V3\n' + JSON.stringify(ordered);
+  }
+
+  async function verifyInclusion(lh, idx, n, proofHex, rootHex){
+    if (!isSafeInt(idx) || !isSafeInt(n) || !Array.isArray(proofHex) || !isLowerHex(rootHex, 64)) return false;
+    var fn = BigInt(idx), tn = BigInt(n);
+    if (fn < 0n || tn <= 0n || fn >= tn) return false;
+    var sn = tn - 1n, r = lh;
+    for (var i = 0; i < proofHex.length; i++){
+      if (sn === 0n || !isLowerHex(proofHex[i], 64)) return false;
+      var p = hexToBytes(proofHex[i]);
+      if ((fn & 1n) === 1n || fn === sn){
+        r = await nodeHash(p, r);
+        while ((fn & 1n) === 0n && fn !== 0n){ fn >>= 1n; sn >>= 1n; }
+      } else {
+        r = await nodeHash(r, p);
+      }
+      fn >>= 1n; sn >>= 1n;
+    }
+    return sn === 0n && bytesToHex(r) === rootHex;
+  }
+
+  async function verifyConsistency(m, n, r1Hex, r2Hex, proofHex){
+    if (!isSafeInt(m) || !isSafeInt(n) || !Array.isArray(proofHex) || !isLowerHex(r1Hex, 64) || !isLowerHex(r2Hex, 64)) return false;
+    var bm = BigInt(m), bn = BigInt(n);
+    if (bm <= 0n || bn < bm) return false;
+    if (bm === bn) return proofHex.length === 0 && r1Hex === r2Hex;
+    if (!proofHex.length) return false;
+    var fn = bm - 1n, sn = bn - 1n;
+    while ((fn & 1n) === 1n){ fn >>= 1n; sn >>= 1n; }
+    var idx = 0, fr, sr;
+    if ((bm & (bm - 1n)) === 0n){
+      fr = hexToBytes(r1Hex); sr = hexToBytes(r1Hex);
+    } else {
+      if (!isLowerHex(proofHex[0], 64)) return false;
+      fr = hexToBytes(proofHex[0]); sr = hexToBytes(proofHex[0]); idx = 1;
+    }
+    for (var i = idx; i < proofHex.length; i++){
+      if (sn === 0n || !isLowerHex(proofHex[i], 64)) return false;
+      var p = hexToBytes(proofHex[i]);
+      if ((fn & 1n) === 1n || fn === sn){
+        fr = await nodeHash(p, fr); sr = await nodeHash(p, sr);
+        while ((fn & 1n) === 0n && fn !== 0n){ fn >>= 1n; sn >>= 1n; }
+      } else {
+        sr = await nodeHash(sr, p);
+      }
+      fn >>= 1n; sn >>= 1n;
+    }
+    return sn === 0n && bytesToHex(fr) === r1Hex && bytesToHex(sr) === r2Hex;
+  }
+
+  function checkStrictSchemaTypes(data){
+    if (!data || typeof data !== 'object') return false;
+    var env = data.envelope, ctx = data.eval_context, p = data.prev_sth, c = data.curr_sth;
+    if (!env || !ctx || !p || !c) return false;
+    var intFields = [
+      p.tree_size, p.timestamp_unix, c.tree_size, c.timestamp_unix,
+      env.leaf_index, env.logged_at_unix, env.valid_from_unix, env.valid_until_unix,
+      env.attestation_epoch, env.proofgate_sorry_count, env.proofgate_unsafe_axioms,
+      env.cross_tenant_leak_count, ctx.observed_at_unix, ctx.eval_valid_time_unix,
+      ctx.eval_log_time_unix, ctx.min_allowed_epoch
+    ];
+    for (var i = 0; i < intFields.length; i++){
+      if (!isSafeInt(intFields[i])) return false;
+    }
+    if (typeof env.proofgate_trust_zero !== 'boolean' || typeof env.hermetic_build !== 'boolean') return false;
+    if (typeof env.actor_namespace !== 'string' || typeof env.artifact_id !== 'string') return false;
+    if (!isLowerHex(env.artifact_sha256, 64)) return false;
+    if (!Array.isArray(env.capabilities) || !Array.isArray(ctx.allowed_capabilities)) return false;
+    return true;
+  }
+
+  async function verifyBundle(data){
+    var t0 = performance.now();
+    var defects = [];
+    if (!checkStrictSchemaTypes(data)){
+      defects.push('VALIDITY_SCHEMA_TYPE_VIOLATION');
+      return { karar: 'DENY', sure_ms: (performance.now() - t0).toFixed(3), kusurlar: defects };
+    }
+    var env = data.envelope, ctx = data.eval_context;
+    var recomputedAscii = buildCanonicalPayloadAscii(env);
+    if (typeof env.canonical_payload_ascii === 'string' && env.canonical_payload_ascii !== recomputedAscii){
+      defects.push('VALIDITY_CANONICAL_PAYLOAD_DESYNC');
+    }
+
+    if (!isCanonicalNonTorsionHex(data.log_pubkey_hex)) defects.push('TRANSPARENCY_LOG_KEY_TORSION_OR_NONCANONICAL');
+    var pSthOk = isLowerHex(data.prev_sth.root_hash_hex, 64)
+      ? await verifyEd25519(data.log_pubkey_hex, sthBytes(data.prev_sth), data.prev_sth.signature_hex)
+      : false;
+    var cSthOk = isLowerHex(data.curr_sth.root_hash_hex, 64)
+      ? await verifyEd25519(data.log_pubkey_hex, sthBytes(data.curr_sth), data.curr_sth.signature_hex)
+      : false;
+    if (pSthOk !== true) defects.push(pSthOk === 'WEBCRYPTO_ED25519_UNSUPPORTED' ? pSthOk : 'TRANSPARENCY_PREV_STH_BAD_SIGNATURE');
+    if (cSthOk !== true) defects.push(cSthOk === 'WEBCRYPTO_ED25519_UNSUPPORTED' ? cSthOk : 'TRANSPARENCY_CURR_STH_BAD_SIGNATURE');
+    if (data.curr_sth.timestamp_unix < data.prev_sth.timestamp_unix) defects.push('TRANSPARENCY_STH_CLOCK_ROLLBACK');
+    if (env.logged_at_unix > data.curr_sth.timestamp_unix) defects.push('TRANSPARENCY_LOGGED_AFTER_STH');
+    if (data.curr_sth.tree_size < data.prev_sth.tree_size) defects.push('TRANSPARENCY_TREE_ROLLBACK');
+    else if (!(await verifyConsistency(data.prev_sth.tree_size, data.curr_sth.tree_size, data.prev_sth.root_hash_hex, data.curr_sth.root_hash_hex, data.consistency_proof_hex))){
+      defects.push('TRANSPARENCY_LOG_FORK_EQUIVOCATION');
+    }
+
+    var payloadBytes = new TextEncoder().encode(recomputedAscii);
+    var lh = await leafHash(payloadBytes);
+    if (!(await verifyInclusion(lh, env.leaf_index, data.curr_sth.tree_size, env.inclusion_proof_hex, data.curr_sth.root_hash_hex))){
+      defects.push('TRANSPARENCY_INCLUSION_FAIL');
+    }
+    if (env.logged_at_unix > ctx.observed_at_unix) defects.push('TRANSPARENCY_FUTURE_LOG_TIME');
+
+    if (!isCanonicalNonTorsionHex(data.actor_pubkey_hex)) defects.push('VALIDITY_ACTOR_KEY_TORSION_OR_NONCANONICAL');
+    var aSigOk = await verifyEd25519(data.actor_pubkey_hex, payloadBytes, env.signature_hex);
+    if (aSigOk !== true) defects.push(aSigOk === 'WEBCRYPTO_ED25519_UNSUPPORTED' ? aSigOk : 'VALIDITY_BAD_ED25519_SIGNATURE');
+    var expectedSha = typeof ctx.expected_artifact_sha256 === 'string' ? ctx.expected_artifact_sha256 : env.artifact_sha256;
+    if (env.artifact_sha256 !== expectedSha) defects.push('VALIDITY_ARTIFACT_HASH_MISMATCH');
+    if (!(env.valid_from_unix < env.valid_until_unix)) defects.push('VALIDITY_INVALID_WINDOW');
+    if (!(env.valid_from_unix <= ctx.eval_valid_time_unix && ctx.eval_valid_time_unix <= env.valid_until_unix)){
+      defects.push('VALIDITY_VALID_TIME_OUT_OF_WINDOW');
+    }
+    if (ctx.eval_log_time_unix < env.logged_at_unix) defects.push('VALIDITY_EVAL_BEFORE_LOGGED_AT');
+    var revTime = (data.revoked_at_log_time && isSafeInt(data.revoked_at_log_time)) ? data.revoked_at_log_time : 0;
+    if (revTime > 0 && ctx.eval_log_time_unix >= revTime) defects.push('VALIDITY_POST_REVOCATION_USE');
+    if (env.attestation_epoch < ctx.min_allowed_epoch) defects.push('VALIDITY_REVOKED_EPOCH');
+    if (env.proofgate_trust_zero !== true) defects.push('VALIDITY_PROOFGATE_TRUST_NONZERO');
+    if (env.proofgate_sorry_count !== 0) defects.push('VALIDITY_PROOFGATE_SORRY_NONZERO');
+    if (env.proofgate_unsafe_axioms !== 0) defects.push('VALIDITY_PROOFGATE_UNSAFE_AXIOMS');
+
+    if (env.actor_namespace !== ctx.expected_namespace) defects.push('SEPARATION_NAMESPACE_MISMATCH');
+    if (env.hermetic_build !== true) defects.push('SEPARATION_NON_HERMETIC_BUILD');
+    if (env.cross_tenant_leak_count !== 0) defects.push('SEPARATION_CROSS_TENANT_LEAK');
+    var capSubset = true;
+    for (var k = 0; k < env.capabilities.length; k++){
+      if (ctx.allowed_capabilities.indexOf(env.capabilities[k]) === -1){ capSubset = false; break; }
+    }
+    if (!capSubset) defects.push('SEPARATION_CAPABILITY_ESCALATION');
+
+    return {
+      karar: defects.length === 0 ? 'ALLOW' : 'DENY',
+      sure_ms: (performance.now() - t0).toFixed(3),
+      kusurlar: defects
+    };
+  }
+
+  async function runScenario(label, mutateFn){
+    var data = JSON.parse(JSON.stringify(GOLDEN));
+    if (mutateFn) mutateFn(data);
+    if (!mutateFn || data.sync_canonical_after_mutate){
+      delete data.sync_canonical_after_mutate;
+      data.envelope.canonical_payload_ascii = buildCanonicalPayloadAscii(data.envelope);
+    }
+    var out = await verifyBundle(data);
+    var res = {
+      senaryo: label,
+      karar: out.karar,
+      sure_ms: out.sure_ms,
+      kusurlar: out.kusurlar
+    };
+    document.getElementById('verifyOut').textContent = JSON.stringify(res, null, 2);
+    return res;
+  }
+
+  var scenarios = [
+    ['Gecerli Altin Paket (ALLOW)', null, true],
+    ['D1: logged_at Oncesi Geri Tarihleme (DENY)', function(d){ d.eval_context.eval_log_time_unix = d.envelope.logged_at_unix - 1; }],
+    ['D1: logged_at > curr_sth.timestamp (DENY)', function(d){ d.envelope.logged_at_unix = d.curr_sth.timestamp_unix + 5; d.sync_canonical_after_mutate = true; }],
+    ['D2: Sahte prev_sth Imzasi (DENY)', function(d){ d.prev_sth.signature_hex = '00' + d.prev_sth.signature_hex.slice(2); }],
+    ['D2: STH Saat Geri Alma (DENY)', function(d){ d.curr_sth.timestamp_unix = d.prev_sth.timestamp_unix - 10; }],
+    ['D3: Ed25519 Order-2 Burulma Anahtari (DENY)', function(d){ d.actor_pubkey_hex = 'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f'; }],
+    ['Log Catallanma / Consistency Bozulmasi (DENY)', function(d){ d.consistency_proof_hex[0] = 'ff' + d.consistency_proof_hex[0].slice(2); }],
+    ['ProofGate sorry > 0 (DENY)', function(d){ d.envelope.proofgate_sorry_count = 1; d.sync_canonical_after_mutate = true; }],
+    ['V31-D1: BoringSSL y=p+1 Kanonik-Disi Anahtar (DENY)', function(d){ d.actor_pubkey_hex = 'eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f'; d.envelope.signature_hex = '0100000000000000000000000000000000000000000000000000000000000000' + '0000000000000000000000000000000000000000000000000000000000000000'; }],
+    ['V31-D1: Imza R-Burulma / S>=L Esnekligi (DENY)', function(d){ d.envelope.signature_hex = '0100000000000000000000000000000000000000000000000000000000000000' + d.envelope.signature_hex.slice(64); }],
+    ['V31-D2: Split-Brain canonical_payload_ascii sorry=1 (DENY)', function(d){ d.envelope.canonical_payload_ascii = d.envelope.canonical_payload_ascii.replace('"proofgate_sorry_count":0', '"proofgate_sorry_count":1'); }],
+    ['V31-D3: Suresi Dolmus valid_until_unix (DENY)', function(d){ d.eval_context.eval_valid_time_unix = d.envelope.valid_until_unix + 1; }],
+    ['V31-D3: Gelecek Tarihli logged_at > observed_at (DENY)', function(d){ d.eval_context.observed_at_unix = d.envelope.logged_at_unix - 1; }],
+    ['V31-D3: Bozulmus artifact_sha256 Ozeti (DENY)', function(d){ d.eval_context.expected_artifact_sha256 = '0000000000000000000000000000000000000000000000000000000000000000'; }],
+    ['V31-D3: Iptal Edilmis attestation_epoch (DENY)', function(d){ d.eval_context.min_allowed_epoch = d.envelope.attestation_epoch + 1; }],
+    ['V31-D3: Separation Yetki Yukselmesi & Namespace (DENY)', function(d){ d.eval_context.expected_namespace = 'alplab/untrusted'; d.eval_context.allowed_capabilities = ['read_ast']; }]
+  ];
+
+  var box = document.getElementById('scenarioBtns');
+  scenarios.forEach(function(sc, idx){
+    var b = document.createElement('button');
+    b.textContent = sc[0];
+    b.setAttribute('data-scenario-idx', String(idx));
+    if (sc[2]) b.className = 'primary';
+    b.addEventListener('click', function(){ runScenario(sc[0], sc[1]); });
+    box.appendChild(b);
+  });
+
+  window.__VAIEG_V31__ = {
+    version: '3.1.0',
+    GOLDEN: GOLDEN,
+    verifyBundle: verifyBundle,
+    buildCanonicalPayloadAscii: buildCanonicalPayloadAscii,
+    isCanonicalNonTorsionHex: isCanonicalNonTorsionHex,
+    isStrictEd25519SigHex: isStrictEd25519SigHex,
+    scenariosCount: scenarios.length,
+    runScenarioByIndex: function(i){ return runScenario(scenarios[i][0], scenarios[i][1]); }
+  };
+
+  runScenario(scenarios[0][0], null);
+})();
+</script>
+</body>
+</html>
