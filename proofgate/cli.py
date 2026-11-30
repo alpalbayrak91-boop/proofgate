@@ -445,6 +445,16 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_traj.add_argument("--fail-fast", action="store_true", help="Stop evaluation on first rule violation")
     p_traj.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_pg34_v3 = sub.add_parser(
+        "check-pg34-v3",
+        aliases=["pg34-v3"],
+        help="Audit PG-34 v3 hardened .olean cache key, CI invocation, import-closed replay, and statement pin",
+    )
+    p_pg34_v3.add_argument("path", type=pathlib.Path, nargs="?", default=None, help="JSON bundle to audit")
+    p_pg34_v3.add_argument("--self-test", action="store_true", help="Run 32-case PG-34 v3 hardened benchmark suite")
+    p_pg34_v3.add_argument("--format", choices=["json", "sarif", "junit"], default="json")
+    p_pg34_v3.add_argument("--sarif-out", type=pathlib.Path, default=None)
+
     p_pg34_v4 = sub.add_parser(
         "pg34-v4",
         aliases=["check-pg34-v4"],
@@ -1179,6 +1189,115 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             zero_chr36=True,
         )
         return 0 if live_out["verdict"] in ("ACCEPT", "SKIPPED_NO_TOOLCHAIN") and (not args.require_toolchain or live_out["verdict"] == "ACCEPT") else 1
+
+    if args.cmd in ("check-pg34-v3", "pg34-v3"):
+        from .pg34_v3_hardened_cache_replay_pin import (
+            audit_ci_invocation_mode_v3,
+            compute_certified_cache_key_v3,
+            run_pg34_v3_suite_32,
+            to_sarif_v210,
+            verify_statement_pin_and_claim_map_v3,
+        )
+
+        def _emit_pg34_v3(payload: dict, uri: str, audit_id: str) -> int:
+            findings = [
+                {"rule_id": str(v).split(":", 1)[0], "message": str(v), "uri": uri}
+                for v in payload.get("violations", [])
+            ]
+            sarif_obj = to_sarif_v210(audit_id, findings)
+            sarif_txt = _strip_chr36(json.dumps(sarif_obj, indent=2, ensure_ascii=False))
+            if args.sarif_out is not None:
+                args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+                args.sarif_out.write_text(sarif_txt + chr(10), encoding="utf-8")
+            if args.format == "sarif":
+                print(sarif_txt)
+            elif args.format == "junit":
+                print(_strip_chr36(export_junit_xml(payload, suite_name="ProofGate.PG34V3HardenedGate")))
+            else:
+                print(_strip_chr36(json.dumps(payload, indent=2, ensure_ascii=False)))
+            return 0 if payload.get("verdict") == "ACCEPT" else 1
+
+        if args.self_test:
+            rep_v3 = dict(run_pg34_v3_suite_32())
+            return _emit_pg34_v3(rep_v3, "pg34-v3-self-test", "pg34-v3-selftest")
+
+        if args.path is None:
+            return _emit_pg34_v3(
+                {
+                    "verdict": "REJECT",
+                    "primary_code": "PG34_V3_MISSING_INPUT",
+                    "violations": ["PG34_V3_MISSING_INPUT"],
+                },
+                "pg34-v3",
+                "pg34-v3-missing",
+            )
+
+        try:
+            raw_v3 = args.path.read_text(encoding="utf-8")
+            bundle_v3 = json.loads(raw_v3)
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            return _emit_pg34_v3(
+                {
+                    "verdict": "REJECT",
+                    "primary_code": "PG34_V3_INPUT_ERROR",
+                    "violations": [f"PG34_V3_INPUT_ERROR:{exc}"],
+                },
+                args.path.name,
+                "pg34-v3-input-error",
+            )
+
+        if not isinstance(bundle_v3, dict) or not any(
+            k in bundle_v3 for k in ("cache_key", "cmd_tokens", "statement_pin")
+        ):
+            return _emit_pg34_v3(
+                {
+                    "verdict": "REJECT",
+                    "primary_code": "PG34_V3_EMPTY_BUNDLE",
+                    "violations": ["PG34_V3_EMPTY_BUNDLE"],
+                },
+                args.path.name,
+                "pg34-v3-empty",
+            )
+
+        violations_v3: list[str] = []
+        out_v3: dict = {}
+        if "cache_key" in bundle_v3 and isinstance(bundle_v3["cache_key"], dict):
+            ck = bundle_v3["cache_key"]
+            ck_res = compute_certified_cache_key_v3(
+                ck.get("toolchain", ""),
+                ck.get("manifest_sha256", ""),
+                ck.get("lakefile_sha256", ""),
+                ck.get("bin_digests", {}),
+                ck.get("flags_witness_sha256", ""),
+                ck.get("env_vars", {}),
+            )
+            out_v3["cache_key"] = ck_res
+            if not ck_res.get("ok"):
+                violations_v3.extend(str(r) for r in ck_res.get("reasons", ["CACHE_KEY_REJECT"]))
+        if "cmd_tokens" in bundle_v3:
+            cmd_res = audit_ci_invocation_mode_v3(
+                tuple(bundle_v3.get("cmd_tokens") or ()),
+                bool(bundle_v3.get("dirty_workspace", True)),
+            )
+            out_v3["invocation"] = cmd_res
+            if not cmd_res.get("safe"):
+                violations_v3.extend(str(r) for r in cmd_res.get("reasons", ["INVOCATION_REJECT"]))
+        if "statement_pin" in bundle_v3 and isinstance(bundle_v3["statement_pin"], dict):
+            sp = bundle_v3["statement_pin"]
+            files_bytes = {k: str(v).encode("utf-8") for k, v in (sp.get("actual_files") or {}).items()}
+            sp_res = verify_statement_pin_and_claim_map_v3(
+                sp.get("pinned_statements") or {},
+                sp.get("actual_statements") or {},
+                sp.get("claim_entries") or [],
+                files_bytes,
+            )
+            out_v3["statement_pin"] = sp_res
+            if not sp_res.get("ok"):
+                violations_v3.extend(str(r) for r in sp_res.get("reasons", ["STATEMENT_PIN_REJECT"]))
+        out_v3["verdict"] = "ACCEPT" if not violations_v3 else "REJECT"
+        out_v3["primary_code"] = "PG34_V3_PASS" if not violations_v3 else violations_v3[0]
+        out_v3["violations"] = violations_v3
+        return _emit_pg34_v3(out_v3, args.path.name, "pg34-v3-bundle")
 
     if args.cmd in ("pg34-v4", "check-pg34-v4"):
         from .pg34_v4_paranoid_cache_comparator_gate import (
