@@ -1,0 +1,63 @@
+name: proofgate-g90-g93-cloudrun-sarif-pr-gate
+
+on:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main", "feat/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+  security-events: write
+
+jobs:
+  proofgate-g90-g93-quorum-and-sarif:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Enforce KURAL-3 zero-chr36 hygiene across G90-G93 bridge artifacts
+        run: >
+          python3 -W error -c "import pathlib; files = ['proofgate/g90_g93_unified_asgi_registry.py', 'proofgate/g90_g93_cloudrun_sarif_bridge.py', 'tests/test_proofgate_g90_g93_cloudrun_sarif_bridge.py', 'formal/ProofGateG90G93CloudRunSarifSoundness.lean', 'deploy/proofgate_g90_g93_cloudrun_sarif_ci.yml']; bad = [f for f in files if pathlib.Path(f).read_bytes().count(36) > 0]; assert not bad, bad"
+
+      - name: Run ProofGate G90-G93 Unified Registry & Cloud Run SARIF Bridge Pytest Suite
+        run: >
+          python3 -W error -m pytest -q
+          tests/test_proofgate_g90_g93_unified_registry.py
+          tests/test_proofgate_g90_g93_cloudrun_sarif_bridge.py
+
+      - name: Run G90-G93 PR Quorum SARIF 2.1.0 CLI Check (fail-closed)
+        id: g90_g93_sarif
+        run: |
+          python3 -W error -c "import json, pathlib; from tests.test_proofgate_g90_g93_cloudrun_sarif_bridge import _clean_pr_bundle; pathlib.Path('pr_bundle.json').write_text(json.dumps(_clean_pr_bundle()), encoding='utf-8')"
+          python3 -W error proofgate/g90_g93_cloudrun_sarif_bridge.py \
+            --bundle pr_bundle.json \
+            --sarif-out proofgate_g90_g93.sarif \
+            --receipt-out proofgate_g90_g93_receipt.json
+
+      - name: Upload ProofGate G90-G93 OASIS SARIF v2.1.0 to GitHub Code Scanning
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: proofgate_g90_g93.sarif
+          category: proofgate-g90-g93-pr-quorum
+
+      - name: Archive ProofGate G90-G93 SARIF & Merkle Receipt Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proofgate-g90-g93-sarif-report
+          path: |
+            proofgate_g90_g93.sarif
+            proofgate_g90_g93_receipt.json
