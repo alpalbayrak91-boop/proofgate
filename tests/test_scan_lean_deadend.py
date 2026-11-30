@@ -365,5 +365,70 @@ class TestSampleFixtureAndCommittedArtifacts(unittest.TestCase):
         self.assertEqual(orphans, [])
 
 
+    def test_23_rt6_by_dot_sorry_and_admit_without_space_caught(self) -> None:
+        nl = chr(10)
+        src = nl.join([
+            "theorem rt6_a : False := by .sorry",
+            "theorem rt6_b : False := by .admit",
+            "theorem rt6_c : True ∧ False := by",
+            "  constructor",
+            "  .trivial",
+            "  .admit",
+            "",
+        ])
+        findings = scanner.scan_lean_text(src, "Rt6NoSpaceDot.lean")
+        self.assertEqual(
+            [(f.location, f.rule_id) for f in findings],
+            [
+                ("Rt6NoSpaceDot.lean:1", "PG-DEADEND-SORRY"),
+                ("Rt6NoSpaceDot.lean:2", "PG-DEADEND-ADMIT"),
+                ("Rt6NoSpaceDot.lean:6", "PG-DEADEND-ADMIT"),
+            ],
+        )
+
+    def test_24_rt7_mvar_dot_admit_and_rt8_elab_admit_goal_caught(self) -> None:
+        nl = chr(10)
+        src = nl.join([
+            "theorem rt7 : False := by run_tac do g.admit",
+            "theorem rt8a : False := by run_tac Lean.Elab.admitGoal g",
+            "def rt8b := Lean.MVarId.admit",
+            "",
+        ])
+        findings = scanner.scan_lean_text(src, "Rt7Rt8Meta.lean")
+        self.assertEqual(
+            [(f.location, f.rule_id) for f in findings],
+            [
+                ("Rt7Rt8Meta.lean:1", "PG-DEADEND-ADMIT"),
+                ("Rt7Rt8Meta.lean:2", "PG-DEADEND-SORRYAX"),
+                ("Rt7Rt8Meta.lean:3", "PG-DEADEND-SORRYAX"),
+            ],
+        )
+
+    def test_25_fp1_local_inductive_admit_enum_clean_but_rt9_tactic_by_caught(self) -> None:
+        nl = chr(10)
+        clean_enum = nl.join([
+            "inductive SandboxDecision where",
+            "  | admit",
+            "  | defer",
+            "def classify (ok : Bool) : SandboxDecision := if ok then .admit else .defer",
+            "theorem classify_ok (h : classify true = .admit) : True := by trivial",
+            "",
+        ])
+        self.assertEqual(scanner.scan_lean_text(clean_enum, "Konu1EnumClean.lean"), [])
+
+        poisoned = clean_enum + "theorem sneak : False := by .admit" + nl
+        findings = scanner.scan_lean_text(poisoned, "PoisonedDecoy.lean")
+        self.assertEqual([(f.location, f.rule_id) for f in findings], [("PoisonedDecoy.lean:6", "PG-DEADEND-ADMIT")])
+
+    def test_26_v21_5ring_co_names_empty_and_vendi_vs2_selftest(self) -> None:
+        self.assertEqual(scanner.lean_deadend_5ring_gate_bps.__code__.co_names, ())
+        st = scanner.run_self_test()
+        self.assertEqual(st["status"], "PASS")
+        self.assertEqual(st["verdict"], "ACCEPT")
+        self.assertEqual(st["vendi_vs2"], 12.0)
+        self.assertEqual(st["clone_vendi_vs2"], 1.0)
+        self.assertEqual(st["gate_5ring_bps"], 68000)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -197,6 +197,11 @@ jobs:
           LEAN_PATH=/tmp/pg_ci_olean ~/.elan/bin/leanchecker ProofGateLoaderGuardVacuousSkipSoundness
           python -W error::DeprecationWarning -m proofgate.cli check-loader-vacuous-skip --self-test --format json
           INPUT_MODE=check-loader-vacuous-skip INPUT_TARGET=--self-test INPUT_FORMAT=json python -W error::DeprecationWarning -m proofgate.action_runner
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_ci_olean/Eylem584ScanLeanDeadendSoundness.olean formal/Eylem584ScanLeanDeadendSoundness.lean
+          LEAN_PATH=/tmp/pg_ci_olean ~/.elan/bin/leanchecker Eylem584ScanLeanDeadendSoundness
+          python -W error::DeprecationWarning scripts/scan_lean_deadend.py formal --output /tmp/pg_deadend_scan.json --sarif-out /tmp/pg_deadend_scan.sarif.json --gh-annotations
+          python -W error::DeprecationWarning -m proofgate.cli check-lean-deadend --self-test --format json
+          INPUT_MODE=check-lean-deadend INPUT_TARGET=--self-test INPUT_FORMAT=json python -W error::DeprecationWarning -m proofgate.action_runner
       - name: Verify PG-34 CI v2 certified .olean SHA-256 + StatementPin + C++ leanchecker replay
         run: |
           ~/.elan/bin/elan default leanprover/lean4:v4.36.0
