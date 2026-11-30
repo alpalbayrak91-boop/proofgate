@@ -58,6 +58,12 @@ jobs:
           python -W error::DeprecationWarning -m unittest tests.test_leanchecker_and_mcp -v
         env:
           PROOFGATE_REQUIRE_MCP_TESTS: "1"
+      - name: Install dev extra and verify full pytest collection and execution parity
+        run: |
+          python -m pip install --quiet -e ".[dev,mcp]"
+          python -W error::DeprecationWarning -m pytest -q
+        env:
+          PROOFGATE_REQUIRE_MCP_TESTS: "1"
 
   v271-bartleby-tvg-sarif-gate:
     runs-on: ubuntu-latest
@@ -93,6 +99,24 @@ jobs:
           sarif_file: sarif-out/proofgate-v271-bartleby.sarif.json
           category: proofgate-v271-bartleby-ci
 
+  ast-ffsm-pre-merge-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run PG-AST-FFSM v1.0.0 Self-Test, Action Hook & Pre-Merge Surface Monotonicity Gate
+        run: |
+          mkdir -p sarif-ffsm
+          python -W error::DeprecationWarning -m proofgate.cli check-ast-ffsm --self-test --sarif-out sarif-ffsm/proofgate-ast-ffsm.sarif.json --format json
+          INPUT_MODE=check-ast-ffsm INPUT_TARGET=--self-test INPUT_FORMAT=json INPUT_SARIF_OUT=sarif-ffsm/action-ast-ffsm.sarif.json python -W error::DeprecationWarning -m proofgate.action_runner
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          python -W error::DeprecationWarning -m proofgate.cli check-ast-ffsm --repo-root . --compare-git refs/remotes/origin/main HEAD --sarif-out sarif-ffsm/pre-merge-ast-ffsm.sarif.json --format json
+          python -c "import json, pathlib; files=list(pathlib.Path('sarif-ffsm').glob('*.sarif.json')); assert len(files)==3; [(_ for _ in ()).throw(AssertionError(f)) for f in files if f.read_bytes().count(36)>0 or json.loads(f.read_text())['version']!='2.1.0']"
+
   lean-kernel-replay:
     runs-on: ubuntu-latest
     steps:
@@ -123,6 +147,10 @@ jobs:
           ~/.elan/bin/lean --trust=0 -DwarningAsError=true formal/ProofGateTvgV33WlEqNormQvsSoundness.lean
           ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_ci_olean/ProofGateCiV271SarifActionHookSoundness.olean formal/ProofGateCiV271SarifActionHookSoundness.lean
           LEAN_PATH=/tmp/pg_ci_olean ~/.elan/bin/leanchecker ProofGateCiV271SarifActionHookSoundness
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_ci_olean/ProofGateAstFfSurfaceMonotonicitySoundness.olean formal/ProofGateAstFfSurfaceMonotonicitySoundness.lean
+          LEAN_PATH=/tmp/pg_ci_olean ~/.elan/bin/leanchecker ProofGateAstFfSurfaceMonotonicitySoundness
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_ci_olean/ProofGatePytestUnittestParitySoundness.olean formal/ProofGatePytestUnittestParitySoundness.lean
+          LEAN_PATH=/tmp/pg_ci_olean ~/.elan/bin/leanchecker ProofGatePytestUnittestParitySoundness
       - name: Verify PG-34 CI v2 certified .olean SHA-256 + StatementPin + C++ leanchecker replay
         run: |
           ~/.elan/bin/elan default leanprover/lean4:v4.36.0

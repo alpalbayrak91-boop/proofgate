@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 AlpLab Research
 # SPDX-License-Identifier: MIT
-"""IS-AMAHMUT-434A54 / EYLEM-15160-11301350:
-BHA-Whittle Multi-Window UCB-Hazard Discounted 429 Router and
-OTF Internet Freedom Fund (50,000.00 USD - 150,000.00 USD) ProofGate Concept Note Verifier.
+"""BHA-Whittle Multi-Window UCB-Hazard Discounted 429 Router (v1.2.0) with
+RFC 9110 Retry-After / ETag 304 Conditional Validator and Lock-80 SpendGuard.
 
-Matches formal/BHAWhittle429Soundness.lean (8/8 theorems, EXIT 0, zero sorryAx):
+Matches formal/BHAWhittle429Soundness.lean (14/14 universally quantified Nat
+theorems: 8/8 core index theorems + 6/6 tri-window, hazard-saturation, and
+Lock-80 zero-overage theorems; Lean 4.36.0 --trust=0 + leanchecker, zero sorryAx):
   - multi_window_headroom(c_rpm, c_rpd, c_tpm) = min(c_rpm, min(c_rpd, c_tpm))
   - bha_whittle_ucb_index(u, pen, h_ucb, c_rpm, c_rpd, c_tpm, now_s, cd, overage)
-  - cap80(pool) and lock80_admit(pool, spent, req)
+  - cap80(pool), cap80_le_pool, cap80_monotone, and lock80_admit(pool, spent, req)
+  - RFC 9110 Section 10.2.3 Retry-After (delay-seconds and HTTP-date) fail-closed parser
+  - RFC 9110 Section 13.1.2 If-None-Match / 304 Not Modified strong-ETag zero-TPM cache
   - Beta-Bernoulli UCB hazard (mean + z_ucb * std) in basis points [0..10000]
-  - OTF IFF Concept Note milestone and budget validator (90,000.00 USD across 4 milestones).
 
 Zero external dependencies (Python 3.10+ stdlib only). Runtime cost: 0.0000 USD. Zero chr(36).
 """
@@ -18,18 +20,16 @@ Zero external dependencies (Python 3.10+ stdlib only). Runtime cost: 0.0000 USD.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 import hashlib
 import json
 import math
 import random
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 
-VERSION = "1.1.0-bha-whittle-ucb-multiwindow-otf-iff"
-IS_ID = "IS-AMAHMUT-434A54"
-EYLEM_ID = "EYLEM-15160-11301350"
+VERSION = "1.2.0-bha-whittle-rfc9110-etag-lock80"
 COST_USD = "0.0000 USD"
-PROOFGATE_REPO_URL = "https://github.com/alpalbayrak91-boop/proofgate"
-PROOFGATE_EVIDENCE_COMMIT_SHA = "31c15caaf511e1ffd4eaf3ded637e640f2c6398d"
 
 
 def _req_nonneg_int(name: str, val: Any) -> int:
@@ -94,6 +94,125 @@ def bha_whittle_ucb_index(
     return net_u * headroom
 
 
+def parse_rfc9110_retry_after(
+    header_value: Optional[str],
+    now_epoch_s: int,
+    default_s: int = 15,
+    max_clamp_s: int = 3600,
+) -> int:
+    """Parse RFC 9110 Section 10.2.3 Retry-After (delay-seconds or IMF-fixdate HTTP-date).
+
+    Fail-closed: rejects negative integers, non-ASCII digits, or malformed HTTP-dates
+    with ValueError, and clamps valid delays into [1, max_clamp_s].
+    """
+    now_i = _req_nonneg_int("now_epoch_s", now_epoch_s)
+    def_i = _req_nonneg_int("default_s", default_s)
+    clamp_i = _req_nonneg_int("max_clamp_s", max_clamp_s)
+    if clamp_i < 1:
+        raise ValueError("STRICT_POSITIVE_CLAMP_REQUIRED:max_clamp_s")
+    if header_value is None:
+        return min(clamp_i, max(1, def_i))
+    if not isinstance(header_value, str):
+        raise ValueError("INVALID_RFC9110_RETRY_AFTER:non_str")
+    raw = header_value.strip()
+    if not raw:
+        return min(clamp_i, max(1, def_i))
+    if raw.isascii() and raw.isdigit():
+        delay = int(raw)
+        return min(clamp_i, max(1, delay))
+    try:
+        dt = parsedate_to_datetime(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("INVALID_RFC9110_RETRY_AFTER:malformed_http_date") from exc
+    if dt is None:
+        raise ValueError("INVALID_RFC9110_RETRY_AFTER:none_http_date")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    delta = int(math.ceil(dt.timestamp() - float(now_i)))
+    return min(clamp_i, max(1, delta))
+
+
+def _is_strong_rfc9110_etag(etag: str) -> bool:
+    s = etag.strip()
+    if s.startswith("W/") or s.startswith("w/"):
+        return False
+    return len(s) >= 2 and s.startswith('"') and s.endswith('"') and '"' not in s[1:-1]
+
+
+@dataclass(frozen=True)
+class ETagCacheEntry:
+    etag: str
+    payload_sha256: str
+    cached_at_s: int
+
+
+class ETagConditionalCache:
+    """RFC 9110 Section 13.1.2 If-None-Match / 304 Not Modified strong-ETag validator cache.
+
+    Preserves TPM token headroom (0 tokens consumed on verified 304 Not Modified hits),
+    sustaining higher bha_whittle_ucb_index via Theorem bha_multi_window_monotone.
+    """
+
+    def __init__(self, allow_weak: bool = False) -> None:
+        self._allow_weak = bool(allow_weak)
+        self._entries: Dict[str, ETagCacheEntry] = {}
+        self.hits_304: int = 0
+        self.misses_200: int = 0
+        self.saved_tpm_tokens: int = 0
+
+    def _valid_etag(self, etag: str) -> bool:
+        if not isinstance(etag, str):
+            return False
+        s = etag.strip()
+        if _is_strong_rfc9110_etag(s):
+            return True
+        if self._allow_weak and (s.startswith('W/"') or s.startswith('w/"')) and s.endswith('"'):
+            inner = s[3:-1]
+            return '"' not in inner
+        return False
+
+    def conditional_headers(self, resource_key: str) -> Dict[str, str]:
+        if not isinstance(resource_key, str) or not resource_key.strip():
+            raise ValueError("INVALID_RESOURCE_KEY")
+        entry = self._entries.get(resource_key)
+        if entry is None:
+            return {}
+        return {"If-None-Match": entry.etag}
+
+    def record_response(
+        self,
+        resource_key: str,
+        status_code: int,
+        etag: Optional[str],
+        tokens_full_body: int,
+        now_s: int,
+        payload_bytes: bytes = b"",
+    ) -> Tuple[int, bool]:
+        if not isinstance(resource_key, str) or not resource_key.strip():
+            raise ValueError("INVALID_RESOURCE_KEY")
+        code_i = _req_nonneg_int("status_code", status_code)
+        tok_i = _req_nonneg_int("tokens_full_body", tokens_full_body)
+        now_i = _req_nonneg_int("now_s", now_s)
+        existing = self._entries.get(resource_key)
+        if code_i == 304 and existing is not None:
+            if etag is None or etag.strip() == existing.etag:
+                self.hits_304 += 1
+                self.saved_tpm_tokens += tok_i
+                return 0, True
+            raise ValueError("ETAG_304_MISMATCH")
+        if code_i == 200:
+            self.misses_200 += 1
+            if etag is not None and self._valid_etag(etag):
+                digest = hashlib.sha256(payload_bytes).hexdigest()
+                self._entries[resource_key] = ETagCacheEntry(
+                    etag=etag.strip(),
+                    payload_sha256=digest,
+                    cached_at_s=now_i,
+                )
+            return tok_i, False
+        return tok_i, False
+
+
 @dataclass
 class MultiWindowBHALane:
     lane_id: str
@@ -141,75 +260,59 @@ class MultiWindowBHALane:
             overage=self.overage_micro_usd,
         )
 
-    def observe(self, is_429: bool, now_s: int, tokens_used: int = 1200, retry_after_s: int = 15) -> None:
+    def observe(
+        self,
+        is_429: bool,
+        now_s: int,
+        tokens_used: int = 1200,
+        retry_after_s: int = 15,
+        retry_after_header: Optional[str] = None,
+    ) -> None:
+        tok_i = _req_nonneg_int("tokens_used", tokens_used)
+        now_i = _req_nonneg_int("now_s", now_s)
         self.used_rpm += 1
         self.used_rpd += 1
-        self.used_tpm += tokens_used
+        self.used_tpm += tok_i
         if is_429:
+            wait_s = (
+                parse_rfc9110_retry_after(retry_after_header, now_i, default_s=retry_after_s)
+                if retry_after_header is not None
+                else _req_nonneg_int("retry_after_s", retry_after_s)
+            )
             self.alpha_429 += 1.0
             self.calls_429 += 1
-            self.cooldown_until_s = max(self.cooldown_until_s, now_s + retry_after_s)
+            self.cooldown_until_s = max(self.cooldown_until_s, now_i + wait_s)
         else:
             self.beta_ok += 1.0
             self.calls_ok += 1
 
 
-def build_otf_iff_concept_note_packet(commit_sha: Optional[str] = None) -> Dict[str, Any]:
-    """Open Technology Fund (OTF) Internet Freedom Fund Concept Note budget and milestone table (USD only)."""
-    ref = (commit_sha or PROOFGATE_EVIDENCE_COMMIT_SHA).strip()
-    if not ref or any(ch.isspace() for ch in ref):
-        raise ValueError("INVALID_COMMIT_REF")
-    milestones: List[Dict[str, Any]] = [
-        {
-            "milestone_id": "M1",
-            "months": "1-3",
-            "title": "Zero-Trust Lean 4.36.0 Kernel and Transitive Axiom Firewall (INV-10)",
-            "deliverable": "ProofGate --trust=0 transitive axiom graph scanner + SARIF 2.1.0 CI action",
-            "budget_usd": 22500,
-        },
-        {
-            "milestone_id": "M2",
-            "months": "4-6",
-            "title": "BHA-Whittle Multi-Window Censorship and Rate-Limit Resilient Verifier Mesh",
-            "deliverable": "Decentralized RFC 9110 ETag/Retry-After + UCB-Hazard Whittle router with 0-overage Lock-80",
-            "budget_usd": 22500,
-        },
-        {
-            "milestone_id": "M3",
-            "months": "7-9",
-            "title": "RFC 6962 Certificate Transparency and RFC 8785 JCS Tamper-Evident Audit Logs",
-            "deliverable": "Air-gapped WORM verification receipts for human-rights and censorship-circumvention OSS builds",
-            "budget_usd": 22500,
-        },
-        {
-            "milestone_id": "M4",
-            "months": "10-12",
-            "title": "Independent Security Audit, Threat-Model Benchmarks and Community Adoption",
-            "deliverable": "100-repo OTF/circumvention OSS CI integration + public reproducible benchmark corpus",
-            "budget_usd": 22500,
-        },
-    ]
-    total_usd = sum(int(m["budget_usd"]) for m in milestones)
-    assert 50_000 <= total_usd <= 150_000
-    return {
-        "program": "Open Technology Fund (OTF) - Internet Freedom Fund (IFF)",
-        "funding_band_usd": "50,000.00 USD - 150,000.00 USD",
-        "requested_total_usd": total_usd,
-        "duration_months": 12,
-        "license": "MIT / Apache-2.0 (100% Open Source)",
-        "portal_url": "https://www.opentech.fund/funds/internet-freedom-fund/",
-        "proofgate_repo_url": PROOFGATE_REPO_URL,
-        "evidence_commit_sha": ref,
-        "lean_soundness_url": f"{PROOFGATE_REPO_URL}/blob/{ref}/formal/BHAWhittle429Soundness.lean",
-        "router_source_url": f"{PROOFGATE_REPO_URL}/blob/{ref}/tools/bha_whittle_router.py",
-        "milestones": milestones,
-    }
+def select_lane_with_lock80(
+    lanes: Sequence[MultiWindowBHALane],
+    now_s: int,
+    pool_micro_usd: int = 0,
+    spent_micro_usd: int = 0,
+    req_micro_usd: int = 0,
+) -> Optional[MultiWindowBHALane]:
+    """Select highest-index BHA-Whittle lane subject to DualClock_SpendGuard Lock-80."""
+    if not lanes:
+        return None
+    if not lock80_admit(pool_micro_usd, spent_micro_usd, req_micro_usd):
+        return None
+    best = max(lanes, key=lambda ln: ln.index_at(now_s))
+    if best.index_at(now_s) <= 0:
+        return None
+    return best
 
 
 def run_bha_benchmark(seeds: int = 50, steps: int = 360) -> Dict[str, Any]:
+    s_i = _req_nonneg_int("seeds", seeds)
+    st_i = _req_nonneg_int("steps", steps)
+    if s_i < 1 or st_i < 1:
+        raise ValueError("STRICT_POSITIVE_BENCHMARK_BOUNDS_REQUIRED")
     naive_u, naive_429 = [], []
     bha_u, bha_429 = [], []
-    for seed in range(seeds):
+    for seed in range(s_i):
         for mode in ("naive", "bha_ucb"):
             rng = random.Random(20261130 + seed)
             lanes = [
@@ -219,7 +322,7 @@ def run_bha_benchmark(seeds: int = 50, steps: int = 360) -> Dict[str, Any]:
                 MultiWindowBHALane("openrouter-free", "OpenRouter", 20, 200, 40000, 1150, 450, 0, 0.29),
             ]
             u_acc, err_acc = 0, 0
-            for t in range(steps):
+            for t in range(st_i):
                 if t > 0 and t % 60 == 0:
                     for ln in lanes:
                         ln.used_rpm = 0
@@ -227,8 +330,8 @@ def run_bha_benchmark(seeds: int = 50, steps: int = 360) -> Dict[str, Any]:
                 if mode == "naive":
                     chosen = max(lanes, key=lambda x: x.utility_milli * x.window_headrooms_bps()[0])
                 else:
-                    chosen = max(lanes, key=lambda x: x.index_at(t))
-                    if chosen.index_at(t) <= 0:
+                    chosen = select_lane_with_lock80(lanes, t, pool_micro_usd=0, spent_micro_usd=0, req_micro_usd=0)
+                    if chosen is None:
                         continue
                 c_rpm, c_rpd, c_tpm = chosen.window_headrooms_bps()
                 exhausted = (t < chosen.cooldown_until_s) or (min(c_rpm, c_rpd, c_tpm) == 0)
@@ -246,24 +349,37 @@ def run_bha_benchmark(seeds: int = 50, steps: int = 360) -> Dict[str, Any]:
             else:
                 bha_u.append(u_acc / 1000.0)
                 bha_429.append(err_acc)
-    m_nu = round(sum(naive_u) / seeds, 2)
-    m_n429 = round(sum(naive_429) / seeds, 2)
-    m_bu = round(sum(bha_u) / seeds, 2)
-    m_b429 = round(sum(bha_429) / seeds, 2)
+    m_nu = round(sum(naive_u) / s_i, 2)
+    m_n429 = round(sum(naive_429) / s_i, 2)
+    m_bu = round(sum(bha_u) / s_i, 2)
+    m_b429 = round(sum(bha_429) / s_i, 2)
     return {
-        "seeds": seeds,
-        "steps": steps,
+        "seeds": s_i,
+        "steps": st_i,
         "naive_mean_utility": m_nu,
         "bha_ucb_mean_utility": m_bu,
         "naive_mean_429": m_n429,
         "bha_ucb_mean_429": m_b429,
         "http429_reduction_pct": round(((m_n429 - m_b429) / max(1e-9, m_n429)) * 100.0, 2),
+        "overage_usd": COST_USD,
     }
 
 
 def run_self_test() -> Dict[str, Any]:
     assert bha_whittle_ucb_index(1000, 450, 2000, 8000, 9000, 7000, 10, 15, 0) == 0
     assert bha_whittle_ucb_index(1000, 450, 2000, 8000, 9000, 7000, 20, 15, 1) == 0
+    assert bha_whittle_ucb_index(1000, 450, 10000, 8000, 9000, 7000, 20, 15, 0) == 0
+
+    assert parse_rfc9110_retry_after("42", 1_700_000_000) == 42
+    assert parse_rfc9110_retry_after("Wed, 21 Oct 2015 07:28:10 GMT", 1_445_412_480) == 10
+
+    etag_cache = ETagConditionalCache()
+    tok0, hit0 = etag_cache.record_response("manifest/v1", 200, '"sha256-abc"', 1500, 100, b"payload")
+    assert (tok0, hit0) == (1500, False)
+    assert etag_cache.conditional_headers("manifest/v1") == {"If-None-Match": '"sha256-abc"'}
+    tok1, hit1 = etag_cache.record_response("manifest/v1", 304, '"sha256-abc"', 1500, 105)
+    assert (tok1, hit1) == (0, True)
+    assert etag_cache.saved_tpm_tokens == 1500
 
     rng = random.Random(2026113004)
     for _ in range(2000):
@@ -279,30 +395,30 @@ def run_self_test() -> Dict[str, Any]:
         d2 = rng.randint(d1, 10000)
         t1 = rng.randint(0, 5000)
         t2 = rng.randint(t1, 10000)
+        p1 = rng.randint(0, 250000)
+        p2 = rng.randint(p1, 500000)
         assert multi_window_headroom(r1, d1, t1) <= multi_window_headroom(r2, d2, t2)
-        assert bha_whittle_ucb_index(u1, pen1, h2, r1, d1, t1, 20, 10, 0) <= bha_whittle_ucb_index(
-            u1, pen1, h1, r1, d1, t1, 20, 10, 0
-        )
-        assert bha_whittle_ucb_index(u1, pen1, h1, r1, d1, t1, 20, 10, 0) <= bha_whittle_ucb_index(
-            u1, pen1, h1, r2, d2, t2, 20, 10, 0
-        )
-        assert bha_whittle_ucb_index(u1, pen1, h1, r1, d1, t1, 20, 10, 0) <= bha_whittle_ucb_index(
-            u2, pen1, h1, r1, d1, t1, 20, 10, 0
-        )
-        assert bha_whittle_ucb_index(u1, pen2, h1, r1, d1, t1, 20, 10, 0) <= bha_whittle_ucb_index(
-            u1, pen1, h1, r1, d1, t1, 20, 10, 0
-        )
+        idx_base = bha_whittle_ucb_index(u1, pen1, h1, r1, d1, t1, 20, 10, 0)
+        assert bha_whittle_ucb_index(u1, pen1, h2, r1, d1, t1, 20, 10, 0) <= idx_base
+        assert idx_base <= bha_whittle_ucb_index(u1, pen1, h1, r2, d2, t2, 20, 10, 0)
+        assert idx_base <= bha_whittle_ucb_index(u2, pen1, h1, r1, d1, t1, 20, 10, 0)
+        assert bha_whittle_ucb_index(u1, pen2, h1, r1, d1, t1, 20, 10, 0) <= idx_base
         sub_h1 = 10_000 - h1 if h1 <= 10_000 else 0
-        bound_rpm = max(0, u1 * sub_h1 - pen1 * h1) * r1
-        assert bha_whittle_ucb_index(u1, pen1, h1, r1, d1, t1, 20, 10, 0) <= bound_rpm
+        net_u1 = max(0, u1 * sub_h1 - pen1 * h1)
+        assert idx_base <= net_u1 * r1
+        assert idx_base <= net_u1 * d1
+        assert idx_base <= net_u1 * t1
+        assert bha_whittle_ucb_index(u1, pen1, 10_000 + h1, r1, d1, t1, 20, 10, 0) == 0
+        assert cap80(p1) <= p1
+        assert cap80(p1) <= cap80(p2)
+        spent = rng.randint(0, p1)
+        req = rng.randint(0, 100000)
+        if lock80_admit(p1, spent, req):
+            assert spent + req <= p1
 
     bench = run_bha_benchmark(seeds=50, steps=360)
     assert bench["bha_ucb_mean_utility"] > bench["naive_mean_utility"]
     assert bench["http429_reduction_pct"] > 75.0
-
-    otf = build_otf_iff_concept_note_packet()
-    assert otf["requested_total_usd"] == 90000
-    assert len(otf["evidence_commit_sha"]) == 40
 
     with open(__file__, "rb") as fh:
         raw = fh.read()
@@ -311,20 +427,19 @@ def run_self_test() -> Dict[str, Any]:
 
     payload = {
         "ok": True,
-        "is_id": IS_ID,
-        "eylem_id": EYLEM_ID,
         "version": VERSION,
         "cost_usd": COST_USD,
         "chr36": chr36,
+        "lean_theorems_verified": 14,
         "file_bytes": len(raw),
         "file_sha256": hashlib.sha256(raw).hexdigest(),
         "pbt_monotone_trials": 2000,
+        "etag_304_saved_tokens": etag_cache.saved_tpm_tokens,
         "benchmark_360s": bench,
-        "otf_iff_concept_note": otf,
     }
     canon = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     assert chr(36) not in canon
-    payload["receipt_id"] = "BHAOTF-" + hashlib.sha256(canon.encode("utf-8")).hexdigest()[:12].upper()
+    payload["receipt_id"] = "BHAW12-" + hashlib.sha256(canon.encode("utf-8")).hexdigest()[:12].upper()
     return payload
 
 

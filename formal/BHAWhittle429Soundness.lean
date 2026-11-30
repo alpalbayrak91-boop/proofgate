@@ -4,10 +4,12 @@ set_option warningAsError true
 
 /-!
 IS-AMAHMUT-434A54 / EYLEM-15160-11301350:
-Formal Lean 4 Soundness and Monotonicity Proof for BHA-Whittle
-Multi-Window UCB-Hazard Discounted 429 Index and DualClock_SpendGuard Lock-80.
+Formal Lean 4 Soundness, Tri-Window Bottleneck, Hazard-Saturation, and
+DualClock_SpendGuard Lock-80 Proof for BHA-Whittle Multi-Window 429 Router.
 Builds on BLG-AA095F8D and formal/PBW429EcoGateSoundness.lean.
-Pure Lean 4 Init (8/8 public theorems, zero unproved axioms, zero Classical.choice, zero chr36).
+Pure Lean 4 Init (14/14 universally quantified Nat theorems: 8/8 core index
+theorems + 6/6 tri-window, hazard-saturation, and Lock-80 zero-overage theorems;
+zero sorryAx, zero Classical.choice, zero Quot.sound, zero decide, zero chr36).
 -/
 
 namespace BHAWhittle429Soundness
@@ -139,6 +141,79 @@ theorem bha_bottleneck_window_bound (u pen h_ucb c_rpm c_rpd c_tpm now_s cd over
         min2_l c_rpm (min2 c_rpd c_tpm)
       exact Nat.mul_le_mul_left (u * (10000 - h_ucb) - pen * h_ucb) hmin
 
+theorem bha_rpd_window_bound (u pen h_ucb c_rpm c_rpd c_tpm now_s cd overage : Nat) :
+    bha_whittle_ucb_index u pen h_ucb c_rpm c_rpd c_tpm now_s cd overage <=
+      (u * (10000 - h_ucb) - pen * h_ucb) * c_rpd := by
+  have min2_l : ∀ (a b : Nat), min2 a b <= a := by
+    intro a b
+    unfold min2
+    split
+    · exact Nat.le_refl a
+    · next h => exact Nat.le_of_lt (Nat.lt_of_not_le h)
+  have min2_r : ∀ (a b : Nat), min2 a b <= b := by
+    intro a b
+    unfold min2
+    split
+    · next h => exact h
+    · exact Nat.le_refl b
+  unfold bha_whittle_ucb_index
+  split
+  · exact Nat.zero_le _
+  · split
+    · exact Nat.zero_le _
+    · have hmin : multi_window_headroom c_rpm c_rpd c_tpm <= c_rpd :=
+        Nat.le_trans (min2_r c_rpm (min2 c_rpd c_tpm)) (min2_l c_rpd c_tpm)
+      exact Nat.mul_le_mul_left (u * (10000 - h_ucb) - pen * h_ucb) hmin
+
+theorem bha_tpm_window_bound (u pen h_ucb c_rpm c_rpd c_tpm now_s cd overage : Nat) :
+    bha_whittle_ucb_index u pen h_ucb c_rpm c_rpd c_tpm now_s cd overage <=
+      (u * (10000 - h_ucb) - pen * h_ucb) * c_tpm := by
+  have min2_r : ∀ (a b : Nat), min2 a b <= b := by
+    intro a b
+    unfold min2
+    split
+    · next h => exact h
+    · exact Nat.le_refl b
+  unfold bha_whittle_ucb_index
+  split
+  · exact Nat.zero_le _
+  · split
+    · exact Nat.zero_le _
+    · have hmin : multi_window_headroom c_rpm c_rpd c_tpm <= c_tpm :=
+        Nat.le_trans (min2_r c_rpm (min2 c_rpd c_tpm)) (min2_r c_rpd c_tpm)
+      exact Nat.mul_le_mul_left (u * (10000 - h_ucb) - pen * h_ucb) hmin
+
+theorem bha_saturated_hazard_zero (u pen h_ucb c_rpm c_rpd c_tpm now_s cd overage : Nat)
+    (hsat : 10000 <= h_ucb) :
+    bha_whittle_ucb_index u pen h_ucb c_rpm c_rpd c_tpm now_s cd overage = 0 := by
+  unfold bha_whittle_ucb_index
+  split
+  · rfl
+  · split
+    · rfl
+    · have hsub : 10000 - h_ucb = 0 := Nat.sub_eq_zero_of_le hsat
+      rw [hsub, Nat.mul_zero, Nat.zero_sub, Nat.zero_mul]
+
+theorem cap80_le_pool (pool : Nat) :
+    cap80 pool <= pool := by
+  unfold cap80
+  have h8 : 8000 <= 10000 := Nat.le.intro (rfl : 8000 + 2000 = 10000)
+  have hmul : pool * 8000 <= pool * 10000 := Nat.mul_le_mul_left pool h8
+  have hdiv : (pool * 8000) / 10000 <= (pool * 10000) / 10000 := Nat.div_le_div_right hmul
+  have hcancel : (pool * 10000) / 10000 = pool := Nat.mul_div_cancel pool (Nat.zero_lt_succ 9999)
+  rw [hcancel] at hdiv
+  exact hdiv
+
+theorem cap80_monotone (p1 p2 : Nat) (hp : p1 <= p2) :
+    cap80 p1 <= cap80 p2 := by
+  unfold cap80
+  exact Nat.div_le_div_right (Nat.mul_le_mul_right 8000 hp)
+
+theorem lock80_zero_overage_soundness (pool spent req : Nat)
+    (hadm : lock80_admit pool spent req) :
+    spent + req <= pool := by
+  exact Nat.le_trans hadm (cap80_le_pool pool)
+
 #print axioms bha_cooldown_zero
 #print axioms bha_overage_zero
 #print axioms bha_ucb_hazard_antitone
@@ -147,5 +222,11 @@ theorem bha_bottleneck_window_bound (u pen h_ucb c_rpm c_rpd c_tpm now_s cd over
 #print axioms bha_utility_monotone
 #print axioms bha_penalty_antitone
 #print axioms bha_bottleneck_window_bound
+#print axioms bha_rpd_window_bound
+#print axioms bha_tpm_window_bound
+#print axioms bha_saturated_hazard_zero
+#print axioms cap80_le_pool
+#print axioms cap80_monotone
+#print axioms lock80_zero_overage_soundness
 
 end BHAWhittle429Soundness

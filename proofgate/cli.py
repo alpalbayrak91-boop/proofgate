@@ -278,6 +278,7 @@ def run_cli_self_test() -> Dict[str, Any]:
     )
     sub_ok = audit_lean_substance("theorem t (n : Nat) (h : n > 0) : n >= 1 := by omega\n", strict=True)
 
+    from .ast_ff_surface_monotonicity_gate import main as _ffsm_main, run_self_test as _run_ffsm_self_test
     from .decl_axiom_parity_gate import verify_proof_decl_axiom_parity as _verify_parity_v4
     parity_v4_ok = _verify_parity_v4(
         "namespace ST\ntheorem t_ok : True := trivial\nend ST\n",
@@ -392,6 +393,7 @@ def run_cli_self_test() -> Dict[str, Any]:
         ),
         "ast_gate": ast_ok.verdict == "ACCEPT" and ast_bad.verdict == "REJECT",
         "ast_v3_gate": ast_v3_ok.verdict == "ACCEPT" and ast_v3_bad.verdict == "REJECT",
+        "ast_ffsm_gate": _run_ffsm_self_test().get("status") == "PASS",
         "reporeuse_gate": run_reporeuse_benchmark()["verdict"] == "ACCEPT",
         "diff_gate": diff_ok.verdict == "ACCEPT",
         "substance_gate": sub_ok["verdict"] == "ACCEPT",
@@ -837,6 +839,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_g96.add_argument("--trivial-pred", action="append", default=None, help="Trivially-True predicate name(s) to flag in .lean mode")
     p_g96.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
     p_g96.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_ffsm = sub.add_parser(
+        "check-ast-ffsm",
+        aliases=["ast-ffsm"],
+        help="Audit AST fast-forward CLI/Action surface monotonicity, companion imports & regex control-bytes (PG-AST-FFSM v1.0.0)",
+    )
+    p_ffsm.add_argument("--self-test", dest="ffsm_self_test", action="store_true", help="Run deterministic PG-AST-FFSM R1-R6 self-test")
+    p_ffsm.add_argument("--repo-root", type=pathlib.Path, default=None, help="Git repository root to audit")
+    p_ffsm.add_argument("--compare-git", nargs=2, metavar=("BASE_REF", "HEAD_REF"), default=None, help="Base and head git revisions")
+    p_ffsm.add_argument("--merge-tree", action="store_true", help="Simulate 3-way git merge-tree between BASE_REF and HEAD_REF")
+    p_ffsm.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+    p_ffsm.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     return parser
 
@@ -2921,6 +2935,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(g96_public, indent=2, ensure_ascii=False, allow_nan=False)))
         return 0 if g96_res.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-ast-ffsm", "ast-ffsm"):
+        from .ast_ff_surface_monotonicity_gate import main as _ffsm_cli_entry
+        ffsm_argv: List[str] = ["--format", args.format]
+        if getattr(args, "ffsm_self_test", False) or getattr(args, "self_test", False):
+            ffsm_argv.append("--self-test")
+        if args.repo_root is not None:
+            ffsm_argv.extend(["--repo-root", str(args.repo_root)])
+        if args.compare_git is not None:
+            ffsm_argv.extend(["--compare-git", str(args.compare_git[0]), str(args.compare_git[1])])
+        if args.merge_tree:
+            ffsm_argv.append("--merge-tree")
+        if args.sarif_out is not None:
+            ffsm_argv.extend(["--sarif-out", str(args.sarif_out)])
+        return _ffsm_cli_entry(ffsm_argv)
 
     return 2
 
