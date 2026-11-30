@@ -11,6 +11,7 @@ from tools.proofgate_meta_auditor_v2 import (
     OKU_TOOLS,
     ISLEM_TOOLS,
     audit_lean_source_v2,
+    audit_opteqsat_candidate,
     audit_python_mcp_calls,
     build_64_adversarial_corpus,
     clopper_pearson_95_zero_fail_cert,
@@ -137,6 +138,33 @@ class TestProofGateMetaAuditorV2(unittest.TestCase):
             path = Path(p)
             if path.exists():
                 self.assertNotIn(chr(36), path.read_text(encoding="utf-8"))
+
+
+    def test_09_audit_opteqsat_candidate_rejects_plateaus_and_vacuity_early(self):
+        clean_lean = (
+            "theorem opteqsat_sound (x : Nat) : x + 0 = x := Nat.add_zero x\n"
+            "#print axioms opteqsat_sound\n"
+        )
+        clean_py = "def score_fn(x: int) -> int:\n    return 220 * x\n"
+        ok_res = audit_opteqsat_candidate(clean_lean, clean_py, sample_size_n=64, observed_failures_k=0)
+        self.assertTrue(ok_res["pass"])
+        self.assertEqual(ok_res["opteqsat_violations"], [])
+        self.assertEqual(ok_res["violation_bitmask"], 0)
+
+        plateau_py = "def bad_score(x: int) -> int:\n    return (x // 350) * 100\n"
+        plat_res = audit_opteqsat_candidate(clean_lean, plateau_py, sample_size_n=64, observed_failures_k=0)
+        self.assertFalse(plat_res["pass"])
+        self.assertTrue(any("PG-OPTEQSAT-D1-FLOORDIV-PLATEAU:plateau-350" in v for v in plat_res["opteqsat_violations"]))
+        self.assertEqual(plat_res["score_bps"], -28000)
+
+        vac_lean = (
+            "theorem bad_vacuous (x : Nat) : 5 < 2 -> x = x + 1 := by omega\n"
+            "#print axioms bad_vacuous\n"
+        )
+        vac_res = audit_opteqsat_candidate(vac_lean, clean_py, sample_size_n=64, observed_failures_k=0)
+        self.assertFalse(vac_res["pass"])
+        self.assertTrue(any("PG-OPTEQSAT-D2-LITERAL-VACUITY:5<2" in v for v in vac_res["opteqsat_violations"]))
+        self.assertEqual(vac_res["score_bps"], -28000)
 
 
 if __name__ == "__main__":

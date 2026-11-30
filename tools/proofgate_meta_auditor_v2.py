@@ -385,6 +385,85 @@ def audit_lean_source_v2(
     }
 
 
+
+PLATEAU_DIVISORS = frozenset({5, 10, 50, 100, 250, 300, 350, 500, 1000})
+
+
+def audit_opteqsat_candidate(
+    lean_source: str,
+    python_companion_source: str = "",
+    sample_size_n: int = 64,
+    observed_failures_k: int = 0,
+    quality_bps: int = 9000,
+) -> Dict[str, Any]:
+    """
+    Early fail-closed ProofGate Meta-Auditor v2 pipeline for OptEqSat candidates (EYLEM-2910).
+    Detects and rejects:
+    1) Python FloorDiv score plateaus (// 350, // 300, // 5, or // d with d >= 2 in score functions)
+       and symbolic negative indexing ([-k]).
+    2) Lean 4 vacuous antecedents and contradictory guards (False ->, (h : False), x < x, x != x,
+       x ≠ x, and unsatisfiable integer literal guards like 2 < 1, 5 <= 3, 0 = 1).
+    3) All 8 discrete meta-auditor invariants (INV-01..INV-08, including Clopper-Pearson n >= 59).
+    """
+    base_res = audit_lean_source_v2(
+        lean_source=lean_source,
+        python_companion_source=python_companion_source,
+        sample_size_n=sample_size_n,
+        observed_failures_k=observed_failures_k,
+        quality_bps=quality_bps,
+    )
+    scrubbed = strip_lean_comments_and_strings(lean_source)
+    opteqsat_violations: List[str] = []
+
+    if python_companion_source.strip():
+        try:
+            py_tree = ast.parse(python_companion_source)
+            for node in ast.walk(py_tree):
+                if isinstance(node, ast.BinOp) and isinstance(node.op, ast.FloorDiv):
+                    div_val: Optional[int] = None
+                    if isinstance(node.right, ast.Constant) and type(node.right.value) is int:
+                        div_val = node.right.value
+                    if div_val is not None and (div_val in PLATEAU_DIVISORS or div_val >= 2):
+                        tag = f"plateau-{div_val}" if div_val in PLATEAU_DIVISORS else f"floordiv-{div_val}"
+                        opteqsat_violations.append(f"PG-OPTEQSAT-D1-FLOORDIV-PLATEAU:{tag}:line={getattr(node, 'lineno', 1)}")
+                elif isinstance(node, ast.Subscript):
+                    sl = node.slice
+                    if isinstance(sl, ast.UnaryOp) and isinstance(sl.op, ast.USub):
+                        opteqsat_violations.append(f"PG-OPTEQSAT-D4-NEGIDX:line={getattr(node, 'lineno', 1)}")
+        except SyntaxError as exc:
+            opteqsat_violations.append(f"PG-OPTEQSAT-D1-SYNTAX:line={exc.lineno or 1}")
+
+    for m_self in re.finditer(r"(?<![A-Za-z0-9_'])([A-Za-z_][A-Za-z0-9_']*)\s*(<|>|!=|≠)\s*\1(?![A-Za-z0-9_'])", scrubbed):
+        opteqsat_violations.append(f"PG-OPTEQSAT-D2-SELF-CMP:{m_self.group(1)}{m_self.group(2)}{m_self.group(1)}")
+    for m_lit in re.finditer(r"(?<![A-Za-z0-9_'])(\d+)\s*(<|>|<=|≤|>=|≥|=)\s*(\d+)\s*(?:→|->)", scrubbed):
+        lhs_n, op_s, rhs_n = int(m_lit.group(1)), m_lit.group(2), int(m_lit.group(3))
+        unsat = (
+            (op_s == "<" and not (lhs_n < rhs_n))
+            or (op_s == ">" and not (lhs_n > rhs_n))
+            or (op_s in ("<=", "≤") and not (lhs_n <= rhs_n))
+            or (op_s in (">=", "≥") and not (lhs_n >= rhs_n))
+            or (op_s == "=" and lhs_n != rhs_n)
+        )
+        if unsat:
+            opteqsat_violations.append(f"PG-OPTEQSAT-D2-LITERAL-VACUITY:{lhs_n}{op_s}{rhs_n}")
+
+    vec_dict = dict(base_res["vector"])
+    if opteqsat_violations:
+        vec_dict["hasVacuousAntecedent"] = True
+    vec = AuditVector8(**vec_dict)
+    bitmask = violation_bitmask(vec)
+    passed = meta_audit_pass(vec) and (len(opteqsat_violations) == 0)
+    score_bps = meta_audit_score_bps(vec)
+    return {
+        **base_res,
+        "pass": passed,
+        "score_bps": score_bps,
+        "violation_bitmask": bitmask,
+        "vector": asdict(vec),
+        "opteqsat_violations": opteqsat_violations,
+    }
+
+
 def make_differential_vector_64(idx: int) -> AuditVector8:
     """Exact Python twin of Lean makeDifferentialVector64 for idx in 0..63."""
     if idx < 8:
