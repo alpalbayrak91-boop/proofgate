@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pathlib
 import random
-import pytest
+import unittest
 
 from vitrin import proofgate_g90_veratn_refactor_coi_vendi_gate as g90_v1
 from vitrin import proofgate_g90_v2_hardened_veratn_refactor_coi_vendi_gate as g90_v2
@@ -75,12 +75,12 @@ def test_d3_coi_duplicate_bin_bool_int_and_truthy_string_proof() -> None:
 
 
 def test_d4_schur_vendi_fail_closed_zero_norm_ragged_nan_and_bool_vectors() -> None:
-    with pytest.raises(ValueError):
+    with unittest.TestCase().assertRaises(ValueError):
         g90_v1.audit_schur_psd_vendi([[0.0, 0.0], [1.0, 0.0]], [[1.0, 0.0], [0.0, 1.0]])
     r2_zero = g90_v2.audit_schur_psd_vendi_v2([[0.0, 0.0], [1.0, 0.0]], [[1.0, 0.0], [0.0, 1.0]])
     assert r2_zero.psd_valid is False and r2_zero.score == 0
 
-    with pytest.raises(IndexError):
+    with unittest.TestCase().assertRaises(IndexError):
         g90_v1.audit_schur_psd_vendi([[1.0, 0.0], [1.0]], [[1.0, 0.0], [0.0, 1.0]])
     r2_rag = g90_v2.audit_schur_psd_vendi_v2([[1.0, 0.0], [1.0]], [[1.0, 0.0], [0.0, 1.0]])
     assert r2_rag.psd_valid is False and r2_rag.score == 0
@@ -156,3 +156,30 @@ def test_zero_chr36_hygiene() -> None:
         p = pathlib.Path(rel)
         if p.exists():
             assert chr(36) not in p.read_text(encoding="utf-8"), f"Found chr(36) in {rel}"
+
+
+class TestProofGateG90V2HardenedVeratnRefactorCoiVendiGateUnittest(unittest.TestCase):
+    def test_01_d1_veratn_alias_tuple_del_method_builtins_rebind_and_nonadj_tiebreak(self) -> None:
+        test_d1_veratn_alias_tuple_del_method_builtins_rebind_and_nonadj_tiebreak()
+
+    def test_02_d2_refactor_empty_chunks_missed_ast_symbols_and_zero_propagation(self) -> None:
+        test_d2_refactor_empty_chunks_missed_ast_symbols_and_zero_propagation()
+
+    def test_03_d3_coi_duplicate_bin_bool_int_and_truthy_string_proof(self) -> None:
+        test_d3_coi_duplicate_bin_bool_int_and_truthy_string_proof()
+
+    def test_04_d4_schur_vendi_fail_closed_zero_norm_ragged_nan_and_bool_vectors(self) -> None:
+        test_d4_schur_vendi_fail_closed_zero_norm_ragged_nan_and_bool_vectors()
+
+    def test_05_d5_pure_ast_zero_call_defeats_evilint_and_preserves_supermodularity(self) -> None:
+        test_d5_pure_ast_zero_call_defeats_evilint_and_preserves_supermodularity()
+
+    def test_06_d6_sarif_uri_v2_canonical_segments_and_clean_benchmarks(self) -> None:
+        test_d6_sarif_uri_v2_canonical_segments_and_clean_benchmarks()
+
+    def test_07_zero_chr36_hygiene(self) -> None:
+        test_zero_chr36_hygiene()
+
+
+if __name__ == "__main__":
+    unittest.main()
