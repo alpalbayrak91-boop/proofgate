@@ -120,6 +120,9 @@ DECL_AXIOM_PARITY_GET_PATHS_V270: Tuple[str, ...] = (
 )
 
 from . import meta_auditor_v22_asgi_router as _META_V22_MOD
+from . import g83_v20_reporeuse_v23_live_router as _G83_REPOR_MOD
+G83_REPOR_GET_PATHS_V270: Tuple[str, ...] = tuple(p for p in _G83_REPOR_MOD.G83_REPOR_GET_PATHS if p != "/healthz")
+G83_REPOR_POST_PATHS_V270: Tuple[str, ...] = _G83_REPOR_MOD.G83_REPOR_POST_PATHS
 
 META_V2_GET_PATHS_V270: Tuple[str, ...] = _META_V22_MOD.META_V2_GET_PATHS
 META_V2_POST_PATHS_V270: Tuple[str, ...] = _META_V22_MOD.META_V2_POST_PATHS
@@ -1224,7 +1227,13 @@ def build_v270_unified_health(endpoint: str = "/v2/audit/health") -> Dict[str, A
             "bartleby_routes": list(BARTLEBY_GET_PATHS_V270 + BARTLEBY_POST_PATHS_V270),
             "specguard_v12_routes": list(SPECGUARD_GET_PATHS_V270 + SPECGUARD_POST_PATHS_V270),
             "decl_axiom_parity_routes": list(DECL_AXIOM_PARITY_GET_PATHS_V270 + DECL_AXIOM_PARITY_POST_PATHS_V270),
-            "meta_v2_routes": list(META_V2_GET_PATHS_V270 + META_V2_POST_PATHS_V270),
+            "meta_v2_routes": list(META_V2_GET_PATHS_V270 + META_V2_POST_PATHS_V270
+        + ("/healthz", "/health")
+        + G83_REPOR_GET_PATHS_V270
+        + G83_REPOR_POST_PATHS_V270),
+            "g83_v20_routes": list(_G83_REPOR_MOD.G83_POST_PATHS),
+            "reporeuse_v23_routes": list(_G83_REPOR_MOD.REPOREUSE_POST_PATHS),
+            "reporeuse_v23_bps": _G83_REPOR_MOD.REPOREUSE_LIVE_WITNESS_BPS,
             "currency": "USD",
             "kural3_chr36_bytes": 0,
         }
@@ -1290,6 +1299,11 @@ def handle_unified_v270_http(
     # 1a. Meta-Auditor v2.2 live ASGI/CloudRun routes (/v1/audit/meta-v2*, /v2/audit/meta-v2*)
     if path in (META_V2_GET_PATHS_V270 + META_V2_POST_PATHS_V270):
         return _META_V22_MOD.handle_meta_v22_http(
+            method_up, path, query_str, lower_hdrs, body_bytes, STRICT_HTTP_HEADERS_V270
+        )
+
+    if path in (G83_REPOR_GET_PATHS_V270 + G83_REPOR_POST_PATHS_V270):
+        return _G83_REPOR_MOD.handle_g83_reporeuse_http(
             method_up, path, query_str, lower_hdrs, body_bytes, STRICT_HTTP_HEADERS_V270
         )
 
