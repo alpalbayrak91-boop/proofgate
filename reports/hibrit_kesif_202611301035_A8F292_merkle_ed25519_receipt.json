@@ -1,0 +1,77 @@
+{
+  "paket_kodu": "HIBRIT-KESIF-202611301035-A8F292",
+  "konu_id": "KONU-4-ONCU-ARGE-VITRIN",
+  "hesap": "keremp309",
+  "maliyet_usd": "0.0000 USD",
+  "runtime": {
+    "node": "v18.20.4",
+    "api": "node:crypto webcrypto.subtle"
+  },
+  "generated_at_utc": "2026-11-30T10:45:18.814Z",
+  "ed25519_key": {
+    "public_key_hex": "fe45f67193734fdd063cf7e4cff28080698a05f9d93c513d0457cb66246a66e2",
+    "public_key_bytes": 32,
+    "jwk_thumbprint_sha256_hex": "b0400b3190555792fbec3417202d7fedf374d4f557927190b771591f7f3ab374",
+    "single_keygen_ms": 8.0643
+  },
+  "live_agent_merkle_tree": {
+    "source": "PG17 public.alplab_cikti_arsiv (32 latest rows, 2026-11-30 10:26-10:29 UTC)",
+    "leaf_count": 32,
+    "root_sha256_hex": "ef024a5ff05e91cd4c3f544dae5eb60b833bc64c41813ec8be8eabb4769067af",
+    "leaf_hash_ms": 1.2265,
+    "tree_build_ms": 1.021,
+    "inclusion_proofs_verified": "32/32",
+    "inclusion_verify_stats": {
+      "n": 32,
+      "mean_ms": 0.204,
+      "median_ms": 0.1637,
+      "p95_ms": 0.3328,
+      "min_ms": 0.1566,
+      "max_ms": 1
+    },
+    "consistency_proof_16_to_32_pass": true,
+    "consistency_proof_19_to_32_pass": true
+  },
+  "signed_tree_head": {
+    "sth_payload": "ALPLAB-MERKLE-STH-V1|HIBRIT-KESIF-202611301035-A8F292|32|ef024a5ff05e91cd4c3f544dae5eb60b833bc64c41813ec8be8eabb4769067af|2026-11-30T10:45:18.814Z",
+    "signature_hex": "6f8a06e79d9b8c35be01c30119d46c2375eedb8ea1051348a472ebaa2c8fc53da7859a4b427b0cbfb87a6448eb8e0377720e7cbab1c77fa753c89310c7e98a07",
+    "signature_bytes": 64,
+    "canonical_s_lt_L": true,
+    "webcrypto_verify_pass": true,
+    "sign_ms": 3.5342,
+    "verify_ms": 0.4238
+  },
+  "adversarial_redteam": {
+    "atk1_leaf_bitflip_rejected": true,
+    "atk2_sibling_bitflip_rejected": true,
+    "atk3_sig_bitflip_rejected": true,
+    "atk4_malleable_s_plus_L_canonical_rejected": true,
+    "atk4_malleable_s_plus_L_webcrypto_rejected": true,
+    "atk5_rfc6962_second_preimage_rejected": true,
+    "atk6_wrong_pubkey_rejected": true,
+    "atk7_tampered_consistency_rejected": true,
+    "all_passed": true
+  },
+  "lean4_formal_verification": {
+    "file": "formal/ProofGateMerkleEd25519PathSoundness.lean",
+    "job_id": "HIBRIT-KESIF-202611301035-A8F292-lean4-v2",
+    "exit_code": 0,
+    "autoImplicit_false": true,
+    "theorems_proved": 10,
+    "decide_shortcuts": 0,
+    "sorry_count": 0
+  },
+  "benchmarks": {
+    "ed25519_keygen_50x": { "n": 50, "mean_ms": 0.2626, "median_ms": 0.118, "p95_ms": 1.0172, "min_ms": 0.0936, "max_ms": 2.5176 },
+    "ed25519_sign_200x": { "n": 200, "mean_ms": 0.0952, "median_ms": 0.0734, "p95_ms": 0.1163, "min_ms": 0.062, "max_ms": 1.6488 },
+    "ed25519_verify_200x": { "n": 200, "mean_ms": 0.1493, "median_ms": 0.1385, "p95_ms": 0.173, "min_ms": 0.1259, "max_ms": 1.1807 },
+    "merkle_scaling": [
+      { "leaves_n": 16, "proof_depth": 4, "leaf_hash_ms": 0.6976, "merkle_build_ms": 0.2256, "proof_build_ms": 0.1406, "proof_verify_ms": 0.1431, "total_hash_plus_tree_ms": 0.9232, "throughput_leaves_per_sec": 17330 },
+      { "leaves_n": 32, "proof_depth": 5, "leaf_hash_ms": 0.3571, "merkle_build_ms": 0.3556, "proof_build_ms": 0.2822, "proof_verify_ms": 0.17, "total_hash_plus_tree_ms": 0.7127, "throughput_leaves_per_sec": 44901 },
+      { "leaves_n": 64, "proof_depth": 6, "leaf_hash_ms": 0.6811, "merkle_build_ms": 0.63, "proof_build_ms": 1.7427, "proof_verify_ms": 0.1138, "total_hash_plus_tree_ms": 1.311, "throughput_leaves_per_sec": 48816 },
+      { "leaves_n": 256, "proof_depth": 8, "leaf_hash_ms": 3.0858, "merkle_build_ms": 3.9848, "proof_build_ms": 5.1963, "proof_verify_ms": 0.2246, "total_hash_plus_tree_ms": 7.0706, "throughput_leaves_per_sec": 36206 },
+      { "leaves_n": 1024, "proof_depth": 10, "leaf_hash_ms": 20.4065, "merkle_build_ms": 17.5979, "proof_build_ms": 18.4881, "proof_verify_ms": 0.4134, "total_hash_plus_tree_ms": 38.0043, "throughput_leaves_per_sec": 26944 },
+      { "leaves_n": 4096, "proof_depth": 12, "leaf_hash_ms": 95.9144, "merkle_build_ms": 100.0647, "proof_build_ms": 88.8409, "proof_verify_ms": 0.3379, "total_hash_plus_tree_ms": 195.9791, "throughput_leaves_per_sec": 20900 }
+    ]
+  }
+}
