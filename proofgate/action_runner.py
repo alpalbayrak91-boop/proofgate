@@ -61,7 +61,7 @@ def _reject_json(code: str, error: str) -> int:
     return 1
 
 
-def _parse_strict_bool(raw: Optional[str], *, default: bool) -> Tuple[Optional[bool], Optional[str]]:
+def _parse_strict_bool(raw: Optional[str], *, default: bool = True) -> Tuple[Optional[bool], Optional[str]]:
     """Fail-closed boolean parser for GitHub Action environment inputs."""
     if raw is None or not raw.strip():
         return default, None
@@ -71,6 +71,18 @@ def _parse_strict_bool(raw: Optional[str], *, default: bool) -> Tuple[Optional[b
     if val in ("0", "false", "no"):
         return False, None
     return None, f"Invalid boolean flag value: {raw!r} (expected true/false/1/0/yes/no)"
+
+
+def _parse_tcp_port(raw: Optional[str]) -> Tuple[Optional[int], Optional[str]]:
+    """Strict TCP port parser enforcing [1, 65535] (PG-ACT-D2)."""
+    txt = (raw if raw is not None else "8080").strip()
+    try:
+        port = int(txt)
+    except ValueError:
+        return None, f"Invalid PORT integer: {raw!r}"
+    if port < 1 or port > 65535:
+        return None, f"PORT out of TCP range [1, 65535]: {port}"
+    return port, None
 
 
 def _invoke_cli_safe(cmd_args: List[str]) -> int:
@@ -99,7 +111,7 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
 
     strict, strict_err = _parse_strict_bool(os.environ.get("INPUT_STRICT"), default=True)
     if strict is None:
-        return _reject_json("REJECT_INVALID_BOOLEAN_FLAG", strict_err or "Invalid INPUT_STRICT")
+        return _reject_json("REJECT_INVALID_STRICT_FLAG", strict_err or "Invalid INPUT_STRICT")
 
     ast_v3, ast_v3_err = _parse_strict_bool(os.environ.get("INPUT_AST_V3"), default=(mode == "check-ast-v3"))
     if ast_v3 is None:
