@@ -39,6 +39,7 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "check-parity-v8",
     "check-g72",
     "check-ast-ffsm",
+    "check-compass-g31",
 )
 
 
