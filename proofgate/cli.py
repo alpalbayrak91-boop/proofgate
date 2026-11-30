@@ -522,10 +522,14 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_pg34_v3 = sub.add_parser(
         "check-pg34-v3",
         aliases=["pg34-v3"],
-        help="Audit PG-34 v3 hardened .olean cache key, CI invocation, import-closed replay, and statement pin",
+        help="Audit PG-34 v3/v3.1 hardened .olean cache key, PR workflow CLI flags, import-closed replay, and statement pin",
     )
     p_pg34_v3.add_argument("path", type=pathlib.Path, nargs="?", default=None, help="JSON bundle to audit")
-    p_pg34_v3.add_argument("--self-test", action="store_true", help="Run 32-case PG-34 v3 hardened benchmark suite")
+    p_pg34_v3.add_argument("--self-test", action="store_true", help="Run 32-case core + 44-case PR CI PG-34 v3 benchmark suites")
+    p_pg34_v3.add_argument("--audit-workflows", type=pathlib.Path, default=None, help="Audit workflow YAML file or directory for CLI flags and .olean cache pin")
+    p_pg34_v3.add_argument("--olean-cache-dir", type=pathlib.Path, default=None, help="Verify or populate certified PG-34 v3 .olean cache directory")
+    p_pg34_v3.add_argument("--lean-files", nargs="*", type=pathlib.Path, default=None, help="Lean 4 files to compile/restore in .olean cache and replay via leanchecker --fresh")
+    p_pg34_v3.add_argument("--require-toolchain", action="store_true", help="Fail closed when lean/lake/leanchecker binaries are absent")
     p_pg34_v3.add_argument("--format", choices=["json", "sarif", "junit"], default="json")
     p_pg34_v3.add_argument("--sarif-out", type=pathlib.Path, default=None)
 
@@ -1479,15 +1483,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.cmd in ("check-pg34-v3", "pg34-v3"):
         from .pg34_v3_hardened_cache_replay_pin import (
             audit_ci_invocation_mode_v3,
+            audit_workflow_yaml_cli_and_olean_cache_v3,
             compute_certified_cache_key_v3,
+            run_pg34_v31_pr_ci_suite_44,
             run_pg34_v3_suite_32,
             to_sarif_v210,
+            verify_or_populate_olean_cache_v3,
             verify_statement_pin_and_claim_map_v3,
         )
 
-        def _emit_pg34_v3(payload: dict, uri: str, audit_id: str) -> int:
+        def _emit_pg34_v3(payload: dict, uri: str, audit_id: str, allow_skip_toolchain: bool = False) -> int:
             findings = [
-                {"rule_id": str(v).split(":", 1)[0], "message": str(v), "uri": uri}
+                {
+                    "rule_id": str(v).split("@", 1)[0].split(":", 1)[0],
+                    "message": str(v),
+                    "uri": str(v).split("@", 1)[1] if "@" in str(v) else uri,
+                }
                 for v in payload.get("violations", [])
             ]
             sarif_obj = to_sarif_v210(audit_id, findings)
@@ -1501,11 +1512,48 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(_strip_chr36(export_junit_xml(payload, suite_name="ProofGate.PG34V3HardenedGate")))
             else:
                 print(_strip_chr36(json.dumps(payload, indent=2, ensure_ascii=False)))
-            return 0 if payload.get("verdict") == "ACCEPT" else 1
+            verdict = payload.get("verdict")
+            if allow_skip_toolchain and verdict == "SKIPPED_NO_TOOLCHAIN":
+                return 0
+            return 0 if verdict == "ACCEPT" else 1
 
         if args.self_test:
             rep_v3 = dict(run_pg34_v3_suite_32())
+            rep_v31 = run_pg34_v31_pr_ci_suite_44()
+            rep_v3["v31_pr_ci_suite_44"] = rep_v31
+            if not rep_v31.get("all_passed"):
+                rep_v3["verdict"] = "REJECT"
+                rep_v3["primary_code"] = "PG34_V31_REJECT"
+                rep_v3["violations"] = list(rep_v3.get("violations", [])) + ["PG34_V31_SUITE_FAILURE"]
             return _emit_pg34_v3(rep_v3, "pg34-v3-self-test", "pg34-v3-selftest")
+
+        if args.audit_workflows is not None:
+            wf_target = args.audit_workflows
+            wf_map: dict[str, str] = {}
+            if wf_target.is_file():
+                wf_map[wf_target.as_posix()] = wf_target.read_text(encoding="utf-8")
+            elif wf_target.is_dir():
+                for p_wf in sorted(wf_target.glob("*.y*ml")):
+                    if p_wf.is_file():
+                        wf_map[p_wf.as_posix()] = p_wf.read_text(encoding="utf-8")
+            wf_rep = audit_workflow_yaml_cli_and_olean_cache_v3(
+                wf_map,
+                require_proofgate_yml=wf_target.is_dir() or wf_target.name == "proofgate.yml",
+            )
+            return _emit_pg34_v3(wf_rep, wf_target.as_posix(), "pg34-v3-workflows")
+
+        if args.olean_cache_dir is not None:
+            ol_rep = verify_or_populate_olean_cache_v3(
+                args.olean_cache_dir,
+                args.lean_files or (),
+                require_toolchain=args.require_toolchain,
+            )
+            return _emit_pg34_v3(
+                ol_rep,
+                args.olean_cache_dir.as_posix(),
+                "pg34-v3-olean-cache",
+                allow_skip_toolchain=not args.require_toolchain,
+            )
 
         if args.path is None:
             return _emit_pg34_v3(
@@ -1549,17 +1597,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         out_v3: dict = {}
         if "cache_key" in bundle_v3 and isinstance(bundle_v3["cache_key"], dict):
             ck = bundle_v3["cache_key"]
+            ck_bins = ck["binary_hashes"] if "binary_hashes" in ck else ck.get("bin_digests", {})
+            ck_fw = ck["framework_compiled_sha256"] if "framework_compiled_sha256" in ck else ck.get("flags_witness_sha256", "")
             ck_res = compute_certified_cache_key_v3(
                 ck.get("toolchain", ""),
                 ck.get("manifest_sha256", ""),
                 ck.get("lakefile_sha256", ""),
-                ck.get("bin_digests", {}),
-                ck.get("flags_witness_sha256", ""),
+                ck_bins,
+                ck_fw,
                 ck.get("env_vars", {}),
             )
             out_v3["cache_key"] = ck_res
             if not ck_res.get("ok"):
-                violations_v3.extend(str(r) for r in ck_res.get("reasons", ["CACHE_KEY_REJECT"]))
+                err_list = ck_res.get("errors") or ck_res.get("reasons") or ["CACHE_KEY_REJECT"]
+                violations_v3.extend(str(r) for r in err_list)
         if "cmd_tokens" in bundle_v3:
             cmd_res = audit_ci_invocation_mode_v3(
                 tuple(bundle_v3.get("cmd_tokens") or ()),
