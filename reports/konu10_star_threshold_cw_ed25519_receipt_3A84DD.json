@@ -1,0 +1,98 @@
+{
+  "canonical_sha256": "96588e4c1d08fcb31cc256479e0e29f60ec1ea6d344c72f06bd517f42696085b",
+  "payload": {
+    "hesap": "mahokardas1",
+    "konu": "KONU-10-DISIPLINLERARASI-BILIM",
+    "lean_compile_log": {
+      "axioms_reported": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "compiler_tool": "hub_sandbox_lean",
+      "decide_scope": "Only finite 18-vertex checks a18_weight_pos_fin and a18_cw_cut_fin use kernel decide; universal Collatz-Wielandt, Q_d bipartiteness, and MergedPaperAssembly equality classification use algebraic/inductive proofs without decide.",
+      "exit_code": 0,
+      "file_bytes": 18089,
+      "file_path": "formal/Konu10StarThresholdCWNoperronAssembly.lean",
+      "job_id": "konu10_star_threshold_cw_noperron_3A84DD_v3",
+      "lake_build_executed": false,
+      "lake_build_note": "Pure-Init Lean 4 module compiled via hub_sandbox_lean (exit_code=0, empty stderr); full upstream 30.2 MB Mathlib4 v4.33.1 lake build not run in sandbox.",
+      "set_option_autoImplicit": false,
+      "stderr": "",
+      "theorems_verified": [
+        "HypercubeStarCWNoperron.collatzWielandt_strict_of_nonneg_eigenpair",
+        "HypercubeStarCWNoperron.a18_every_nonneg_rational_eigenvalue_sq_lt_17",
+        "HypercubeStarCWNoperron.hypercube_bipartite_no_same_parity_edge",
+        "HypercubeStarCWNoperron.exactSharpStarThreshold_with_equality_classification"
+      ],
+      "timed_out": false
+    },
+    "maliyet_usd": "0.00 USD",
+    "paket_kodu": "HIBRIT-KESIF-202611300935-3A84DD",
+    "schema_version": "alplab-ed25519-lean-receipt-v1",
+    "sources": {
+      "arxiv_2406_01940": {
+        "files_verified": {
+          "annotation/model_comparison/compute_stats.py": {
+            "bytes": 2057,
+            "sha256_prefix": "b67031dab48758e1"
+          },
+          "code/Automatic-Lean4-Compilation/todo.py": {
+            "bytes": 0,
+            "sha256_prefix": "e3b0c44298fc1c14"
+          },
+          "code/Dataset-Informalization/informalization_gemini.py": {
+            "bytes": 7608,
+            "sha256_prefix": "f6346dd8d5662950"
+          },
+          "code/Dataset-Informalization/informalization_openai.py": {
+            "bytes": 5139,
+            "sha256_prefix": "5a44cea13f22a11f"
+          },
+          "code/Dataset-Informalization/preprocessing.py": {
+            "bytes": 2020,
+            "sha256_prefix": "68b66da6ef5765a3"
+          },
+          "code/Training-Scripts/todo.py": {
+            "bytes": 0,
+            "sha256_prefix": "e3b0c44298fc1c14"
+          }
+        },
+        "forml4_sample_counts": {
+          "basic_test.json": 970,
+          "random_test.json": 950,
+          "real_test.json": 965,
+          "train.json": 14250
+        },
+        "repo_url": "https://github.com/rookie-joe/PDA",
+        "url": "https://arxiv.org/abs/2406.01940"
+      },
+      "zenodo_22143108": {
+        "archive_bytes": 30183242,
+        "archive_md5": "841b27e83261beb49e88d4fb23dca642",
+        "archive_name": "Ouyang_Hypercube_Lean4_Formalization_2026-08-28.zip",
+        "archive_sha256": "96dc05b9e3da27ba3384583729b5900ae32cbc6a1874d2349b97e97d37d14980",
+        "author": "Ouyang, Ruochen",
+        "doi": "10.5281/zenodo.22143108",
+        "headline_theorem": "HypercubeStar.exactMergedPaper_structural",
+        "publication_date": "2026-08-28",
+        "upstream_lean_toolchain": "leanprover/lean4:v4.33.1",
+        "url": "https://zenodo.org/records/22143108"
+      }
+    }
+  },
+  "signature": {
+    "algorithm": "Ed25519 (RFC 8032)",
+    "key_type": "ephemeral_deterministic_verification_key",
+    "public_key_hex": "69c03c5da4194e5d21366b967d7e46b36dc15b9f303d746fb1dac69701bab964",
+    "rfc8032_test1_test2_verified": true,
+    "signature_hex": "091d8a8851063dfb6e8e1de27a855e23755dcb84369cd992ecf1b31c49861d14f9b1bcadaace23cf08406d8a10132dcd17bfd48a915ad868d7f91e4b62f3e30c",
+    "tamper_rejection_all_pass": true,
+    "tamper_tests": {
+      "exit_code_0_to_1": true,
+      "non_malleability_s_plus_L": true,
+      "payload_1byte_flip": true,
+      "signature_1bit_flip": true
+    }
+  }
+}
