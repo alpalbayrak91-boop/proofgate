@@ -852,9 +852,22 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_ffsm.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
     p_ffsm.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_lsvas = sub.add_parser(
+        "check-lsvas",
+        aliases=["lsvas", "check-lsvas-v16", "check-lsvas-v17"],
+        help="Audit LeakSpec-VAS-eLOND v1.6/v1.7 conformal stream, Sun-Wang closed e-BH, Fenwick e-LOND & SLSA DSSEv1",
+    )
+    p_lsvas.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional LeakSpec-VAS bundle JSON path")
+    p_lsvas.add_argument("--self-test", dest="lsvas_self_test", action="store_true", help="Run deterministic LSVAS v1.6/v1.7 D1-D6 & G1-G6 self-test")
+    p_lsvas.add_argument("--adversarial-demo", dest="lsvas_adv_demo", action="store_true", help="Run contaminated & rank-1 clone adversarial demo returning exit code 1")
+    p_lsvas.add_argument("--min-vs2", type=float, default=None, help="Optional minimum Vendi VS_2 diversity floor override")
+    p_lsvas.add_argument("--gate-coords", nargs=5, type=int, default=None, metavar=("C1", "C2", "C3", "C4", "C5"), help="Evaluate 5-coordinate hardened LSVAS gate in bps")
+    p_lsvas.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+    p_lsvas.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     p_cg31 = sub.add_parser(
         "check-compass-g31",
-        aliases=["compass-g31"],
+        aliases=["compass-g31", "g31"],
         help="Audit Lean Compass G31 v3.2 Guillemet/SecVar/DBM/DeBruijn/TotalDUR + SARIF v2.1.0 & RFC 6962 JCS receipt",
     )
     p_cg31.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional .lean file to audit")
@@ -863,6 +876,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_cg31.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
     p_cg31.add_argument("--receipt-out", type=pathlib.Path, default=None, help="Optional RFC 6962 JCS receipt output path")
     p_cg31.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_rtw4 = sub.add_parser(
+        "check-rover-tw4",
+        aliases=["rover-tw4", "tw4-dp"],
+        help="Audit & extract coupled DAGs on E-Graphs via Extraction-Gym ROVER TW4 DP v6.9.0 & 8-op Vendi gate",
+    )
+    p_rtw4.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional Extraction-Gym EGraph JSON file")
+    p_rtw4.add_argument("--self-test", dest="rover_self_test", action="store_true", help="Run deterministic ROVER TW4 DP v6.9.0 self-test")
+    p_rtw4.add_argument("--adversarial-demo", dest="rover_adv_demo", action="store_true", help="Run sub-Lock80 fail-closed ROVER TW4 demo returning exit code 1")
+    p_rtw4.add_argument("--benchmark-summary", action="store_true", help="Include honest ROVER/chess benchmark & Rust receipt verification summary")
+    p_rtw4.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+    p_rtw4.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     return parser
 
@@ -2963,7 +2988,87 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             ffsm_argv.extend(["--sarif-out", str(args.sarif_out)])
         return _ffsm_cli_entry(ffsm_argv)
 
-    if args.cmd in ("check-compass-g31", "compass-g31"):
+    if args.cmd in ("check-lsvas", "lsvas", "check-lsvas-v16", "check-lsvas-v17"):
+        from .leakspec_vas_v16_hardened_live_bridge import (
+            BRIDGE_VERSION_V16,
+            audit_leakspec_vas_v16_bundle,
+            export_leakspec_vas_v16_sarif_v210,
+            proofgate_v16_hardened_leakspec_vas_elond_gate_bps,
+            strict_json_loads_lsvas_v16,
+            verify_v16_vas_gate_pure_ast,
+        )
+
+        lsvas_uri = str(args.path) if args.path is not None else "proofgate/leakspec_vas_v16_hardened_live_bridge.py"
+        if args.gate_coords is not None:
+            gc = [int(v) for v in args.gate_coords]
+            gbps = proofgate_v16_hardened_leakspec_vas_elond_gate_bps(gc[0], gc[1], gc[2], gc[3], gc[4])
+            lsvas_rep: Dict[str, Any] = {
+                "verdict": "ACCEPT" if gbps >= 5100 else "REJECT",
+                "primary_code": "LSVAS_GATE_COORDS_PASS" if gbps >= 5100 else "LS-VAS-004",
+                "violations": [] if gbps >= 5100 else ["LS-VAS-004"],
+                "coords": gc,
+                "gate_score_bps": gbps,
+                "currency": "USD",
+            }
+        elif args.lsvas_adv_demo:
+            lsvas_rep = audit_leakspec_vas_v16_bundle({"mode": "contaminated_demo"})
+        elif args.lsvas_self_test or args.path is None:
+            ast_meta = verify_v16_vas_gate_pure_ast()
+            clean_rep = audit_leakspec_vas_v16_bundle({"mode": "clean_selftest"})
+            contam_rep = audit_leakspec_vas_v16_bundle({"mode": "contaminated_demo"})
+            clone_vec = [1.0] + [0.0] * 15
+            clone_rep = audit_leakspec_vas_v16_bundle(
+                {
+                    "dim": 16,
+                    "window_size": 16,
+                    "reference_embeddings": [clone_vec] * 16,
+                    "calibration_embeddings": [clone_vec] * 39,
+                    "test_embeddings": [clone_vec] * 20,
+                }
+            )
+            ok_st = (
+                bool(ast_meta.get("pure_ast_verified"))
+                and clean_rep.get("verdict") == "ACCEPT"
+                and int(clean_rep.get("gate_score_bps", 0)) >= 5100
+                and contam_rep.get("verdict") == "REJECT"
+                and clone_rep.get("verdict") == "REJECT"
+            )
+            lsvas_rep = dict(clean_rep)
+            lsvas_rep["verdict"] = "ACCEPT" if ok_st else "REJECT"
+            lsvas_rep["primary_code"] = "LSVAS_V17_SELFTEST_PASS" if ok_st else "LS-VAS-004"
+            lsvas_rep["selftest_ok"] = ok_st
+            lsvas_rep["bridge_version"] = BRIDGE_VERSION_V16
+            lsvas_rep["contaminated_demo_verdict"] = contam_rep.get("verdict")
+            lsvas_rep["clone_demo_verdict"] = clone_rep.get("verdict")
+        else:
+            try:
+                raw_lsvas = args.path.read_text(encoding="utf-8")
+                bundle_lsvas = strict_json_loads_lsvas_v16(raw_lsvas)
+                lsvas_rep = audit_leakspec_vas_v16_bundle(bundle_lsvas, min_vs2=args.min_vs2)
+            except (OSError, UnicodeDecodeError, ValueError, TypeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_LSVAS_INVALID_INPUT",
+                    str(exc),
+                    fmt=args.format,
+                    artifact_uri=args.path.name,
+                    suite_name="ProofGate.LeakSpecVasV17",
+                    sarif_out=args.sarif_out,
+                )
+
+        lsvas_sarif = export_leakspec_vas_v16_sarif_v210(lsvas_rep, artifact_uri=lsvas_uri)
+        lsvas_sarif_txt = _strip_chr36(json.dumps(lsvas_sarif, indent=2, ensure_ascii=False, allow_nan=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(lsvas_sarif_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(lsvas_sarif_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(lsvas_rep, suite_name="ProofGate.LeakSpecVasV17")))
+        else:
+            print(_strip_chr36(json.dumps(lsvas_rep, indent=2, ensure_ascii=False, allow_nan=False)))
+        return 0 if lsvas_rep.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-compass-g31", "compass-g31", "g31"):
         from .compass_g31_sarif_jcs_binder import (
             DEFAULT_ADVERSARIAL_LEAN_SOURCE,
             DEFAULT_CLEAN_LEAN_SOURCE,
@@ -2995,6 +3100,45 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(cg31_pub, indent=2, ensure_ascii=False)))
         return 0 if cg31_bundle.get("verdict") == "ACCEPT" else 1
+    if args.cmd in ("check-rover-tw4", "rover-tw4", "tw4-dp"):
+        from .rover_tw4_dp_v690_gate import (
+            audit_rover_tw4_egraph_json,
+            export_rover_tw4_sarif_v210,
+            run_rover_tw4_adversarial_demo,
+            run_rover_tw4_self_test,
+        )
+
+        rtw4_uri = str(args.path) if args.path is not None else "proofgate/rover_tw4_dp_v690_gate.py"
+        if args.rover_adv_demo:
+            rtw4_rep = run_rover_tw4_adversarial_demo()
+        elif args.rover_self_test or args.path is None:
+            rtw4_rep = run_rover_tw4_self_test(include_benchmarks=bool(args.benchmark_summary))
+        else:
+            try:
+                raw_eg = args.path.read_text(encoding="utf-8")
+                rtw4_rep = audit_rover_tw4_egraph_json(raw_eg, dataset_name=args.path.name)
+            except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_ROVER_TW4_INVALID_INPUT",
+                    str(exc),
+                    fmt=args.format,
+                    artifact_uri=args.path.name,
+                    suite_name="ProofGate.RoverTw4DpV690",
+                    sarif_out=args.sarif_out,
+                )
+
+        rtw4_sarif = export_rover_tw4_sarif_v210(rtw4_rep, artifact_uri=rtw4_uri)
+        rtw4_sarif_txt = _strip_chr36(json.dumps(rtw4_sarif, indent=2, ensure_ascii=False, allow_nan=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(rtw4_sarif_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(rtw4_sarif_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(rtw4_rep, suite_name="ProofGate.RoverTw4DpV690")))
+        else:
+            print(_strip_chr36(json.dumps(rtw4_rep, indent=2, ensure_ascii=False, allow_nan=False)))
+        return 0 if rtw4_rep.get("verdict") == "ACCEPT" else 1
 
     return 2
 

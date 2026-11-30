@@ -1,0 +1,229 @@
+{
+  "work_item": "KONU-4-ONCU-ARGE-VITRIN-KOL3",
+  "version": "6.9.0",
+  "marginal_cost_usd": "0.0000 USD",
+  "kural3_chr36_bytes": 0,
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "tw4_dp_coupled_dag_rs_bytes": 91494,
+  "tw4_dp_coupled_dag_rs_sha256": "ebc418aa97797dfd065fc6da6a56a5bc4bf3223119d5d926fc64632b916a3752",
+  "cargo_test_extract_passed": 13,
+  "cargo_test_random_cyclic_egraphs_passed": true,
+  "rows": [
+    {
+      "dataset": "rover/box_filter_5iteration_egraph.json",
+      "nodes": 1838,
+      "classes": 349,
+      "roots": 1,
+      "extractors": {
+        "bottom-up": {
+          "dag": 1819,
+          "tree": 1918,
+          "median_us": 11825,
+          "min_us": 9600,
+          "trials": 5
+        },
+        "faster-greedy-dag": {
+          "dag": 1819,
+          "tree": 1918,
+          "median_us": 18529,
+          "min_us": 16380,
+          "trials": 5
+        },
+        "faster-greedy-dag-postpass": {
+          "dag": 1819,
+          "tree": 1918,
+          "median_us": 136971,
+          "min_us": 127372,
+          "trials": 5
+        },
+        "tw4-dp-coupled-dag": {
+          "dag": 1819,
+          "tree": 1918,
+          "median_us": 41662,
+          "min_us": 39517,
+          "trials": 5
+        }
+      }
+    },
+    {
+      "dataset": "rover/fir_8_tap_5iteration_egraph.json",
+      "nodes": 5289,
+      "classes": 1604,
+      "roots": 1,
+      "extractors": {
+        "bottom-up": {
+          "dag": 5936,
+          "tree": 5936,
+          "median_us": 43321,
+          "min_us": 38108,
+          "trials": 5
+        },
+        "faster-greedy-dag": {
+          "dag": 5936,
+          "tree": 5936,
+          "median_us": 103625,
+          "min_us": 93670,
+          "trials": 5
+        },
+        "faster-greedy-dag-postpass": {
+          "dag": 5936,
+          "tree": 5936,
+          "median_us": 240495,
+          "min_us": 219810,
+          "trials": 5
+        },
+        "tw4-dp-coupled-dag": {
+          "dag": 5936,
+          "tree": 5936,
+          "median_us": 153411,
+          "min_us": 141830,
+          "trials": 5
+        }
+      }
+    },
+    {
+      "dataset": "rover/fir_8_tap_6iteration_egraph.json",
+      "nodes": 8837,
+      "classes": 1022,
+      "roots": 1,
+      "extractors": {
+        "bottom-up": {
+          "dag": 5936,
+          "tree": 5936,
+          "median_us": 81697,
+          "min_us": 60969,
+          "trials": 5
+        },
+        "faster-greedy-dag": {
+          "dag": 5936,
+          "tree": 5965,
+          "median_us": 184092,
+          "min_us": 147796,
+          "trials": 5
+        },
+        "faster-greedy-dag-postpass": {
+          "dag": 5936,
+          "tree": 5965,
+          "median_us": 409275,
+          "min_us": 337443,
+          "trials": 5
+        },
+        "tw4-dp-coupled-dag": {
+          "dag": 5936,
+          "tree": 5936,
+          "median_us": 287258,
+          "min_us": 282935,
+          "trials": 5
+        }
+      }
+    },
+    {
+      "dataset": "set_covering/chess.json",
+      "nodes": 121449,
+      "classes": 3272,
+      "roots": 1,
+      "extractors": {
+        "bottom-up": {
+          "dag": 38,
+          "tree": 75,
+          "median_us": 136054,
+          "min_us": 125562,
+          "trials": 5
+        },
+        "faster-greedy-dag": {
+          "dag": 38,
+          "tree": 75,
+          "median_us": 540356,
+          "min_us": 505192,
+          "trials": 5
+        },
+        "faster-greedy-dag-postpass": {
+          "dag": 7,
+          "tree": 75,
+          "median_us": 14127184,
+          "min_us": 13527036,
+          "trials": 5
+        },
+        "tw4-dp-coupled-dag": {
+          "dag": 6,
+          "tree": 75,
+          "median_us": 1180307,
+          "min_us": 1014938,
+          "trials": 5
+        }
+      }
+    },
+    {
+      "dataset": "rover/box_filter_3iteration_egraph.json",
+      "nodes": 2369,
+      "classes": 666,
+      "roots": 1,
+      "extractors": {
+        "bottom-up": {
+          "dag": 1701,
+          "tree": 1918,
+          "median_us": 11365,
+          "min_us": 8724,
+          "trials": 5
+        },
+        "faster-greedy-dag": {
+          "dag": 1819,
+          "tree": 1918,
+          "median_us": 29189,
+          "min_us": 19094,
+          "trials": 5
+        },
+        "faster-greedy-dag-postpass": {
+          "dag": 1701,
+          "tree": 1918,
+          "median_us": 352691,
+          "min_us": 332598,
+          "trials": 5
+        },
+        "tw4-dp-coupled-dag": {
+          "dag": 1701,
+          "tree": 1918,
+          "median_us": 54008,
+          "min_us": 50026,
+          "trials": 5
+        }
+      }
+    },
+    {
+      "dataset": "rover/box_filter_4iteration_egraph.json",
+      "nodes": 12537,
+      "classes": 2852,
+      "roots": 1,
+      "extractors": {
+        "bottom-up": {
+          "dag": 1762,
+          "tree": 1770,
+          "median_us": 108958,
+          "min_us": 91315,
+          "trials": 5
+        },
+        "faster-greedy-dag": {
+          "dag": 1762,
+          "tree": 1770,
+          "median_us": 145793,
+          "min_us": 142466,
+          "trials": 5
+        },
+        "faster-greedy-dag-postpass": {
+          "dag": 1659,
+          "tree": 1825,
+          "median_us": 1537861,
+          "min_us": 1305439,
+          "trials": 5
+        },
+        "tw4-dp-coupled-dag": {
+          "dag": 1659,
+          "tree": 1825,
+          "median_us": 396422,
+          "min_us": 347808,
+          "trials": 5
+        }
+      }
+    }
+  ]
+}
