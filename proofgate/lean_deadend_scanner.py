@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import concurrent.futures
+import os
 import dataclasses
 import hashlib
 import json
@@ -230,7 +232,7 @@ META_OPTION_SETTERS: frozenset[str] = frozenset(
 )
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class LeanToken:
     kind: str
     text: str
@@ -278,6 +280,8 @@ def _sanitize_snippet(raw_line: str) -> str:
 
 
 def _unwrap_guillemets(text: str) -> str:
+    if "«" not in text:
+        return text
     return GUILLEMET_RE.sub(r"\1", text)
 
 
@@ -649,6 +653,8 @@ def lex_lean_source(
 
 
 def _normalize_ident(raw: str) -> str:
+    if "«" not in raw and not raw.startswith("_root_."):
+        return raw
     unwrapped = _unwrap_guillemets(raw)
     while unwrapped.startswith("_root_."):
         unwrapped = unwrapped[len("_root_.") :]
@@ -791,26 +797,52 @@ def scan_lean_text(source: str, file_label: str = "<memory>") -> list[DeadendFin
 
     has_local_admit_ctor = _detect_local_admit_inductive_ctor(tokens)
     in_inductive_decl = False
+    in_macro_or_elab_decl = False
     tactic_by_depths: list[int] = []
+    syntax_quote_depths: list[int] = []
     i = 0
     m = len(tokens)
     while i < m:
         tok = tokens[i]
-        norm = _normalize_ident(tok.text)
+        norm = _normalize_ident(tok.text) if tok.kind == "IDENT" else tok.text
 
         while tactic_by_depths and tok.bracket_depth < tactic_by_depths[-1]:
             tactic_by_depths.pop()
+        while syntax_quote_depths and tok.bracket_depth <= syntax_quote_depths[-1]:
+            if tok.text in (")", "]", "}") and tok.bracket_depth == syntax_quote_depths[-1]:
+                syntax_quote_depths.pop()
+                break
+            if tok.bracket_depth < syntax_quote_depths[-1]:
+                syntax_quote_depths.pop()
+            else:
+                break
+
+        if (
+            tok.text == "`"
+            and (i + 1) < m
+            and tokens[i + 1].text in ("(", "[")
+            and tok.end_offset == tokens[i + 1].start_offset
+        ):
+            syntax_quote_depths.append(tokens[i + 1].bracket_depth)
+
         if tok.bracket_depth == 0:
             if tok.text == "#":
                 in_inductive_decl = False
+                in_macro_or_elab_decl = False
                 tactic_by_depths.clear()
             elif tok.kind == "IDENT":
                 if norm in ("inductive", "coinductive"):
                     in_inductive_decl = True
+                    in_macro_or_elab_decl = False
+                    tactic_by_depths.clear()
+                elif norm in ("macro", "macro_rules", "elab", "elab_rules", "syntax", "notation"):
+                    in_inductive_decl = False
+                    in_macro_or_elab_decl = True
                     tactic_by_depths.clear()
                 elif norm in DECL_STOP_WORDS:
                     in_inductive_decl = False
                     if norm in TOP_LEVEL_CMD_WORDS:
+                        in_macro_or_elab_decl = False
                         tactic_by_depths.clear()
         if tok.text == ":" and (i + 1) < m and tokens[i + 1].text == "=":
             in_inductive_decl = False
@@ -929,11 +961,16 @@ def scan_lean_text(source: str, file_label: str = "<memory>") -> list[DeadendFin
 
         if tok.kind == "IDENT":
             adj_quote = _is_adjacent_quote(tokens, i)
-            adj_dot_strict = _is_adjacent_dot_projection(tokens, i, allow_enum_ctor=False)
-            adj_dot_enum = _is_adjacent_dot_projection(tokens, i, allow_enum_ctor=True)
+            has_prev_dot = i > 0 and tokens[i - 1].text == "."
+            adj_dot_strict = has_prev_dot and _is_adjacent_dot_projection(tokens, i, allow_enum_ctor=False)
+            adj_dot_enum = has_prev_dot and _is_adjacent_dot_projection(tokens, i, allow_enum_ctor=True)
 
-            raw_chain, chain_end = _collect_dotted_chain(tokens, i)
-            norm_chain = _normalize_ident(raw_chain)
+            if (i + 1) < m and tokens[i + 1].text == ".":
+                raw_chain, chain_end = _collect_dotted_chain(tokens, i)
+                norm_chain = _normalize_ident(raw_chain)
+            else:
+                raw_chain, chain_end = tok.text, i + 1
+                norm_chain = norm
 
             # Metaprogramming option overrides (handles spaced generalized-field `. set`)
             if not adj_quote and norm_chain in META_OPTION_SETTERS:
@@ -1017,9 +1054,12 @@ def scan_lean_text(source: str, file_label: str = "<memory>") -> list[DeadendFin
                 i += 1
                 continue
 
+            in_syntax_quote_scope = len(syntax_quote_depths) > 0
             is_benign_local_admit_enum = (
                 has_local_admit_ctor
                 and (not in_tactic_by_scope)
+                and (not in_macro_or_elab_decl)
+                and (not in_syntax_quote_scope)
                 and (not norm.endswith(".admit"))
                 and (
                     _is_top_level_inductive_sorryax_ctor(tokens, i, in_inductive_decl)
@@ -1171,10 +1211,26 @@ def build_sarif_v210(findings: Sequence[DeadendFinding]) -> dict[str, Any]:
     }
 
 
+def _scan_single_file_worker(task: tuple[str, str]) -> tuple[dict[str, Any], list[DeadendFinding]]:
+    fpath_str, rel = task
+    raw = Path(fpath_str).read_bytes()
+    sha256 = hashlib.sha256(raw).hexdigest()
+    text = raw.decode("utf-8", errors="replace")
+    f_findings = scan_lean_text(text, file_label=rel)
+    entry = {
+        "file": rel,
+        "sha256": sha256,
+        "findings_count": len(f_findings),
+        "locations": [item.location for item in f_findings],
+    }
+    return entry, f_findings
+
+
 def scan_targets(
     targets: Sequence[Path],
     repo_root: Path | None = None,
     sample_fixture: Path | None = None,
+    jobs: int = 1,
 ) -> dict[str, Any]:
     """Scan all Lean files under `targets` and return deterministic JSON report dict."""
     root = (repo_root or Path.cwd()).resolve()
@@ -1183,21 +1239,17 @@ def scan_targets(
     all_findings: list[DeadendFinding] = []
     file_entries: list[dict[str, Any]] = []
 
-    for fpath in lean_files:
-        rel = _display_path(fpath, root)
-        raw = fpath.read_bytes()
-        sha256 = hashlib.sha256(raw).hexdigest()
-        text = raw.decode("utf-8", errors="replace")
-        f_findings = scan_lean_text(text, file_label=rel)
+    eff_jobs = (os.cpu_count() or 1) if jobs == 0 else max(1, int(jobs))
+    tasks = [(str(fpath), _display_path(fpath, root)) for fpath in lean_files]
+    if eff_jobs > 1 and len(tasks) >= 32:
+        with concurrent.futures.ProcessPoolExecutor(max_workers=min(eff_jobs, 16)) as pool:
+            results = list(pool.map(_scan_single_file_worker, tasks, chunksize=24))
+    else:
+        results = [_scan_single_file_worker(t) for t in tasks]
+
+    for entry, f_findings in results:
         all_findings.extend(f_findings)
-        file_entries.append(
-            {
-                "file": rel,
-                "sha256": sha256,
-                "findings_count": len(f_findings),
-                "locations": [item.location for item in f_findings],
-            }
-        )
+        file_entries.append(entry)
 
     all_findings.sort(key=lambda f: (f.file, f.line, f.column, f.rule_id))
 
@@ -1349,7 +1401,17 @@ def run_self_test() -> dict[str, Any]:
     fp_count = sum(len(scan_lean_text(c, f"clean_{idx}.lean")) for idx, c in enumerate(clean_probes))
 
     mvar_res = scan_lean_text("theorem m : False := by run_tac do g.admit" + nl, "mvar.lean")
-    mvar_ok = any(f.rule_id == "PG-DEADEND-ADMIT" for f in mvar_res)
+    rt10_src = (
+        "inductive Decoy where" + nl
+        + "  | admit" + nl
+        + 'macro "sneak_adm" : tactic => `(tactic| .admit)' + nl
+        + "def mkSneak : Lean.MacroM (Lean.TSyntax `tactic) := `(tactic| .admit)" + nl
+    )
+    rt10_res = scan_lean_text(rt10_src, "rt10.lean")
+    mvar_ok = (
+        any(f.rule_id == "PG-DEADEND-ADMIT" for f in mvar_res)
+        and len([f for f in rt10_res if f.rule_id == "PG-DEADEND-ADMIT"]) == 2
+    )
 
     vs2 = compute_probe_vendi_vs2(probe_vectors)
     clone_vs2 = compute_probe_vendi_vs2([probe_vectors[0], probe_vectors[0], probe_vectors[0]])
@@ -1425,6 +1487,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Allow scanning directories that contain zero .lean files",
     )
     parser.add_argument(
+        "--jobs",
+        "-j",
+        type=int,
+        default=1,
+        help="Worker processes for large directory scans (1=single-process, 0=auto CPU count)",
+    )
+    parser.add_argument(
         "--gh-annotations",
         action="store_true",
         help="Emit GitHub Actions ::error file=...,line=... workflow annotations for each finding",
@@ -1445,7 +1514,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         sample_path = root / DEFAULT_SAMPLE
 
     try:
-        report = scan_targets(target_paths, repo_root=root, sample_fixture=sample_path)
+        report = scan_targets(target_paths, repo_root=root, sample_fixture=sample_path, jobs=args.jobs)
     except FileNotFoundError as exc:
         print(f"SCAN_LEAN_DEADEND_ERROR: {exc}", file=sys.stderr)
         return 2
