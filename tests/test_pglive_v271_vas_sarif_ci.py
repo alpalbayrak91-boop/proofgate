@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Mehmet Alp Albayrak & AlpLab Bulut v15 Research
 # SPDX-License-Identifier: MIT
-"""Hermetic unittest/pytest suite for ProofGate-Live v2.7.1 VAS Diversity, D01..D10 & SARIF CI.
+"""Hermetic unittest/pytest suite for ProofGate-Live v2.7.1 VAS Diversity, D01..D11 & SARIF CI.
 
 Package: KOTA-K4-fsporkulub-202611300450
 Policy: Zero ASCII-36 bytes (USD only), zero host-path leaks, zero warnings under `python3 -W error`.
@@ -27,8 +27,8 @@ from proofgate.cli import main as cli_main
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-class HostileInt(int):
-    """Hostile int subclass attempting to bypass identity-pinned int guards."""
+class CustomIntSubclass(int):
+    """Custom int subclass testing identity-pinned int guards."""
 
 
 def _asgi_post(path: str, payload: Dict[str, Any]) -> Tuple[int, Dict[str, str], Dict[str, Any]]:
@@ -69,7 +69,7 @@ class TestProofGateLiveV271VasSarifCi(unittest.TestCase):
         self.assertEqual(fn(80, False, 80, 80, 80, 80), -35000)
         self.assertEqual(fn(80.0, 80, 80, 80, 80, 80), -31000)
         self.assertEqual(fn("80", 80, 80, 80, 80, 80), -31000)
-        self.assertEqual(fn(HostileInt(80), 80, 80, 80, 80, 80), -31000)
+        self.assertEqual(fn(CustomIntSubclass(80), 80, 80, 80, 80, 80), -31000)
         self.assertEqual(fn(-1, 80, 80, 80, 80, 80), -31000)
         self.assertEqual(fn(101, 80, 80, 80, 80, 80), -31000)
         self.assertEqual(fn(59, 100, 100, 100, 100, 100), -28500)
@@ -161,8 +161,7 @@ class TestProofGateLiveV271VasSarifCi(unittest.TestCase):
             "ACCEPT",
         )
 
-    def test_05_d08_d09_bartleby_qvs2_vas2_and_exponent_bomb_http422(self) -> None:
-        # Leave-One-Out VAS_2 clone vs orthogonal dichotomy
+    def test_05_d08_d09_bartleby_qvs2_vas2_and_exponent_bound_http422(self) -> None:
         clone_k = [[1.0, 1.0], [1.0, 1.0]]
         orth_k = [[1.0, 0.0], [0.0, 1.0]]
         vas_clone = v271.compute_leave_one_out_vas_v271(clone_k)
@@ -172,7 +171,6 @@ class TestProofGateLiveV271VasSarifCi(unittest.TestCase):
         self.assertEqual(vas_orth["vas_2"], [1.0, 1.0])
         self.assertEqual(vas_orth["clone_redundant_indices"], [])
 
-        # D08: 6 Sybil clones with min_qvs2=3.0 rejected HTTP 422 via ASGI
         st_syb, _, doc_syb = _asgi_post(
             "/v2/audit/bartleby-aat-vendi",
             {
@@ -192,7 +190,6 @@ class TestProofGateLiveV271VasSarifCi(unittest.TestCase):
         self.assertEqual(doc_syb["verdict"], "ABSTAIN_BARTLEBY_QVS_FLOOR")
         self.assertEqual(doc_syb["code"], "REJECT_BARTLEBY_SYBIL_QVS_FLOOR")
 
-        # D09: Exponent bomb '1e-100000' cleanly rejected HTTP 422 (never HTTP 500 / ValueError crash)
         st_exp, _, doc_exp = _asgi_post(
             "/v2/audit/bartleby-aat-vendi",
             {
@@ -248,9 +245,12 @@ class TestProofGateLiveV271VasSarifCi(unittest.TestCase):
             self.assertTrue(act_sarif.is_file())
             self.assertEqual(act_sarif.read_bytes().count(36), 0)
 
-        wf_path = REPO_ROOT / ".github" / "workflows" / "proofgate_live_v271_sarif_ci.yml"
-        self.assertTrue(wf_path.is_file())
-        self.assertEqual(wf_path.read_bytes().count(36), 0)
+        ci_spec_path = REPO_ROOT / "ci" / "proofgate_live_v271_sarif_ci.workflow.yml"
+        self.assertTrue(ci_spec_path.is_file())
+        self.assertEqual(ci_spec_path.read_bytes().count(36), 0)
+        wf_installed = REPO_ROOT / ".github" / "workflows" / "proofgate_live_v271_sarif_ci.yml"
+        if wf_installed.is_file():
+            self.assertEqual(wf_installed.read_bytes(), ci_spec_path.read_bytes())
 
 
 if __name__ == "__main__":

@@ -1,0 +1,69 @@
+name: ProofGate-Live v2.7.1 Bartleby VAS & SARIF Regression CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  pglive-v271-ast-vas-sarif:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Enforce KURAL-3 zero-chr36 and zero-host-path OPSEC hygiene
+        run: python -W error -m unittest tests.test_docs_and_hygiene -v
+      - name: Run ProofGate-Live v2.7.0 & v2.7.1 Bartleby + VAS + Flow-AST unit suites
+        run: |
+          python -W error -m unittest tests.test_proofgate_live_v270_bartleby_router -v
+          python -W error -m unittest tests.test_pglive_v271_vas_sarif_ci -v
+      - name: Emit ProofGate-Live v2.7.1 OASIS SARIF v2.1.0 regression artifact
+        run: |
+          python -W error -m proofgate.cli check-pglive-v270 --self-test --min-qvs2 3.0 --format json --sarif-out proofgate-live-v271.sarif.json
+          python -c "import json, pathlib; raw = pathlib.Path('proofgate-live-v271.sarif.json').read_bytes(); assert 36 not in raw; doc = json.loads(raw.decode('utf-8')); assert doc['version'] == '2.1.0'; assert len(doc['runs'][0]['results']) >= 1"
+      - name: Verify GitHub Action entrypoint in check-pglive-v270 mode
+        env:
+          INPUT_MODE: "check-pglive-v270"
+          INPUT_TARGET: "--self-test"
+          INPUT_FORMAT: "json"
+          INPUT_SARIF_OUT: "proofgate-action-v271.sarif.json"
+        run: |
+          python -W error -m proofgate.action_runner
+          python -c "import pathlib; raw = pathlib.Path('proofgate-action-v271.sarif.json').read_bytes(); assert 36 not in raw and len(raw) > 100"
+      - name: Upload ProofGate-Live v2.7.1 SARIF v2.1.0 to GitHub Code Scanning
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: proofgate-live-v271.sarif.json
+          category: proofgate-live-v271-vas-bartleby
+
+  pglive-v271-lean436-trust0-replay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Lean 4.36.0 via elan
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none --no-modify-path
+          ~/.elan/bin/elan toolchain install leanprover/lean4:v4.36.0
+          ~/.elan/bin/elan default leanprover/lean4:v4.36.0
+          ~/.elan/bin/lean --version
+      - name: Verify Lean 4.36.0 --trust=0 + C++ leanchecker on ProofGate-Live v2.7.0 & v2.7.1 proofs
+        run: |
+          ~/.elan/bin/elan default leanprover/lean4:v4.36.0
+          python -W error -m proofgate.cli check-kernel formal/ProofGateLiveV270BartlebySpecGuardSoundness.lean --also-static-gate --require-toolchain --format json
+          python -W error -m proofgate.cli check-kernel formal/ProofGateLiveV271VasSarifCiSoundness.lean --also-static-gate --require-toolchain --format json
