@@ -247,6 +247,7 @@ def pure_ast_sakaguchi_anchored_6ring_gate(
     sin_sq_bps: Any,
     min_fams: Any,
 ) -> int:
+    zero = 0
     if g1_ok is not True and g1_ok is not False:
         return -38000
     if g2_ok is not True and g2_ok is not False:
@@ -254,10 +255,7 @@ def pure_ast_sakaguchi_anchored_6ring_gate(
     for val in (prev_r2_bps, curr_r2_bps, sin_sq_bps, min_fams):
         if val is True or val is False:
             return -38000
-        try:
-            if (val | 0) != val:
-                return -34000
-        except:
+        if (val * zero) is not zero:
             return -34000
     if not g1_ok:
         return -25000
@@ -327,7 +325,7 @@ def export_sakaguchi_drift_sarif_v210(
         results_out.append(
             {
                 "ruleId": rule_id,
-                "level": level,
+                "level": "note" if item.get("pass") else level,
                 "message": {"text": msg},
                 "locations": [
                     {
