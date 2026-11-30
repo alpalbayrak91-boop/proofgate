@@ -1,0 +1,242 @@
+{
+  "alpess_law_as_math": {
+    "all_inbound_compatible": true,
+    "asymmetric_trap_checks": {
+      "apache2_into_gpl2_only_static": false,
+      "apache2_into_gpl3_only_static": true,
+      "cc_by_4_into_gpl2_only_static": false,
+      "unlicensed_into_mit_data": false
+    },
+    "component_checks": [
+      {
+        "admitted": true,
+        "cash_outflow_usd": "0.00 USD",
+        "component": "10.5281/zenodo.20932892",
+        "inbound_spdx": "CC-BY-4.0",
+        "mode": "DataOrMedia",
+        "outbound_spdx": "Apache-2.0"
+      },
+      {
+        "admitted": true,
+        "cash_outflow_usd": "0.00 USD",
+        "component": "10.5281/zenodo.22599367",
+        "inbound_spdx": "CC-BY-4.0",
+        "mode": "DataOrMedia",
+        "outbound_spdx": "Apache-2.0"
+      },
+      {
+        "admitted": true,
+        "cash_outflow_usd": "0.00 USD",
+        "component": "lightkurve-v2",
+        "inbound_spdx": "MIT",
+        "mode": "StaticCode",
+        "outbound_spdx": "Apache-2.0"
+      },
+      {
+        "admitted": true,
+        "cash_outflow_usd": "0.00 USD",
+        "component": "scipy-interpolate",
+        "inbound_spdx": "BSD-3-Clause",
+        "mode": "StaticCode",
+        "outbound_spdx": "Apache-2.0"
+      },
+      {
+        "admitted": true,
+        "cash_outflow_usd": "0.00 USD",
+        "component": "proofgate-core",
+        "inbound_spdx": "MIT",
+        "mode": "StaticCode",
+        "outbound_spdx": "Apache-2.0"
+      }
+    ],
+    "konu5_ecosystem_grants_usd": [
+      {
+        "cash_application_fee_usd": "0.00 USD",
+        "ceiling_usd": "350000.00 USD",
+        "pre_funded_tier_usd": "2000.00 USD",
+        "program_id": "GCP-STARTUP-AI-2026",
+        "source_url": "https://cloud.google.com/startup/ai"
+      },
+      {
+        "cash_application_fee_usd": "0.00 USD",
+        "ceiling_usd": "25000.00 USD",
+        "pre_funded_tier_usd": "25000.00 USD",
+        "program_id": "BSSW-FELLOWSHIP-RSE",
+        "source_url": "https://arxiv.org/html/2211.07436v2"
+      },
+      {
+        "cash_application_fee_usd": "0.00 USD",
+        "ceiling_usd": "0.00 USD",
+        "pre_funded_tier_usd": "0.00 USD",
+        "program_id": "IRS-FELLOWSHIP-BENCHMARK",
+        "source_url": "https://zenodo.org/records/22599367"
+      }
+    ],
+    "outbound_license": "Apache-2.0",
+    "total_cash_outflow_usd": "0.00 USD"
+  },
+  "chrono_hypermem_ledger": {
+    "bayesian_429_hazard_rational": "3/8",
+    "canonical_sunflower_contradictions": 0,
+    "events": [
+      {
+        "endpoint": "/works?search=zenodo.20932892&per-page=5",
+        "fallback_verified": false,
+        "http_status": 429,
+        "latency_cms": 184235,
+        "latency_ms": "1842.35",
+        "note": "Live OpenAlex HTTP 429 shared IP budget exhausted",
+        "retry_after_sec": 61600,
+        "source": "openalex_unauth_pool",
+        "step_id": "CH-01",
+        "timed_out": false
+      },
+      {
+        "endpoint": "/works?search=zenodo.22599367&per-page=5",
+        "fallback_verified": false,
+        "http_status": 429,
+        "latency_cms": 161124,
+        "latency_ms": "1611.24",
+        "note": "Live OpenAlex HTTP 429 shared IP budget exhausted",
+        "retry_after_sec": 61599,
+        "source": "openalex_unauth_pool",
+        "step_id": "CH-02",
+        "timed_out": false
+      },
+      {
+        "endpoint": "/works/10.5281/zenodo.20932892",
+        "fallback_verified": false,
+        "http_status": 404,
+        "latency_cms": 540041,
+        "latency_ms": "5400.41",
+        "note": "Crossref 404 (DataCite prefix 10.5281) + timeout backoff window",
+        "retry_after_sec": 0,
+        "source": "crossref_and_timeout_window",
+        "step_id": "CH-03",
+        "timed_out": true
+      },
+      {
+        "endpoint": "https://zenodo.org/api/records/20932892",
+        "fallback_verified": true,
+        "http_status": 200,
+        "latency_cms": 291527,
+        "latency_ms": "2915.27",
+        "note": "Live Zenodo REST API HTTP 200 + Ed25519 JCS verified",
+        "retry_after_sec": 0,
+        "source": "zenodo_datacite_primary_fallback",
+        "step_id": "CH-04",
+        "timed_out": false
+      },
+      {
+        "endpoint": "https://zenodo.org/api/records/22599367",
+        "fallback_verified": true,
+        "http_status": 200,
+        "latency_cms": 72444,
+        "latency_ms": "724.44",
+        "note": "Live Zenodo REST API HTTP 200 + Ed25519 JCS verified",
+        "retry_after_sec": 0,
+        "source": "zenodo_datacite_primary_fallback",
+        "step_id": "CH-05",
+        "timed_out": false
+      }
+    ],
+    "integrity_preserved_pct": 100,
+    "lock80_daily_requests_from_1000": 800,
+    "target_total_latency_cms": 1249371,
+    "target_total_latency_ms": "12493.71",
+    "upstream_429_timeout_penalty_ms": "8854.00",
+    "verified_fallback_recovery_ms": "3639.71"
+  },
+  "cost_usd": "0.00 USD",
+  "omega_lean_oeis_index": [
+    {
+      "description": "10.5281/zenodo.20932892 & arXiv:2611.27680v1 63 non-contaminated B-type stars by variability class",
+      "fingerprint16": "8735f3f93c7e3579",
+      "first_differences": [1, 0, 1, 2, 2, 7, 15],
+      "inclusive_prefix_sums": [1, 3, 5, 8, 13, 20, 34, 63],
+      "length": 8,
+      "non_decreasing": true,
+      "oeis_reference": "A337745 (7-term prefix match [1,2,2,3,5,7,14]; diverges at a(8)=29 vs 20)",
+      "omega_id": "OMEGA-Z20932892-STELLAR-VAR",
+      "sum": 63,
+      "terms": [1, 2, 2, 3, 5, 7, 14, 29]
+    },
+    {
+      "description": "Non-leap year 2026 month lengths backing ProofGate Gregorian date verifier",
+      "fingerprint16": "db9af38a5dce04a2",
+      "first_differences": [-3, 3, -1, 1, -1, 1, 0, -1, 1, -1, 1],
+      "inclusive_prefix_sums": [31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365],
+      "length": 12,
+      "non_decreasing": false,
+      "oeis_reference": "A008685 (exact match)",
+      "omega_id": "OMEGA-GREGORIAN-MONTH-LEN",
+      "sum": 365,
+      "terms": [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    },
+    {
+      "description": "Prefix sums of A008685 yielding doy(2026-06-26)=177 and doy(2026-09-07)=250 (gap=73)",
+      "fingerprint16": "e5e8ffd722811e48",
+      "first_differences": [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30],
+      "inclusive_prefix_sums": [0, 31, 90, 180, 300, 451, 632, 844, 1087, 1360, 1664, 1998],
+      "length": 12,
+      "non_decreasing": true,
+      "oeis_reference": "A061251 (exact match)",
+      "omega_id": "OMEGA-GREGORIAN-CUM-DAYS",
+      "sum": 1998,
+      "terms": [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    },
+    {
+      "description": "Exponential HTTP 429 retry window multiplier in seconds",
+      "fingerprint16": "649080a8bd31c03d",
+      "first_differences": [1, 2, 4, 8, 16, 32, 64],
+      "inclusive_prefix_sums": [1, 3, 7, 15, 31, 63, 127, 255],
+      "length": 8,
+      "non_decreasing": true,
+      "oeis_reference": "A000079 (exact match)",
+      "omega_id": "OMEGA-DYADIC-429-BACKOFF",
+      "sum": 255,
+      "terms": [1, 2, 4, 8, 16, 32, 64, 128]
+    }
+  ],
+  "package_code": "HIBRIT-KESIF-202611300636-9D784B",
+  "signed_zenodo_bundle": {
+    "bitemporal_metrics": {
+      "bitemporal_order_inverted": true,
+      "embargo_or_mint_lag_days_20932892": 147,
+      "tx_inversion_days_22599367_to_20932892": 74,
+      "valid_gap_days_20932892_to_22599367": 73
+    },
+    "merkle_root_hex": "0a2b478e84c9a26ebaef3eca42c906ad86d031acde15e3820e20863f1084b42b",
+    "merkle_root_signature_hex": "02246a06a7b6ce2cc71d449243c721ce4246e5782a178ba07726b25687fee005d371cf05b8dbffc2e0610fc40f9331fb1d24fc6f0751332938e51a589581e40e",
+    "merkle_root_verified": true,
+    "public_key_hex": "6ce45f2bde1165433feb4b713588c0144dc3c7fd6eec2295b424c87d457241f8",
+    "records": [
+      {
+        "created_utc": "2026-11-20T12:55:31Z",
+        "doi": "10.5281/zenodo.20932892",
+        "jcs_sha256": "bd395b82e9b4ed43c54f8891644b909cea193779986c7a530466bee24041233c",
+        "leaf_rfc9162_hex": "a30331f561cd023491aecd74e0dcc42d7f7f058d3c0956f1b2eab48f75c374ba",
+        "publication_date": "2026-06-26",
+        "record_id": 20932892,
+        "signature_ed25519_hex": "25b0ff24e7605cbb42c3b396489c5dd1888e7e17ecd70e826512089b46e993fec910c5167be78986ccfc1d3b8b224bd1b115969e9db462713de157492fe1b108",
+        "tx_doy_2026": 324,
+        "valid_doy_2026": 177,
+        "verified": true
+      },
+      {
+        "created_utc": "2026-09-07T14:31:10Z",
+        "doi": "10.5281/zenodo.22599367",
+        "jcs_sha256": "a340df464ba60d30bc194d620bf78ff9cc36a37c378465533be2c4c045ec53b9",
+        "leaf_rfc9162_hex": "7ef5272ce1a955fd9bf817d0ab6519e1c2da413de89bb7441eb82688f982c7cd",
+        "publication_date": "2026-09-07",
+        "record_id": 22599367,
+        "signature_ed25519_hex": "c423514cc3631b20e6a9063a9e58d8df00f71dabc7b2c9d0eb2b042a63ff12c7f33067e21506a1ffc99ed5b564004a7c49f6bec752448330872bee223e5c9f04",
+        "tx_doy_2026": 250,
+        "valid_doy_2026": 250,
+        "verified": true
+      }
+    ]
+  },
+  "topic_id": "KONU-5-FIRSAT-KOTA-RADARI",
+  "work_id": "IS-K5-ZENODO-ED25519-CHRONO-OMEGA-LAW-9D784B"
+}
