@@ -29,6 +29,7 @@ _CLOUDRUN_RAW_POST_PATHS = set(
     + _v270.SPECGUARD_POST_PATHS_V270
     + _v270.BARTLEBY_POST_PATHS_V270
     + _v270.BRIAR_GUARDED_POST_PATHS_V270
+    + _v270.DECL_AXIOM_PARITY_POST_PATHS_V270
 )
 
 _CLOUDRUN_GET_OR_405_PATHS = (
@@ -37,6 +38,7 @@ _CLOUDRUN_GET_OR_405_PATHS = (
     | set(_v260.V260_OWNED_GET_PATHS)
     | set(_v270.SPECGUARD_GET_PATHS_V270)
     | set(_v270.BARTLEBY_GET_PATHS_V270)
+    | set(_v270.DECL_AXIOM_PARITY_GET_PATHS_V270)
     | _CLOUDRUN_RAW_POST_PATHS
 ) - set(_v240._V230.BRIAR_GET_HEALTH_PATHS + _v240._V230.BRIAR_GET_RULES_PATHS) - {"/health", "/healthz"}
 
@@ -73,6 +75,7 @@ def should_intercept_v240_raw_post(raw_path: str) -> bool:
             | set(_v260.V260_OWNED_GET_PATHS)
             | set(_v270.SPECGUARD_GET_PATHS_V270)
             | set(_v270.BARTLEBY_GET_PATHS_V270)
+            | set(_v270.DECL_AXIOM_PARITY_GET_PATHS_V270)
         )
         - set(_v240._V230.BRIAR_GET_HEALTH_PATHS + _v240._V230.BRIAR_GET_RULES_PATHS)
         - {"/health", "/healthz"}

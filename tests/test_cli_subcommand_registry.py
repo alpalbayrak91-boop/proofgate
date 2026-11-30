@@ -36,6 +36,7 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "check-g77",
     "check-harness-rpc-durable",
     "check-g46-guardaware",
+    "check-decl-axiom-parity",
     "check-parity-v8",
     "check-g72",
     "check-ast-ffsm",
@@ -123,6 +124,7 @@ class TestCliSubcommandRegistry(unittest.TestCase):
             "check-g77",
             "check-harness-rpc-durable",
             "check-g46-guardaware",
+            "check-decl-axiom-parity",
             "check-g72",
             "check-ast-ffsm",
         ):

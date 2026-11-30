@@ -115,6 +115,13 @@ BRIAR_GUARDED_GET_PATHS_V270: Tuple[str, ...] = (
     "/v2/audit/briar-rts/rules",
 )
 
+DECL_AXIOM_PARITY_GET_PATHS_V270: Tuple[str, ...] = (
+    "/v2/health/decl-axiom-parity",
+)
+DECL_AXIOM_PARITY_POST_PATHS_V270: Tuple[str, ...] = (
+    "/v2/decl-axiom-parity",
+)
+
 
 def _load_peer_module(canon: str, names: Sequence[str], rel_paths: Sequence[Path]) -> Optional[Any]:
     for nm in names:
@@ -137,6 +144,15 @@ def _load_peer_module(canon: str, names: Sequence[str], rel_paths: Sequence[Path
 
 
 _HERE = Path(__file__).resolve().parent
+
+_DECL_PARITY_ROUTER_MOD = _load_peer_module(
+    "_proofgate_decl_axiom_parity_router_peer",
+    (
+        "proofgate.decl_axiom_parity_live_router",
+        "decl_axiom_parity_live_router",
+    ),
+    (_HERE / "decl_axiom_parity_live_router.py",),
+)
 
 _V260_MOD = _load_peer_module(
     "_proofgate_v260_peer",
@@ -1202,6 +1218,7 @@ def build_v270_unified_health(endpoint: str = "/v2/audit/health") -> Dict[str, A
             "defects_closed_v270": list(DEFECTS_CLOSED_V270),
             "bartleby_routes": list(BARTLEBY_GET_PATHS_V270 + BARTLEBY_POST_PATHS_V270),
             "specguard_v12_routes": list(SPECGUARD_GET_PATHS_V270 + SPECGUARD_POST_PATHS_V270),
+            "decl_axiom_parity_routes": list(DECL_AXIOM_PARITY_GET_PATHS_V270 + DECL_AXIOM_PARITY_POST_PATHS_V270),
             "currency": "USD",
             "kural3_chr36_bytes": 0,
         }
@@ -1263,6 +1280,38 @@ def handle_unified_v270_http(
                 {"error": "METHOD_NOT_ALLOWED", "allowed": ["GET"], "path": path, "currency": "USD"}
             )
         return 200, jhdr, _canon_json_bytes_v270(build_v270_unified_health(endpoint=path))
+
+    # 1b. DeclAxiomParity v4.0.0 live router routes (/v2/health/decl-axiom-parity, /v2/decl-axiom-parity)
+    if path in DECL_AXIOM_PARITY_GET_PATHS_V270:
+        if method_up != "GET":
+            return 405, jhdr, _canon_json_bytes_v270(
+                {"error": "method_not_allowed", "allowed": ["GET"], "path": path, "currency": "USD"}
+            )
+        if _DECL_PARITY_ROUTER_MOD is None:
+            return 503, jhdr, _canon_json_bytes_v270({"error": "DECL_AXIOM_PARITY_ROUTER_UNAVAILABLE", "currency": "USD"})
+        return 200, {**jhdr, "X-ProofGate-Gate": "DeclAxiomParity-v4.0.0"}, _canon_json_bytes_v270(
+            _DECL_PARITY_ROUTER_MOD.build_health_payload()
+        )
+
+    if path in DECL_AXIOM_PARITY_POST_PATHS_V270:
+        if method_up != "POST":
+            return 405, jhdr, _canon_json_bytes_v270(
+                {"error": "method_not_allowed", "allowed": ["POST"], "path": path, "currency": "USD"}
+            )
+        if _DECL_PARITY_ROUTER_MOD is None:
+            return 503, jhdr, _canon_json_bytes_v270({"error": "DECL_AXIOM_PARITY_ROUTER_UNAVAILABLE", "currency": "USD"})
+        max_bytes = int(getattr(_DECL_PARITY_ROUTER_MOD, "MAX_BODY_BYTES", MAX_HTTP_BODY_BYTES_V270))
+        if len(body_bytes) > max_bytes:
+            return 413, jhdr, _canon_json_bytes_v270({"error": "payload_too_large", "max_bytes": max_bytes})
+        try:
+            parsed_body = json.loads(body_bytes.decode("utf-8"))
+        except Exception:
+            return 400, jhdr, _canon_json_bytes_v270({"error": "invalid_json"})
+        if not isinstance(parsed_body, dict):
+            return 400, jhdr, _canon_json_bytes_v270({"error": "json_object_required"})
+        st_dp, data_dp = _DECL_PARITY_ROUTER_MOD.evaluate_decl_axiom_parity_payload(parsed_body)
+        hdr_dp = shdr if (st_dp == 200 and parsed_body.get("response_format") == "sarif") else jhdr
+        return st_dp, {**hdr_dp, "X-ProofGate-Gate": "DeclAxiomParity-v4.0.0"}, _canon_json_bytes_v270(data_dp)
 
     # 2. SpecGuard v1.2 routes (closes CE12 / D11 HTTP 404)
     if path in (SPECGUARD_GET_PATHS_V270 + SPECGUARD_POST_PATHS_V270):
@@ -1590,6 +1639,8 @@ def build_v270_fastapi_router() -> Any:
         + SPECGUARD_POST_PATHS_V270
         + BRIAR_GUARDED_GET_PATHS_V270
         + BRIAR_GUARDED_POST_PATHS_V270
+        + DECL_AXIOM_PARITY_GET_PATHS_V270
+        + DECL_AXIOM_PARITY_POST_PATHS_V270
         + (_V260_MOD.TRILOGY6_GET_HEALTH_PATHS_V260 if _V260_MOD else ())
         + (_V260_MOD.TRILOGY6_GET_RULES_PATHS_V260 if _V260_MOD else ())
         + (_V260_MOD.V260_OWNED_POST_PATHS if _V260_MOD else ())
