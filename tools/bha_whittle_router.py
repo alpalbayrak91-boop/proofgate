@@ -22,11 +22,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import timezone
 from email.utils import parsedate_to_datetime
+import argparse
 import hashlib
+import pathlib
+import sys
 import json
 import math
 import random
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 VERSION = "1.2.0-bha-whittle-rfc9110-etag-lock80"
 COST_USD = "0.0000 USD"
@@ -443,7 +446,180 @@ def run_self_test() -> Dict[str, Any]:
     return payload
 
 
+def export_audit_bundle(
+    lanes: Sequence[MultiWindowBHALane],
+    now_s: int,
+    *,
+    pool_micro_usd: int = 1_000_000,
+    spent_micro_usd: int = 0,
+    req_micro_usd: int = 0,
+    retry_after_probes: Optional[Sequence[str]] = None,
+    etag_probes: Optional[Sequence[Mapping[str, Any]]] = None,
+    artifact_uri: str = "tools/bha_whittle_router.py",
+) -> Dict[str, Any]:
+    """Export live MultiWindowBHALane + Lock-80 + RFC 9110 state as a SARIF-auditable bundle."""
+    now_i = _req_nonneg_int("now_s", now_s)
+    pool_i = _req_nonneg_int("pool_micro_usd", pool_micro_usd)
+    spent_i = _req_nonneg_int("spent_micro_usd", spent_micro_usd)
+    req_i = _req_nonneg_int("req_micro_usd", req_micro_usd)
+    lane_dicts: List[Dict[str, Any]] = []
+    for ln in lanes:
+        c_rpm, c_rpd, c_tpm = ln.window_headrooms_bps()
+        h_ucb = ln.ucb_hazard_bps()
+        lane_dicts.append(
+            {
+                "lane_id": ln.lane_id,
+                "u": ln.utility_milli,
+                "pen": ln.penalty_milli,
+                "h_ucb": h_ucb,
+                "c_rpm": c_rpm,
+                "c_rpd": c_rpd,
+                "c_tpm": c_tpm,
+                "cd": ln.cooldown_until_s,
+                "overage": ln.overage_micro_usd,
+                "claimed_index": ln.index_at(now_i),
+            }
+        )
+    return {
+        "artifact_uri": artifact_uri,
+        "now_s": now_i,
+        "spend_guard": {
+            "pool_micro_usd": pool_i,
+            "spent_micro_usd": spent_i,
+            "req_micro_usd": req_i,
+        },
+        "retry_after_probes": list(retry_after_probes) if retry_after_probes is not None else ["42", "Wed, 21 Oct 2015 07:28:10 GMT"],
+        "etag_probes": (
+            [dict(p) for p in etag_probes]
+            if etag_probes is not None
+            else [{"stored_etag": '"sha256-clean-v1"', "response_etag": '"sha256-clean-v1"', "status_code": 304}]
+        ),
+        "lanes": lane_dicts,
+    }
+
+
+def _import_sarif_gate() -> Any:
+    """Import proofgate.bha_whittle_sarif_gate whether invoked as module or standalone script."""
+    try:
+        from proofgate import bha_whittle_sarif_gate as gate_mod
+        return gate_mod
+    except ImportError:
+        repo_root = str(pathlib.Path(__file__).resolve().parent.parent)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from proofgate import bha_whittle_sarif_gate as gate_mod
+        return gate_mod
+
+
+def run_router_snapshot_audit(
+    *,
+    now_s: int = 1_700_000_100,
+    artifact_uri: str = "tools/bha_whittle_router.py",
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Build a live BHA-Whittle + ETag 304 + Lock-80 snapshot and audit it to SARIF v2.1.0."""
+    gate_mod = _import_sarif_gate()
+    lanes = [
+        MultiWindowBHALane("cerebras-qwen", "cerebras", 60, 14400, 1_000_000, 1080, 450, 0, 0.05),
+        MultiWindowBHALane("cf-workersai", "cloudflare", 30, 10000, 500_000, 940, 450, 0, 0.08),
+    ]
+    lanes[0].observe(is_429=False, now_s=now_s - 20, tokens_used=800)
+    lanes[1].observe(is_429=True, now_s=now_s - 10, tokens_used=400, retry_after_header="5")
+    etag_cache = ETagConditionalCache()
+    etag_cache.record_response("snapshot-key", 200, '"sha256-snapshot-v1"', 1200, now_s - 20, b'{"ok":true}')
+    tokens_charged, is_304_hit = etag_cache.record_response("snapshot-key", 304, '"sha256-snapshot-v1"', 1200, now_s)
+    assert tokens_charged == 0 and is_304_hit is True
+    selected = select_lane_with_lock80(lanes, now_s=now_s, pool_micro_usd=1_000_000, spent_micro_usd=500_000, req_micro_usd=250_000)
+    assert selected is not None and selected.lane_id == "cerebras-qwen"
+    bundle = export_audit_bundle(
+        lanes,
+        now_s=now_s,
+        pool_micro_usd=1_000_000,
+        spent_micro_usd=500_000,
+        req_micro_usd=250_000,
+        retry_after_probes=["42", "Wed, 21 Oct 2015 07:28:10 GMT"],
+        etag_probes=[{"stored_etag": '"sha256-snapshot-v1"', "response_etag": '"sha256-snapshot-v1"', "status_code": 304}],
+        artifact_uri=artifact_uri,
+    )
+    audit_res = gate_mod.audit_bha_whittle_bundle(bundle, artifact_uri=artifact_uri)
+    audit_res["selected_lane_id"] = selected.lane_id
+    audit_res["etag_304_saved_tokens"] = etag_cache.saved_tpm_tokens
+    sarif_doc = gate_mod.export_bha_whittle_sarif_v210(audit_res, artifact_uri=artifact_uri)
+    return audit_res, sarif_doc
+
+
+def build_cli_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="bha_whittle_router",
+        description="BHA-Whittle v1.2.0 RFC 9110 Retry-After + ETag 304 + Lock-80 router with optional OASIS SARIF v2.1.0 output.",
+    )
+    mode_grp = parser.add_mutually_exclusive_group()
+    mode_grp.add_argument("--self-test", action="store_true", help="Run deterministic router self-test (default when no mode flag is set)")
+    mode_grp.add_argument("--router-snapshot", action="store_true", help="Audit a live MultiWindowBHALane + ETag 304 + Lock-80 snapshot")
+    mode_grp.add_argument("--adversarial-demo", action="store_true", help="Run fail-closed adversarial demo triggering PG-BHAW-001..004 (exit 1)")
+    mode_grp.add_argument("--audit-bundle", type=pathlib.Path, default=None, help="Audit an external BHA-Whittle bundle JSON file")
+    parser.add_argument("--format", choices=("json", "sarif"), default="json", help="Stdout output format (default: json)")
+    parser.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output file path")
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args_list = list(argv) if argv is not None else sys.argv[1:]
+    if not args_list:
+        out = json.dumps(run_self_test(), indent=2, sort_keys=True)
+        assert chr(36) not in out
+        print(out)
+        return 0
+
+    args = build_cli_parser().parse_args(args_list)
+    gate_mod = _import_sarif_gate()
+    artifact_uri = "tools/bha_whittle_router.py"
+
+    if args.adversarial_demo:
+        audit_res = gate_mod.audit_bha_whittle_bundle(
+            gate_mod.build_bha_whittle_adversarial_demo_bundle(),
+            artifact_uri=artifact_uri,
+        )
+        sarif_doc = gate_mod.export_bha_whittle_sarif_v210(audit_res, artifact_uri=artifact_uri)
+        payload: Dict[str, Any] = audit_res
+        rc = 0 if audit_res.get("verdict") == "ACCEPT" else 1
+    elif args.audit_bundle is not None:
+        raw_txt = args.audit_bundle.read_text(encoding="utf-8")
+        if chr(36) in raw_txt:
+            raise ValueError("Forbidden ASCII-36 byte in bundle JSON input")
+        bundle_obj = json.loads(raw_txt)
+        if not isinstance(bundle_obj, dict):
+            raise ValueError("Bundle JSON root must be an object")
+        artifact_uri = str(args.audit_bundle)
+        audit_res = gate_mod.audit_bha_whittle_bundle(bundle_obj, artifact_uri=artifact_uri)
+        sarif_doc = gate_mod.export_bha_whittle_sarif_v210(audit_res, artifact_uri=artifact_uri)
+        payload = audit_res
+        rc = 0 if audit_res.get("verdict") == "ACCEPT" else 1
+    elif args.router_snapshot:
+        audit_res, sarif_doc = run_router_snapshot_audit(artifact_uri=artifact_uri)
+        payload = audit_res
+        rc = 0 if audit_res.get("verdict") == "ACCEPT" else 1
+    else:
+        st_payload = run_self_test()
+        audit_res, sarif_doc = run_router_snapshot_audit(artifact_uri=artifact_uri)
+        st_payload["sarif_audit_verdict"] = audit_res["verdict"]
+        st_payload["sarif_merkle_root"] = audit_res["rfc6962_merkle_root"]
+        payload = st_payload
+        rc = 0 if (st_payload.get("ok") and audit_res.get("verdict") == "ACCEPT") else 1
+
+    sarif_txt = json.dumps(sarif_doc, indent=2, sort_keys=True, ensure_ascii=True)
+    assert chr(36) not in sarif_txt
+    if args.sarif_out is not None:
+        args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+        args.sarif_out.write_text(sarif_txt + "\n", encoding="utf-8")
+
+    if args.format == "sarif":
+        print(sarif_txt)
+    else:
+        json_txt = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True)
+        assert chr(36) not in json_txt
+        print(json_txt)
+    return rc
+
+
 if __name__ == "__main__":
-    out = json.dumps(run_self_test(), indent=2, sort_keys=True)
-    assert chr(36) not in out
-    print(out)
+    raise SystemExit(main())

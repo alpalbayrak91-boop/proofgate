@@ -69,5 +69,37 @@ class TestCliCheckBhaWhittle(unittest.TestCase):
         self.assertEqual(bha_whittle_5ring_gate_bps(100, 100, 100, 100, 100), 100000)
 
 
+    def test_action_runner_check_bha_whittle_sarif_zero_chr36(self) -> None:
+        import os
+        from proofgate.action_runner import run_from_env as action_main
+
+        with tempfile.TemporaryDirectory() as td:
+            sarif_p = pathlib.Path(td) / "action_bha.sarif"
+            env_patch = {
+                "INPUT_MODE": "check-bha-whittle",
+                "INPUT_TARGET": "--self-test",
+                "INPUT_FORMAT": "json",
+                "INPUT_SARIF_OUT": str(sarif_p),
+            }
+            old_env = {k: os.environ.get(k) for k in env_patch}
+            try:
+                os.environ.update(env_patch)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = action_main()
+            finally:
+                for k, v in old_env.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+            self.assertEqual(rc, 0)
+            self.assertNotIn(chr(36), buf.getvalue())
+            self.assertEqual(json.loads(buf.getvalue())["verdict"], "ACCEPT")
+            raw_sarif = sarif_p.read_text(encoding="utf-8")
+            self.assertNotIn(chr(36), raw_sarif)
+            self.assertEqual(json.loads(raw_sarif)["version"], "2.1.0")
+
+
 if __name__ == "__main__":
     unittest.main()
