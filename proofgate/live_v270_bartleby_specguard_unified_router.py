@@ -183,7 +183,6 @@ _G84_BRIAR_MOD = _load_peer_module(
     (
         _HERE / "g84_briar_depictive_iai_cloudrun_router.py",
         _HERE.parent / "proofgate" / "g84_briar_depictive_iai_cloudrun_router.py",
-        Path("/home/alp/dunyalab/deploy/proofgate_live/proofgate/g84_briar_depictive_iai_cloudrun_router.py"),
     ),
 )
 
