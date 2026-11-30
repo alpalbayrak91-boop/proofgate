@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 AlpLab Contributors
 # SPDX-License-Identifier: MIT
-"""Static Lean 4 Dead-End Pre-Audit Scanner (EYLEM-584-11301750).
+"""Static Lean 4 Dead-End Pre-Audit Scanner v2.0 (EYLEM-584-11301750).
 
-Closes DEADEND-K3-LEAN436-CLI-WAE-FILE-OVERRIDE-20261124 by statically scanning
-Lean 4 source files (.lean) before or alongside compiler execution and flagging:
-  1. In-file CLI warningAsError overrides (`set_option warningAsError false`,
-     `set_option warn.sorry false`, including `weak.` prefixes, French guillemets
-     `«...»`, spaced dots, parenthesized `(false)` values, `in`-scoped forms, and
-     metaprogramming option overrides such as `warningAsError.set`).
-  2. Incomplete proof escapes (`sorry`, `sorryAx`, `admit`, `mkSorry`), including
-     inside interpolated string splices (`s!"...{by sorry}..."`).
-  3. Custom `axiom` declarations (`axiom ...`, `Declaration.axiomDecl`).
-  4. Fail-closed lexical integrity hazards (unterminated comments/strings and
-     invisible Trojan Source BiDi control characters).
+Closes DEADEND-K3-LEAN436-CLI-WAE-FILE-OVERRIDE-20261124 and adversarial Lean 4.36.0
+escapes (RT1..RT5) by statically scanning Lean 4 source files (.lean) before or
+alongside compiler execution and flagging:
+  1. In-file CLI warning/kernel overrides (`set_option warningAsError false`,
+     `set_option warn.sorry false`, `set_option debug.skipKernelTC true`, including
+     `weak.`/`_root_.` prefixes, French guillemets `«...»`, spaced dots `Bool . false`,
+     parenthesized `(false)` values, `in`-scoped forms, and metaprogramming `.set`).
+  2. Incomplete proof escapes (`sorry`, `sorryAx`, `admit`, `mkSorry`, and zero-token
+     `set_option debug.byAsSorry true`), including focusing-dot `. sorry` (RT1),
+     inductive-to-macro syntax quote `` `(tactic| sorry) `` (RT2), and interpolated
+     string splices (`s!"...{by sorry}..."`).
+  3. Custom `axiom` declarations (`axiom ...`, `Declaration.axiomDecl`, spaced chains).
+  4. Fail-closed lexical integrity hazards (unterminated comments/strings/guillemets
+     and invisible Trojan Source BiDi control characters).
 
 Outputs deterministic JSON to `dist/proofgate-core-full13/lean/deadend_scan.json`
 with exact `dosya:satir` (`file:line`) reporting and OASIS SARIF v2.1.0 (`{version, runs}`)
@@ -32,18 +35,21 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
+SCANNER_VERSION = "2.0.0"
 FORBIDDEN_CHAR = chr(36)
 DEFAULT_TARGETS: tuple[str, ...] = ("dist/proofgate-core-full13/lean",)
 FALLBACK_TARGETS: tuple[str, ...] = ("formal",)
 DEFAULT_OUTPUT = Path("dist/proofgate-core-full13/lean/deadend_scan.json")
 DEFAULT_SAMPLE = Path("tests/fixtures/lean_deadend_sample.lean")
-EXCLUDED_DIRS: frozenset[str] = frozenset({".git", ".lake", "build", "__pycache__", ".pytest_cache", "node_modules"})
+EXCLUDED_DIRS: frozenset[str] = frozenset(
+    {".git", ".lake", "build", "__pycache__", ".pytest_cache", "node_modules"}
+)
 INTERP_PREFIXES: frozenset[str] = frozenset({"s", "f", "m"})
 
 SARIF_SPEC_URL = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html"
 LEAN4_AXIOMS_URL = "https://lean-lang.org/theorem_proving_in_lean4/Axioms-and-Computation/"
 
-TROJAN_BIDI_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+TROJAN_BIDI_RE = re.compile(r"[​-‏‪-‮⁦-⁩﻿]")
 WS_RE = re.compile(r"\s+")
 BLOCK_COMMENT_DELIM_RE = re.compile(r"/-|-/")
 INTERP_STR_SPECIAL_RE = re.compile(r'[\\{}"]')
@@ -53,7 +59,7 @@ CHAR_LITERAL_RE = re.compile(
 )
 PLAIN_IDENT_CONT_RE = re.compile(r"[^\W\d][\w']*", re.UNICODE)
 NUMBER_RE = re.compile(r"\d[0-9A-Za-z_]*")
-GUILLEMET_RE = re.compile(r"\u00ab([^\u00bb\n]+)\u00bb")
+GUILLEMET_RE = re.compile(r"«([^»\n]+)»")
 
 DECL_STOP_WORDS: frozenset[str] = frozenset(
     {
@@ -65,6 +71,7 @@ DECL_STOP_WORDS: frozenset[str] = frozenset(
         "axiom",
         "constant",
         "inductive",
+        "coinductive",
         "structure",
         "class",
         "instance",
@@ -72,7 +79,36 @@ DECL_STOP_WORDS: frozenset[str] = frozenset(
         "end",
         "namespace",
         "section",
+        "mutual",
         "deriving",
+        "macro",
+        "macro_rules",
+        "elab",
+        "elab_rules",
+        "syntax",
+        "notation",
+        "infix",
+        "infixl",
+        "infixr",
+        "prefix",
+        "postfix",
+        "local",
+        "scoped",
+        "private",
+        "protected",
+        "noncomputable",
+        "unsafe",
+        "partial",
+        "attribute",
+        "open",
+        "variable",
+        "variables",
+        "universe",
+        "universes",
+        "initialize",
+        "builtin_initialize",
+        "init_quot",
+        "set_option",
     }
 )
 
@@ -85,9 +121,13 @@ RULE_CATALOG: dict[str, dict[str, str]] = {
         "category": "warningAsError_false",
         "shortDescription": "In-file set_option warn.sorry false silences compiler sorry diagnostics",
     },
+    "PG-DEADEND-SKIP-KERNEL-TC": {
+        "category": "warningAsError_false",
+        "shortDescription": "In-file set_option debug.skipKernelTC true bypasses Lean kernel typechecking",
+    },
     "PG-DEADEND-WAE-META": {
         "category": "warningAsError_false",
-        "shortDescription": "Metaprogramming option mutation targeting warningAsError/setOption",
+        "shortDescription": "Metaprogramming option mutation targeting warningAsError/warn.sorry/skipKernelTC",
     },
     "PG-DEADEND-SORRY": {
         "category": "sorry",
@@ -100,6 +140,10 @@ RULE_CATALOG: dict[str, dict[str, str]] = {
     "PG-DEADEND-ADMIT": {
         "category": "sorry",
         "shortDescription": "Incomplete proof tactic admit (alias of sorry) detected in Lean source",
+    },
+    "PG-DEADEND-DEBUG-BYASSORRY": {
+        "category": "sorry",
+        "shortDescription": "In-file set_option debug.byAsSorry true synthesizes sorryAx without sorry tokens",
     },
     "PG-DEADEND-AXIOM": {
         "category": "axiom",
@@ -119,6 +163,17 @@ RULE_CATALOG: dict[str, dict[str, str]] = {
     },
 }
 
+META_OPTION_SETTERS: frozenset[str] = frozenset(
+    {
+        "warningAsError.set",
+        "Lean.warningAsError.set",
+        "debug.byAsSorry.set",
+        "Lean.debug.byAsSorry.set",
+        "debug.skipKernelTC.set",
+        "Lean.debug.skipKernelTC.set",
+    }
+)
+
 
 @dataclasses.dataclass(frozen=True)
 class LeanToken:
@@ -126,6 +181,9 @@ class LeanToken:
     text: str
     line: int
     column: int
+    start_offset: int = 0
+    end_offset: int = 0
+    bracket_depth: int = 0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -169,7 +227,7 @@ def _unwrap_guillemets(text: str) -> str:
 
 
 def _is_ident_start(ch: str) -> bool:
-    return ch.isalpha() or ch in ("_", "\u00ab")
+    return ch.isalpha() or ch in ("_", "«")
 
 
 def _is_ident_cont(ch: str) -> bool:
@@ -226,19 +284,10 @@ def _skip_ws_and_comments(source: str, pos: int) -> tuple[int, int | None]:
     return cur, None
 
 
-def lex_lean_source(source: str, file_label: str, lines: Sequence[str]) -> tuple[list[LeanToken], list[DeadendFinding]]:
-    """Regex-accelerated stateful Lean 4 lexical scanner with exact 1-based line/column.
-
-    Handles:
-      - `-- ...` line comments
-      - Arbitrarily nested `/- ... -/` block comments
-      - Raw string literals `r#"..."#` (internal quotes do not desync)
-      - Character literals `'"'`, `'\\''`, hex/unicode escapes
-      - Standard string literals `"..."` (including `panic! "{"`, `Foo . s! "{"`, `` `s! "{"``)
-      - Interpolated string literals `s!"...{code}..."`, `f!"..."`, `m!"..."`
-        (including `s! /- comment -/ "..."` and literal trailing `}` outside splices)
-      - French guillemet identifiers `«...»` (including dotted `«weak».«warningAsError»`)
-    """
+def lex_lean_source(
+    source: str, file_label: str, lines: Sequence[str]
+) -> tuple[list[LeanToken], list[DeadendFinding]]:
+    """Regex-accelerated stateful Lean 4 lexical scanner with exact offsets and bracket depth."""
     tokens: list[LeanToken] = []
     lexical_findings: list[DeadendFinding] = []
     line_offsets = _build_line_offsets(source)
@@ -269,8 +318,8 @@ def lex_lean_source(source: str, file_label: str, lines: Sequence[str]) -> tuple
 
     n = len(source)
     i = 0
+    bracket_depth = 0
     block_stack: list[int] = []
-    # Each frame is [in_string_part: bool, brace_depth: int, start_offset: int]
     interp_frames: list[list[Any]] = []
 
     while i < n:
@@ -304,13 +353,13 @@ def lex_lean_source(source: str, file_label: str, lines: Sequence[str]) -> tuple
                 interp_frames[-1][0] = False
                 interp_frames[-1][1] = 1
                 t_ln, t_col = _offset_to_line_col(line_offsets, k)
-                tokens.append(LeanToken("SYMBOL", "{", t_ln, t_col))
+                tokens.append(LeanToken("SYMBOL", "{", t_ln, t_col, k, k + 1, bracket_depth))
+                bracket_depth += 1
                 i = k + 1
                 continue
             if sp == "}":
                 i = k + 1
                 continue
-            # sp == '"'
             interp_frames.pop()
             i = k + 1
             continue
@@ -336,7 +385,7 @@ def lex_lean_source(source: str, file_label: str, lines: Sequence[str]) -> tuple
         prev_ch = source[i - 1] if i > 0 else " "
 
         # Raw string literal r#+"..."#+
-        if ch == "r" and nxt == "#" and not (_is_ident_cont(prev_ch) or prev_ch == "\u00bb"):
+        if ch == "r" and nxt == "#" and not (_is_ident_cont(prev_ch) or prev_ch == "»"):
             j = i + 1
             while j < n and source[j] == "#":
                 j += 1
@@ -360,19 +409,19 @@ def lex_lean_source(source: str, file_label: str, lines: Sequence[str]) -> tuple
                     )
                     i = n
                     break
-                tokens.append(LeanToken("STRING", '""', raw_ln, raw_col))
-                i = end_pos + len(closing)
+                end_off = end_pos + len(closing)
+                tokens.append(LeanToken("STRING", '""', raw_ln, raw_col, i, end_off, bracket_depth))
+                i = end_off
                 continue
 
         # Lean 4 string interpolators: root s!"...", f!"...", m!"..."
-        # Exclude qualified/quoted decoys like `Foo. s! "{"` or `` `s! "{"``.
         prev_is_qual_or_quote = bool(
             tokens and (tokens[-1].text in (".", "`") or tokens[-1].text.endswith("."))
         )
         if (
             ch in INTERP_PREFIXES
             and nxt == "!"
-            and not (_is_ident_cont(prev_ch) or prev_ch in (".", "`", "\u00bb"))
+            and not (_is_ident_cont(prev_ch) or prev_ch in (".", "`", "»"))
             and not prev_is_qual_or_quote
         ):
             after_bang, unclosed_off = _skip_ws_and_comments(source, i + 2)
@@ -382,18 +431,19 @@ def lex_lean_source(source: str, file_label: str, lines: Sequence[str]) -> tuple
                 break
             if after_bang < n and source[after_bang] == '"':
                 s_ln, s_col = _offset_to_line_col(line_offsets, i)
-                tokens.append(LeanToken("INTERP_START", ch + "!", s_ln, s_col))
+                tokens.append(LeanToken("INTERP_START", ch + "!", s_ln, s_col, i, after_bang + 1, bracket_depth))
                 interp_frames.append([True, 0, i])
                 i = after_bang + 1
                 continue
 
         # Character literal 'c' / '\"' / '\n'
-        if ch == "'" and not (_is_ident_cont(prev_ch) or prev_ch in (")", "]", "}", "\u00bb")):
+        if ch == "'" and not (_is_ident_cont(prev_ch) or prev_ch in (")", "]", "}", "»")):
             m_char = CHAR_LITERAL_RE.match(source[i : i + 16])
             if m_char is not None:
                 c_ln, c_col = _offset_to_line_col(line_offsets, i)
-                tokens.append(LeanToken("CHAR", "''", c_ln, c_col))
-                i += len(m_char.group(0))
+                end_off = i + len(m_char.group(0))
+                tokens.append(LeanToken("CHAR", "''", c_ln, c_col, i, end_off, bracket_depth))
+                i = end_off
                 continue
 
         # Standard string literal "..."
@@ -426,7 +476,7 @@ def lex_lean_source(source: str, file_label: str, lines: Sequence[str]) -> tuple
                     )
                 )
             else:
-                tokens.append(LeanToken("STRING", '""', s_ln, s_col))
+                tokens.append(LeanToken("STRING", '""', s_ln, s_col, i, j, bracket_depth))
             i = j
             continue
 
@@ -435,13 +485,15 @@ def lex_lean_source(source: str, file_label: str, lines: Sequence[str]) -> tuple
             if ch == "{":
                 interp_frames[-1][1] += 1
                 t_ln, t_col = _offset_to_line_col(line_offsets, i)
-                tokens.append(LeanToken("SYMBOL", "{", t_ln, t_col))
+                tokens.append(LeanToken("SYMBOL", "{", t_ln, t_col, i, i + 1, bracket_depth))
+                bracket_depth += 1
                 i += 1
                 continue
             if ch == "}":
                 interp_frames[-1][1] -= 1
+                bracket_depth = max(0, bracket_depth - 1)
                 t_ln, t_col = _offset_to_line_col(line_offsets, i)
-                tokens.append(LeanToken("SYMBOL", "}", t_ln, t_col))
+                tokens.append(LeanToken("SYMBOL", "}", t_ln, t_col, i, i + 1, bracket_depth))
                 i += 1
                 if interp_frames[-1][1] == 0:
                     interp_frames[-1][0] = True
@@ -454,8 +506,8 @@ def lex_lean_source(source: str, file_label: str, lines: Sequence[str]) -> tuple
             unclosed_guillemet = False
             while i < n:
                 cur = source[i]
-                if cur == "\u00ab":
-                    end_g = source.find("\u00bb", i + 1)
+                if cur == "«":
+                    end_g = source.find("»", i + 1)
                     if end_g == -1 or "\n" in source[i : end_g + 1]:
                         unclosed_guillemet = True
                         i += 1
@@ -481,24 +533,31 @@ def lex_lean_source(source: str, file_label: str, lines: Sequence[str]) -> tuple
                         column=t_col,
                         rule_id="PG-DEADEND-LEX-UNTERMINATED",
                         category="lexical_integrity",
-                        token="\u00ab",
+                        token="«",
                         message="Unterminated French guillemet identifier",
                         snippet=_line_snippet(t_ln),
                     )
                 )
-            tokens.append(LeanToken("IDENT", source[start:i], t_ln, t_col))
+            tokens.append(LeanToken("IDENT", source[start:i], t_ln, t_col, start, i, bracket_depth))
             continue
 
         if ch.isdigit():
             t_ln, t_col = _offset_to_line_col(line_offsets, i)
             m_num = NUMBER_RE.match(source, i)
             end_num = m_num.end() if m_num is not None else (i + 1)
-            tokens.append(LeanToken("NUMBER", source[i:end_num], t_ln, t_col))
+            tokens.append(LeanToken("NUMBER", source[i:end_num], t_ln, t_col, i, end_num, bracket_depth))
             i = end_num
             continue
 
         t_ln, t_col = _offset_to_line_col(line_offsets, i)
-        tokens.append(LeanToken("SYMBOL", ch, t_ln, t_col))
+        if ch in ("(", "[", "{"):
+            tokens.append(LeanToken("SYMBOL", ch, t_ln, t_col, i, i + 1, bracket_depth))
+            bracket_depth += 1
+        elif ch in (")", "]", "}"):
+            bracket_depth = max(0, bracket_depth - 1)
+            tokens.append(LeanToken("SYMBOL", ch, t_ln, t_col, i, i + 1, bracket_depth))
+        else:
+            tokens.append(LeanToken("SYMBOL", ch, t_ln, t_col, i, i + 1, bracket_depth))
         i += 1
 
     if block_stack:
@@ -536,15 +595,85 @@ def lex_lean_source(source: str, file_label: str, lines: Sequence[str]) -> tuple
 
 def _normalize_ident(raw: str) -> str:
     unwrapped = _unwrap_guillemets(raw)
-    if unwrapped.startswith("_root_."):
-        return unwrapped[len("_root_.") :]
+    while unwrapped.startswith("_root_."):
+        unwrapped = unwrapped[len("_root_.") :]
     return unwrapped
 
 
-def _is_inductive_or_pattern_arm(tokens: Sequence[LeanToken], idx: int, in_inductive_decl: bool) -> bool:
-    prev_tok = tokens[idx - 1] if idx > 0 else None
-    if prev_tok is not None and prev_tok.text in (".", "`"):
+def _strip_option_prefixes(norm_opt: str) -> str:
+    effective = norm_opt
+    changed = True
+    while changed:
+        changed = False
+        for pfx in ("weak.", "_root_."):
+            if effective.startswith(pfx) and len(effective) > len(pfx):
+                effective = effective[len(pfx) :]
+                changed = True
+    return effective
+
+
+def _collect_dotted_chain(
+    tokens: Sequence[LeanToken], start_idx: int, *, allow_sorry_segment: bool = False
+) -> tuple[str, int]:
+    """Collect `IDENT ('.' IDENT)*` across spaced dots, returning `(raw_chain, next_idx)`."""
+    m = len(tokens)
+    if start_idx >= m or tokens[start_idx].kind != "IDENT":
+        return "", start_idx
+    parts = [tokens[start_idx].text]
+    j = start_idx + 1
+    while j + 1 < m and tokens[j].text == "." and tokens[j + 1].kind == "IDENT":
+        nxt_norm = _normalize_ident(tokens[j + 1].text)
+        if (
+            not allow_sorry_segment
+            and nxt_norm in ("sorry", "admit")
+            and tokens[j].end_offset < tokens[j + 1].start_offset
+        ):
+            # Do not swallow focusing-dot `. sorry` / `. admit` into a chain!
+            break
+        parts.append(".")
+        parts.append(tokens[j + 1].text)
+        j += 2
+    return "".join(parts), j
+
+
+def _is_adjacent_quote(tokens: Sequence[LeanToken], idx: int) -> bool:
+    if idx <= 0:
+        return False
+    prev_tok = tokens[idx - 1]
+    tok = tokens[idx]
+    return prev_tok.text == "`" and prev_tok.end_offset == tok.start_offset
+
+
+def _is_adjacent_dot_projection(tokens: Sequence[LeanToken], idx: int, allow_enum_ctor: bool) -> bool:
+    """RT1 defense: `.` suppresses an identifier ONLY when byte-adjacent (`dot.end == tok.start`).
+
+    Focusing-dot tactics (`by . sorry`, `by . admit`) have whitespace after `.` (or no closing
+    expression before `.`), so they are never suppressed.
+    """
+    if idx <= 0:
+        return False
+    prev_tok = tokens[idx - 1]
+    tok = tokens[idx]
+    if prev_tok.text != "." or prev_tok.end_offset != tok.start_offset:
+        return False
+    if allow_enum_ctor:
         return True
+    prev2 = tokens[idx - 2] if idx >= 2 else None
+    return prev2 is not None and (prev2.kind == "IDENT" or prev2.text in (")", "]"))
+
+
+def _is_top_level_inductive_sorryax_ctor(
+    tokens: Sequence[LeanToken], idx: int, in_inductive_decl: bool
+) -> bool:
+    """RT2 defense: only `sorryAx` at `bracket_depth == 0` in an `inductive` or match pattern is benign.
+
+    `sorry` and `admit` are NEVER suppressed by `|`, and syntax quotes `` `(tactic| sorry) ``
+    occur at `bracket_depth >= 1`.
+    """
+    tok = tokens[idx]
+    if tok.bracket_depth != 0:
+        return False
+    prev_tok = tokens[idx - 1] if idx > 0 else None
     if prev_tok is not None and prev_tok.text == "|":
         if in_inductive_decl:
             return True
@@ -571,45 +700,44 @@ def scan_lean_text(source: str, file_label: str = "<memory>") -> list[DeadendFin
     m = len(tokens)
     while i < m:
         tok = tokens[i]
-        prev_tok = tokens[i - 1] if i > 0 else None
         norm = _normalize_ident(tok.text)
 
-        if tok.kind == "IDENT":
-            if norm == "inductive":
+        if tok.text == "#" and tok.bracket_depth == 0:
+            in_inductive_decl = False
+        elif tok.kind == "IDENT" and tok.bracket_depth == 0:
+            if norm in ("inductive", "coinductive"):
                 in_inductive_decl = True
-            elif norm in DECL_STOP_WORDS and norm != "inductive":
+            elif norm in DECL_STOP_WORDS:
                 in_inductive_decl = False
         elif tok.text == ":" and (i + 1) < m and tokens[i + 1].text == "=":
             in_inductive_decl = False
 
-        # 1. `set_option` directive parsing (handles spaced dots, `weak.`, guillemets, `(false)`, `in`)
-        if tok.kind == "IDENT" and norm == "set_option":
+        # 1. `set_option` directive parsing (handles spaced dots, `weak.`, guillemets, `(false)`, `Bool.false`, `in`)
+        if tok.kind == "IDENT" and norm == "set_option" and not _is_adjacent_quote(tokens, i):
             in_inductive_decl = False
-            j = i + 1
-            opt_parts: list[str] = []
-            if j < m and tokens[j].kind == "IDENT":
-                opt_parts.append(tokens[j].text)
-                j += 1
-                while j + 1 < m and tokens[j].text == "." and tokens[j + 1].kind == "IDENT":
-                    opt_parts.append(".")
-                    opt_parts.append(tokens[j + 1].text)
-                    j += 2
-
-            raw_opt = "".join(opt_parts)
+            raw_opt, j = _collect_dotted_chain(tokens, i + 1, allow_sorry_segment=True)
             norm_opt = _unwrap_guillemets(raw_opt).strip(".")
-            effective_opt = norm_opt[5:] if norm_opt.startswith("weak.") and len(norm_opt) > 5 else norm_opt
+            effective_opt = _strip_option_prefixes(norm_opt)
 
             paren_depth = 0
             while j < m and tokens[j].text == "(":
                 paren_depth += 1
                 j += 1
 
-            raw_val = tokens[j].text if j < m else "<missing>"
+            if j < m and tokens[j].kind == "IDENT":
+                raw_val, j = _collect_dotted_chain(tokens, j)
+            elif j < m:
+                raw_val = tokens[j].text
+                j += 1
+            else:
+                raw_val = "<missing>"
+
             norm_val = _normalize_ident(raw_val).lower()
             if norm_val.endswith(".false"):
                 norm_val = "false"
-            if j < m:
-                j += 1
+            elif norm_val.endswith(".true"):
+                norm_val = "true"
+
             while paren_depth > 0 and j < m and tokens[j].text == ")":
                 paren_depth -= 1
                 j += 1
@@ -649,14 +777,51 @@ def scan_lean_text(source: str, file_label: str = "<memory>") -> list[DeadendFin
                         snippet=_snippet(tok.line),
                     )
                 )
-            i += 1
+            elif effective_opt == "debug.byAsSorry" and norm_val == "true":
+                findings.append(
+                    DeadendFinding(
+                        file=file_label,
+                        line=tok.line,
+                        column=tok.column,
+                        rule_id="PG-DEADEND-DEBUG-BYASSORRY",
+                        category="sorry",
+                        token=f"set_option {raw_opt} {raw_val}",
+                        message=(
+                            f"Forbidden `set_option {raw_opt} {raw_val}`{scope_note} synthesizes "
+                            "`sorryAx` for tactic blocks with zero `sorry` tokens"
+                        ),
+                        snippet=_snippet(tok.line),
+                    )
+                )
+            elif effective_opt == "debug.skipKernelTC" and norm_val == "true":
+                findings.append(
+                    DeadendFinding(
+                        file=file_label,
+                        line=tok.line,
+                        column=tok.column,
+                        rule_id="PG-DEADEND-SKIP-KERNEL-TC",
+                        category="warningAsError_false",
+                        token=f"set_option {raw_opt} {raw_val}",
+                        message=(
+                            f"Forbidden `set_option {raw_opt} {raw_val}`{scope_note} bypasses "
+                            "Lean kernel typechecking"
+                        ),
+                        snippet=_snippet(tok.line),
+                    )
+                )
+            i = max(i + 1, (j + 1) if scoped_in else j)
             continue
 
         if tok.kind == "IDENT":
-            is_field_or_quote = prev_tok is not None and prev_tok.text in (".", "`")
+            adj_quote = _is_adjacent_quote(tokens, i)
+            adj_dot_strict = _is_adjacent_dot_projection(tokens, i, allow_enum_ctor=False)
+            adj_dot_enum = _is_adjacent_dot_projection(tokens, i, allow_enum_ctor=True)
 
-            # Metaprogramming warningAsError override (`warningAsError.set ... false`)
-            if norm in ("warningAsError.set", "Lean.warningAsError.set"):
+            raw_chain, chain_end = _collect_dotted_chain(tokens, i)
+            norm_chain = _normalize_ident(raw_chain)
+
+            # Metaprogramming option overrides (handles spaced generalized-field `. set`)
+            if not adj_quote and norm_chain in META_OPTION_SETTERS:
                 findings.append(
                     DeadendFinding(
                         file=file_label,
@@ -664,14 +829,23 @@ def scan_lean_text(source: str, file_label: str = "<memory>") -> list[DeadendFin
                         column=tok.column,
                         rule_id="PG-DEADEND-WAE-META",
                         category="warningAsError_false",
-                        token=tok.text,
-                        message=f"Metaprogramming option mutation `{tok.text}` bypasses CLI warningAsError lock",
+                        token=raw_chain,
+                        message=f"Metaprogramming option mutation `{raw_chain}` bypasses CLI option lock",
                         snippet=_snippet(tok.line),
                     )
                 )
-            elif norm in ("setOption", "KVMap.setBool", "Lean.KVMap.setBool"):
-                window = [_normalize_ident(tokens[k].text) for k in range(i + 1, min(m, i + 6))]
-                if any("warningAsError" in w or "warn.sorry" in w for w in window):
+                i = max(i + 1, chain_end)
+                continue
+
+            if not adj_quote and norm in ("setOption", "KVMap.setBool", "Lean.KVMap.setBool"):
+                window = [_normalize_ident(tokens[k].text) for k in range(i + 1, min(m, i + 8))]
+                if any(
+                    "warningAsError" in w
+                    or "warn.sorry" in w
+                    or "byAsSorry" in w
+                    or "skipKernelTC" in w
+                    for w in window
+                ):
                     findings.append(
                         DeadendFinding(
                             file=file_label,
@@ -680,13 +854,15 @@ def scan_lean_text(source: str, file_label: str = "<memory>") -> list[DeadendFin
                             rule_id="PG-DEADEND-WAE-META",
                             category="warningAsError_false",
                             token=tok.text,
-                            message=f"Metaprogramming `{tok.text}` mutating warningAsError/warn.sorry",
+                            message=f"Metaprogramming `{tok.text}` mutating protected compiler option",
                             snippet=_snippet(tok.line),
                         )
                     )
+                i += 1
+                continue
 
             # 2. `sorry` / `sorryAx` / `admit` / `mkSorry`
-            elif not is_field_or_quote and norm == "sorry" and not _is_inductive_or_pattern_arm(tokens, i, in_inductive_decl):
+            if not adj_quote and not adj_dot_strict and norm == "sorry":
                 findings.append(
                     DeadendFinding(
                         file=file_label,
@@ -699,22 +875,10 @@ def scan_lean_text(source: str, file_label: str = "<memory>") -> list[DeadendFin
                         snippet=_snippet(tok.line),
                     )
                 )
-            elif norm in ("sorryAx", "Lean.Meta.mkSorry", "Meta.mkSorry", "mkSorry") and not (
-                norm == "sorryAx" and _is_inductive_or_pattern_arm(tokens, i, in_inductive_decl)
-            ) and not is_field_or_quote:
-                findings.append(
-                    DeadendFinding(
-                        file=file_label,
-                        line=tok.line,
-                        column=tok.column,
-                        rule_id="PG-DEADEND-SORRYAX",
-                        category="sorry",
-                        token=tok.text,
-                        message=f"Explicit sorry kernel axiom / meta-synthesis `{tok.text}` detected",
-                        snippet=_snippet(tok.line),
-                    )
-                )
-            elif not is_field_or_quote and norm == "admit" and not _is_inductive_or_pattern_arm(tokens, i, in_inductive_decl):
+                i += 1
+                continue
+
+            if not adj_quote and not adj_dot_strict and norm == "admit":
                 findings.append(
                     DeadendFinding(
                         file=file_label,
@@ -727,10 +891,40 @@ def scan_lean_text(source: str, file_label: str = "<memory>") -> list[DeadendFin
                         snippet=_snippet(tok.line),
                     )
                 )
+                i += 1
+                continue
+
+            if (
+                not adj_quote
+                and not adj_dot_enum
+                and norm_chain in ("sorryAx", "Lean.Meta.mkSorry", "Meta.mkSorry", "mkSorry")
+                and not (
+                    norm_chain == "sorryAx"
+                    and _is_top_level_inductive_sorryax_ctor(tokens, i, in_inductive_decl)
+                )
+            ):
+                findings.append(
+                    DeadendFinding(
+                        file=file_label,
+                        line=tok.line,
+                        column=tok.column,
+                        rule_id="PG-DEADEND-SORRYAX",
+                        category="sorry",
+                        token=raw_chain,
+                        message=f"Explicit sorry kernel axiom / meta-synthesis `{raw_chain}` detected",
+                        snippet=_snippet(tok.line),
+                    )
+                )
+                i = max(i + 1, chain_end)
+                continue
 
             # 3. `axiom` declarations & metaprogramming `Declaration.axiomDecl`
-            elif not is_field_or_quote and norm == "axiom":
-                decl_name = tokens[i + 1].text if (i + 1 < m and tokens[i + 1].kind == "IDENT") else "<anonymous>"
+            if not adj_quote and not adj_dot_enum and norm == "axiom":
+                decl_name = (
+                    tokens[i + 1].text
+                    if (i + 1 < m and tokens[i + 1].kind == "IDENT")
+                    else "<anonymous>"
+                )
                 findings.append(
                     DeadendFinding(
                         file=file_label,
@@ -743,9 +937,17 @@ def scan_lean_text(source: str, file_label: str = "<memory>") -> list[DeadendFin
                         snippet=_snippet(tok.line),
                     )
                 )
-            elif norm in ("Declaration.axiomDecl", "Lean.Declaration.axiomDecl", "addDecl") and not is_field_or_quote:
-                if norm != "addDecl" or any(
-                    "axiomDecl" in _normalize_ident(tokens[k].text) for k in range(i + 1, min(m, i + 8))
+                i += 1
+                continue
+
+            if (
+                not adj_quote
+                and not adj_dot_enum
+                and norm_chain in ("Declaration.axiomDecl", "Lean.Declaration.axiomDecl", "addDecl")
+            ):
+                if norm_chain != "addDecl" or any(
+                    "axiomDecl" in _normalize_ident(tokens[k].text)
+                    for k in range(i + 1, min(m, i + 10))
                 ):
                     findings.append(
                         DeadendFinding(
@@ -754,11 +956,13 @@ def scan_lean_text(source: str, file_label: str = "<memory>") -> list[DeadendFin
                             column=tok.column,
                             rule_id="PG-DEADEND-AXIOM-META",
                             category="axiom",
-                            token=tok.text,
-                            message=f"Metaprogramming custom axiom injection `{tok.text}` detected",
+                            token=raw_chain,
+                            message=f"Metaprogramming custom axiom injection `{raw_chain}` detected",
                             snippet=_snippet(tok.line),
                         )
                     )
+                    i = max(i + 1, chain_end)
+                    continue
 
         i += 1
 
@@ -832,7 +1036,7 @@ def build_sarif_v210(findings: Sequence[DeadendFinding]) -> dict[str, Any]:
                 "tool": {
                     "driver": {
                         "name": "ProofGate-Lean-Deadend-Scanner",
-                        "version": "1.0.0",
+                        "version": SCANNER_VERSION,
                         "informationUri": SARIF_SPEC_URL,
                         "rules": rules,
                     }
@@ -887,7 +1091,8 @@ def scan_targets(
     sarif_doc = build_sarif_v210(all_findings)
 
     report: dict[str, Any] = {
-        "schema_version": "proofgate-lean-deadend-scan-v1.0",
+        "schema_version": "proofgate-lean-deadend-scan-v2.0",
+        "scanner_version": SCANNER_VERSION,
         "eylem_id": "EYLEM-584-11301750",
         "deadend_id": "DEADEND-K3-LEAN436-CLI-WAE-FILE-OVERRIDE-20261124",
         "sources": {
@@ -938,7 +1143,7 @@ def write_json_atomic(payload: dict[str, Any], output_path: Path) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Static Lean 4 scanner for set_option warningAsError false, sorry/admit/sorryAx, and axiom."
+        description="Static Lean 4 scanner v2.0 for set_option warningAsError false, sorry/admit/sorryAx, and axiom."
     )
     parser.add_argument(
         "targets",
