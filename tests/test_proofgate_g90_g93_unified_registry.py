@@ -413,3 +413,35 @@ def test_fail_closed_http_boundaries_and_zero_chr36() -> None:
     ):
         p = _ROOT / rel
         assert chr(36) not in p.read_text(encoding="utf-8")
+
+
+import unittest as _unittest_wrap
+
+
+class TestUnittestWrapTestProofgateG90G93UnifiedRegistry(_unittest_wrap.TestCase):
+    """unittest discover gorunurlugu icin sarmalayici (main CI onarimi)."""
+
+    def test_pure_ast_quorum_gate_invariants_and_pbt(self) -> None:
+        test_pure_ast_quorum_gate_invariants_and_pbt()
+
+    def test_registry_discovery_and_unified_health(self) -> None:
+        test_registry_discovery_and_unified_health()
+
+    def test_individual_g90_g91_g92_g93_routes_over_asgi(self) -> None:
+        test_individual_g90_g91_g92_g93_routes_over_asgi()
+
+    def test_real_pr_integration_full_4gate_allow_and_deterministic_receipt(self) -> None:
+        test_real_pr_integration_full_4gate_allow_and_deterministic_receipt()
+
+    def test_real_pr_integration_single_gate_veto_blocks_merge(self) -> None:
+        test_real_pr_integration_single_gate_veto_blocks_merge()
+
+    def test_real_pr_integration_g93_ghostapi_legacy_veto(self) -> None:
+        test_real_pr_integration_g93_ghostapi_legacy_veto()
+
+    def test_fail_closed_http_boundaries_and_zero_chr36(self) -> None:
+        test_fail_closed_http_boundaries_and_zero_chr36()
+
+
+if __name__ == "__main__":
+    _unittest_wrap.main()

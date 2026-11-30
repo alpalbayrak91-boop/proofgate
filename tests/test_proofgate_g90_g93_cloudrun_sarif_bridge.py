@@ -338,3 +338,37 @@ def test_08_zero_chr36_across_all_bridge_artifacts() -> None:
         p = _ROOT / rel
         assert p.is_file(), f"Missing artifact: {rel}"
         assert chr(36) not in p.read_text(encoding="utf-8"), f"chr(36) found in {rel}"
+
+
+import pathlib as _pathlib_wrap
+import tempfile as _tempfile_wrap
+import unittest as _unittest_wrap
+
+
+class TestUnittestWrapProofgateG90G93CloudrunSarifBridge(_unittest_wrap.TestCase):
+    """unittest discover gorunurlugu icin sarmalayici (main CI onarimi)."""
+
+    def test_01_pure_ast_5ring_ci_release_gate_and_500_pbt(self) -> None:
+        test_01_pure_ast_5ring_ci_release_gate_and_500_pbt()
+
+    def test_02_asgi_lifespan_health_rules_and_zero_deletion_hooks(self) -> None:
+        test_02_asgi_lifespan_health_rules_and_zero_deletion_hooks()
+
+    def test_03_e2e_4gate_allow_sarif_and_chunked_determinism(self) -> None:
+        test_03_e2e_4gate_allow_sarif_and_chunked_determinism()
+
+    def test_04_single_gate_veto_returns_422_sarif_and_respects_fail_on_findings(self) -> None:
+        test_04_single_gate_veto_returns_422_sarif_and_respects_fail_on_findings()
+
+    def test_05_security_hardening_cr_h1_to_cr_h4(self) -> None:
+        test_05_security_hardening_cr_h1_to_cr_h4()
+
+    def test_06_rfc6962_merkle_domain_separation_and_tamper_sensitivity(self) -> None:
+        test_06_rfc6962_merkle_domain_separation_and_tamper_sensitivity()
+
+    def test_07_github_action_cli_allow_block_and_error_paths(self) -> None:
+        with _tempfile_wrap.TemporaryDirectory() as d:
+            test_07_github_action_cli_allow_block_and_error_paths(_pathlib_wrap.Path(d))
+
+    def test_08_zero_chr36_across_all_bridge_artifacts(self) -> None:
+        test_08_zero_chr36_across_all_bridge_artifacts()

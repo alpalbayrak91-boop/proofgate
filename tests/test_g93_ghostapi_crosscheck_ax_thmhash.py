@@ -232,3 +232,38 @@ def test_08_zero_chr36_in_g93_artifacts():
     for p in files:
         text = p.read_text(encoding="utf-8")
         assert chr(36) not in text, f"chr(36) found in {p}"
+
+
+import unittest as _unittest_wrap
+
+
+class TestUnittestWrapTestG93GhostapiCrosscheckAxThmhash(_unittest_wrap.TestCase):
+    """unittest discover gorunurlugu icin sarmalayici (main CI onarimi)."""
+
+    def test_01_pure_ast_zero_call_and_6ring_bounds(self) -> None:
+        test_01_pure_ast_zero_call_and_6ring_bounds()
+
+    def test_02_ghostapi_bidirectional_contract_and_disagreement(self) -> None:
+        test_02_ghostapi_bidirectional_contract_and_disagreement()
+
+    def test_03_crosscheck_tropical_cert_valid_and_invalid(self) -> None:
+        test_03_crosscheck_tropical_cert_valid_and_invalid()
+
+    def test_04_ax_cafes_security_hard_gate_and_bloat(self) -> None:
+        test_04_ax_cafes_security_hard_gate_and_bloat()
+
+    def test_05_theorem_hash_modulo_binder_permutation_and_currying(self) -> None:
+        test_05_theorem_hash_modulo_binder_permutation_and_currying()
+
+    def test_06_schur_psd_vendi_vs_clones_and_orthogonal(self) -> None:
+        test_06_schur_psd_vendi_vs_clones_and_orthogonal()
+
+    def test_07_full_audit_and_asgi_endpoints(self) -> None:
+        test_07_full_audit_and_asgi_endpoints()
+
+    def test_08_zero_chr36_in_g93_artifacts(self) -> None:
+        test_08_zero_chr36_in_g93_artifacts()
+
+
+if __name__ == "__main__":
+    _unittest_wrap.main()
