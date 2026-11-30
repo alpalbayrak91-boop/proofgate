@@ -852,6 +852,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_ffsm.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
     p_ffsm.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_cg31 = sub.add_parser(
+        "check-compass-g31",
+        aliases=["compass-g31"],
+        help="Audit Lean Compass G31 v3.2 Guillemet/SecVar/DBM/DeBruijn/TotalDUR + SARIF v2.1.0 & RFC 6962 JCS receipt",
+    )
+    p_cg31.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional .lean file to audit")
+    p_cg31.add_argument("--self-test", dest="cg31_self_test", action="store_true", help="Run clean G31 preset self-test")
+    p_cg31.add_argument("--adversarial-demo", dest="cg31_adv_demo", action="store_true", help="Run adversarial G31 preset demo")
+    p_cg31.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+    p_cg31.add_argument("--receipt-out", type=pathlib.Path, default=None, help="Optional RFC 6962 JCS receipt output path")
+    p_cg31.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     return parser
 
 
@@ -2950,6 +2962,39 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.sarif_out is not None:
             ffsm_argv.extend(["--sarif-out", str(args.sarif_out)])
         return _ffsm_cli_entry(ffsm_argv)
+
+    if args.cmd in ("check-compass-g31", "compass-g31"):
+        from .compass_g31_sarif_jcs_binder import (
+            DEFAULT_ADVERSARIAL_LEAN_SOURCE,
+            DEFAULT_CLEAN_LEAN_SOURCE,
+            bind_compass_g31_sarif_and_jcs_receipt,
+        )
+        if args.cg31_adv_demo:
+            cg31_src = DEFAULT_ADVERSARIAL_LEAN_SOURCE
+            cg31_uri = "formal/AdversarialCompassG31Demo.lean"
+        elif args.path is not None:
+            cg31_src = args.path.read_text(encoding="utf-8")
+            cg31_uri = str(args.path)
+        else:
+            cg31_src = DEFAULT_CLEAN_LEAN_SOURCE
+            cg31_uri = "formal/ProofGateCompassG31Soundness.lean"
+        cg31_bundle = bind_compass_g31_sarif_and_jcs_receipt(cg31_src, artifact_uri=cg31_uri)
+        cg31_sarif_txt = _strip_chr36(json.dumps(cg31_bundle["sarif"], indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(cg31_sarif_txt + chr(10), encoding="utf-8")
+        if args.receipt_out is not None:
+            args.receipt_out.parent.mkdir(parents=True, exist_ok=True)
+            rec_txt = _strip_chr36(json.dumps(cg31_bundle["rfc6962_jcs_receipt"], indent=2, ensure_ascii=False))
+            args.receipt_out.write_text(rec_txt + chr(10), encoding="utf-8")
+        cg31_pub = {k: v for k, v in cg31_bundle.items() if k != "sarif"}
+        if args.format == "sarif":
+            print(cg31_sarif_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(cg31_pub, suite_name="ProofGate.CompassG31")))
+        else:
+            print(_strip_chr36(json.dumps(cg31_pub, indent=2, ensure_ascii=False)))
+        return 0 if cg31_bundle.get("verdict") == "ACCEPT" else 1
 
     return 2
 
