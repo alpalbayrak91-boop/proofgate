@@ -39,6 +39,9 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "check-parity-v8",
     "check-g72",
     "check-ast-ffsm",
+    "check-lsvas",
+    "check-compass-g31",
+    "check-rover-tw4",
 )
 
 
@@ -125,6 +128,9 @@ class TestCliSubcommandRegistry(unittest.TestCase):
             "check-g46-guardaware",
             "check-g72",
             "check-ast-ffsm",
+            "check-lsvas",
+            "check-compass-g31",
+            "check-rover-tw4",
         ):
             self.assertIn(mode, ALLOWED_ACTION_MODES)
 
