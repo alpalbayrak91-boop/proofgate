@@ -119,6 +119,44 @@ jobs:
           python -W error::DeprecationWarning -m proofgate.cli check-ast-ffsm --repo-root . --compare-git refs/remotes/origin/main HEAD --sarif-out sarif-ffsm/pre-merge-ast-ffsm.sarif.json --format json
           python -c "import json, pathlib; files=list(pathlib.Path('sarif-ffsm').glob('*.sarif.json')); assert len(files)==3; [(_ for _ in ()).throw(AssertionError(f)) for f in files if f.read_bytes().count(36)>0 or json.loads(f.read_text())['version']!='2.1.0']"
 
+  sakaguchi-drift-lean436-trust0:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Lean 4.36.0 toolchain via elan
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none --no-modify-path
+          ~/.elan/bin/elan toolchain install leanprover/lean4:v4.36.0
+          ~/.elan/bin/elan default leanprover/lean4:v4.36.0
+          ~/.elan/bin/lean --version
+      - name: Compile ProofGateSakaguchiDriftGuardSoundness.lean with lean --trust=0 -DwarningAsError=true & C++ leanchecker
+        run: |
+          mkdir -p /tmp/pg_skd_olean
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_skd_olean/ProofGateSakaguchiDriftGuardSoundness.olean formal/ProofGateSakaguchiDriftGuardSoundness.lean
+          LEAN_PATH=/tmp/pg_skd_olean ~/.elan/bin/leanchecker ProofGateSakaguchiDriftGuardSoundness
+          python -W error -m proofgate.cli check-kernel formal/ProofGateSakaguchiDriftGuardSoundness.lean --also-static-gate --require-toolchain --format json
+          python -W error -m proofgate.cli check-substance formal/ProofGateSakaguchiDriftGuardSoundness.lean --format json
+      - name: Run Sakaguchi-Kuramoto Drift & Anchored Guard v2.0 Unittest & OASIS SARIF v2.1.0 Gate
+        env:
+          PROOFGATE_REQUIRE_LEAN_TESTS: "1"
+        run: |
+          mkdir -p sarif-skd
+          python -W error::DeprecationWarning -m unittest tests.test_sakaguchi_drift_guard -v
+          python -W error::DeprecationWarning -m proofgate.sakaguchi_drift_guard --self-test --sarif-out sarif-skd/proofgate-sakaguchi-v20.sarif.json --format json
+          python -c "import json, pathlib; f=pathlib.Path('sarif-skd/proofgate-sakaguchi-v20.sarif.json'); assert f.read_bytes().count(36)==0; d=json.loads(f.read_text()); assert d['version']=='2.1.0' and set(d.keys()).issubset({'version','runs','properties'})"
+      - name: Upload Sakaguchi Drift Guard SARIF v2.1.0 to GitHub Code Scanning
+        uses: github/codeql-action/upload-sarif@v3
+        continue-on-error: true
+        with:
+          sarif_file: sarif-skd/proofgate-sakaguchi-v20.sarif.json
+          category: proofgate-sakaguchi-drift-v20
+
   lean-kernel-replay:
     runs-on: ubuntu-latest
     steps:
@@ -139,7 +177,7 @@ jobs:
         env:
           PROOFGATE_REQUIRE_LEAN_TESTS: "1"
           PROOFGATE_REQUIRE_MCP_TESTS: "1"
-      - name: Replay ProofGate-Live v2.5/v2.6/v2.7, SpecGuard v1.2, TVG v3.3 & v2.7.1 CI Soundness (--trust=0 + leanchecker)
+      - name: Replay ProofGate-Live v2.5/v2.6/v2.7, SpecGuard v1.2, TVG v3.3, Sakaguchi Drift v2.0 & v2.7.1 CI Soundness (--trust=0 + leanchecker)
         run: |
           mkdir -p /tmp/pg_ci_olean
           ~/.elan/bin/lean --trust=0 -DwarningAsError=true formal/ProofGateLiveV250Trilogy6ReforgeSoundness.lean
@@ -147,6 +185,8 @@ jobs:
           ~/.elan/bin/lean --trust=0 -DwarningAsError=true formal/ProofGateSpecGuardPreExecV12Soundness.lean
           ~/.elan/bin/lean --trust=0 -DwarningAsError=true formal/ProofGateLiveV270BartlebySpecGuardSoundness.lean
           ~/.elan/bin/lean --trust=0 -DwarningAsError=true formal/ProofGateTvgV33WlEqNormQvsSoundness.lean
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_ci_olean/ProofGateSakaguchiDriftGuardSoundness.olean formal/ProofGateSakaguchiDriftGuardSoundness.lean
+          LEAN_PATH=/tmp/pg_ci_olean ~/.elan/bin/leanchecker ProofGateSakaguchiDriftGuardSoundness
           ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_ci_olean/ProofGateCiV271SarifActionHookSoundness.olean formal/ProofGateCiV271SarifActionHookSoundness.lean
           LEAN_PATH=/tmp/pg_ci_olean ~/.elan/bin/leanchecker ProofGateCiV271SarifActionHookSoundness
           ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_ci_olean/ProofGateAstFfSurfaceMonotonicitySoundness.olean formal/ProofGateAstFfSurfaceMonotonicitySoundness.lean
