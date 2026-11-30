@@ -1,0 +1,13 @@
+name: ProofGate G90-G93 CloudRun SARIF CI
+on:
+  workflow_dispatch:
+jobs:
+  g90-g93-sarif-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run G90-G93 CloudRun SARIF Bridge Unittest
+        run: python -W error::DeprecationWarning -m unittest tests.test_proofgate_g90_g93_cloudrun_sarif_bridge -v
