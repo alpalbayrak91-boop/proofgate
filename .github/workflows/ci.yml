@@ -7,6 +7,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 jobs:
   unit-tests-py310:
     runs-on: ubuntu-latest
@@ -56,6 +59,40 @@ jobs:
         env:
           PROOFGATE_REQUIRE_MCP_TESTS: "1"
 
+  v271-bartleby-tvg-sarif-gate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run ProofGate-Live v2.7.1 Bartleby + SpecGuard v1.2 + Trilogy-6 + Loader-Parity Gate
+        run: |
+          mkdir -p sarif-out
+          python -W error::DeprecationWarning -m proofgate.cli check-v270-bartleby --self-test --check-loader-parity --sarif-out sarif-out/proofgate-v271-bartleby.sarif.json --format json
+      - name: Verify Action Runner Entrypoint on check-v270-bartleby, tvg-audit & heat-vendi-audit
+        run: |
+          INPUT_MODE=check-v270-bartleby INPUT_TARGET=--self-test INPUT_FORMAT=json INPUT_SARIF_OUT=sarif-out/action-v271-bartleby.sarif.json python -W error::DeprecationWarning -m proofgate.action_runner
+          INPUT_MODE=tvg-audit INPUT_TARGET=--self-test INPUT_FORMAT=json INPUT_SARIF_OUT=sarif-out/action-tvg-v33.sarif.json python -W error::DeprecationWarning -m proofgate.action_runner
+          INPUT_MODE=heat-vendi-audit INPUT_TARGET=--self-test INPUT_FORMAT=json INPUT_SARIF_OUT=sarif-out/action-heat-vendi.sarif.json python -W error::DeprecationWarning -m proofgate.action_runner
+      - name: Enforce strict OASIS SARIF v2.1.0 root schema & zero-chr36 hygiene on emitted SARIF
+        run: |
+          python -c "import json, pathlib; files=list(pathlib.Path('sarif-out').glob('*.sarif.json')); assert len(files)==4, files; [(_ for _ in ()).throw(AssertionError(f)) for f in files if f.read_bytes().count(36)>0 or not set(json.loads(f.read_text()).keys()).issubset({'version','runs','properties'})]"
+      - name: Upload SARIF v2.1.0 audit bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: proofgate-v271-sarif-bundle
+          path: sarif-out/*.sarif.json
+      - name: Upload ProofGate v2.7.1 SARIF to GitHub Code Scanning
+        uses: github/codeql-action/upload-sarif@v3
+        continue-on-error: true
+        with:
+          sarif_file: sarif-out/proofgate-v271-bartleby.sarif.json
+          category: proofgate-v271-bartleby-ci
+
   lean-kernel-replay:
     runs-on: ubuntu-latest
     steps:
@@ -76,6 +113,16 @@ jobs:
         env:
           PROOFGATE_REQUIRE_LEAN_TESTS: "1"
           PROOFGATE_REQUIRE_MCP_TESTS: "1"
+      - name: Replay ProofGate-Live v2.5/v2.6/v2.7, SpecGuard v1.2, TVG v3.3 & v2.7.1 CI Soundness (--trust=0 + leanchecker)
+        run: |
+          mkdir -p /tmp/pg_ci_olean
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true formal/ProofGateLiveV250Trilogy6ReforgeSoundness.lean
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true formal/ProofGateLiveV260Trilogy6RouterSoundness.lean
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true formal/ProofGateSpecGuardPreExecV12Soundness.lean
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true formal/ProofGateLiveV270BartlebySpecGuardSoundness.lean
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true formal/ProofGateTvgV33WlEqNormQvsSoundness.lean
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_ci_olean/ProofGateCiV271SarifActionHookSoundness.olean formal/ProofGateCiV271SarifActionHookSoundness.lean
+          LEAN_PATH=/tmp/pg_ci_olean ~/.elan/bin/leanchecker ProofGateCiV271SarifActionHookSoundness
       - name: Verify PG-34 CI v2 certified .olean SHA-256 + StatementPin + C++ leanchecker replay
         run: |
           ~/.elan/bin/elan default leanprover/lean4:v4.36.0

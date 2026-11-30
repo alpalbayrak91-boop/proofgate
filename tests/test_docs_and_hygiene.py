@@ -99,6 +99,8 @@ class TestDocsAndHygiene(unittest.TestCase):
             ("ProofGateRepoReuseD8D14DifferentialSoundness.lean", 11),
             ("ProofGateG77V2HardenedSoundness.lean", 28),
             ("ProofGateV210SfdrBoseBartroffOmniGateSoundness.lean", 24),
+            ("ProofGateSpecGuardPreExecV12Soundness.lean", 34),
+            ("ProofGateCiV271SarifActionHookSoundness.lean", 24),
         ]
         for fname, min_thms in specs:
             lean_text = (REPO_ROOT / "formal" / fname).read_text(encoding="utf-8")
@@ -123,6 +125,14 @@ class TestDocsAndHygiene(unittest.TestCase):
             if forbidden_prefix in txt:
                 leaks.append(rel)
         self.assertEqual(leaks, [], f"Found host path leak in files: {leaks}")
+
+
+    def test_every_test_module_discoverable_by_unittest_ci(self) -> None:
+        from proofgate.v271_ci_sarif_action_hook import audit_unittest_discover_parity
+
+        parity = audit_unittest_discover_parity(REPO_ROOT)
+        self.assertTrue(parity["passed"], f"Test modules invisible to unittest discover: {parity['blind_modules']}")
+        self.assertGreaterEqual(parity["total_unittest_cases"], 360)
 
 
 if __name__ == "__main__":
