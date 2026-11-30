@@ -1,0 +1,132 @@
+{
+  "payload": {
+    "schema_version": "alplab.ed25519.signed_lean_attestation.v1",
+    "paket_kodu": "HIBRIT-KESIF-202611300935-3A84DD",
+    "konu": "KONU-10-DISIPLINLERARASI-BILIM",
+    "hesap": "mahokardas1",
+    "timestamp_utc": "2026-11-30T09:48:05Z",
+    "cost_usd": "0.00 USD",
+    "sources": {
+      "arxiv_2406_01940": {
+        "title": "Process-Driven Autoformalization in Lean 4",
+        "arxiv_url": "https://arxiv.org/abs/2406.01940",
+        "repo_url": "https://github.com/rookie-joe/PDA",
+        "pulled_files": [
+          {
+            "path": "README.md",
+            "bytes": 9793,
+            "sha256": "3e7bf70e74b63c3af1e1ea496ab6fcee6e6eaeafef7def3210ecca46bbcb3ccb",
+            "url": "https://github.com/rookie-joe/PDA/blob/main/README.md"
+          },
+          {
+            "path": "requirements.txt",
+            "bytes": 65,
+            "sha256": "785469c10a4d7e4cb5e7b529d7d60d3086c7b39023df61ca8b5abbf2173fdb36",
+            "url": "https://github.com/rookie-joe/PDA/blob/main/requirements.txt"
+          },
+          {
+            "path": "code/Dataset-Informalization/README.md",
+            "bytes": 1608,
+            "sha256": "bdcd0cc655dfad9a1ad2b4ad5762f8c5f3b3c82b18d99d57a2e921941d91a497",
+            "url": "https://github.com/rookie-joe/PDA/blob/main/code/Dataset-Informalization/README.md"
+          },
+          {
+            "path": "code/Dataset-Informalization/preprocessing.py",
+            "bytes": 2020,
+            "sha256": "68b66da6ef5765a38e626ddc10b39fe1d9614006ed3aaf4e1ae706aa1e82c6d6",
+            "url": "https://github.com/rookie-joe/PDA/blob/main/code/Dataset-Informalization/preprocessing.py"
+          },
+          {
+            "path": "code/Dataset-Informalization/informalization_gemini.py",
+            "bytes": 7608,
+            "sha256": "f6346dd8d56629505f7a27f649d75eb81bf255f8771930cf3d77b4efe138edc5",
+            "url": "https://github.com/rookie-joe/PDA/blob/main/code/Dataset-Informalization/informalization_gemini.py"
+          },
+          {
+            "path": "code/Dataset-Informalization/informalization_openai.py",
+            "bytes": 5139,
+            "sha256": "5a44cea13f22a11f6c1d0075d5d245d7527fc8df78ba863e704cc8df1bbf5590",
+            "url": "https://github.com/rookie-joe/PDA/blob/main/code/Dataset-Informalization/informalization_openai.py"
+          },
+          {
+            "path": "code/Automatic-Lean4-Compilation/todo.py",
+            "bytes": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "url": "https://github.com/rookie-joe/PDA/blob/main/code/Automatic-Lean4-Compilation/todo.py"
+          },
+          {
+            "path": "code/Training-Scripts/todo.py",
+            "bytes": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "url": "https://github.com/rookie-joe/PDA/blob/main/code/Training-Scripts/todo.py"
+          },
+          {
+            "path": "annotation/model_comparison/compute_stats.py",
+            "bytes": 2057,
+            "sha256": "b67031dab48758e1915ff7ec60f63d9fe1cbc16a76b87ca286aa057025a97e0e",
+            "url": "https://github.com/rookie-joe/PDA/blob/main/annotation/model_comparison/compute_stats.py"
+          }
+        ],
+        "audit_finding": "Dataset-Informalization scripts and FormL4 dataset are present; Automatic-Lean4-Compilation/todo.py and Training-Scripts/todo.py are 0-byte placeholders."
+      },
+      "zenodo_22143108": {
+        "title": "Lean 4 Formalization of the Sharp Star Threshold and Nonstar Spectral Extremizers in Induced Hypercube Subgraphs",
+        "author": "Ouyang, Ruochen (UC Davis)",
+        "record_url": "https://zenodo.org/records/22143108",
+        "archive_name": "Ouyang_Hypercube_Lean4_Formalization_2026-08-28.zip",
+        "archive_bytes": 30183242,
+        "archive_md5": "841b27e83261beb49e88d4fb23dca642",
+        "upstream_toolchain": "leanprover/lean4:v4.33.1",
+        "headline_theorem": "HypercubeStar.exactMergedPaper_structural"
+      }
+    },
+    "lean_artifact": {
+      "workspace_path": "lean/Konu10StarThresholdZenodo22143108.lean",
+      "bytes": 10547,
+      "sha256": "aa31312294b9f25729733f6065ca5e3ba59cf83ff239ca7027ab3ae3d1dc623f",
+      "proof_method_audit": {
+        "universal_algebraic_or_omega": [
+          "star_A2_center_exact (all m : Nat)",
+          "fnCharPoly_at_star_bound (all n : Nat)",
+          "fn_strictly_below_star_for_ge_8 (all n >= 8)",
+          "fn_ties_star_at_7",
+          "fn_beats_star_for_4_to_6 (4 <= n <= 6)",
+          "fn_discriminant_lt_star_gap (all n >= 8)",
+          "a18_rational_cut_sq_lt_17",
+          "own_finite_ranges_cover (18 <= n <= 104)",
+          "sharp_threshold_from_interfaces (all n >= 18)"
+        ],
+        "finite_kernel_decide": [
+          "obstruction17_symm / irrefl / normSq=257 / energy=1032 / rayleigh_gt_four / rayleigh_sq_gt_sixteen (Fin 17)",
+          "a18_symm / irrefl / weight_pos / equitable_quotient / collatz_wielandt_cut 81/20 (Fin 18)"
+        ]
+      }
+    },
+    "compile_log": {
+      "compiler_tool": "hub_sandbox_lean",
+      "lean_version": "4.37.0-rc1",
+      "job_id": "k10_star_threshold_z22143108_20261130_v2",
+      "exit_code": 0,
+      "stdout": "'HypercubeStarZenodo22143108.exact_sharp_star_threshold_summary' depends on axioms: [propext,\n Classical.choice,\n Quot.sound]\n",
+      "stderr": "",
+      "truncated": false,
+      "timed_out": false,
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "lake_build_note": "Local sandbox VM has no lean/lake binary and hub_sandbox_lean executes standalone Lean 4.37.0-rc1 kernel verification rather than a multi-file lake project build."
+    }
+  },
+  "signature": {
+    "algorithm": "Ed25519 (RFC 8032)",
+    "canonicalization": "json.dumps(payload, sort_keys=True, separators=(',',':'), ensure_ascii=False)",
+    "payload_sha256": "223572f62cdefa88b1dad026e264456a7cb3d78e3ecce5b39069ca8bd85b1bbd",
+    "public_key_hex": "72827a5997d5681939a5c6f651a5d57748deb362b80ed7a0d15ca0dc8a56af6a",
+    "public_key_b64": "coJ6WZfVaBk5pcb2UaXVd0jes2K4Dteg0Vyg3IpWr2o=",
+    "signature_hex": "f4008711e370a7deffc1506815286c1c89cae7fb083d8b216ad20338051b194531dc82125da4ea7a96414df8d40d845a8b15f5f6e40635f9dd540acc7e8ae70d",
+    "signature_b64": "9ACHEeNwp97/wVBoFShsHInK5/sIPYshatIDOAUbGUUx3IISXaTqepZBTfjUDYRaixX19uQGNfndVArMfornDQ==",
+    "verified": true
+  }
+}
