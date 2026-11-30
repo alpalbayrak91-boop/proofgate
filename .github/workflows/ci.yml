@@ -128,3 +128,4 @@ jobs:
           ~/.elan/bin/elan default leanprover/lean4:v4.36.0
           python -W error -m proofgate.cli check-pg34-ci-v2 --self-test --require-toolchain --sarif-out pg34_ci_v2_selftest.sarif.json --format json
           python -W error -m proofgate.cli check-pg34-ci-v2 formal/StatementPin.lean --require-toolchain --format json
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true formal/ProofGateSakaguchiDriftGuardSoundness.lean
