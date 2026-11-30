@@ -43,6 +43,7 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "check-lsvas",
     "check-compass-g31",
     "check-rover-tw4",
+    "check-loader-vacuous-skip",
 )
 
 
@@ -167,6 +168,7 @@ class TestCliSubcommandRegistry(unittest.TestCase):
             "check-lsvas",
             "check-compass-g31",
             "check-rover-tw4",
+            "check-loader-vacuous-skip",
         ):
             self.assertIn(mode, ALLOWED_ACTION_MODES)
 

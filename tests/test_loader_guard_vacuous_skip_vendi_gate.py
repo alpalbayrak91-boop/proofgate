@@ -224,5 +224,35 @@ class TestLoaderGuardVacuousSkipVendiGate(unittest.TestCase):
             self.assertNotIn(chr(36), p.read_text(encoding="utf-8"), f"chr(36) found in {rel}")
 
 
+    def test_11_proofgate_cli_and_action_runner_integration(self) -> None:
+        import contextlib, io, os
+        from unittest import mock
+        from proofgate.cli import main as pg_cli_main
+        from proofgate.action_runner import ALLOWED_ACTION_MODES, SARIF_OUT_MODES, run_from_env
+
+        self.assertIn("check-loader-vacuous-skip", ALLOWED_ACTION_MODES)
+        self.assertIn("check-loader-vacuous-skip", SARIF_OUT_MODES)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = pg_cli_main(["check-loader-vacuous-skip", "--self-test", "--format", "json"])
+        self.assertEqual(rc, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["verdict"], "ACCEPT")
+
+        act_buf = io.StringIO()
+        env_patch = {
+            "INPUT_MODE": "check-loader-vacuous-skip",
+            "INPUT_TARGET": "--self-test",
+            "INPUT_FORMAT": "json",
+            "INPUT_STRICT": "true",
+            "INPUT_SARIF_OUT": "",
+        }
+        with mock.patch.dict(os.environ, env_patch, clear=False):
+            with contextlib.redirect_stdout(act_buf):
+                rc_act = run_from_env()
+        self.assertEqual(rc_act, 0)
+        self.assertEqual(json.loads(act_buf.getvalue())["verdict"], "ACCEPT")
+
+
 if __name__ == "__main__":
     unittest.main()

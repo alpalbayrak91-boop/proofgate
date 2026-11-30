@@ -193,6 +193,8 @@ jobs:
           LEAN_PATH=/tmp/pg_ci_olean ~/.elan/bin/leanchecker ProofGateAstFfSurfaceMonotonicitySoundness
           ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_ci_olean/ProofGatePytestUnittestParitySoundness.olean formal/ProofGatePytestUnittestParitySoundness.lean
           LEAN_PATH=/tmp/pg_ci_olean ~/.elan/bin/leanchecker ProofGatePytestUnittestParitySoundness
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_ci_olean/ProofGateLoaderGuardVacuousSkipSoundness.olean formal/ProofGateLoaderGuardVacuousSkipSoundness.lean
+          LEAN_PATH=/tmp/pg_ci_olean ~/.elan/bin/leanchecker ProofGateLoaderGuardVacuousSkipSoundness
       - name: Verify PG-34 CI v2 certified .olean SHA-256 + StatementPin + C++ leanchecker replay
         run: |
           ~/.elan/bin/elan default leanprover/lean4:v4.36.0

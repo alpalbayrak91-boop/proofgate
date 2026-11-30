@@ -889,6 +889,16 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_rtw4.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
     p_rtw4.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_lgv = sub.add_parser(
+        "check-loader-vacuous-skip",
+        aliases=["loader-vacuous-skip", "lgv-skip"],
+        help="Audit test modules for unguarded optional imports, vacuous early returns, dual-runner shadows & Vendi VS_2",
+    )
+    p_lgv.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional test Python file to audit")
+    p_lgv.add_argument("--self-test", dest="lgv_self_test", action="store_true", help="Run deterministic Loader-Guard & Anti-Vacuous-Skip self-test")
+    p_lgv.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+    p_lgv.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     return parser
 
 
@@ -3139,6 +3149,46 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(rtw4_rep, indent=2, ensure_ascii=False, allow_nan=False)))
         return 0 if rtw4_rep.get("verdict") == "ACCEPT" else 1
+    if args.cmd in ("check-loader-vacuous-skip", "loader-vacuous-skip", "lgv-skip"):
+        from .loader_guard_vacuous_skip_vendi_gate import (
+            audit_test_loader_guard_soundness,
+            export_lgv_sarif_v210,
+            run_self_test as run_lgv_self_test,
+        )
+
+        lgv_uri = str(args.path) if args.path is not None else "proofgate/loader_guard_vacuous_skip_vendi_gate.py"
+        if args.lgv_self_test or args.path is None:
+            lgv_st = run_lgv_self_test()
+            lgv_rep = dict(lgv_st)
+            lgv_rep["verdict"] = "ACCEPT" if lgv_st.get("status") == "PASS" else "REJECT"
+            lgv_sarif = export_lgv_sarif_v210(lgv_rep, artifact_uri=lgv_uri)
+        else:
+            try:
+                raw_py = args.path.read_text(encoding="utf-8")
+                full_rep = audit_test_loader_guard_soundness(raw_py, lgv_uri)
+                lgv_sarif = full_rep["sarif_v210"]
+                lgv_rep = {k: v for k, v in full_rep.items() if k != "sarif_v210"}
+            except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_LGV_INVALID_INPUT",
+                    str(exc),
+                    fmt=args.format,
+                    artifact_uri=args.path.name,
+                    suite_name="ProofGate.LoaderGuardVacuousSkip",
+                    sarif_out=args.sarif_out,
+                )
+
+        lgv_sarif_txt = _strip_chr36(json.dumps(lgv_sarif, indent=2, ensure_ascii=False, allow_nan=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(lgv_sarif_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(lgv_sarif_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(lgv_rep, suite_name="ProofGate.LoaderGuardVacuousSkip")))
+        else:
+            print(_strip_chr36(json.dumps(lgv_rep, indent=2, ensure_ascii=False, allow_nan=False)))
+        return 0 if lgv_rep.get("verdict") == "ACCEPT" else 1
 
     return 2
 
