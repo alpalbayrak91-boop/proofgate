@@ -252,6 +252,23 @@ def _selftest_g96_gate() -> bool:
     )
 
 
+def _selftest_loader_vacuous_skip_gate() -> bool:
+    from .loader_guard_vacuous_skip_vendi_gate import (
+        audit_test_loader_guard_soundness,
+        build_lgv_adversarial_demo_source,
+        loader_guard_vacuous_skip_5ring_gate_bps,
+        run_self_test as run_lgv_self_test,
+    )
+    st_r = run_lgv_self_test()
+    adv_r = audit_test_loader_guard_soundness(build_lgv_adversarial_demo_source(), "tests/mock_lgv_adv.py")
+    return (
+        st_r.get("status") == "PASS"
+        and st_r.get("verdict") == "ACCEPT"
+        and adv_r.get("verdict") == "REJECT"
+        and loader_guard_vacuous_skip_5ring_gate_bps.__code__.co_names == ()
+    )
+
+
 def run_cli_self_test() -> Dict[str, Any]:
     """Deterministic offline self-test exercising all ProofGate verification layers including AST v3.1 and v13.4.2 SetOption Guard."""
     lean_ok = check_lean_source(
@@ -420,6 +437,7 @@ def run_cli_self_test() -> Dict[str, Any]:
             and parity_v4_bad.score_bps == 4
         ),
         "g96_proofvmm_recursor_bwvendi_gate": _selftest_g96_gate(),
+        "loader_guard_vacuous_skip_vendi_gate": _selftest_loader_vacuous_skip_gate(),
     }
     return {
         "version": "2.1.0",
@@ -888,6 +906,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_rtw4.add_argument("--benchmark-summary", action="store_true", help="Include honest ROVER/chess benchmark & Rust receipt verification summary")
     p_rtw4.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
     p_rtw4.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_lgv = sub.add_parser(
+        "check-loader-vacuous-skip",
+        aliases=["loader-vacuous-skip", "lgv-audit"],
+        help="Audit Python test suites for optional-import crashes, vacuous skip returns, bare test_* shadows & AST Vendi VS_2 (OP-K4-PG-LOADER-VACUOUS-SKIP-VENDI-V1)",
+    )
+    p_lgv.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional Python test file or directory to audit")
+    p_lgv.add_argument("--target", dest="lgv_target_opt", type=pathlib.Path, default=None, help="Optional Python test file or directory (--target alias)")
+    p_lgv.add_argument("--self-test", dest="lgv_self_test", action="store_true", help="Run deterministic OP-K4-PG-LOADER-VACUOUS-SKIP-VENDI-V1 self-test")
+    p_lgv.add_argument("--adversarial-demo", dest="lgv_adv_demo", action="store_true", help="Run adversarial PG-LGV-001..004 demo returning exit code 1")
+    p_lgv.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+    p_lgv.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     return parser
 
@@ -3139,6 +3169,128 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(rtw4_rep, indent=2, ensure_ascii=False, allow_nan=False)))
         return 0 if rtw4_rep.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-loader-vacuous-skip", "loader-vacuous-skip", "lgv-audit"):
+        from .loader_guard_vacuous_skip_vendi_gate import (
+            LGV_FLOOR_PENALTY,
+            LGV_SCORE_MIN,
+            OPERATOR_ID,
+            audit_test_loader_guard_soundness,
+            build_lgv_adversarial_demo_source,
+            export_lgv_sarif_v210,
+            run_self_test as run_lgv_self_test,
+        )
+
+        lgv_target = args.lgv_target_opt if args.lgv_target_opt is not None else args.path
+        if args.lgv_adv_demo:
+            lgv_rep = audit_test_loader_guard_soundness(
+                build_lgv_adversarial_demo_source(),
+                "tests/adversarial_loader_vacuous_skip_demo.py",
+            )
+            lgv_rep.setdefault(
+                "primary_code",
+                lgv_rep["violations"][0] if lgv_rep.get("violations") else "LGV_CLEAN",
+            )
+            lgv_sarif = lgv_rep["sarif_v210"]
+            lgv_pub = {k: v for k, v in lgv_rep.items() if k != "sarif_v210"}
+        elif args.lgv_self_test or lgv_target is None:
+            lgv_pub = dict(run_lgv_self_test())
+            lgv_sarif = export_lgv_sarif_v210(
+                lgv_pub,
+                artifact_uri="proofgate/loader_guard_vacuous_skip_vendi_gate.py",
+            )
+        elif lgv_target.is_dir():
+            py_files = sorted(lgv_target.glob("test_*.py"))
+            if not py_files:
+                return _emit_cli_error(
+                    "REJECT_LGV_EMPTY_DIR",
+                    f"No test_*.py files found in directory: {lgv_target}",
+                    fmt=args.format,
+                    artifact_uri=lgv_target.as_posix(),
+                    suite_name="ProofGate.LoaderGuardVacuousSkip",
+                    sarif_out=args.sarif_out,
+                )
+            all_findings: List[Dict[str, Any]] = []
+            all_violations: List[str] = []
+            mod_summaries: Dict[str, Any] = {}
+            min_bps = 67000
+            for tf in py_files:
+                try:
+                    sub_rep = audit_test_loader_guard_soundness(tf.read_text(encoding="utf-8"), tf.as_posix())
+                except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+                    return _emit_cli_error(
+                        "REJECT_LGV_INVALID_INPUT",
+                        f"Failed to audit {tf}: {exc}",
+                        fmt=args.format,
+                        artifact_uri=tf.as_posix(),
+                        suite_name="ProofGate.LoaderGuardVacuousSkip",
+                        sarif_out=args.sarif_out,
+                    )
+                all_findings.extend(sub_rep["findings"])
+                all_violations.extend(sub_rep["violations"])
+                min_bps = min(min_bps, int(sub_rep["gate_5ring_bps"]))
+                mod_summaries[tf.name] = {
+                    "verdict": sub_rep["verdict"],
+                    "unittest_cases": sub_rep["unittest_cases"],
+                    "bare_top_level_defs": sub_rep["bare_top_level_defs"],
+                    "gate_5ring_bps": sub_rep["gate_5ring_bps"],
+                    "violations": sub_rep["violations"],
+                }
+            dir_verdict = "ACCEPT" if (not all_findings and min_bps >= LGV_SCORE_MIN) else "REJECT"
+            lgv_pub = {
+                "operator_id": OPERATOR_ID,
+                "artifact_uri": lgv_target.as_posix(),
+                "verdict": dir_verdict,
+                "primary_code": all_violations[0] if all_violations else "LGV_DIR_CLEAN",
+                "violation_count": len(all_findings),
+                "violations": all_violations,
+                "findings": all_findings,
+                "module_count": len(py_files),
+                "gate_5ring_bps": min_bps if not all_findings else min(min_bps, LGV_FLOOR_PENALTY),
+                "modules": mod_summaries,
+                "currency": "USD",
+            }
+            lgv_sarif = export_lgv_sarif_v210(lgv_pub, artifact_uri=lgv_target.as_posix())
+        else:
+            try:
+                raw_lgv = lgv_target.read_text(encoding="utf-8")
+                lgv_rep = audit_test_loader_guard_soundness(raw_lgv, lgv_target.as_posix())
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_LGV_FILE_READ_ERROR",
+                    f"Cannot read Python test file {lgv_target}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=lgv_target.as_posix(),
+                    suite_name="ProofGate.LoaderGuardVacuousSkip",
+                    sarif_out=args.sarif_out,
+                )
+            except SyntaxError as exc:
+                return _emit_cli_error(
+                    "REJECT_LGV_SYNTAX_ERROR",
+                    f"Python syntax error in {lgv_target}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=lgv_target.as_posix(),
+                    suite_name="ProofGate.LoaderGuardVacuousSkip",
+                    sarif_out=args.sarif_out,
+                )
+            lgv_rep.setdefault(
+                "primary_code",
+                lgv_rep["violations"][0] if lgv_rep.get("violations") else "LGV_CLEAN",
+            )
+            lgv_sarif = lgv_rep["sarif_v210"]
+            lgv_pub = {k: v for k, v in lgv_rep.items() if k != "sarif_v210"}
+
+        lgv_sarif_txt = _strip_chr36(json.dumps(lgv_sarif, indent=2, ensure_ascii=False, allow_nan=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(lgv_sarif_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(lgv_sarif_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(lgv_pub, suite_name="ProofGate.LoaderGuardVacuousSkip")))
+        else:
+            print(_strip_chr36(json.dumps(lgv_pub, indent=2, ensure_ascii=False, allow_nan=False)))
+        return 0 if lgv_pub.get("verdict") == "ACCEPT" else 1
 
     return 2
 

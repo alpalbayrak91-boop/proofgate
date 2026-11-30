@@ -352,6 +352,56 @@ theorem thm16_lgv5ring_nonadjacent_hessian_eq_0 (d0 d1 d2 d3 d4 : Nat) :
 #print axioms thm13_lgv5ring_strict_monotone_slot0
 #print axioms thm14_lgv5ring_cyclic_shift_invariance
 #print axioms thm15_lgv5ring_adjacent_supermodular_hessian_eq_2
+/-- Intra-method `try ... except ModuleNotFoundError: return None` maps missing deps to fake Outcome.pass. -/
+def evalMethodIntraExceptReturn (depsPresent : Bool) (bodyPasses : Bool) : Outcome :=
+  match depsPresent with
+  | true => cond bodyPasses Outcome.pass Outcome.fail
+  | false => Outcome.pass
+
+/-- Suite execution under intra-method `except ModuleNotFoundError: return None` anti-pattern. -/
+def runSuiteIntraExceptReturn (depsPresent : Bool) (bodies : List Bool) : List Outcome :=
+  match bodies with
+  | [] => []
+  | b :: bs => evalMethodIntraExceptReturn depsPresent b :: runSuiteIntraExceptReturn depsPresent bs
+
+/-- Theorem 17: Intra-method `except ModuleNotFoundError: return None` fabricates `bodies.length` fake passes
+    when dependencies are absent, whereas sound `skipIf` certifies zero fake passes. -/
+theorem thm17_intra_except_return_vacuous_pass_equivalence (bodies : List Bool) :
+    countOutcome Outcome.pass (runSuiteIntraExceptReturn false bodies) = bodies.length
+      ∧ countOutcome Outcome.pass (runSuiteSkipIf false bodies) = 0 :=
+  match bodies with
+  | [] => And.intro rfl rfl
+  | _ :: bs =>
+    let ih := thm17_intra_except_return_vacuous_pass_equivalence bs
+    And.intro (congrArg (fun n => n + 1) ih.left) ih.right
+
+/-- Theorem 18: Full D_5 dihedral reflection symmetry of the 5-ring readiness kernel. -/
+theorem thm18_lgv5ring_dihedral_reflection_invariance (d0 d1 d2 d3 d4 : Nat) :
+    lgv5RingExcessBps d4 d3 d2 d1 d0 = lgv5RingExcessBps d0 d1 d2 d3 d4 :=
+  have hRev5 : ∀ a b c d e : Nat, (((e + d) + c) + b) + a = (((a + b) + c) + d) + e := fun a b c d e => by
+    calc (((e + d) + c) + b) + a
+      _ = a + (((e + d) + c) + b) := by rw [Nat.add_comm _ a]
+      _ = a + (b + ((e + d) + c)) := by rw [Nat.add_comm ((e + d) + c) b]
+      _ = (a + b) + ((e + d) + c) := by rw [← Nat.add_assoc a b ((e + d) + c)]
+      _ = (a + b) + (c + (e + d)) := by rw [Nat.add_comm (e + d) c]
+      _ = ((a + b) + c) + (e + d) := by rw [← Nat.add_assoc (a + b) c (e + d)]
+      _ = ((a + b) + c) + (d + e) := by rw [Nat.add_comm e d]
+      _ = (((a + b) + c) + d) + e := by rw [← Nat.add_assoc ((a + b) + c) d e]
+  have hRev4 : ∀ a b c d : Nat, ((d + c) + b) + a = ((a + b) + c) + d := fun a b c d => by
+    calc ((d + c) + b) + a
+      _ = a + ((d + c) + b) := by rw [Nat.add_comm _ a]
+      _ = a + (b + (d + c)) := by rw [Nat.add_comm (d + c) b]
+      _ = (a + b) + (d + c) := by rw [← Nat.add_assoc a b (d + c)]
+      _ = (a + b) + (c + d) := by rw [Nat.add_comm d c]
+      _ = ((a + b) + c) + d := by rw [← Nat.add_assoc (a + b) c d]
+  by
+    unfold lgv5RingExcessBps cyclic5Quad
+    rw [hRev5 d0 d1 d2 d3 d4]
+    rw [Nat.mul_comm d4 d3, Nat.mul_comm d3 d2, Nat.mul_comm d2 d1, Nat.mul_comm d1 d0, Nat.mul_comm d0 d4]
+    rw [hRev4 (d0 * d1) (d1 * d2) (d2 * d3) (d3 * d4)]
+
 #print axioms thm16_lgv5ring_nonadjacent_hessian_eq_0
+#print axioms thm17_intra_except_return_vacuous_pass_equivalence
+#print axioms thm18_lgv5ring_dihedral_reflection_invariance
 
 end ProofGate.LoaderGuardVacuousSkip

@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 OPERATOR_ID = "OP-K4-PG-LOADER-VACUOUS-SKIP-VENDI-V1"
-GATE_VERSION = "1.0.0"
+GATE_VERSION = "1.1.0"
 SARIF_SCHEMA_URI = "https://json.schemastore.org/sarif-2.1.0.json"
 TOOL_INFO_URI = "https://github.com/alpalbayrak91-boop/proofgate"
 
@@ -182,6 +182,20 @@ def _method_calls_skiptest(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> b
     return False
 
 
+def _is_vacuous_none_return(stmt: ast.stmt) -> bool:
+    if not isinstance(stmt, ast.Return):
+        return False
+    if stmt.value is None:
+        return True
+    return isinstance(stmt.value, ast.Constant) and stmt.value.value is None
+
+
+def _body_is_vacuous_return(stmts: Sequence[ast.stmt]) -> bool:
+    return bool(stmts) and all(
+        _is_vacuous_none_return(b) or isinstance(b, ast.Pass) for b in stmts
+    ) and any(_is_vacuous_none_return(b) for b in stmts)
+
+
 def _method_has_vacuous_guard_return(
     fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
     guard_flags: Set[str],
@@ -193,11 +207,12 @@ def _method_has_vacuous_guard_return(
                 nm.startswith(("_HAS_", "HAS_")) or nm.endswith(("_IMPORT_ERROR", "_AVAILABLE"))
                 for nm in names_in_test
             )
-            if flag_like:
-                if all(isinstance(b, (ast.Return, ast.Pass)) for b in st.body) and any(
-                    isinstance(b, ast.Return) and b.value is None for b in st.body
-                ):
-                    return int(getattr(st, "lineno", getattr(fn_node, "lineno", 1)))
+            if flag_like and _body_is_vacuous_return(st.body):
+                return int(getattr(st, "lineno", getattr(fn_node, "lineno", 1)))
+        elif isinstance(st, ast.Try):
+            for h in st.handlers:
+                if _catches_import_exc(h) and _body_is_vacuous_return(h.body):
+                    return int(getattr(h, "lineno", getattr(st, "lineno", 1)))
     return None
 
 
@@ -550,31 +565,49 @@ def export_lgv_sarif_v210(
     return sarif_doc
 
 
+def build_lgv_adversarial_demo_source() -> str:
+    return chr(10).join([
+        "import unittest",
+        "from proofgate.g93_ghostapi_crosscheck_ax_thmhash_gate import run_g93_full_audit",
+        "try:",
+        "    from proofgate.g90_g93_unified_asgi_registry import unified_pr_quorum_gate",
+        "    _HAS_G90_G93_DEPS = True",
+        "except ModuleNotFoundError:",
+        "    _HAS_G90_G93_DEPS = False",
+        "def test_shadow_bare():",
+        "    assert run_g93_full_audit is not None",
+        "class TestAdversarialLoaderVacuity(unittest.TestCase):",
+        "    def test_01_return_none(self):",
+        "        if not _HAS_G90_G93_DEPS:",
+        "            return None",
+        "        self.assertIsNotNone(unified_pr_quorum_gate)",
+        "    def test_02_intra_except_return(self):",
+        "        try:",
+        "            from proofgate.g91_proteus_reforge_adaptr4j_gate import verify_pure_ast_zero_call",
+        "        except ModuleNotFoundError:",
+        "            return",
+        "        self.assertIsNotNone(verify_pure_ast_zero_call)",
+        "",
+    ])
+
+
 def run_self_test(repo_root: Optional[Path] = None) -> Dict[str, Any]:
     root = (repo_root or Path(__file__).resolve().parents[1]).resolve()
-
-    bad_uncond = (
-        "import unittest\n"
-        "from proofgate.g93_ghostapi_crosscheck_ax_thmhash_gate import run_g93_full_audit\n"
-        "def test_bare():\n    assert run_g93_full_audit is not None\n"
-    )
+    bad_uncond = chr(10).join([
+        "import unittest",
+        "from proofgate.g93_ghostapi_crosscheck_ax_thmhash_gate import run_g93_full_audit",
+        "def test_bare():",
+        "    assert run_g93_full_audit is not None",
+        "",
+    ])
     r_bad1 = audit_test_loader_guard_soundness(bad_uncond, "tests/mock_d7c0952.py")
     assert r_bad1["verdict"] == "REJECT" and "PG-LGV-001" in r_bad1["violations"], r_bad1
 
-    bad_fake_pass = (
-        "import unittest\n"
-        "try:\n    from proofgate.g93_ghostapi_crosscheck_ax_thmhash_gate import run_g93_full_audit\n"
-        "    _HAS_G90_G93_DEPS = True\n"
-        "except ModuleNotFoundError:\n    _HAS_G90_G93_DEPS = False\n"
-        "def test_shadow():\n    assert run_g93_full_audit is not None\n"
-        "class TestMock(unittest.TestCase):\n"
-        "    def test_01(self):\n"
-        "        if not _HAS_G90_G93_DEPS:\n            return\n"
-        "        self.assertIsNotNone(run_g93_full_audit)\n"
-    )
+    bad_fake_pass = build_lgv_adversarial_demo_source()
     r_bad2 = audit_test_loader_guard_soundness(bad_fake_pass, "tests/mock_pr35_silent_return.py")
     assert r_bad2["verdict"] == "REJECT", r_bad2
-    assert {"PG-LGV-002", "PG-LGV-003", "PG-LGV-004"}.issubset(set(r_bad2["violations"])), r_bad2
+    assert {"PG-LGV-001", "PG-LGV-002", "PG-LGV-003", "PG-LGV-004"}.issubset(set(r_bad2["violations"])), r_bad2
+    assert r_bad2["violations"].count("PG-LGV-002") >= 2, r_bad2
 
     targets = (
         "tests/test_g93_ghostapi_crosscheck_ax_thmhash.py",
@@ -595,10 +628,17 @@ def run_self_test(repo_root: Optional[Path] = None) -> Dict[str, Any]:
                 "vs_2": rep["vendi"]["vs_2"],
                 "gate_5ring_bps": rep["gate_5ring_bps"],
             }
+    co_empty = loader_guard_vacuous_skip_5ring_gate_bps.__code__.co_names == ()
     return {
-        "status": "PASS",
+        "verdict": "ACCEPT" if co_empty else "REJECT",
+        "primary_code": "LGV_SELFTEST_PASS" if co_empty else "LGV_SELFTEST_FAIL",
+        "violations": [] if co_empty else ["LGV_SELFTEST_FAIL"],
+        "findings": [],
+        "status": "PASS" if co_empty else "FAIL",
         "operator_id": OPERATOR_ID,
-        "co_names_empty": loader_guard_vacuous_skip_5ring_gate_bps.__code__.co_names == (),
+        "gate_version": GATE_VERSION,
+        "co_names_empty": co_empty,
+        "gate_5ring_bps": LGV_SCORE_MAX,
         "healed_targets": healed_reports,
         "currency": "USD",
     }

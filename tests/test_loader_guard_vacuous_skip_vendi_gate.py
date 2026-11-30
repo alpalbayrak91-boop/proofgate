@@ -9,6 +9,7 @@ import inspect
 import json
 import math
 import random
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -222,6 +223,122 @@ class TestLoaderGuardVacuousSkipVendiGate(unittest.TestCase):
             p = _ROOT / rel
             self.assertTrue(p.is_file(), f"Missing artifact: {rel}")
             self.assertNotIn(chr(36), p.read_text(encoding="utf-8"), f"chr(36) found in {rel}")
+
+
+    def test_11_referee_d1_return_none_and_d2_intra_except_return_rejected(self) -> None:
+        d1_src = chr(10).join([
+            "import unittest",
+            "try:",
+            "    from proofgate.g93_ghostapi_crosscheck_ax_thmhash_gate import run_g93_full_audit",
+            "    _HAS_DEPS = True",
+            "except ModuleNotFoundError:",
+            "    _HAS_DEPS = False",
+            "@unittest.skipUnless(_HAS_DEPS, 'missing')",
+            "class TestExplicitNone(unittest.TestCase):",
+            "    def test_ret_none(self):",
+            "        if not _HAS_DEPS:",
+            "            return None",
+            "        self.assertIsNotNone(run_g93_full_audit)",
+            "",
+        ])
+        rep_d1 = audit_test_loader_guard_soundness(d1_src, "tests/test_d1_ret_none.py")
+        self.assertEqual(rep_d1["verdict"], "REJECT")
+        self.assertIn("PG-LGV-002", rep_d1["violations"])
+
+        d2_src = chr(10).join([
+            "import unittest",
+            "class TestIntraTryExcept(unittest.TestCase):",
+            "    def test_silent_except_return(self):",
+            "        try:",
+            "            from proofgate.g93_ghostapi_crosscheck_ax_thmhash_gate import run_g93_full_audit",
+            "        except ModuleNotFoundError:",
+            "            return",
+            "        self.assertIsNotNone(run_g93_full_audit)",
+            "",
+        ])
+        rep_d2 = audit_test_loader_guard_soundness(d2_src, "tests/test_d2_intra_try.py")
+        self.assertEqual(rep_d2["verdict"], "REJECT")
+        self.assertIn("PG-LGV-002", rep_d2["violations"])
+
+    def test_12_proofgate_cli_check_loader_vacuous_skip_and_action_runner(self) -> None:
+        import contextlib, io, os
+        from unittest import mock
+        from proofgate.action_runner import run_from_env
+        from proofgate.cli import main as omni_cli_main
+
+        buf_st = io.StringIO()
+        with contextlib.redirect_stdout(buf_st):
+            rc_st = omni_cli_main(["check-loader-vacuous-skip", "--self-test", "--format", "json"])
+        self.assertEqual(rc_st, 0)
+        self.assertEqual(json.loads(buf_st.getvalue())["verdict"], "ACCEPT")
+
+        buf_adv = io.StringIO()
+        with contextlib.redirect_stdout(buf_adv):
+            rc_adv = omni_cli_main(["check-loader-vacuous-skip", "--adversarial-demo", "--format", "json"])
+        self.assertEqual(rc_adv, 1)
+        adv_json = json.loads(buf_adv.getvalue())
+        self.assertEqual(adv_json["verdict"], "REJECT")
+        self.assertTrue({"PG-LGV-001", "PG-LGV-002", "PG-LGV-003", "PG-LGV-004"}.issubset(set(adv_json["violations"])))
+
+        with tempfile.TemporaryDirectory() as td:
+            sarif_file = Path(td) / "lgv_action.sarif.json"
+            act_buf = io.StringIO()
+            old_cwd = Path.cwd()
+            os.chdir(_ROOT)
+            try:
+                with mock.patch.dict(os.environ, {"INPUT_MODE": "check-loader-vacuous-skip", "INPUT_TARGET": "tests/test_g93_ghostapi_crosscheck_ax_thmhash.py", "INPUT_FORMAT": "json", "INPUT_SARIF_OUT": str(sarif_file)}, clear=False):
+                    with contextlib.redirect_stdout(act_buf):
+                        rc_act = run_from_env()
+            finally:
+                os.chdir(old_cwd)
+            self.assertEqual(rc_act, 0)
+            self.assertEqual(json.loads(act_buf.getvalue())["verdict"], "ACCEPT")
+            sarif_doc = json.loads(sarif_file.read_text(encoding="utf-8"))
+            self.assertEqual(sarif_doc["version"], "2.1.0")
+            self.assertNotIn(chr(36), json.dumps(sarif_doc))
+
+        buf_junit = io.StringIO()
+        with contextlib.redirect_stdout(buf_junit):
+            rc_j = omni_cli_main(["check-loader-vacuous-skip", str(_ROOT / "tests" / "test_proofgate_g90_g93_unified_registry.py"), "--format", "junit"])
+        self.assertEqual(rc_j, 0)
+        self.assertIn("<testsuite", buf_junit.getvalue())
+
+    def test_13_ci_yml_lean_kernel_replay_wires_lgv_soundness_and_passes_pg34_v3(self) -> None:
+        from proofgate.pg34_v3_hardened_cache_replay_pin import audit_workflow_yaml_cli_and_olean_cache_v3
+        ci_yml = (_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        pg_yml = (_ROOT / ".github" / "workflows" / "proofgate.yml").read_text(encoding="utf-8")
+        self.assertIn("formal/ProofGateLoaderGuardVacuousSkipSoundness.lean", ci_yml)
+        self.assertIn("leanchecker ProofGateLoaderGuardVacuousSkipSoundness", ci_yml)
+        self.assertIn("check-loader-vacuous-skip --self-test", ci_yml)
+        self.assertNotIn(chr(36), ci_yml)
+        wf_res = audit_workflow_yaml_cli_and_olean_cache_v3({".github/workflows/ci.yml": ci_yml, ".github/workflows/proofgate.yml": pg_yml})
+        self.assertEqual(wf_res["verdict"], "ACCEPT", wf_res)
+
+    def test_14_lean_436_kernel_replay_21_zero_axiom_declarations(self) -> None:
+        import os
+        from proofgate.lean_gate import check_lean_source
+        from proofgate.leanchecker_bridge import discover_lean_toolchain, replay_lean_kernel
+        lean_path = _ROOT / "formal" / "ProofGateLoaderGuardVacuousSkipSoundness.lean"
+        lean_txt = lean_path.read_text(encoding="utf-8")
+        self.assertNotIn(chr(36), lean_txt)
+        self.assertNotIn("decide", lean_txt.split("-/", 1)[-1])
+        sg = check_lean_source(lean_txt, require_print_axioms=True, require_auto_implicit_false=True, check_vacuity=True, strict=True)
+        self.assertEqual(sg.verdict, "ACCEPT", sg.violations)
+        req_lean = os.environ.get("PROOFGATE_REQUIRE_LEAN_TESTS", "").strip() == "1"
+        if discover_lean_toolchain() is None:
+            if req_lean:
+                self.fail("PROOFGATE_REQUIRE_LEAN_TESTS=1 but lean binary was not found")
+        else:
+            rk = replay_lean_kernel(lean_path, fresh=False, require_toolchain=True)
+            self.assertEqual(rk.verdict, "ACCEPT", rk.stderr_excerpt)
+            tc = discover_lean_toolchain()
+            assert tc is not None
+            r_full = subprocess.run([str(getattr(tc, "lean_bin", None) or getattr(tc, "lean")), "--trust=0", "-DwarningAsError=true", str(lean_path)], capture_output=True, text=True, check=True)
+            ax_lns = [ln for ln in r_full.stdout.splitlines() if ln.strip()]
+            self.assertEqual(len(ax_lns), 21)
+            self.assertTrue(all("does not depend on any axioms" in ln for ln in ax_lns))
+            for forbidden in ("Classical.choice", "propext", "Quot.sound", "sorryAx"):
+                self.assertNotIn(forbidden, rk.stdout_excerpt)
 
 
 if __name__ == "__main__":

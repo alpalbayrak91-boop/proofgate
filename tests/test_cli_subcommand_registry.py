@@ -43,6 +43,7 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "check-lsvas",
     "check-compass-g31",
     "check-rover-tw4",
+    "check-loader-vacuous-skip",
 )
 
 
@@ -167,6 +168,7 @@ class TestCliSubcommandRegistry(unittest.TestCase):
             "check-lsvas",
             "check-compass-g31",
             "check-rover-tw4",
+            "check-loader-vacuous-skip",
         ):
             self.assertIn(mode, ALLOWED_ACTION_MODES)
 
@@ -204,6 +206,30 @@ class TestCliSubcommandRegistry(unittest.TestCase):
             res = validate_unique_feat_branch_slug(bad, paket_kodu="SAAT-fsporkulubu9-202611290020")
             self.assertEqual(res["verdict"], "REJECT", bad)
             self.assertNotIn(chr(36), json.dumps(res))
+
+
+    def test_check_loader_vacuous_skip_cli_and_action_runner_self_test(self) -> None:
+        for subcmd in ("check-loader-vacuous-skip", "loader-vacuous-skip", "lgv-audit"):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli_main([subcmd, "--self-test", "--format", "json"])
+            self.assertEqual(rc, 0)
+            raw = buf.getvalue()
+            self.assertNotIn(chr(36), raw)
+            payload = json.loads(raw)
+            self.assertEqual(payload["verdict"], "ACCEPT")
+            self.assertEqual(payload["status"], "PASS")
+            self.assertTrue(payload["co_names_empty"])
+        self.assertIn("check-loader-vacuous-skip", ALLOWED_ACTION_MODES)
+        self.assertIn("check-loader-vacuous-skip", SARIF_OUT_MODES)
+        action_yml = (REPO_ROOT / "action.yml").read_text(encoding="utf-8")
+        self.assertIn("check-loader-vacuous-skip", action_yml)
+        act_buf = io.StringIO()
+        with mock.patch.dict(os.environ, {"INPUT_MODE": "check-loader-vacuous-skip", "INPUT_TARGET": "--self-test", "INPUT_FORMAT": "json", "INPUT_STRICT": "true", "INPUT_SARIF_OUT": ""}, clear=False):
+            with contextlib.redirect_stdout(act_buf):
+                rc_act = run_from_env()
+        self.assertEqual(rc_act, 0)
+        self.assertEqual(json.loads(act_buf.getvalue())["verdict"], "ACCEPT")
 
 
 if __name__ == "__main__":
