@@ -480,9 +480,9 @@ def test_v12_live_http_socket_lifespan_and_cli() -> None:
 
 
 def test_v12_blg_3e4a1215_3gpp_gsm7_extension_and_strict_workload_guard() -> None:
-    import specguard_preexec_v12_conflict_gate as m
+    from proofgate import specguard_preexec_v12_conflict_gate as m
     from pathlib import Path
-    import live_v241_specguard_unified_asgi_router as u
+    from proofgate import live_v241_specguard_unified_asgi_router as u
 
     # Check zero chr(36) on unified v2.4.1 router as well
     u_bytes = Path(u.__file__).read_bytes()
@@ -526,7 +526,7 @@ def test_v241_unified_router_specguard_and_validator_defects_d01_d10() -> None:
     import asyncio
     import json
     from pathlib import Path
-    import live_v241_specguard_unified_asgi_router as u
+    from proofgate import live_v241_specguard_unified_asgi_router as u
 
     # Standalone /v2/audit/health & /v2/audit/specguard-preexec via ASGI 3.0
     st, hdrs, body = u.handle_unified_v241_http("GET", "/v2/audit/health", {}, b"")
@@ -606,3 +606,60 @@ def test_v241_unified_router_specguard_and_validator_defects_d01_d10() -> None:
         return sent[0]["status"]
 
     assert asyncio.run(_run_asgi()) == 422
+
+
+import unittest as _pg_unittest
+
+
+class TestSpecGuardPreExecV12ConflictGate(_pg_unittest.TestCase):
+    def test_kural3_zero_chr36_in_sources_and_outputs_case(self) -> None:
+        test_kural3_zero_chr36_in_sources_and_outputs()
+
+    def test_v12_chained_comparisons_and_unary_plus_case(self) -> None:
+        test_v12_chained_comparisons_and_unary_plus()
+
+    def test_v12_unittest_inequalities_and_not_equal_case(self) -> None:
+        test_v12_unittest_inequalities_and_not_equal()
+
+    def test_v12_typed_keys_bool_int_str_separation_case(self) -> None:
+        test_v12_typed_keys_bool_int_str_separation()
+
+    def test_v12_interval_relational_and_bool_consistency_solver_case(self) -> None:
+        test_v12_interval_relational_and_bool_consistency_solver()
+
+    def test_v12_spec_disjoint_bounds_and_invalid_nan_spec_rejection_case(self) -> None:
+        test_v12_spec_disjoint_bounds_and_invalid_nan_spec_rejection()
+
+    def test_v12_interval_monotonicity_cliff_detection_case(self) -> None:
+        test_v12_interval_monotonicity_cliff_detection()
+
+    def test_v12_divalgo_dce_preserves_loop_and_branch_live_vars_case(self) -> None:
+        test_v12_divalgo_dce_preserves_loop_and_branch_live_vars()
+
+    def test_v12_divalgo_dce_skeleton_free_wl12_and_linear_vas2_case(self) -> None:
+        test_v12_divalgo_dce_skeleton_free_wl12_and_linear_vas2()
+
+    def test_v12_divalgo_fail_closed_empty_candidates_bool_nan_neg_min_vs2_case(self) -> None:
+        test_v12_divalgo_fail_closed_empty_candidates_bool_nan_neg_min_vs2()
+
+    def test_v12_sarif_uri_sanitization_case(self) -> None:
+        test_v12_sarif_uri_sanitization()
+
+    def test_v12_five_ring_zero_dunder_supermodular_gate_bps_case(self) -> None:
+        test_v12_five_ring_zero_dunder_supermodular_gate_bps()
+
+    def test_v12_asgi_and_http_router_smoke_and_hostile_matrix_case(self) -> None:
+        test_v12_asgi_and_http_router_smoke_and_hostile_matrix()
+
+    def test_v12_live_http_socket_lifespan_and_cli_case(self) -> None:
+        test_v12_live_http_socket_lifespan_and_cli()
+
+    def test_v12_blg_3e4a1215_3gpp_gsm7_extension_and_strict_workload_guard_case(self) -> None:
+        test_v12_blg_3e4a1215_3gpp_gsm7_extension_and_strict_workload_guard()
+
+    def test_v241_unified_router_specguard_and_validator_defects_d01_d10_case(self) -> None:
+        test_v241_unified_router_specguard_and_validator_defects_d01_d10()
+
+
+if __name__ == "__main__":
+    _pg_unittest.main()

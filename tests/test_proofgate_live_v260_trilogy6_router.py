@@ -331,3 +331,48 @@ def test_12_d12_multiline_distinct_fingerprints_pure_ast_and_kural3() -> None:
     mod_path = pathlib.Path(v260.__file__)
     assert mod_path.read_bytes().count(36) == 0
     assert pathlib.Path(__file__).read_bytes().count(36) == 0
+
+
+import unittest as _pg_unittest
+
+
+class TestProofGateLiveV260Trilogy6Router(_pg_unittest.TestCase):
+    def test_01_d01_left_shift_commuted_and_chained_repeat_bombs_closed_case(self) -> None:
+        test_01_d01_left_shift_commuted_and_chained_repeat_bombs_closed()
+
+    def test_02_d02_infix_pow_none_alias_starred_and_to_bytes_closed_case(self) -> None:
+        test_02_d02_infix_pow_none_alias_starred_and_to_bytes_closed()
+
+    def test_03_d03_split_brain_verdict_contradiction_eliminated_case(self) -> None:
+        test_03_d03_split_brain_verdict_contradiction_eliminated()
+
+    def test_04_d04_comment_glued_tokens_and_unterminated_comment_closed_case(self) -> None:
+        test_04_d04_comment_glued_tokens_and_unterminated_comment_closed()
+
+    def test_05_d05_escaped_quote_char_and_raw_string_lexer_closed_case(self) -> None:
+        test_05_d05_escaped_quote_char_and_raw_string_lexer_closed()
+
+    def test_06_d06_lean4_string_interpolation_splices_audited_case(self) -> None:
+        test_06_d06_lean4_string_interpolation_splices_audited()
+
+    def test_07_d07_comment_attribute_false_positive_eliminated_case(self) -> None:
+        test_07_d07_comment_attribute_false_positive_eliminated()
+
+    def test_08_d08_compiler_trust_unsafe_ffi_and_guillemets_closed_case(self) -> None:
+        test_08_d08_compiler_trust_unsafe_ffi_and_guillemets_closed()
+
+    def test_09_d09_sarif_v210_uri_confinement_and_schema_error_contract_case(self) -> None:
+        test_09_d09_sarif_v210_uri_confinement_and_schema_error_contract()
+
+    def test_10_d10_twelve_operator_vendi_ebh_and_dyadic_sybil_paradox_case(self) -> None:
+        test_10_d10_twelve_operator_vendi_ebh_and_dyadic_sybil_paradox()
+
+    def test_11_d11_asgi3_lifespan_disconnect_and_fastapi_parity_case(self) -> None:
+        test_11_d11_asgi3_lifespan_disconnect_and_fastapi_parity()
+
+    def test_12_d12_multiline_distinct_fingerprints_pure_ast_and_kural3_case(self) -> None:
+        test_12_d12_multiline_distinct_fingerprints_pure_ast_and_kural3()
+
+
+if __name__ == "__main__":
+    _pg_unittest.main()

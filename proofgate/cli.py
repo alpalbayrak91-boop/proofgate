@@ -540,6 +540,41 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_g46.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path")
     p_g46.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_v270 = sub.add_parser(
+        "check-v270-bartleby",
+        help="Run ProofGate-Live v2.7.1 Bartleby (K+1) + SpecGuard v1.2 + Trilogy-6 regression & strict OASIS SARIF v2.1.0 gate",
+    )
+    p_v270.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_v270.add_argument("--self-test", dest="v270_self_test", action="store_true", help="Run 18-probe v2.7.1 unified router regression self-test")
+    p_v270.add_argument("--adversarial-demo", action="store_true", help="Run 6-probe adversarial demo returning exit code 1")
+    p_v270.add_argument("--check-loader-parity", action="store_true", help="Also audit unittest vs pytest test discovery parity")
+    p_v270.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional strict OASIS SARIF v2.1.0 output path")
+    p_v270.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_tvg = sub.add_parser(
+        "tvg-audit",
+        help="Run TVG v3.3 WL-EqNorm + CreativeDC qVS diversity & Sybil-clone AST audit",
+    )
+    p_tvg.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_tvg.add_argument("--self-test", dest="tvg_self_test", action="store_true")
+    p_tvg.add_argument("--non-psd-demo", action="store_true")
+    p_tvg.add_argument("--fail-on-sybil", action="store_true")
+    p_tvg.add_argument("--engine", choices=("v33", "v32"), default="v33")
+    p_tvg.add_argument("--select-top-k", type=int, default=8)
+    p_tvg.add_argument("--min-vendi-vs1", type=float, default=3.0)
+    p_tvg.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    p_tvg.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_hv = sub.add_parser(
+        "heat-vendi-audit",
+        help="Run Heat-Kernel Peak-Time Vendi spectrum & supermodular AST gate audit",
+    )
+    p_hv.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_hv.add_argument("--self-test", dest="hv_self_test", action="store_true")
+    p_hv.add_argument("--engine", choices=("v33", "v32"), default="v33")
+    p_hv.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    p_hv.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     p_par8 = sub.add_parser(
         "check-parity-v8",
         aliases=["check-decl-axiom-parity-v8", "decl-axiom-parity-v8"],
@@ -1821,6 +1856,106 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(json.dumps(p_res.to_dict(), indent=2, ensure_ascii=False))
         return 0 if p_res.passed else 1
+
+    if args.cmd == "check-v270-bartleby":
+        from .v271_ci_sarif_action_hook import (
+            export_v271_oasis_sarif_v210,
+            run_v271_ci_regression_and_sarif_gate,
+        )
+
+        cand_target = None if args.v270_self_test else args.path
+        res_v270 = run_v271_ci_regression_and_sarif_gate(
+            cand_target,
+            adversarial_demo=args.adversarial_demo,
+            check_loader_parity=args.check_loader_parity,
+        )
+        sarif_v270 = export_v271_oasis_sarif_v210(
+            res_v270,
+            artifact_uri=str(cand_target) if cand_target is not None else "proofgate/live_v270_bartleby_specguard_unified_router.py",
+        )
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(json.dumps(sarif_v270, indent=2, ensure_ascii=False) + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(json.dumps(sarif_v270, indent=2, ensure_ascii=False))
+        elif args.format == "junit":
+            print(export_junit_xml(res_v270, suite_name="ProofGate.LiveV271BartlebySarifGate"))
+        else:
+            print(json.dumps(res_v270, indent=2, ensure_ascii=False))
+        return 0 if res_v270.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd == "tvg-audit":
+        from .tvg_v32_heat_vendi_cli_bridge import export_tvg_v33_sarif_v210, run_cli_tvg_audit_dispatch
+        from .v271_ci_sarif_action_hook import strict_json_loads_v271
+
+        tvg_payload = None
+        if args.path is not None and not args.tvg_self_test:
+            try:
+                tvg_payload = strict_json_loads_v271(args.path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                err_tvg = {
+                    "verdict": "REJECT",
+                    "primary_code": "REJECT_STRICT_JSON_PARSE",
+                    "violations": ["REJECT_STRICT_JSON_PARSE"],
+                    "error": str(exc).replace(chr(36), "USD "),
+                    "currency": "USD",
+                }
+                print(json.dumps(err_tvg, indent=2, ensure_ascii=False))
+                return 1
+        select_k = int(tvg_payload.get("select_top_k", args.select_top_k)) if isinstance(tvg_payload, dict) else args.select_top_k
+        res_tvg = run_cli_tvg_audit_dispatch(
+            tvg_payload,
+            engine=args.engine,
+            non_psd_demo=args.non_psd_demo,
+            fail_on_sybil=args.fail_on_sybil,
+            select_top_k=select_k,
+            min_vendi_vs1=args.min_vendi_vs1,
+        )
+        uri_tvg = str(args.path) if args.path is not None else "proofgate/tvg_v33_wl_eqnorm_qvs_gate.py"
+        sarif_tvg = export_tvg_v33_sarif_v210(res_tvg, artifact_uri=uri_tvg)
+        sarif_tvg.pop(chr(36) + "schema", None)
+        sarif_tvg.pop("sarif_schema_uri", None)
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(json.dumps(sarif_tvg, indent=2, ensure_ascii=False) + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(json.dumps(sarif_tvg, indent=2, ensure_ascii=False))
+        elif args.format == "junit":
+            print(export_junit_xml(res_tvg, suite_name="ProofGate.TVGv33Audit"))
+        else:
+            print(json.dumps(res_tvg, indent=2, ensure_ascii=False))
+        return 0 if res_tvg.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd == "heat-vendi-audit":
+        from .tvg_v32_heat_vendi_cli_bridge import run_cli_heat_vendi_audit_dispatch
+        from .v271_ci_sarif_action_hook import export_v271_oasis_sarif_v210, strict_json_loads_v271
+
+        hv_payload = None
+        if args.path is not None and not args.hv_self_test:
+            try:
+                hv_payload = strict_json_loads_v271(args.path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                err_hv = {
+                    "verdict": "REJECT",
+                    "primary_code": "REJECT_STRICT_JSON_PARSE",
+                    "violations": ["REJECT_STRICT_JSON_PARSE"],
+                    "error": str(exc).replace(chr(36), "USD "),
+                    "currency": "USD",
+                }
+                print(json.dumps(err_hv, indent=2, ensure_ascii=False))
+                return 1
+        res_hv = run_cli_heat_vendi_audit_dispatch(hv_payload, engine=args.engine)
+        sarif_hv = export_v271_oasis_sarif_v210(res_hv, artifact_uri="proofgate/tvg_v33_wl_eqnorm_qvs_gate.py")
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(json.dumps(sarif_hv, indent=2, ensure_ascii=False) + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(json.dumps(sarif_hv, indent=2, ensure_ascii=False))
+        elif args.format == "junit":
+            print(export_junit_xml(res_hv, suite_name="ProofGate.HeatVendiAudit"))
+        else:
+            print(json.dumps(res_hv, indent=2, ensure_ascii=False))
+        return 0 if res_hv.get("verdict") == "ACCEPT" else 1
 
     return 2
 
