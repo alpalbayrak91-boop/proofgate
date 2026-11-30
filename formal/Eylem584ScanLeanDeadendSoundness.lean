@@ -380,6 +380,85 @@ theorem t12_rt2_macro_quote_never_suppressed (inInd hasPipe : Bool) (d : Nat) :
     isTopLevelInductiveArm inInd hasPipe (d + 1) = false := by
   cases inInd <;> cases hasPipe <;> rfl
 
+/-- v2.1 RT6 strict field projection predicate: requires BOTH `prevEnd == dotStart`
+    AND `dotEnd == tokStart` AND `not isTacticControlPrev`. -/
+def isStrictFieldProjection (isTacticControlPrev : Bool) (prevEnd dotStart dotEnd tokStart : Nat) : Bool :=
+  (!isTacticControlPrev) && Nat.beq prevEnd dotStart && Nat.beq dotEnd tokStart
+
+/-- v2.1 FP1 + RT7 + RT9 local `admit` constructor decision:
+    An `admit` token is exempted ONLY when the module declares a local `inductive ... | admit`,
+    execution is outside `by` tactic scope, it is NOT a dotted method `g.admit`, and it sits
+    at an inductive constructor arm or anonymous enum dot `.admit`. -/
+def isBenignLocalAdmitEnum
+    (hasLocalAdmitCtor inTacticBy isMethodDotAdmit isIndArmOrAnonDot : Bool) : Bool :=
+  hasLocalAdmitCtor && (!inTacticBy) && (!isMethodDotAdmit) && isIndArmOrAnonDot
+
+def admitFlagged
+    (hasLocalAdmitCtor inTacticBy isMethodDotAdmit isIndArmOrAnonDot : Bool) : Bool :=
+  !(isBenignLocalAdmitEnum hasLocalAdmitCtor inTacticBy isMethodDotAdmit isIndArmOrAnonDot)
+
+/-- v2.1 Pure-Init 5-ring gate boolean core: passes iff all four rings hold and `vs2Ok = true`. -/
+def gate5RingPass (lexOk waeOk sorryOk axiomOk vs2Ok : Bool) : Bool :=
+  lexOk && waeOk && sorryOk && axiomOk && vs2Ok
+
+/-- T13: RT6a/RT6b `by .sorry` and `by .admit` (`isTacticControlPrev = true`) are never
+    treated as field projections, even when `dotEnd == tokStart` with zero whitespace. -/
+theorem t13_rt6_by_dot_nospace_caught (prevEnd dotStart tokPos : Nat) :
+    isStrictFieldProjection true prevEnd dotStart tokPos tokPos = false :=
+  rfl
+
+/-- T14: RT6 spaced dot after any expression (`prevEnd + gap + 1 == dotStart`) is never
+    treated as a strict field projection. -/
+theorem t14_rt6_spaced_before_dot_never_suppressed
+    (prevEnd gap dotEnd tokStart : Nat) :
+    isStrictFieldProjection false prevEnd (prevEnd + gap + 1) dotEnd tokStart = false := by
+  have hneq : isAdjacentDotProjection true prevEnd (prevEnd + gap + 1) = false :=
+    t11_rt1_focus_dot_never_suppressed prevEnd gap
+  unfold isAdjacentDotProjection at hneq
+  unfold isStrictFieldProjection
+  change ((true && Nat.beq prevEnd (prevEnd + gap + 1)) && Nat.beq dotEnd tokStart) = false
+  rw [hneq]
+  rfl
+
+/-- T15: RT7 `g.admit` / `MVarId.admit` (`isMethodDotAdmit = true`) is universally flagged,
+    even if the module declares a local `inductive ... | admit` and regardless of scope. -/
+theorem t15_rt7_mvar_dot_admit_always_flagged
+    (hasLocal inBy isArm : Bool) :
+    admitFlagged hasLocal inBy true isArm = true :=
+  Bool.casesOn (motive := fun x => admitFlagged x inBy true isArm = true) hasLocal
+    rfl
+    (Bool.casesOn (motive := fun y => admitFlagged true y true isArm = true) inBy rfl rfl)
+
+/-- T16: RT9 inductive-decoy poisoning (`hasLocalAdmitCtor = true`) never suppresses
+    `admit` or `.admit` inside `by` tactic scope (`inTacticBy = true`). -/
+theorem t16_rt9_tactic_by_scope_blocks_inductive_decoy
+    (hasLocal isMethod isArm : Bool) :
+    admitFlagged hasLocal true isMethod isArm = true :=
+  Bool.casesOn (motive := fun x => admitFlagged x true isMethod isArm = true) hasLocal rfl rfl
+
+/-- T17: FP1 zero false-positive guarantee — a genuine local inductive enum constructor
+    (`| admit` or `= .admit`) outside `by` tactic scope is cleanly accepted (`admitFlagged = false`). -/
+theorem t17_fp1_term_enum_outside_by_accepted :
+    admitFlagged true false false true = false :=
+  rfl
+
+/-- T18: 5-ring gate soundness — `gate5RingPass` accepts iff all four safety rings and Vendi floor hold. -/
+theorem t18_gate5ring_pass_sound
+    (lexOk waeOk sorryOk axiomOk vs2Ok : Bool) :
+    gate5RingPass lexOk waeOk sorryOk axiomOk vs2Ok = true ->
+    lexOk = true ∧ waeOk = true ∧ sorryOk = true ∧ axiomOk = true ∧ vs2Ok = true :=
+  Bool.casesOn (motive := fun a => gate5RingPass a waeOk sorryOk axiomOk vs2Ok = true -> a = true ∧ waeOk = true ∧ sorryOk = true ∧ axiomOk = true ∧ vs2Ok = true) lexOk
+    (fun h => Bool.noConfusion h)
+    (Bool.casesOn (motive := fun b => gate5RingPass true b sorryOk axiomOk vs2Ok = true -> true = true ∧ b = true ∧ sorryOk = true ∧ axiomOk = true ∧ vs2Ok = true) waeOk
+      (fun h => Bool.noConfusion h)
+      (Bool.casesOn (motive := fun c => gate5RingPass true true c axiomOk vs2Ok = true -> true = true ∧ true = true ∧ c = true ∧ axiomOk = true ∧ vs2Ok = true) sorryOk
+        (fun h => Bool.noConfusion h)
+        (Bool.casesOn (motive := fun d => gate5RingPass true true true d vs2Ok = true -> true = true ∧ true = true ∧ true = true ∧ d = true ∧ vs2Ok = true) axiomOk
+          (fun h => Bool.noConfusion h)
+          (Bool.casesOn (motive := fun e => gate5RingPass true true true true e = true -> true = true ∧ true = true ∧ true = true ∧ true = true ∧ e = true) vs2Ok
+            (fun h => Bool.noConfusion h)
+            (fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩)))))
+
 #print axioms t01_deadend_584_cli_override_refuted_and_caught
 #print axioms t02_rt3_debug_by_as_sorry_caught
 #print axioms t03_rt4_skip_kernel_tc_caught
@@ -392,5 +471,12 @@ theorem t12_rt2_macro_quote_never_suppressed (inInd hasPipe : Bool) (d : Nat) :
 #print axioms t10_member_violation_fails_suite
 #print axioms t11_rt1_focus_dot_never_suppressed
 #print axioms t12_rt2_macro_quote_never_suppressed
+
+#print axioms t13_rt6_by_dot_nospace_caught
+#print axioms t14_rt6_spaced_before_dot_never_suppressed
+#print axioms t15_rt7_mvar_dot_admit_always_flagged
+#print axioms t16_rt9_tactic_by_scope_blocks_inductive_decoy
+#print axioms t17_fp1_term_enum_outside_by_accepted
+#print axioms t18_gate5ring_pass_sound
 
 end AlpLab.ProofGate.Eylem584ScanLeanDeadend

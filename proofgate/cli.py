@@ -269,6 +269,23 @@ def _selftest_loader_vacuous_skip_gate() -> bool:
     )
 
 
+def _selftest_lean_deadend_scanner() -> bool:
+    from .lean_deadend_scanner import (
+        build_adversarial_demo_source,
+        lean_deadend_5ring_gate_bps,
+        run_self_test as run_lds_self_test,
+        scan_lean_text,
+    )
+    st = run_lds_self_test()
+    adv = scan_lean_text(build_adversarial_demo_source(), "formal/mock_deadend_adv.lean")
+    return (
+        st.get("status") == "PASS"
+        and st.get("verdict") == "ACCEPT"
+        and len(adv) >= 5
+        and lean_deadend_5ring_gate_bps.__code__.co_names == ()
+    )
+
+
 def run_cli_self_test() -> Dict[str, Any]:
     """Deterministic offline self-test exercising all ProofGate verification layers including AST v3.1 and v13.4.2 SetOption Guard."""
     lean_ok = check_lean_source(
@@ -438,6 +455,7 @@ def run_cli_self_test() -> Dict[str, Any]:
         ),
         "g96_proofvmm_recursor_bwvendi_gate": _selftest_g96_gate(),
         "loader_guard_vacuous_skip_vendi_gate": _selftest_loader_vacuous_skip_gate(),
+        "lean_deadend_scanner_v21": _selftest_lean_deadend_scanner(),
     }
     return {
         "version": "2.1.0",
@@ -931,6 +949,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_mv21.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
     p_mv21.add_argument("--receipt-out", type=pathlib.Path, default=None, help="Optional RFC 8785 JCS SHA-256 receipt output path")
     p_mv21.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_lds = sub.add_parser(
+        "check-lean-deadend",
+        aliases=["scan-lean-deadend", "lean-deadend"],
+        help="Static Lean 4.36.0 dead-end pre-audit scanner v2.1 for warningAsError=false, sorry/admit/sorryAx/admitGoal & custom axiom (OP-K4-LEAN-DEADEND-TACTIC-SCOPE-VENDI-V21)",
+    )
+    p_lds.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional .lean file or directory to scan")
+    p_lds.add_argument("--target", dest="lds_target_opt", type=pathlib.Path, default=None, help="Optional .lean file or directory (--target alias)")
+    p_lds.add_argument("--self-test", dest="lds_self_test", action="store_true", help="Run deterministic OP-K4-LEAN-DEADEND-TACTIC-SCOPE-VENDI-V21 self-test")
+    p_lds.add_argument("--adversarial-demo", dest="lds_adv_demo", action="store_true", help="Run adversarial RT6..RT9 demo returning exit code 1")
+    p_lds.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+    p_lds.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     return parser
 
@@ -3360,6 +3390,92 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(mv21_rep, indent=2, ensure_ascii=False, allow_nan=False)))
         return 0 if mv21_rep.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-lean-deadend", "scan-lean-deadend", "lean-deadend"):
+        from .lean_deadend_scanner import (
+            OPERATOR_ID as LDS_OPERATOR_ID,
+            SCANNER_VERSION as LDS_VERSION,
+            build_adversarial_demo_source,
+            build_sarif_v210 as build_lds_sarif,
+            lean_deadend_5ring_gate_bps,
+            run_self_test as run_lds_self_test,
+            scan_lean_text,
+            scan_targets,
+        )
+
+        lds_target = args.lds_target_opt if args.lds_target_opt is not None else args.path
+        if args.lds_adv_demo:
+            adv_findings = scan_lean_text(build_adversarial_demo_source(), "formal/adversarial_lean_deadend_demo.lean")
+            lds_sarif = build_lds_sarif(adv_findings)
+            lds_pub: Dict[str, Any] = {
+                "operator_id": LDS_OPERATOR_ID,
+                "scanner_version": LDS_VERSION,
+                "verdict": "REJECT" if adv_findings else "ACCEPT",
+                "status": "FAIL" if adv_findings else "PASS",
+                "primary_code": adv_findings[0].rule_id if adv_findings else "LEAN_DEADEND_CLEAN",
+                "total_findings": len(adv_findings),
+                "findings": [f.to_dict() for f in adv_findings],
+                "gate_5ring_bps": lean_deadend_5ring_gate_bps(1, 0, 0, 0, 12000),
+                "currency": "USD",
+            }
+        elif args.lds_self_test or lds_target is None:
+            lds_pub = dict(run_lds_self_test())
+            lds_sarif = build_lds_sarif([])
+        else:
+            try:
+                rep = scan_targets([lds_target], repo_root=pathlib.Path.cwd())
+            except (FileNotFoundError, OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_LEAN_DEADEND_INPUT_ERROR",
+                    f"Failed to scan Lean target {lds_target}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=lds_target.as_posix(),
+                    suite_name="ProofGate.LeanDeadendScanner",
+                    sarif_out=args.sarif_out,
+                )
+            s = rep["summary"]
+            if s["files_scanned"] == 0:
+                return _emit_cli_error(
+                    "REJECT_LEAN_DEADEND_EMPTY_TARGET",
+                    f"Zero .lean files found in {lds_target}",
+                    fmt=args.format,
+                    artifact_uri=lds_target.as_posix(),
+                    suite_name="ProofGate.LeanDeadendScanner",
+                    sarif_out=args.sarif_out,
+                )
+            cat = s["by_category"]
+            lex_ok = 1 if cat["lexical_integrity"] == 0 else 0
+            wae_ok = 1 if cat["warningAsError_false"] == 0 else 0
+            sorry_ok = 1 if cat["sorry"] == 0 else 0
+            ax_ok = 1 if cat["axiom"] == 0 else 0
+            bps = lean_deadend_5ring_gate_bps(lex_ok, wae_ok, sorry_ok, ax_ok, 12000)
+            is_clean = bool(s["clean"])
+            lds_sarif = rep["sarif"]
+            lds_pub = {
+                "operator_id": LDS_OPERATOR_ID,
+                "scanner_version": LDS_VERSION,
+                "verdict": "ACCEPT" if is_clean else "REJECT",
+                "status": "PASS" if is_clean else "FAIL",
+                "primary_code": "LEAN_DEADEND_CLEAN" if is_clean else rep["findings"][0]["rule_id"],
+                "summary": s,
+                "locations": rep["locations"],
+                "findings": rep["findings"],
+                "gate_5ring_bps": bps,
+                "report_sha256": rep["report_sha256"],
+                "currency": "USD",
+            }
+
+        lds_sarif_txt = _strip_chr36(json.dumps(lds_sarif, indent=2, ensure_ascii=False, allow_nan=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(lds_sarif_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(lds_sarif_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(lds_pub, suite_name="ProofGate.LeanDeadendScanner")))
+        else:
+            print(_strip_chr36(json.dumps(lds_pub, indent=2, ensure_ascii=False, allow_nan=False)))
+        return 0 if lds_pub.get("verdict") == "ACCEPT" else 1
 
     return 2
 
