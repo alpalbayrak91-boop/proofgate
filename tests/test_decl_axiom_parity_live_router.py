@@ -5,8 +5,7 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
-
-import pytest
+import unittest
 
 from proofgate.decl_axiom_parity_live_router import (
     ENDPOINT_AUDIT,
@@ -142,9 +141,8 @@ def test_audit_endpoint_real_24_theorem_soundness_file() -> None:
     assert data["result"]["score_bps"] == 20000
 
 
-@pytest.mark.parametrize(
-    "label,src,stdout,expected_count",
-    [
+def test_adversarial_bypasses_rejected_with_sarif() -> None:
+    cases = [
         (
             "sorryAx_taint",
             "namespace D\ntheorem t1 : True := trivial\nend D\n",
@@ -175,31 +173,24 @@ def test_audit_endpoint_real_24_theorem_soundness_file() -> None:
             "\"'D.t1' does not depend on any axioms\" : String\n",
             1,
         ),
-    ],
-)
-def test_adversarial_bypasses_rejected_with_sarif(
-    label: str,
-    src: str,
-    stdout: str,
-    expected_count: int,
-) -> None:
-    payload = {
-        "lean_source": src,
-        "print_axioms_stdout": stdout,
-        "expected_theorem_count": expected_count,
-        "artifact_uri": f"formal/{label}.lean",
-    }
-    status, _, raw = _run_asgi("POST", ENDPOINT_AUDIT, json.dumps(payload).encode("utf-8"))
-    assert status == 200
-    data = json.loads(raw.decode("utf-8"))
-    assert data["result"]["verdict"] == "REJECT"
-    assert data["result"]["passed"] is False
-    assert len(data["sarif"]["runs"][0]["results"]) >= 1
+    ]
+    for label, src, stdout, expected_count in cases:
+        payload = {
+            "lean_source": src,
+            "print_axioms_stdout": stdout,
+            "expected_theorem_count": expected_count,
+            "artifact_uri": f"formal/{label}.lean",
+        }
+        status, _, raw = _run_asgi("POST", ENDPOINT_AUDIT, json.dumps(payload).encode("utf-8"))
+        assert status == 200
+        data = json.loads(raw.decode("utf-8"))
+        assert data["result"]["verdict"] == "REJECT"
+        assert data["result"]["passed"] is False
+        assert len(data["sarif"]["runs"][0]["results"]) >= 1
 
 
-@pytest.mark.parametrize(
-    "bad_payload",
-    [
+def test_fail_closed_422_validation() -> None:
+    bad_payloads: List[Dict[str, Any]] = [
         {"lean_source": "", "print_axioms_stdout": "", "expected_theorem_count": 1},
         {"lean_source": "theorem t : True := trivial", "print_axioms_stdout": 123, "expected_theorem_count": 1},
         {"lean_source": "theorem t : True := trivial", "print_axioms_stdout": "", "expected_theorem_count": True},
@@ -223,12 +214,11 @@ def test_adversarial_bypasses_rejected_with_sarif(
             "expected_theorem_count": 1,
             "response_format": "xml",
         },
-    ],
-)
-def test_fail_closed_422_validation(bad_payload: Dict[str, Any]) -> None:
-    status, data = evaluate_decl_axiom_parity_payload(bad_payload)
-    assert status == 422
-    assert "error" in data
+    ]
+    for bad_payload in bad_payloads:
+        status, data = evaluate_decl_axiom_parity_payload(bad_payload)
+        assert status == 422
+        assert "error" in data
 
 
 def test_http_error_statuses_400_404_405_413() -> None:
@@ -252,3 +242,33 @@ def test_zero_chr36_in_router_and_test_sources() -> None:
     assert build_health_payload()["chr36_count"] == 0
     router = build_fastapi_router()
     assert router is None or hasattr(router, "routes")
+
+
+class TestDeclAxiomParityLiveRouterUnittest(unittest.TestCase):
+    def test_01_health_endpoint_ok(self) -> None:
+        test_health_endpoint_ok()
+
+    def test_02_audit_endpoint_clean_accept_envelope(self) -> None:
+        test_audit_endpoint_clean_accept_envelope()
+
+    def test_03_audit_endpoint_raw_sarif_response_format(self) -> None:
+        test_audit_endpoint_raw_sarif_response_format()
+
+    def test_04_audit_endpoint_real_24_theorem_soundness_file(self) -> None:
+        test_audit_endpoint_real_24_theorem_soundness_file()
+
+    def test_05_adversarial_bypasses_rejected_with_sarif(self) -> None:
+        test_adversarial_bypasses_rejected_with_sarif()
+
+    def test_06_fail_closed_422_validation(self) -> None:
+        test_fail_closed_422_validation()
+
+    def test_07_http_error_statuses_400_404_405_413(self) -> None:
+        test_http_error_statuses_400_404_405_413()
+
+    def test_08_zero_chr36_in_router_and_test_sources(self) -> None:
+        test_zero_chr36_in_router_and_test_sources()
+
+
+if __name__ == "__main__":
+    unittest.main()
