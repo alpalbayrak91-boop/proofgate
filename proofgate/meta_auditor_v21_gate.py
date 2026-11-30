@@ -28,37 +28,63 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 GATE_VERSION = "2.1.0"
 
 OKU_TOOLS = frozenset({
-    "hafiza_sor",
-    "postgres_sql",
+    "bulut_durumu",
+    "canli_baglam_oku",
     "dosya_oku",
-    "web_gorev_listele",
-    "yardim",
+    "filo_canli_telemetri_ve_kota",
+    "gateway_araclari_listele",
+    "hafiza_sor",
+    "hesap_dinamik_brifing_al",
+    "hub_anlamsal_ara",
+    "hub_genel_durum",
+    "hub_git_diff",
+    "hub_git_status",
+    "hub_oeis_ara",
+    "hub_veri_cek",
     "hub_workspace_list",
     "hub_workspace_read",
-    "hub_anlamsal_ara",
-    "hesap_dinamik_brifing_al",
-    "bulut_durumu",
+    "meta_denetim_ozeti",
     "notion_ara",
     "notion_sayfa_oku",
-    "canli_baglam_oku",
-    "meta_denetim_ozeti",
+    "ordu_kuyruk_durum",
+    "postgres_sql",
+    "supabase_durum",
     "veritabani_katalogu",
-    "hub_veri_cek",
+    "web_gorev_detay_oku",
+    "web_gorev_listele",
+    "yardim",
 })
 
 ISLEM_TOOLS = frozenset({
-    "hesap_tur_teslim_et",
+    "agy_komut_gonder",
     "ajan_uyandir",
-    "notion_kaydet",
-    "negatif_bilgi_kaydet",
-    "hub_workspace_write",
-    "hub_sandbox_python",
-    "hub_github_publish",
-    "noronik_hafiza_yaz",
+    "borsalab_tarama_calistir",
+    "borsalab_tez_ekle",
+    "calisma_konusu_guncelle",
+    "dogrulanmis_yorunge_kaydet",
+    "gateway_arac_cagir",
     "gorev_al",
     "gorev_teslim",
-    "agy_komut_gonder",
+    "hesap_konfig_guncelle",
+    "hesap_tur_teslim_et",
+    "hub_github_checkout",
+    "hub_github_publish",
+    "hub_sandbox_lean",
+    "hub_sandbox_python",
+    "hub_task_claim",
+    "hub_task_create",
+    "hub_task_submit",
+    "hub_workspace_write",
+    "izomorfizm_kaydet",
+    "negatif_bilgi_kaydet",
+    "noronik_hafiza_yaz",
+    "notion_kaydet",
+    "notion_resmi_cagir",
+    "notion_sayfa_guncelle",
+    "notion_sayfa_olustur",
+    "notion_yorum_ekle",
     "operator_kaydet",
+    "web_gorev_ekle_veya_yonet",
 })
 
 ALL_MCP_TOOLS = OKU_TOOLS | ISLEM_TOOLS
@@ -337,12 +363,14 @@ def scrub_lean_v21_interp_aware(source: str) -> str:
                 i = j + 1
                 continue
 
-        if ch == "'" and i + 2 < n:
-            if source[i + 1] == "\\" and i + 3 < n and source[i + 3] == "'":
-                out.append("    ")
-                i += 4
-                continue
-            if source[i + 2] == "'":
+        if ch == "'" and i + 2 < n and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in "_'»")):
+            if source[i + 1] == "\\":
+                end_q = source.find("'", i + 3, min(n, i + 12))
+                if end_q != -1 and "\n" not in source[i : end_q + 1]:
+                    out.append(" " * (end_q - i + 1))
+                    i = end_q + 1
+                    continue
+            elif source[i + 1] != "\n" and source[i + 2] == "'":
                 out.append("   ")
                 i += 3
                 continue
@@ -382,29 +410,50 @@ def _normalize_ident_part(part: str) -> str:
     return p
 
 
+_LEAN_IDENT_RE = re.compile(_LEAN_IDENT)
+_TOKEN_SCAN_RE = re.compile(
+    rf"(?<![A-Za-z0-9_'»])(?:"
+    rf"(?P<kw_ns>namespace)\s+(?P<ns_name>{_LEAN_FQN})"
+    rf"|(?P<kw_sec>section)(?:\s+(?P<sec_name>{_LEAN_IDENT}))?"
+    rf"|(?P<kw_end>end)(?:\s+(?P<end_name>{_LEAN_FQN}))?"
+    rf"|(?P<kw_priv>private\s+)?(?P<kw_thm>theorem|lemma)\s+(?P<thm_name>{_LEAN_FQN})"
+    rf"|#print\s+axioms\s+(?P<print_name>{_LEAN_FQN})"
+    rf")"
+)
+_SORRY_SCAN_RE = re.compile(
+    r"(?<![A-Za-z0-9_'\u00a0-\uffff])(?:sorry|admit|sorryAx)(?![A-Za-z0-9_'\u00a0-\uffff])"
+    r"|«\s*(?:sorry|admit|sorryAx)\s*»"
+)
+_PRELUDE_SCAN_RE = re.compile(r"(?<![A-Za-z0-9_'\u00a0-\uffff])prelude(?![A-Za-z0-9_'\u00a0-\uffff])")
+_SKIP_KTC_SCAN_RE = re.compile(r"debug\s*\.\s*skipKernelTC\s+true")
+_CUSTOM_AX_SCAN_RE = re.compile(
+    rf"(?<![A-Za-z0-9_'\u00a0-\uffff])(?:axiom|opaque|constant)\s+{_LEAN_IDENT}"
+)
+_NATIVE_DECIDE_SCAN_RE = re.compile(
+    r"(?<![A-Za-z0-9_'\u00a0-\uffff])(?:native_decide|ofReduceBool|ofReduceNat|trustCompiler)(?![A-Za-z0-9_'\u00a0-\uffff])"
+)
+_FFI_ATTR_SCAN_RE = re.compile(r"@\s*\[[^\]]*\b(?:implemented_by|extern|csimp)\b")
+_VAC_PAREN_FALSE_RE = re.compile(rf"\(\s*{_LEAN_IDENT}\s*:\s*False\s*\)")
+_VAC_THM_FALSE_ARROW_RE = re.compile(r"(?:theorem|lemma)\s+[^:=\n]*:\s*False\s*(?:→|->)")
+_VAC_LT_ZERO_RE = re.compile(rf"\(\s*{_LEAN_IDENT}\s*:\s*({_LEAN_IDENT})\s*<\s*0\s*\)")
+_VAC_NEQ_SELF_RE = re.compile(rf"\(\s*{_LEAN_IDENT}\s*:\s*({_LEAN_IDENT})\s*(?:≠|!=)\s*\1\s*\)")
+_SIGNED_BINDER_RE = re.compile(
+    r"\(([^()\n:]+):\s*(?:Int|ℤ|Real|ℝ|Rat|ℚ|Float)\s*\)"
+)
+
+
 def _normalize_fqn(raw_fqn: str) -> str:
-    parts = re.findall(_LEAN_IDENT, raw_fqn)
+    parts = _LEAN_IDENT_RE.findall(raw_fqn)
     return ".".join(_normalize_ident_part(p) for p in parts)
 
 
 def extract_fqn_theorems_and_prints(scrubbed_source: str) -> Dict[str, Any]:
-    """
-    Tracks Lean 4 `namespace` vs `section` / `end` scopes to resolve every `theorem`/`lemma`
-    to its exact canonical FQN and verify per-declaration `#print axioms` coverage (MV21-D3).
-    """
+    """Tracks Lean 4 namespace vs section / end scopes (closing MV21-D3, MV22-D8 & MV22-D11)."""
     scope_stack: List[Tuple[str, List[str]]] = []
     declared_fqns: List[str] = []
+    public_fqns: List[str] = []
+    private_entries: List[Tuple[str, str]] = []
     printed_candidates: set[str] = set()
-
-    token_re = re.compile(
-        rf"(?<![A-Za-z0-9_'»])(?:"
-        rf"(?P<kw_ns>namespace)\s+(?P<ns_name>{_LEAN_FQN})"
-        rf"|(?P<kw_sec>section)(?:\s+(?P<sec_name>{_LEAN_IDENT}))?"
-        rf"|(?P<kw_end>end)(?:\s+(?P<end_name>{_LEAN_FQN}))?"
-        rf"|(?P<kw_thm>theorem|lemma)\s+(?P<thm_name>{_LEAN_FQN})"
-        rf"|#print\s+axioms\s+(?P<print_name>{_LEAN_FQN})"
-        rf")"
-    )
 
     def active_ns_prefix() -> str:
         ns_parts: List[str] = []
@@ -413,7 +462,7 @@ def extract_fqn_theorems_and_prints(scrubbed_source: str) -> Dict[str, Any]:
                 ns_parts.extend(parts)
         return ".".join(ns_parts)
 
-    for m in token_re.finditer(scrubbed_source):
+    for m in _TOKEN_SCAN_RE.finditer(scrubbed_source):
         if m.group("kw_ns"):
             ns_norm = _normalize_fqn(m.group("ns_name"))
             pts = [p for p in ns_norm.split(".") if p]
@@ -431,9 +480,11 @@ def extract_fqn_theorems_and_prints(scrubbed_source: str) -> Dict[str, Any]:
                 end_pts = [p for p in _normalize_fqn(end_raw).split(".") if p]
                 remaining = list(end_pts)
                 while remaining and scope_stack:
-                    _, top_pts = scope_stack[-1]
+                    top_kind, top_pts = scope_stack[-1]
                     if top_pts and len(remaining) >= len(top_pts) and remaining[-len(top_pts):] == top_pts:
                         remaining = remaining[:-len(top_pts)]
+                        scope_stack.pop()
+                    elif top_kind == "section":
                         scope_stack.pop()
                     else:
                         scope_stack.pop()
@@ -443,6 +494,11 @@ def extract_fqn_theorems_and_prints(scrubbed_source: str) -> Dict[str, Any]:
             pfx = active_ns_prefix()
             fqn = f"{pfx}.{thm_norm}" if pfx else thm_norm
             declared_fqns.append(fqn)
+            if m.group("kw_priv"):
+                short_nm = thm_norm.split(".")[-1]
+                private_entries.append((fqn, short_nm))
+            else:
+                public_fqns.append(fqn)
         elif m.group("print_name"):
             pr_norm = _normalize_fqn(m.group("print_name"))
             printed_candidates.add(pr_norm)
@@ -450,7 +506,17 @@ def extract_fqn_theorems_and_prints(scrubbed_source: str) -> Dict[str, Any]:
             if pfx:
                 printed_candidates.add(f"{pfx}.{pr_norm}")
 
-    uncovered = [d for d in declared_fqns if d not in printed_candidates]
+    uncovered_pub = [d for d in public_fqns if d not in printed_candidates]
+    has_covered_pub = len(public_fqns) > 0 and len(uncovered_pub) == 0
+    uncovered_priv: List[str] = []
+    for pfqn, pshort in private_entries:
+        if pfqn in printed_candidates or pshort in printed_candidates:
+            continue
+        if has_covered_pub and len(re.findall(rf"(?<![A-Za-z0-9_']){re.escape(pshort)}(?![A-Za-z0-9_'])", scrubbed_source)) >= 2:
+            continue
+        uncovered_priv.append(pfqn)
+
+    uncovered = uncovered_pub + uncovered_priv
     duplicate_fqns = sorted({d for d in declared_fqns if declared_fqns.count(d) > 1})
     covered = (len(declared_fqns) > 0) and (len(uncovered) == 0) and (len(duplicate_fqns) == 0)
     return {
@@ -462,8 +528,25 @@ def extract_fqn_theorems_and_prints(scrubbed_source: str) -> Dict[str, Any]:
     }
 
 
+def _has_vacuous_antecedent_v22(scrubbed: str) -> bool:
+    if _VAC_PAREN_FALSE_RE.search(scrubbed) or _VAC_THM_FALSE_ARROW_RE.search(scrubbed) or _VAC_NEQ_SELF_RE.search(scrubbed):
+        return True
+    lt_matches = list(_VAC_LT_ZERO_RE.finditer(scrubbed))
+    if not lt_matches:
+        return False
+    signed_vars: set[str] = set()
+    for bm in _SIGNED_BINDER_RE.finditer(scrubbed):
+        for tok in _LEAN_IDENT_RE.findall(bm.group(1)):
+            signed_vars.add(_normalize_ident_part(tok))
+    for lm in lt_matches:
+        var_nm = _normalize_ident_part(lm.group(1))
+        if var_nm not in signed_vars:
+            return True
+    return False
+
+
 def audit_python_mcp_calls_v21(python_source: str) -> Tuple[bool, List[str]]:
-    """Hardened INV-07 Python AST 2-gate scanner closing dynamic/non-literal bypasses (MV21-D5)."""
+    """Hardened INV-07 Python AST 2-gate scanner closing dynamic, tek_kapi, and v15 bypasses."""
     if not python_source.strip():
         return False, []
     try:
@@ -477,7 +560,7 @@ def audit_python_mcp_calls_v21(python_source: str) -> Tuple[bool, List[str]]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Subscript):
             sl = node.slice
-            if isinstance(sl, ast.Constant) and isinstance(sl.value, str) and sl.value in ALL_MCP_TOOLS:
+            if isinstance(sl, ast.Constant) and isinstance(sl.value, str) and (sl.value in ALL_MCP_TOOLS or sl.value == "alplab_tek_kapi"):
                 violations.append(f"DYNAMIC_MCP_SUBSCRIPT_REF:{sl.value}")
 
         if not isinstance(node, ast.Call):
@@ -489,10 +572,14 @@ def audit_python_mcp_calls_v21(python_source: str) -> Tuple[bool, List[str]]:
         elif isinstance(node.func, ast.Attribute):
             func_name = node.func.attr
 
+        if func_name == "alplab_tek_kapi":
+            violations.append("DEPRECATED_SINGLE_GATE_BYPASS:alplab_tek_kapi")
+            continue
+
         if func_name == "getattr" and len(node.args) >= 2:
             arg1 = node.args[1]
             if isinstance(arg1, ast.Constant) and isinstance(arg1.value, str):
-                if arg1.value in ALL_MCP_TOOLS or arg1.value in gate_names:
+                if arg1.value in ALL_MCP_TOOLS or arg1.value in gate_names or arg1.value == "alplab_tek_kapi":
                     violations.append(f"DYNAMIC_GETATTR_MCP_CALL:{arg1.value}")
             else:
                 violations.append("DYNAMIC_GETATTR_NON_LITERAL")
@@ -543,46 +630,25 @@ def audit_lean_source_v21(
     observed_failures_k: Any = 0,
     quality_bps: Any = 9000,
 ) -> Dict[str, Any]:
-    """Hardened Meta-Auditor v2.1 closing MV21-D1..D6 while preserving AuditVector8 semantics."""
+    """Hardened Meta-Auditor v2.2 closing MV21-D1..D6 & MV22-D7..D11 with precompiled automata."""
     scrubbed = scrub_lean_v21_interp_aware(lean_source)
 
-    has_sorry = bool(
-        re.search(
-            r"(?<![A-Za-z0-9_'\u00a0-\uffff])(?:sorry|admit|sorryAx)(?![A-Za-z0-9_'\u00a0-\uffff])"
-            r"|«\s*(?:sorry|admit|sorryAx)\s*»",
-            scrubbed,
-        )
-    )
+    has_sorry = bool(_SORRY_SCAN_RE.search(scrubbed))
 
     fqn_report = extract_fqn_theorems_and_prints(scrubbed)
     has_print_axioms = bool(fqn_report["all_covered"])
 
     has_prelude_bypass = bool(
-        re.search(r"(?<![A-Za-z0-9_'\u00a0-\uffff])prelude(?![A-Za-z0-9_'\u00a0-\uffff])", scrubbed)
-        or re.search(r"debug\s*\.\s*skipKernelTC\s+true", scrubbed)
+        _PRELUDE_SCAN_RE.search(scrubbed) or _SKIP_KTC_SCAN_RE.search(scrubbed)
     )
 
-    has_custom_axiom = bool(
-        re.search(
-            rf"(?<![A-Za-z0-9_'\u00a0-\uffff])(?:axiom|opaque|constant)\s+{_LEAN_IDENT}",
-            scrubbed,
-        )
-    )
+    has_custom_axiom = bool(_CUSTOM_AX_SCAN_RE.search(scrubbed))
 
     has_native_decide = bool(
-        re.search(
-            r"(?<![A-Za-z0-9_'\u00a0-\uffff])(?:native_decide|ofReduceBool|ofReduceNat|trustCompiler)(?![A-Za-z0-9_'\u00a0-\uffff])",
-            scrubbed,
-        )
-        or re.search(r"@\s*\[[^\]]*\b(?:implemented_by|extern|csimp)\b", scrubbed)
+        _NATIVE_DECIDE_SCAN_RE.search(scrubbed) or _FFI_ATTR_SCAN_RE.search(scrubbed)
     )
 
-    has_vacuous_antecedent = bool(
-        re.search(rf"\(\s*{_LEAN_IDENT}\s*:\s*False\s*\)", scrubbed)
-        or re.search(r":\s*False\s*(?:→|->)", scrubbed)
-        or re.search(rf"\(\s*{_LEAN_IDENT}\s*:\s*({_LEAN_IDENT})\s*<\s*0\s*\)", scrubbed)
-        or re.search(rf"\(\s*{_LEAN_IDENT}\s*:\s*({_LEAN_IDENT})\s*(?:≠|!=)\s*\1\s*\)", scrubbed)
-    )
+    has_vacuous_antecedent = _has_vacuous_antecedent_v22(scrubbed)
 
     has_mcp_collision, mcp_violations = audit_python_mcp_calls_v21(python_companion_source)
 

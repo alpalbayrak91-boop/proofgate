@@ -118,6 +118,11 @@ BRIAR_GUARDED_GET_PATHS_V270: Tuple[str, ...] = (
 DECL_AXIOM_PARITY_GET_PATHS_V270: Tuple[str, ...] = (
     "/v2/health/decl-axiom-parity",
 )
+
+from . import meta_auditor_v22_asgi_router as _META_V22_MOD
+
+META_V2_GET_PATHS_V270: Tuple[str, ...] = _META_V22_MOD.META_V2_GET_PATHS
+META_V2_POST_PATHS_V270: Tuple[str, ...] = _META_V22_MOD.META_V2_POST_PATHS
 DECL_AXIOM_PARITY_POST_PATHS_V270: Tuple[str, ...] = (
     "/v2/decl-axiom-parity",
 )
@@ -1219,6 +1224,7 @@ def build_v270_unified_health(endpoint: str = "/v2/audit/health") -> Dict[str, A
             "bartleby_routes": list(BARTLEBY_GET_PATHS_V270 + BARTLEBY_POST_PATHS_V270),
             "specguard_v12_routes": list(SPECGUARD_GET_PATHS_V270 + SPECGUARD_POST_PATHS_V270),
             "decl_axiom_parity_routes": list(DECL_AXIOM_PARITY_GET_PATHS_V270 + DECL_AXIOM_PARITY_POST_PATHS_V270),
+            "meta_v2_routes": list(META_V2_GET_PATHS_V270 + META_V2_POST_PATHS_V270),
             "currency": "USD",
             "kural3_chr36_bytes": 0,
         }
@@ -1280,6 +1286,12 @@ def handle_unified_v270_http(
                 {"error": "METHOD_NOT_ALLOWED", "allowed": ["GET"], "path": path, "currency": "USD"}
             )
         return 200, jhdr, _canon_json_bytes_v270(build_v270_unified_health(endpoint=path))
+
+    # 1a. Meta-Auditor v2.2 live ASGI/CloudRun routes (/v1/audit/meta-v2*, /v2/audit/meta-v2*)
+    if path in (META_V2_GET_PATHS_V270 + META_V2_POST_PATHS_V270):
+        return _META_V22_MOD.handle_meta_v22_http(
+            method_up, path, query_str, lower_hdrs, body_bytes, STRICT_HTTP_HEADERS_V270
+        )
 
     # 1b. DeclAxiomParity v4.0.0 live router routes (/v2/health/decl-axiom-parity, /v2/decl-axiom-parity)
     if path in DECL_AXIOM_PARITY_GET_PATHS_V270:
@@ -1641,6 +1653,8 @@ def build_v270_fastapi_router() -> Any:
         + BRIAR_GUARDED_POST_PATHS_V270
         + DECL_AXIOM_PARITY_GET_PATHS_V270
         + DECL_AXIOM_PARITY_POST_PATHS_V270
+        + META_V2_GET_PATHS_V270
+        + META_V2_POST_PATHS_V270
         + (_V260_MOD.TRILOGY6_GET_HEALTH_PATHS_V260 if _V260_MOD else ())
         + (_V260_MOD.TRILOGY6_GET_RULES_PATHS_V260 if _V260_MOD else ())
         + (_V260_MOD.V260_OWNED_POST_PATHS if _V260_MOD else ())
