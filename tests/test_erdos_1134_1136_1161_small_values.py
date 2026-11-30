@@ -90,3 +90,23 @@ def test_erdos_1161_dual_methods_and_beker_identity():
     a124195_24 = oeis_a124195_sequence(24)
     assert beker_24 == a124195_24
     assert beker_24[:16] == [1, 1, 2, 2, 4, 4, 6, 6, 6, 8, 10, 10, 12, 12, 12, 12]
+
+import unittest
+
+
+class TestErdos113411361161SmallValuesUnittest(unittest.TestCase):
+    def test_01_erdos_1134_dual_methods_and_sequences(self) -> None:
+        test_erdos_1134_dual_methods_and_sequences()
+
+    def test_02_erdos_1134_klarner_variant_dual_methods(self) -> None:
+        test_erdos_1134_klarner_variant_dual_methods()
+
+    def test_03_erdos_1136_mueller_and_extremal_counts(self) -> None:
+        test_erdos_1136_mueller_and_extremal_counts()
+
+    def test_04_erdos_1161_dual_methods_and_beker_identity(self) -> None:
+        test_erdos_1161_dual_methods_and_beker_identity()
+
+
+if __name__ == "__main__":
+    unittest.main()

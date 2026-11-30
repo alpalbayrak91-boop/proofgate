@@ -217,3 +217,26 @@ def test_g85_benchmark_and_asgi_lifespan_http() -> None:
 
     st_a, payload_a = asyncio.run(_run_asgi())
     assert st_a == 200 and payload_a["status"] == "ok"
+
+import unittest
+
+
+class TestG85ExposureRepairRouterUnittest(unittest.TestCase):
+    def test_01_g85_health_and_rules_endpoints(self) -> None:
+        test_g85_health_and_rules_endpoints()
+
+    def test_02_g85_passing_audit_accept_and_merkle_seal(self) -> None:
+        test_g85_passing_audit_accept_and_merkle_seal()
+
+    def test_03_g85_hack_and_stub_rejection_json_and_sarif(self) -> None:
+        test_g85_hack_and_stub_rejection_json_and_sarif()
+
+    def test_04_g85_fail_closed_security_guards(self) -> None:
+        test_g85_fail_closed_security_guards()
+
+    def test_05_g85_benchmark_and_asgi_lifespan_http(self) -> None:
+        test_g85_benchmark_and_asgi_lifespan_http()
+
+
+if __name__ == "__main__":
+    unittest.main()

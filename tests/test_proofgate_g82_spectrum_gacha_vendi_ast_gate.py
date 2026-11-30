@@ -393,3 +393,59 @@ def test_16_router_fail_closed_security_and_asgi_3_0() -> None:
     sarif_asgi = json.loads(msgs[1]["body"])
     assert sarif_asgi["version"] == "2.1.0"
     assert sarif_asgi["runs"][0]["properties"]["verdict"] == "PASS"
+
+import unittest
+
+
+class TestProofGateG82SpectrumGachaVendiAstGateUnittest(unittest.TestCase):
+    def test_01_01_sybil_clone_collapse_to_vs2_one(self) -> None:
+        test_01_sybil_clone_collapse_to_vs2_one()
+
+    def test_02_02_diverse_6_modes_clear_vendi_target(self) -> None:
+        test_02_diverse_6_modes_clear_vendi_target()
+
+    def test_03_03_vanilla_sd_collapse_rejected_despite_100pct_pass(self) -> None:
+        test_03_vanilla_sd_collapse_rejected_despite_100pct_pass()
+
+    def test_04_04_sybil_attack_arm_rejected(self) -> None:
+        test_04_sybil_attack_arm_rejected()
+
+    def test_05_05_true_loo_vas2_separates_unique_mode_from_clones(self) -> None:
+        test_05_true_loo_vas2_separates_unique_mode_from_clones()
+
+    def test_06_06_vendi_ord2_scale_invariance(self) -> None:
+        test_06_vendi_ord2_scale_invariance()
+
+    def test_07_07_zero_vector_stub_anti_inflation_guard(self) -> None:
+        test_07_zero_vector_stub_anti_inflation_guard()
+
+    def test_08_08_gacha_mode_schedule_deterministic_and_balanced(self) -> None:
+        test_08_gacha_mode_schedule_deterministic_and_balanced()
+
+    def test_09_09_exact_rational_pbt_200_gram_matrices(self) -> None:
+        test_09_exact_rational_pbt_200_gram_matrices()
+
+    def test_10_10_sarif_v210_and_zero_chr36_hygiene(self) -> None:
+        test_10_sarif_v210_and_zero_chr36_hygiene()
+
+    def test_11_11_alpha_normalizer_strips_try_finally_and_annassign_dead_padding(self) -> None:
+        test_11_alpha_normalizer_strips_try_finally_and_annassign_dead_padding()
+
+    def test_12_12_psd_verification_accepts_valid_gram_and_rejects_non_psd(self) -> None:
+        test_12_psd_verification_accepts_valid_gram_and_rejects_non_psd()
+
+    def test_13_13_o_n_loo_vas2_matches_naive_submatrix_exact(self) -> None:
+        test_13_o_n_loo_vas2_matches_naive_submatrix_exact()
+
+    def test_14_14_router_health_rules_and_benchmark_endpoints(self) -> None:
+        test_14_router_health_rules_and_benchmark_endpoints()
+
+    def test_15_15_router_post_audit_g82_json_and_sarif_v210(self) -> None:
+        test_15_router_post_audit_g82_json_and_sarif_v210()
+
+    def test_16_16_router_fail_closed_security_and_asgi_3_0(self) -> None:
+        test_16_router_fail_closed_security_and_asgi_3_0()
+
+
+if __name__ == "__main__":
+    unittest.main()

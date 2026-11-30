@@ -194,3 +194,38 @@ def test_pure_ast_6ring_gate_invariants_and_10000_pbt():
             v_j = list(vec); v_j[j] += 1
             hess = fn(*v_ij) - fn(*v_i) - fn(*v_j) + base
             assert hess == 2
+
+import unittest
+
+
+class TestLeanV3HardenedGateUnittest(unittest.TestCase):
+    def test_01_legacy_v24_reproduces_all_6_bypasses(self) -> None:
+        test_legacy_v24_reproduces_all_6_bypasses()
+
+    def test_02_v3_closes_d1_multiline_theorem(self) -> None:
+        test_v3_closes_d1_multiline_theorem()
+
+    def test_03_v3_closes_d2_guillemet_options(self) -> None:
+        test_v3_closes_d2_guillemet_options()
+
+    def test_04_v3_closes_d3_section_variable_vacuity(self) -> None:
+        test_v3_closes_d3_section_variable_vacuity()
+
+    def test_05_v3_closes_d4_transitive_uninhabited_alias(self) -> None:
+        test_v3_closes_d4_transitive_uninhabited_alias()
+
+    def test_06_v3_closes_d5_metaprog_escape_surface(self) -> None:
+        test_v3_closes_d5_metaprog_escape_surface()
+
+    def test_07_v3_closes_d6_g30_prefix_div_and_inv(self) -> None:
+        test_v3_closes_d6_g30_prefix_div_and_inv()
+
+    def test_08_v3_zero_false_positives_on_clean_lean4(self) -> None:
+        test_v3_zero_false_positives_on_clean_lean4()
+
+    def test_09_pure_ast_6ring_gate_invariants_and_10000_pbt(self) -> None:
+        test_pure_ast_6ring_gate_invariants_and_10000_pbt()
+
+
+if __name__ == "__main__":
+    unittest.main()
