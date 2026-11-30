@@ -554,6 +554,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_par8.add_argument("--sarif", "--sarif-out", dest="sarif", type=pathlib.Path, default=None, help="Optional path to write SARIF v2.1.0 output")
     p_par8.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_v271 = sub.add_parser(
+        "check-pglive-v270",
+        aliases=["check-bartleby-v270"],
+        help="Audit ProofGate-Live v2.7.1 Bartleby (K+1) + Leave-One-Out VAS_2 + Flow-AST + Lean 4.36 + SARIF v2.1.0",
+    )
+    p_v271.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_v271.add_argument("--self-test", dest="pglive_v271_self_test", action="store_true", help="Run canonical D01..D10 + 12-op VAS/qVS2 self-test")
+    p_v271.add_argument("--adversarial-d01-d10-demo", action="store_true", help="Run adversarial D03..D08 bundle returning exit code 1")
+    p_v271.add_argument("--min-qvs2", type=float, default=3.0, help="Minimum Schur-Hadamard qVS_2 diversity floor")
+    p_v271.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output path")
+    p_v271.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     return parser
 
 
@@ -1821,6 +1833,35 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(json.dumps(p_res.to_dict(), indent=2, ensure_ascii=False))
         return 0 if p_res.passed else 1
+
+    if args.cmd in ("check-pglive-v270", "check-bartleby-v270"):
+        from .pglive_v271_vas_sarif_ci_gate import (
+            build_pglive_v271_adversarial_d01_d10_demo_bundle,
+            export_pglive_v271_sarif_v210,
+            run_pglive_v271_cli_audit,
+        )
+
+        if args.adversarial_d01_d10_demo:
+            v271_payload = build_pglive_v271_adversarial_d01_d10_demo_bundle()
+            v271_uri = "formal/adversarial_pglive_v271_demo.lean"
+        elif args.pglive_v271_self_test or args.path is None:
+            v271_payload = None
+            v271_uri = "formal/ProofGateLiveV271VasSarifCiSoundness.lean"
+        else:
+            v271_payload = json.loads(args.path.read_text(encoding="utf-8"))
+            v271_uri = args.path.name
+        res_v271 = run_pglive_v271_cli_audit(v271_payload, min_qvs2=args.min_qvs2, default_uri=v271_uri)
+        sarif_v271 = export_pglive_v271_sarif_v210(res_v271, artifact_uri=v271_uri)
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(json.dumps(sarif_v271, indent=2, ensure_ascii=False) + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(json.dumps(sarif_v271, indent=2, ensure_ascii=False))
+        elif args.format == "junit":
+            print(export_junit_xml(res_v271, suite_name="ProofGate.LiveV271VasSarifCiGate"))
+        else:
+            print(json.dumps(res_v271, indent=2, ensure_ascii=False))
+        return 0 if res_v271.get("verdict") == "ACCEPT" else 1
 
     return 2
 

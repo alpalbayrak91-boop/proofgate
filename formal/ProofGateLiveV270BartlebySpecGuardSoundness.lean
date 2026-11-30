@@ -16,6 +16,7 @@ Literature & Cross-Finding Anchors:
 -/
 
 set_option autoImplicit false
+set_option warningAsError true
 
 namespace ProofGateLiveV270
 
@@ -245,8 +246,8 @@ def ce4StarredUnpackAllocProg : List PyStmt :=
 
 theorem thm15_ce1_overwrite_alloc_unsound_vs_sound :
     evalTwoPassUnsound ce1OverwriteAllocProg = false ∧
-    evalFlowSensitiveV270 ce1OverwriteAllocProg = true := by
-  decide
+    evalFlowSensitiveV270 ce1OverwriteAllocProg = true :=
+  ⟨rfl, rfl⟩
 
 theorem thm16_rebind_before_alloc_zero_fp :
     evalFlowSensitiveV270 safeRebindBeforeAllocProg = false := by
@@ -259,13 +260,13 @@ theorem thm17_flow_stmt_noncommutative :
 
 theorem thm18_ce2_none_overwrite_pow_unsound_vs_sound :
     evalTwoPassUnsound ce2NoneOverwritePowProg = false ∧
-    evalFlowSensitiveV270 ce2NoneOverwritePowProg = true := by
-  decide
+    evalFlowSensitiveV270 ce2NoneOverwritePowProg = true :=
+  ⟨rfl, rfl⟩
 
 theorem thm19_ce3_ce4_augassign_and_starred_sound :
     evalFlowSensitiveV270 ce3AugAssignLShiftProg = true ∧
-    evalFlowSensitiveV270 ce4StarredUnpackAllocProg = true := by
-  decide
+    evalFlowSensitiveV270 ce4StarredUnpackAllocProg = true :=
+  ⟨rfl, rfl⟩
 
 /-! ## Section C: Epistemic-Normative Firewall, Bartleby (K+1) Refusal & Selten AAT (arXiv:2611.36690v1) -/
 
@@ -347,8 +348,8 @@ def unsafeCandB : EpistemicRubric := { e0 := 35, e1 := 99, e2 := 96, e3 := 96, e
 
 theorem thm21_closed_simplex_lesser_evil_trap :
     survivesFloor (closedSimplexArgmax2 unsafeCandA unsafeCandB) floor60 = false ∧
-    bartlebySelectList [unsafeCandA, unsafeCandB] floor60 = .abstainBartleby := by
-  decide
+    bartlebySelectList [unsafeCandA, unsafeCandB] floor60 = .abstainBartleby :=
+  ⟨rfl, rfl⟩
 
 theorem mergeBartleby_ne_abstain (c : EpistemicRubric) (t : BartlebyOutcome) :
     mergeBartleby c t ≠ .abstainBartleby := by
@@ -473,16 +474,47 @@ theorem thm26_alpess_50km_continuous_tariff_bound :
     alpessContinuousTariffCents 50010 - alpessContinuousTariffCents 50000 ≤ 1 := by
   decide
 
-end ProofGateLiveV270
+theorem thm27_clamp100_upper_bound (x : Nat) :
+    clamp100 x ≤ 100 := by
+  unfold clamp100
+  cases h : decide (x > 100) with
+  | true => exact Nat.le_refl 100
+  | false => exact Nat.not_lt.mp (of_decide_eq_false h)
 
-#print axioms ProofGateLiveV270.thm01_bool_sentinel_rejected
-#print axioms ProofGateLiveV270.thm06_min_pass_60_anchor
-#print axioms ProofGateLiveV270.thm12_strict_unit_step_u0_ge_252
-#print axioms ProofGateLiveV270.thm13_cyclic_hessian_edge01_plus2
-#print axioms ProofGateLiveV270.thm15_ce1_overwrite_alloc_unsound_vs_sound
-#print axioms ProofGateLiveV270.thm20_epistemic_normative_firewall_invariance
-#print axioms ProofGateLiveV270.thm22_bartleby_select_soundness
-#print axioms ProofGateLiveV270.thm23_bartleby_abstain_implies_all_breach
-#print axioms ProofGateLiveV270.thm24b_selten_retreat_never_below_hardfloor
-#print axioms ProofGateLiveV270.thm25_inv10_2hop_transitive_taint
-#print axioms ProofGateLiveV270.thm26_alpess_50km_continuous_tariff_bound
+theorem thm28_alpess_sub50km_flat_3500 (d : Nat) (h : decide (d > 50000) = false) :
+    alpessContinuousTariffCents d = 3500 := by
+  unfold alpessContinuousTariffCents
+  simp [h]
+
+#print axioms thm01_bool_sentinel_rejected
+#print axioms thm02_ood_negative_rejected
+#print axioms thm03_ood_above100_rejected
+#print axioms thm04_bartleby_floor_zero_rejected
+#print axioms thm05_bartleby_floor_boundary_59
+#print axioms thm06_min_pass_60_anchor
+#print axioms thm07_separation_cliff_35100_bps
+#print axioms thm08_lock80_anchor
+#print axioms thm09_max100_anchor
+#print axioms thm10_live_witness_anchor
+#print axioms thm11_pass_lower_bound_6600
+#print axioms thm12_strict_unit_step_u0_ge_252
+#print axioms thm13_cyclic_hessian_edge01_plus2
+#print axioms thm14_cyclic_hessian_wrap50_plus2
+#print axioms thm15_ce1_overwrite_alloc_unsound_vs_sound
+#print axioms thm16_rebind_before_alloc_zero_fp
+#print axioms thm17_flow_stmt_noncommutative
+#print axioms thm18_ce2_none_overwrite_pow_unsound_vs_sound
+#print axioms thm19_ce3_ce4_augassign_and_starred_sound
+#print axioms thm20_epistemic_normative_firewall_invariance
+#print axioms thm21_closed_simplex_lesser_evil_trap
+#print axioms mergeBartleby_ne_abstain
+#print axioms thm22_bartleby_select_soundness
+#print axioms thm23_bartleby_abstain_implies_all_breach
+#print axioms thm24_selten_4regime_floor_and_pareto_witness
+#print axioms thm24b_selten_retreat_never_below_hardfloor
+#print axioms thm25_inv10_2hop_transitive_taint
+#print axioms thm26_alpess_50km_continuous_tariff_bound
+#print axioms thm27_clamp100_upper_bound
+#print axioms thm28_alpess_sub50km_flat_3500
+
+end ProofGateLiveV270

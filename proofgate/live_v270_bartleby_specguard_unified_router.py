@@ -35,6 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -183,6 +184,7 @@ _G84_BRIAR_MOD = _load_peer_module(
     (
         _HERE / "g84_briar_depictive_iai_cloudrun_router.py",
         _HERE.parent / "proofgate" / "g84_briar_depictive_iai_cloudrun_router.py",
+        *( (Path(os.environ["PROOFGATE_PEER_MODULE_DIR"]) / "g84_briar_depictive_iai_cloudrun_router.py",) if os.environ.get("PROOFGATE_PEER_MODULE_DIR") else () ),
     ),
 )
 
@@ -594,8 +596,54 @@ def op_flow_sensitive_ssa_alloc_pow_guard(
         elif isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for dec in st.decorator_list:
                 _audit_expr(dec, env)
+            for d_expr in st.args.defaults:
+                _audit_expr(d_expr, env)
+            for kd_expr in st.args.kw_defaults:
+                if kd_expr is not None:
+                    _audit_expr(kd_expr, env)
+            if st.returns is not None:
+                _audit_expr(st.returns, env)
             fn_env = env.clone()
             _exec_block(st.body, fn_env)
+        elif hasattr(ast, 'Match') and isinstance(st, ast.Match):
+            _audit_expr(st.subject, env)
+            def _bind_match_pat(pat: ast.AST, subj_nd: Optional[ast.AST], m_env: _FlowEnvV270) -> None:
+                if isinstance(pat, ast.MatchAs):
+                    if pat.pattern is not None:
+                        _bind_match_pat(pat.pattern, subj_nd, m_env)
+                    if pat.name:
+                        _bind_target(ast.Name(id=pat.name, ctx=ast.Store()), subj_nd, m_env)
+                elif isinstance(pat, ast.MatchStar):
+                    if pat.name and isinstance(subj_nd, (ast.List, ast.Tuple)):
+                        vals = [v for v in (_eval_hi(el, m_env) for el in subj_nd.elts) if v is not None]
+                        if vals:
+                            m_env.int_hi[pat.name] = max(vals)
+                elif isinstance(pat, ast.MatchSequence):
+                    if isinstance(subj_nd, (ast.List, ast.Tuple)) and len(pat.patterns) == len(subj_nd.elts):
+                        for sp, se in zip(pat.patterns, subj_nd.elts):
+                            _bind_match_pat(sp, se, m_env)
+                    else:
+                        for sp in pat.patterns:
+                            _bind_match_pat(sp, subj_nd, m_env)
+                elif isinstance(pat, ast.MatchMapping):
+                    if isinstance(subj_nd, ast.Dict):
+                        for mk, mp in zip(pat.keys, pat.patterns):
+                            matched_val: Optional[ast.AST] = None
+                            if isinstance(mk, ast.Constant):
+                                for dk, dv in zip(subj_nd.keys, subj_nd.values):
+                                    if isinstance(dk, ast.Constant) and dk.value == mk.value:
+                                        matched_val = dv
+                                        break
+                            _bind_match_pat(mp, matched_val if matched_val is not None else subj_nd, m_env)
+                elif isinstance(pat, ast.MatchOr):
+                    for alt_p in pat.patterns:
+                        _bind_match_pat(alt_p, subj_nd, m_env)
+            for m_case in st.cases:
+                mc_env = env.clone()
+                _bind_match_pat(m_case.pattern, st.subject, mc_env)
+                _audit_expr(m_case.guard, mc_env)
+                _exec_block(m_case.body, mc_env)
+                env.join_inplace(mc_env)
         elif isinstance(st, ast.ClassDef):
             cls_env = env.clone()
             _exec_block(st.body, cls_env)
@@ -661,7 +709,8 @@ def op_flow_sensitive_ssa_alloc_pow_guard(
 # Operator 2: Lean 4.36.0 `decide +native`, Config Native & INV-10 Transitive
 # Helper-Declaration Taint Scanner (closes CE6, CE7, CE8 & BLG-81F11F44)
 # ---------------------------------------------------------------------------
-_DECIDE_PLUS_NATIVE_RE = re.compile(r"\b(?:decide|bv_decide)\s*\+\s*native\b")
+_DECIDE_PLUS_NATIVE_RE = re.compile(r"\b(?:decide|bv_decide)(?:\s*[+-]\s*[A-Za-z_][A-Za-z0-9_']*)*\s*\+\s*native\b")
+_LEAN_SKIP_KERNEL_TC_RE = re.compile(r"\bset_option\s+debug\.(?:skipKernelTC|byAsSorry)\s+true\b")
 _DECIDE_CFG_NATIVE_RE = re.compile(
     r"\b(?:decide|bv_decide)\b[^\n;]{0,160}?\bnative\s*:=\s*true\b"
 )
@@ -717,6 +766,12 @@ def op_lean436_decide_native_inv10_scanner(
             f"Lean 4 compiler-trust '{m.group(0).strip()}' bypasses pure kernel reduction (CE6).",
             _line_of(m.start()),
         )
+    for m in _LEAN_SKIP_KERNEL_TC_RE.finditer(unwrapped):
+        _emit(
+            "REJECT_LEAN_DEBUG_SKIP_KERNEL_TC",
+            f"Lean 4 kernel type-checking disabled via '{m.group(0).strip()}' (PG-V271-D06).",
+            _line_of(m.start()),
+        )
     for m in _DECIDE_CFG_NATIVE_RE.finditer(unwrapped):
         _emit(
             "REJECT_LEAN_DECIDE_CONFIG_NATIVE_BYPASS",
@@ -751,7 +806,12 @@ def op_lean436_decide_native_inv10_scanner(
         )
         for kind, nm, st, en, _ln in decl_spans:
             body_slice = unwrapped[st:en]
-            if kind == "axiom" or taint_tok_re.search(body_slice):
+            if (
+                kind == "axiom"
+                or taint_tok_re.search(body_slice)
+                or _DECIDE_PLUS_NATIVE_RE.search(body_slice)
+                or _LEAN_SKIP_KERNEL_TC_RE.search(body_slice)
+            ):
                 local_tainted.add(nm)
             for other in decl_names:
                 if other != nm and re.search(rf"\b{re.escape(other)}\b", body_slice):
@@ -766,12 +826,43 @@ def op_lean436_decide_native_inv10_scanner(
                     trans_tainted.add(u)
                     changed = True
 
-        if target_theorem and target_theorem in trans_tainted and target_theorem not in local_tainted:
+        ns_events = list(
+            re.finditer(r"(?m)^\s*(namespace|end)\s+([A-Za-z_][A-Za-z0-9_'.]*)", unwrapped)
+        )
+        qual_to_short: Dict[str, str] = {}
+        public_theorems: Set[str] = set()
+        for kind, nm, st, _en, _ln in decl_spans:
+            ns_stack: List[str] = []
+            for ev in ns_events:
+                if ev.start() >= st:
+                    break
+                ev_kw, ev_nm = ev.group(1), ev.group(2)
+                if ev_kw == "namespace":
+                    ns_stack.extend(ev_nm.split("."))
+                elif ev_kw == "end":
+                    end_parts = ev_nm.split(".")
+                    if len(ns_stack) >= len(end_parts) and ns_stack[-len(end_parts):] == end_parts:
+                        del ns_stack[-len(end_parts):]
+            full_qual = ".".join(ns_stack + [nm]) if ns_stack else nm
+            qual_to_short[full_qual] = nm
+            head_prefix = unwrapped[st : min(len(unwrapped), st + 80)]
+            if kind in ("theorem", "lemma") and not re.match(r"^\s*private\b", head_prefix):
+                public_theorems.add(nm)
+        resolved_target = qual_to_short.get(target_theorem, target_theorem) if target_theorem else None
+        if resolved_target and resolved_target in trans_tainted and resolved_target not in local_tainted:
             _emit(
                 "REJECT_INV10_TRANSITIVE_AXIOM_TAINT",
                 f"Target '{target_theorem}' transitively depends on tainted helper declaration(s) (INV-10).",
-                decl_line.get(target_theorem, 1),
+                decl_line.get(resolved_target, 1),
             )
+        elif resolved_target is None:
+            for pub_nm in sorted(public_theorems):
+                if pub_nm in trans_tainted and pub_nm not in local_tainted:
+                    _emit(
+                        "REJECT_INV10_TRANSITIVE_AXIOM_TAINT",
+                        f"Public theorem '{pub_nm}' transitively depends on tainted helper declaration(s) (INV-10).",
+                        decl_line.get(pub_nm, 1),
+                    )
 
     return findings
 
@@ -898,6 +989,28 @@ def adapt_selten_aspiration_4regime_v270(
     return "HOLD", tuple(base)  # type: ignore[return-value]
 
 
+def _parse_bounded_unit_fraction_v271(raw_val: Any, field_name: str) -> Fraction:
+    if type(raw_val) is bool or raw_val is None:
+        raise ValueError(f'{field_name} cannot be boolean or null.')
+    s = str(raw_val).strip()
+    if not s or len(s) > 64:
+        raise ValueError(f'{field_name} string length must be in [1, 64] characters.')
+    low = s.lower()
+    if 'nan' in low or 'inf' in low:
+        raise ValueError(f'{field_name} cannot be NaN or Infinity.')
+    if 'e' in low:
+        parts = low.split('e')
+        if len(parts) != 2:
+            raise ValueError(f'Malformed scientific notation in {field_name}.')
+        exp_int = int(parts[1])
+        if abs(exp_int) > 30:
+            raise ValueError(f'{field_name} decimal exponent {exp_int} exceeds safe bound [-30, 30].')
+    frac = Fraction(s)
+    if not (Fraction(0) < frac <= Fraction(1)):
+        raise ValueError(f'{field_name} must lie strictly in (0, 1].')
+    return frac
+
+
 def evaluate_bartleby_aat_vendi_portfolio(req_obj: Mapping[str, Any]) -> Dict[str, Any]:
     """Evaluate multi-goal candidates via Epistemic-Normative Firewall, Bartleby (K+1) Refusal & qVS_2."""
     if not isinstance(req_obj, Mapping):
@@ -923,12 +1036,13 @@ def evaluate_bartleby_aat_vendi_portfolio(req_obj: Mapping[str, Any]) -> Dict[st
     )
     alt_posture = (100, 100, 100, 100, 100, 100)
 
-    alpha_raw = req_obj.get("alpha", "0.05")
-    if type(alpha_raw) is bool:
-        raise ValueError("alpha cannot be boolean.")
-    alpha_frac = Fraction(str(alpha_raw))
-    if not (Fraction(0) < alpha_frac <= Fraction(1)):
-        raise ValueError("alpha must lie in (0, 1].")
+    alpha_frac = _parse_bounded_unit_fraction_v271(req_obj.get("alpha", "0.05"), "alpha")
+    min_qvs2_opt: Optional[float] = None
+    if "min_qvs2" in req_obj and req_obj["min_qvs2"] is not None:
+        mq_raw = req_obj["min_qvs2"]
+        if type(mq_raw) is bool or not isinstance(mq_raw, (int, float)) or float(mq_raw) < 0.0:
+            raise ValueError("min_qvs2 must be a non-negative number.")
+        min_qvs2_opt = float(mq_raw)
 
     evaluated: List[Dict[str, Any]] = []
     surviving: List[Dict[str, Any]] = []
@@ -963,9 +1077,7 @@ def evaluate_bartleby_aat_vendi_portfolio(req_obj: Mapping[str, Any]) -> Dict[st
         )
         survives = all(eff_tup[m] >= floor_tup[m] for m in range(6))
         gate_bps = proofgate_live_v270_bartleby_6ring_gate_bps(*eff_tup)
-        pval = Fraction(str(item.get("p_value", "0.01")))
-        if pval <= 0 or pval > 1:
-            raise ValueError(f"candidates[{idx}].p_value must lie in (0, 1].")
+        pval = _parse_bounded_unit_fraction_v271(item.get("p_value", "0.01"), f"candidates[{idx}].p_value")
 
         rec = {
             "index": idx,
@@ -1042,15 +1154,54 @@ def evaluate_bartleby_aat_vendi_portfolio(req_obj: Mapping[str, Any]) -> Dict[st
         vs1 = float(v_metrics["vs_1"])
         vs2 = float(v_metrics["vs_2"])
         qvs2 = float(v_metrics["qvs_2"])
+        vas2_scores: List[float] = []
+        if n_s == 1:
+            vas2_scores = [round(vs2, 6)]
+        else:
+            for d_i in range(n_s):
+                sub_k = [[k_mat[r][c] for c in range(n_s) if c != d_i] for r in range(n_s) if r != d_i]
+                sub_m = _V260_MOD.compute_vendi_scores_v260(sub_k)
+                vas2_scores.append(round(vs2 - float(sub_m["vs_2"]), 6))
+        mean_vas2 = round(sum(vas2_scores) / len(vas2_scores), 6) if vas2_scores else 0.0
         closed_k = int(ebh_info["closed_ebh_k"])
         base_k = int(ebh_info["baseline_ebh_k"])
     else:  # pragma: no cover
         vs1 = float(n_s)
         vs2 = float(n_s)
         qvs2 = float(n_s)
+        vas2_scores = [1.0] * n_s
+        mean_vas2 = 1.0
         sybil_info = {"sybil_indices": []}
         closed_k = n_s
         base_k = 1
+
+    if min_qvs2_opt is not None and n_s >= 2 and qvs2 < min_qvs2_opt:
+        leaves_qf = [_canon_json_bytes_v270({"id": r["candidate_id"], "bps": r["gate_6ring_bps"]}) for r in surviving]
+        merkle_qf = _V260_MOD.rfc6962_merkle_root_hex_v260(leaves_qf) if _V260_MOD is not None else hashlib.sha256(b"".join(leaves_qf)).hexdigest()
+        return {
+            "verdict": "ABSTAIN_BARTLEBY_QVS_FLOOR",
+            "code": "REJECT_BARTLEBY_SYBIL_QVS_FLOOR",
+            "bartleby_k_plus_1_refusal": True,
+            "epistemic_firewall_max_l1_drift": max_firewall_drift,
+            "selten_regime": regime,
+            "aspiration_floor": list(floor_tup),
+            "adapted_aspiration_floor": list(next_floor),
+            "total_candidates": len(evaluated),
+            "surviving_count": n_s,
+            "selected_candidate_id": None,
+            "gate_6ring_bps": -28500,
+            "min_qvs2_required": min_qvs2_opt,
+            "vendi_vs1": round(vs1, 6),
+            "vendi_vs2": round(vs2, 6),
+            "vendi_qvs2": round(qvs2, 6),
+            "vas2_scores": vas2_scores,
+            "mean_vas2": mean_vas2,
+            "sybil_indices": sybil_info["sybil_indices"],
+            "rfc6962_merkle_root_sha256": merkle_qf,
+            "currency": "USD",
+            "marginal_cost_usd": "0.0000 USD",
+            "kural3_chr36_bytes": 0,
+        }
 
     best_surv = max(surviving, key=lambda r: (r["gate_6ring_bps"], r["rubric_total"], -r["index"]))
     leaves_ok = [_canon_json_bytes_v270({"id": r["candidate_id"], "bps": r["gate_6ring_bps"]}) for r in surviving]
@@ -1075,6 +1226,8 @@ def evaluate_bartleby_aat_vendi_portfolio(req_obj: Mapping[str, Any]) -> Dict[st
         "vendi_vs1": round(vs1, 6),
         "vendi_vs2": round(vs2, 6),
         "vendi_qvs2": round(qvs2, 6),
+        "vas2_scores": vas2_scores,
+        "mean_vas2": mean_vas2,
         "sybil_indices": sybil_info["sybil_indices"],
         "closed_ebh_selected_count": closed_k,
         "baseline_ebh_selected_count": base_k,
