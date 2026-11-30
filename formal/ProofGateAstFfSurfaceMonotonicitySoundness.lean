@@ -1,4 +1,5 @@
 set_option autoImplicit false
+set_option warningAsError true
 
 namespace ProofGateAstFfSurfaceMonotonicity
 
@@ -46,14 +47,14 @@ theorem thm03_strict_trans {Sym : Type}
   intro x hx0
   exact h12 x (h01 x hx0)
 
-/-- Added-lines-only patch gate (models `alplab_github_oto_yayin.py` v1.0,
+/-- Added-lines-only patch gate (models legacy v1.0 auto-publish,
     which inspects only `+` lines and ignores `-` deletions). -/
 def AddedLinesOnlyAdmissible (hasSecret hasDollar hasSorryOnAdded : Bool) : Prop :=
   hasSecret = false ∧ hasDollar = false ∧ hasSorryOnAdded = false
 
 /-- Full AST fast-forward and auto-publish admissibility predicate combining
-    added-line hygiene, CLI/Action surface monotonicity, test import resolution,
-    and regex control-byte integrity. -/
+    added-line hygiene, CLI/Action surface monotonicity, test & internal module
+    import resolution, root-layout hygiene, and regex control-byte integrity. -/
 structure FullFfGateAdmissible {Sym Mod : Type}
     (hasSecret hasDollar hasSorryOnAdded hasCtrlByteRegex : Bool)
     (cliBase cliHead cliDep : Sym → Prop)
@@ -129,14 +130,22 @@ theorem thm07_unittest_discover_safe_iff
     (hasTop hasSub hasPytest : Bool) :
     unittestDiscoverSafe hasTop hasSub hasPytest = true ↔
       (hasPytest = false ∧ (hasTop = true → hasSub = true)) := by
-  cases hasTop <;> cases hasSub <;> cases hasPytest <;> simp [unittestDiscoverSafe]
+  cases hasTop <;> cases hasSub <;> cases hasPytest
+  · exact ⟨fun _ => ⟨rfl, fun h => Bool.noConfusion h⟩, fun _ => rfl⟩
+  · exact ⟨fun h => Bool.noConfusion h, fun ⟨hp, _⟩ => Bool.noConfusion hp⟩
+  · exact ⟨fun _ => ⟨rfl, fun h => Bool.noConfusion h⟩, fun _ => rfl⟩
+  · exact ⟨fun h => Bool.noConfusion h, fun ⟨hp, _⟩ => Bool.noConfusion hp⟩
+  · exact ⟨fun h => Bool.noConfusion h, fun ⟨_, hts⟩ => hts rfl⟩
+  · exact ⟨fun h => Bool.noConfusion h, fun ⟨hp, _⟩ => Bool.noConfusion hp⟩
+  · exact ⟨fun _ => ⟨rfl, fun _ => rfl⟩, fun _ => rfl⟩
+  · exact ⟨fun h => Bool.noConfusion h, fun ⟨hp, _⟩ => Bool.noConfusion hp⟩
 
 /-- Theorem 8 (Universal 2x2 Gram Frobenius Vendi Separation):
     For any positive fixed-point scale `s > 0`, the squared Frobenius norm of an
     orthogonal 2-handler Gram matrix `[[s, 0], [0, s]]` (`2 * (s * s)`) is
     strictly smaller than that of a cloned 2-handler Gram matrix `[[s, s], [s, s]]`
     (`4 * (s * s)`), establishing strict reciprocal order-2 Vendi dominance
-    for all `s > 0` without numeric `decide`. -/
+    for all `s > 0`. -/
 theorem thm08_gram_frobenius_orthogonal_strict_lt_clone
     (s : Nat) (hs : 0 < s) :
     2 * (s * s) < 4 * (s * s) := by
@@ -162,6 +171,77 @@ theorem thm09_eylem623_concrete_replay_witness :
       boolSubset4 baseSurfaceEylem623 healedMain57df26a = true := by
   exact ⟨rfl, rfl⟩
 
+/-- Transitive internal package dependency closure: every test import is in
+    `repoModules`, and every internal edge `m1 → m2` from an existing module
+    lands in `repoModules`. -/
+structure TransitiveImportClosed {Mod : Type}
+    (testImports repoModules : Mod → Prop)
+    (internalDeps : Mod → Mod → Prop) : Prop where
+  directClosed : StrictPreserved testImports repoModules
+  stepClosed : ∀ m1 m2 : Mod, repoModules m1 → internalDeps m1 m2 → repoModules m2
+
+/-- Theorem 10 (2-Hop Missing Internal Companion Rejection — PG-FFSM-G1):
+    Models the live `f571806` failure where `test_bridge` imports `bridge`
+    (`repoModules m1` holds), `bridge` imports `companion` (`internalDeps m1 m2`),
+    and `companion` is absent from `repoModules` (`¬ repoModules m2`).
+    Direct test-only import checks accept, whereas `TransitiveImportClosed` rejects. -/
+theorem thm10_two_hop_missing_internal_companion_rejected {Mod : Type}
+    (testImports repoModules : Mod → Prop)
+    (internalDeps : Mod → Mod → Prop)
+    (m1 m2 : Mod)
+    (hTest : testImports m1)
+    (hM1 : repoModules m1)
+    (hEdge : internalDeps m1 m2)
+    (hMissingM2 : ¬ repoModules m2) :
+    (testImports m1 ∧ repoModules m1) ∧
+      ¬ TransitiveImportClosed testImports repoModules internalDeps := by
+  refine ⟨⟨hTest, hM1⟩, ?_⟩
+  intro hClosed
+  exact hMissingM2 (hClosed.stepClosed m1 m2 hM1 hEdge)
+
+/-- Package root layout discipline: every root-level `.py` file must belong to
+    `allowedRootPy` (prevents `_strip_repo_prefix` stray root module drops). -/
+def RootLayoutClean {Path : Type} (rootPyFiles allowedRootPy : Path → Prop) : Prop :=
+  StrictPreserved rootPyFiles allowedRootPy
+
+/-- Theorem 11 (Root-Stray Module Rejection — PG-FFSM-G2):
+    Models `d7c0952` where a module dropped at repository root (`rootPyFiles p`)
+    outside `allowedRootPy` is strictly rejected by `RootLayoutClean`. -/
+theorem thm11_root_stray_py_rejected {Path : Type}
+    (rootPyFiles allowedRootPy : Path → Prop)
+    (p : Path)
+    (hRoot : rootPyFiles p)
+    (hNotAllowed : ¬ allowedRootPy p) :
+    ¬ RootLayoutClean rootPyFiles allowedRootPy := by
+  intro hClean
+  exact hNotAllowed (hClean p hRoot)
+
+/-- Pre-merge gate evaluation pinned to the trusted `base` revision's gate
+    predicate rather than the untrusted `candidate` branch's gate predicate. -/
+def TrustedBaseGateAccepts {Rev : Type}
+    (gateAt : Rev → Rev → Rev → Prop)
+    (base candidate : Rev) : Prop :=
+  gateAt base base candidate
+
+def UntrustedCandidateGateAccepts {Rev : Type}
+    (gateAt : Rev → Rev → Rev → Prop)
+    (base candidate : Rev) : Prop :=
+  gateAt candidate base candidate
+
+/-- Theorem 12 (Self-Weakening Gate Bypass Resistance — PG-FFSM-G3):
+    Even if an untrusted `candidate` branch rewrites its own copy of the gate
+    so `gateAt candidate base candidate` holds (`UntrustedCandidateGateAccepts`),
+    evaluating under the trusted `base` gate (`TrustedBaseGateAccepts`)
+    still strictly rejects whenever `¬ gateAt base base candidate`. -/
+theorem thm12_trusted_base_gate_blocks_self_weakening {Rev : Type}
+    (gateAt : Rev → Rev → Rev → Prop)
+    (base candidate : Rev)
+    (hBaseRejects : ¬ gateAt base base candidate)
+    (hCandSelfAccepts : gateAt candidate base candidate) :
+    UntrustedCandidateGateAccepts gateAt base candidate ∧
+      ¬ TrustedBaseGateAccepts gateAt base candidate := by
+  exact ⟨hCandSelfAccepts, hBaseRejects⟩
+
 #print axioms thm01_monotone_refl
 #print axioms thm02_monotone_trans
 #print axioms thm03_strict_trans
@@ -171,5 +251,8 @@ theorem thm09_eylem623_concrete_replay_witness :
 #print axioms thm07_unittest_discover_safe_iff
 #print axioms thm08_gram_frobenius_orthogonal_strict_lt_clone
 #print axioms thm09_eylem623_concrete_replay_witness
+#print axioms thm10_two_hop_missing_internal_companion_rejected
+#print axioms thm11_root_stray_py_rejected
+#print axioms thm12_trusted_base_gate_blocks_self_weakening
 
 end ProofGateAstFfSurfaceMonotonicity

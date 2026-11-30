@@ -1,12 +1,14 @@
 """ProofGate AST Fast-Forward & Auto-Publish Surface Monotonicity Gate (PG-AST-FFSM v1.0.0).
 
-Closes the structural blind spots uncovered during EYLEM-623-11301350:
+Closes the structural blind spots uncovered during EYLEM-623-11301350 and EYLEM-623-OTOYAYIN-FFSM-WIRE:
   - R1: Monotonic CLI subcommand and option preservation across merges (proofgate/cli.py).
   - R2: Monotonic Action-Runner symbol, mode, and action.yml input preservation.
-  - R3: Static test-suite companion module import resolution (including try/except ImportError
-        disjunctive fallback chains) and stdlib unittest discovery hygiene.
+  - R3: Static test-suite and internal-module companion import resolution (both proofgate.* and
+        vitrin.*, including try/except ImportError disjunctive fallback chains), root-stray
+        module guard, and stdlib unittest discovery hygiene.
   - R4: Order-2 Frobenius Vendi structural diversity (VS_2 in bps) over CLI handler AST bigrams.
   - R5: Regex control-byte corruption guard (catches ASCII 0x08 backspace word-boundary bugs).
+  - R6: Host-path OPSEC leak guard across merged artifacts.
 """
 from __future__ import annotations
 
@@ -16,15 +18,37 @@ import hashlib
 import json
 import math
 import pathlib
+import re
 import subprocess
 import sys
 from collections import Counter
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from xml.sax.saxutils import escape as _xml_escape
 
 GATE_ID = "PG-AST-FFSM-v1.0.0"
 CTRL_BYTES_FORBIDDEN = frozenset(set(range(0, 9)) | {11, 12} | set(range(14, 32)))
 REGEX_FUNCS = frozenset({"compile", "search", "match", "fullmatch", "findall", "sub", "split"})
 IMPORT_EXC_NAMES = frozenset({"ImportError", "ModuleNotFoundError", "Exception", "BaseException"})
+FORBIDDEN_HOST_PREFIX = "/" + "home" + "/" + "alp"
+HEX40_RE = re.compile(r"\A[0-9a-f]{40}\Z")
+ALLOWED_ROOT_PY_FILES = frozenset({"setup.py", "conftest.py"})
+
+FFSM_RULES_CATALOG: Tuple[Tuple[str, str], ...] = (
+    ("PG-FFSM-KURAL3-CHR36", "Zero ASCII-36 currency symbol invariant across audited artifacts."),
+    ("PG-FFSM-R1-SUBCMD-DROP", "CLI subcommand or alias removed without explicit deprecation."),
+    ("PG-FFSM-R1-OPTION-DROP", "CLI subcommand flag removed without explicit deprecation."),
+    ("PG-FFSM-R2-ACTION-SYMBOL-DROP", "Exported symbol removed from proofgate/action_runner.py."),
+    ("PG-FFSM-R2-ACTION-MODE-DROP", "Action mode removed from ALLOWED_ACTION_MODES."),
+    ("PG-FFSM-R2-ACTION-INPUT-DROP", "Action input removed from action.yml."),
+    ("PG-FFSM-R3-UNCOND-PYTEST", "Unconditional top-level pytest import breaks stdlib unittest CI."),
+    ("PG-FFSM-R3-UNITTEST-BLIND", "Bare top-level test_* functions without a unittest.TestCase subclass."),
+    ("PG-FFSM-R3-MISSING-REPO-MODULE", "Internal proofgate.* or vitrin.* import target missing from repository tree."),
+    ("PG-FFSM-R3-ROOT-STRAY-PY", "Stray Python module placed at repository root outside package layout."),
+    ("PG-FFSM-R4-CLONE-COLLAPSE", "Order-2 Frobenius Vendi diversity over CLI handlers fell below floor."),
+    ("PG-FFSM-R5-CTRL-BYTE-REGEX", "Control byte (such as ASCII 0x08 backspace) detected inside regex literal."),
+    ("PG-FFSM-R6-HOST-PATH-LEAK", "Local host directory prefix leaked into tracked source artifact."),
+    ("PG-FFSM-MERGE-CONFLICT", "Candidate branch fails clean 3-way git merge-tree simulation."),
+)
 
 
 def _canonical_sha256(payload: Dict[str, Any]) -> str:
@@ -111,7 +135,7 @@ def extract_cli_surface(cli_source: str) -> Dict[str, Any]:
                     nm = node.args[0].value
                     subcommands.add(nm)
                     options_by_subcommand.setdefault(nm, set())
-                for kw in node.keywords:
+                for kw in call_keywords(node):
                     if kw.arg == "aliases" and isinstance(kw.value, (ast.List, ast.Tuple, ast.Set)):
                         for elt in kw.value.elts:
                             if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
@@ -142,6 +166,10 @@ def extract_cli_surface(cli_source: str) -> Dict[str, Any]:
         "handler_names": sorted(handler_names),
         "vendi_vs2_bps": compute_handler_vendi_vs2_bps(handler_nodes),
     }
+
+
+def call_keywords(node: ast.Call) -> Sequence[ast.keyword]:
+    return node.keywords
 
 
 def _extract_string_set_expr(expr: ast.AST) -> Set[str]:
@@ -284,12 +312,6 @@ def _handler_catches_importerror(handler: ast.ExceptHandler) -> bool:
 
 
 def _extract_import_groups_from_stmts(stmts: Sequence[ast.stmt]) -> List[List[str]]:
-    """Returns conjunctive list of disjunctive import candidate groups.
-
-    An unguarded `from vitrin import x` produces `[['vitrin.x']]` (must exist).
-    A `try: from proofgate import a except ImportError: from vitrin import b` block
-    produces `[['proofgate.a', 'vitrin.b']]` (at least one alternative must exist).
-    """
     groups: List[List[str]] = []
     for stmt in stmts:
         direct = _stmt_direct_internal_imports(stmt)
@@ -369,12 +391,45 @@ def audit_test_module_ast(test_source: str, module_name: str = "test_sample.py")
     }
 
 
-def _module_dotted_exists(dotted: str, repo_files: Set[str]) -> bool:
+def _extract_pkg_init_exports(init_source: str) -> Set[str]:
+    if not init_source:
+        return set()
+    try:
+        tree = ast.parse(init_source)
+    except SyntaxError:
+        return set()
+    names: Set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                names.add(alias.asname or alias.name.split(".", 1)[0])
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name != "*":
+                    names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name):
+                    names.add(tgt.id)
+    return names
+
+
+def _module_dotted_exists(
+    dotted: str,
+    repo_files: Set[str],
+    pkg_init_exports: Optional[Dict[str, Set[str]]] = None,
+) -> bool:
     parts = dotted.split(".")
     rel_py = "/".join(parts) + ".py"
     rel_init = "/".join(parts) + "/__init__.py"
     if rel_py in repo_files or rel_init in repo_files:
         return True
+    if len(parts) == 2 and pkg_init_exports is not None:
+        pkg, sym = parts[0], parts[1]
+        if f"{pkg}/__init__.py" in repo_files and sym in pkg_init_exports.get(pkg, set()):
+            return True
     return False
 
 
@@ -391,23 +446,35 @@ def audit_surface_monotonicity(
     deprecated_options: Optional[Dict[str, Iterable[str]]] = None,
     deprecated_action_symbols: Optional[Iterable[str]] = None,
     extra_python_sources: Optional[Dict[str, str]] = None,
+    internal_modules: Optional[Dict[str, str]] = None,
+    root_py_files: Optional[Iterable[str]] = None,
+    pkg_init_sources: Optional[Dict[str, str]] = None,
     min_vendi_vs2_bps: int = 12000,
 ) -> Dict[str, Any]:
     dep_sub = set(deprecated_subcommands or ())
     dep_opt = {k: set(v) for k, v in (deprecated_options or {}).items()}
     dep_act = set(deprecated_action_symbols or ())
     files_set = set(repo_files) if repo_files is not None else None
+    init_exports = {k: _extract_pkg_init_exports(v) for k, v in (pkg_init_sources or {}).items()}
     violations: List[Dict[str, Any]] = []
 
-    for label, text in (
+    audited_texts = (
         ("head_cli", head_cli_src),
         ("head_action", head_action_src),
         ("head_action_yml", head_action_yml),
-        *((k, v) for k, v in (test_modules or {}).items()),
-        *((k, v) for k, v in (extra_python_sources or {}).items()),
-    ):
+        *((k, v) for k, v in sorted((test_modules or {}).items())),
+        *((k, v) for k, v in sorted((internal_modules or {}).items())),
+        *((k, v) for k, v in sorted((extra_python_sources or {}).items())),
+    )
+    for label, text in audited_texts:
         if chr(36) in text:
             violations.append({"code": "PG-FFSM-KURAL3-CHR36", "target": label})
+        if FORBIDDEN_HOST_PREFIX in text:
+            violations.append({"code": "PG-FFSM-R6-HOST-PATH-LEAK", "target": label})
+
+    for root_py in sorted(set(root_py_files or ())):
+        if root_py not in ALLOWED_ROOT_PY_FILES:
+            violations.append({"code": "PG-FFSM-R3-ROOT-STRAY-PY", "file": root_py})
 
     base_cli = extract_cli_surface(base_cli_src)
     head_cli = extract_cli_surface(head_cli_src)
@@ -451,14 +518,28 @@ def audit_surface_monotonicity(
             })
         if files_set is not None:
             for grp in t_rep["import_groups"]:
-                vitrin_only = [d for d in grp if d.startswith("vitrin.")]
-                if not vitrin_only:
+                internal_targets = [d for d in grp if d.startswith(("proofgate.", "vitrin."))]
+                if not internal_targets:
                     continue
-                if not any(_module_dotted_exists(d, files_set) for d in grp):
+                if not any(_module_dotted_exists(d, files_set, init_exports) for d in grp):
                     violations.append({
                         "code": "PG-FFSM-R3-MISSING-REPO-MODULE",
                         "module": mod_name,
-                        "missing_import": vitrin_only[0],
+                        "missing_import": internal_targets[0],
+                    })
+
+    if files_set is not None and internal_modules:
+        for mod_name, mod_src in sorted(internal_modules.items()):
+            imp_groups = _extract_import_groups_from_stmts(ast.parse(mod_src).body)
+            for grp in imp_groups:
+                internal_targets = [d for d in grp if d.startswith(("proofgate.", "vitrin."))]
+                if not internal_targets:
+                    continue
+                if not any(_module_dotted_exists(d, files_set, init_exports) for d in grp):
+                    violations.append({
+                        "code": "PG-FFSM-R3-MISSING-REPO-MODULE",
+                        "module": mod_name,
+                        "missing_import": internal_targets[0],
                     })
 
     if head_cli["handler_count"] >= 2 and head_cli["vendi_vs2_bps"] < min_vendi_vs2_bps:
@@ -471,7 +552,8 @@ def audit_surface_monotonicity(
     for src_name, src_code in (
         ("proofgate/cli.py", head_cli_src),
         ("proofgate/action_runner.py", head_action_src),
-        *((k, v) for k, v in (extra_python_sources or {}).items()),
+        *((k, v) for k, v in sorted((internal_modules or {}).items())),
+        *((k, v) for k, v in sorted((extra_python_sources or {}).items())),
     ):
         violations.extend(scan_control_byte_regex_corruption(src_code, filename=src_name))
 
@@ -511,12 +593,40 @@ def _git_ls_files(repo_root: pathlib.Path, ref: str) -> List[str]:
     return [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
 
 
+def _git_changed_paths(repo_root: pathlib.Path, base_ref: str, head_ref: str) -> List[str]:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "diff-tree", "-r", "--name-status", base_ref, head_ref],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return []
+    changed: List[str] = []
+    for raw in proc.stdout.splitlines():
+        parts = raw.strip().split("\t")
+        if len(parts) >= 2 and not parts[0].startswith("D"):
+            changed.append(parts[-1])
+    return changed
+
+
 def compare_git_revisions(repo_root: pathlib.Path, base_ref: str, head_ref: str) -> Dict[str, Any]:
     head_files = _git_ls_files(repo_root, head_ref)
     test_mods: Dict[str, str] = {}
+    root_pys: List[str] = []
     for rel in head_files:
         if rel.startswith("tests/test_") and rel.endswith(".py"):
             test_mods[rel] = _git_show(repo_root, head_ref, rel)
+        elif rel.endswith(".py") and "/" not in rel:
+            root_pys.append(rel)
+
+    internal_mods: Dict[str, str] = {}
+    for rel in _git_changed_paths(repo_root, base_ref, head_ref):
+        if rel.startswith(("proofgate/", "vitrin/")) and rel.endswith(".py"):
+            src = _git_show(repo_root, head_ref, rel)
+            if src:
+                internal_mods[rel] = src
+
     return audit_surface_monotonicity(
         base_cli_src=_git_show(repo_root, base_ref, "proofgate/cli.py"),
         head_cli_src=_git_show(repo_root, head_ref, "proofgate/cli.py"),
@@ -526,7 +636,106 @@ def compare_git_revisions(repo_root: pathlib.Path, base_ref: str, head_ref: str)
         head_action_yml=_git_show(repo_root, head_ref, "action.yml"),
         test_modules=test_mods,
         repo_files=head_files,
+        internal_modules=internal_mods,
+        root_py_files=root_pys,
+        pkg_init_sources={
+            "proofgate": _git_show(repo_root, head_ref, "proofgate/__init__.py"),
+            "vitrin": _git_show(repo_root, head_ref, "vitrin/__init__.py"),
+        },
     )
+
+
+def compare_git_merge_tree(repo_root: pathlib.Path, base_ref: str, head_ref: str) -> Dict[str, Any]:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "merge-tree", "--write-tree", base_ref, head_ref],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        rep = {
+            "gate_id": GATE_ID,
+            "verdict": "REJECT",
+            "violation_count": 1,
+            "violations": [{"code": "PG-FFSM-MERGE-CONFLICT", "base_ref": base_ref, "head_ref": head_ref}],
+            "base_subcommand_count": 0,
+            "head_subcommand_count": 0,
+            "base_action_symbol_count": 0,
+            "head_action_symbol_count": 0,
+            "head_vendi_vs2_bps": 0,
+        }
+        rep["receipt_sha256"] = _canonical_sha256(rep)
+        return rep
+    first_line = ((proc.stdout or "").splitlines() or [""])[0].strip()
+    if not HEX40_RE.match(first_line):
+        raise ValueError(f"Unexpected merge-tree output: {first_line!r}")
+    rep = compare_git_revisions(repo_root, base_ref, first_line)
+    rep["merge_tree_oid"] = first_line
+    return rep
+
+
+def build_ffsm_sarif_v210(report: Dict[str, Any], artifact_uri: str = "proofgate/cli.py") -> Dict[str, Any]:
+    rule_idx = {rid: i for i, (rid, _) in enumerate(FFSM_RULES_CATALOG)}
+    rules = [
+        {
+            "id": rid,
+            "shortDescription": {"text": desc},
+            "defaultConfiguration": {"level": "error"},
+        }
+        for rid, desc in FFSM_RULES_CATALOG
+    ]
+    results: List[Dict[str, Any]] = []
+    for v in report.get("violations", []):
+        code = str(v.get("code", "PG-FFSM-R1-SUBCMD-DROP"))
+        uri = str(v.get("module") or v.get("file") or v.get("target") or artifact_uri)
+        line = int(v.get("line", 1) or 1)
+        results.append({
+            "ruleId": code,
+            "ruleIndex": rule_idx.get(code, 0),
+            "level": "error",
+            "message": {"text": json.dumps(v, sort_keys=True, ensure_ascii=True)},
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": {"uri": uri},
+                    "region": {"startLine": max(1, line)},
+                }
+            }],
+        })
+    return {
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": GATE_ID,
+                    "version": "1.0.0",
+                    "informationUri": "https://github.com/alpalbayrak91-boop/proofgate",
+                    "rules": rules,
+                }
+            },
+            "results": results,
+        }],
+        "properties": {
+            "gate_id": GATE_ID,
+            "verdict": report.get("verdict", "REJECT"),
+            "receipt_sha256": report.get("receipt_sha256", ""),
+            "head_vendi_vs2_bps": report.get("head_vendi_vs2_bps", 0),
+        },
+    }
+
+
+def build_ffsm_junit_xml(report: Dict[str, Any]) -> str:
+    viols = report.get("violations", [])
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        f'<testsuite name="ProofGate.AstFfSurfaceMonotonicity" tests="1" failures="{1 if viols else 0}">',
+        '  <testcase classname="ProofGate.AstFfSurfaceMonotonicity" name="surface_monotonicity_gate">',
+    ]
+    if viols:
+        msg = _xml_escape(json.dumps(viols, sort_keys=True, ensure_ascii=True))
+        lines.append(f'    <failure message="FFSM_REJECT">{msg}</failure>')
+    lines.append("  </testcase>")
+    lines.append("</testsuite>")
+    return "\n".join(lines)
 
 
 def run_self_test() -> Dict[str, Any]:
@@ -571,6 +780,7 @@ def run_self_test() -> Dict[str, Any]:
     broken_cli = base_cli.replace("    p2.add_argument('--audit-workflows')\n", "")
     broken_act = "def run_from_env() -> int:\n    return 0\n"
     bad_regex = "import re\nSORRY_RE = re.compile('" + chr(8) + "sorry" + chr(8) + "')\n"
+    bad_internal = "from proofgate.missing_companion_router import handle_req\n"
     bad_test = "import pytest\nfrom vitrin import missing_mod\ndef test_only():\n    assert True\n"
     bad_res = audit_surface_monotonicity(
         base_cli,
@@ -581,6 +791,8 @@ def run_self_test() -> Dict[str, Any]:
         yml,
         test_modules={"tests/test_bad.py": bad_test},
         repo_files={"tests/test_bad.py"},
+        internal_modules={"proofgate/broken_bridge.py": bad_internal},
+        root_py_files=["stray_root_gate.py"],
         extra_python_sources={"tools/oto_yayin_mock.py": bad_regex},
     )
     codes = {v["code"] for v in bad_res["violations"]}
@@ -591,10 +803,19 @@ def run_self_test() -> Dict[str, Any]:
         "PG-FFSM-R3-UNCOND-PYTEST",
         "PG-FFSM-R3-UNITTEST-BLIND",
         "PG-FFSM-R3-MISSING-REPO-MODULE",
+        "PG-FFSM-R3-ROOT-STRAY-PY",
         "PG-FFSM-R5-CTRL-BYTE-REGEX",
     }
     assert bad_res["verdict"] == "REJECT" and expected.issubset(codes), bad_res
-    return {"status": "PASS", "accept_vs2_bps": ok_res["head_vendi_vs2_bps"], "caught_codes": sorted(codes)}
+    return {
+        "verdict": "ACCEPT",
+        "gate_id": GATE_ID,
+        "status": "PASS",
+        "accept_vs2_bps": ok_res["head_vendi_vs2_bps"],
+        "caught_codes": sorted(codes),
+        "receipt_sha256": ok_res["receipt_sha256"],
+        "violations": [],
+    }
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -602,17 +823,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--repo-root", type=pathlib.Path, default=None)
     ap.add_argument("--compare-git", nargs=2, metavar=("BASE_REF", "HEAD_REF"), default=None)
+    ap.add_argument("--merge-tree", action="store_true", help="Simulate 3-way git merge-tree between BASE_REF and HEAD_REF")
+    ap.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    ap.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
     ns = ap.parse_args(argv)
+
+    rep: Optional[Dict[str, Any]] = None
     if ns.self_test:
         rep = run_self_test()
-        print(json.dumps(rep, sort_keys=True))
+    elif ns.repo_root and ns.compare_git:
+        if ns.merge_tree:
+            rep = compare_git_merge_tree(ns.repo_root, ns.compare_git[0], ns.compare_git[1])
+        else:
+            rep = compare_git_revisions(ns.repo_root, ns.compare_git[0], ns.compare_git[1])
+    else:
+        ap.print_help()
         return 0
-    if ns.repo_root and ns.compare_git:
-        rep = compare_git_revisions(ns.repo_root, ns.compare_git[0], ns.compare_git[1])
-        print(json.dumps(rep, indent=2, sort_keys=True))
-        return 0 if rep["verdict"] == "ACCEPT" else 1
-    ap.print_help()
-    return 0
+
+    sarif_obj = build_ffsm_sarif_v210(rep)
+    sarif_txt = json.dumps(sarif_obj, indent=2, sort_keys=True, ensure_ascii=True)
+    if ns.sarif_out is not None:
+        ns.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+        ns.sarif_out.write_text(sarif_txt + "\n", encoding="utf-8")
+
+    if ns.format == "sarif":
+        print(sarif_txt)
+    elif ns.format == "junit":
+        print(build_ffsm_junit_xml(rep))
+    else:
+        print(json.dumps(rep, indent=2, sort_keys=True, ensure_ascii=True))
+
+    return 0 if rep.get("verdict") == "ACCEPT" else 1
 
 
 if __name__ == "__main__":
