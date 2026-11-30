@@ -128,14 +128,17 @@ def validate_unique_feat_branch_slug(branch_name: str, paket_kodu: Optional[str]
 
 
 def _strict_json_loads_cli(raw: str) -> Any:
-    if chr(36) in raw:
-        raise ValueError("Forbidden ASCII-36 byte in JSON input")
-
-    def _bad_const(tok: str) -> Any:
-        raise ValueError(f"Non-RFC-8259 float token rejected: {tok}")
-
-    return json.loads(raw, parse_constant=_bad_const)
-
+    """RFC 8259 strict JSON loader rejecting NaN/Infinity and duplicate object keys (PG-CLI-D2)."""
+    def _reject_constant(token: str) -> Any:
+        raise ValueError(f"Non-finite JSON constant rejected: {token}")
+    def _reject_dup_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        obj: Dict[str, Any] = {}
+        for k, v in pairs:
+            if k in obj:
+                raise ValueError(f"Duplicate JSON object key rejected: {k!r}")
+            obj[k] = v
+        return obj
+    return json.loads(raw, parse_constant=_reject_constant, object_pairs_hook=_reject_dup_keys)
 
 def _emit_gate_output(
     result_dict: Dict[str, Any],
@@ -203,6 +206,35 @@ def _emit_cli_error(
         strip_chr36=strip_chr36,
     )
     return 1
+
+
+
+def _selftest_g72_gate() -> bool:
+    from .g72_specguard_exact_vas2_lev import (
+        build_g72_sarif_and_rfc6962_receipt,
+        check_spec_test_conflict,
+        jcs_canonical_bytes,
+        select_diverse_frontier,
+    )
+    ok_r = check_spec_test_conflict("@ensures result >= 0", "assert clamp_pos(-5) == 0", "clamp_pos")
+    bad_r = check_spec_test_conflict("@ensures result > 10", "assert fee(1) == 10", "fee")
+    fr = select_diverse_frontier(["def clamp_pos(x):" + chr(10) + "    return max(0, x)"], [1.0], target_k=1)
+    bundle = build_g72_sarif_and_rfc6962_receipt(bad_r, fr, artifact_uri="tests/test_cli_check_g72.py")
+    inc0 = bundle["rfc6962_receipt"]["inclusion_proofs"][0]
+    p0 = jcs_canonical_bytes({"conflicts": bad_r.conflicts})
+    merkle_g72_ok = verify_inclusion_proof(
+        p0,
+        leaf_index=0,
+        tree_size=4,
+        audit_path_hex=inc0["audit_path"],
+        expected_root_hex=bundle["rfc6962_merkle_root"],
+    )
+    return (
+        (not ok_r.is_conflicted)
+        and bad_r.is_conflicted
+        and ("10 < y" in bad_r.lean4_certificate_skeleton)
+        and merkle_g72_ok
+    )
 
 
 def _selftest_g96_gate() -> bool:
@@ -368,6 +400,7 @@ def run_cli_self_test() -> Dict[str, Any]:
             and parity_v8_d35_bad.score_bps == 4
         ),
         "g96_proofvmm_recursor_bwvendi_gate": _selftest_g96_gate(),
+        "g72_specguard_gate": _selftest_g72_gate(),
     }
     return {
         "version": "2.1.0",
@@ -533,12 +566,16 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_traj.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     p_pg34_v3 = sub.add_parser(
-        "pg34-v3",
-        aliases=["check-pg34-v3"],
-        help="Audit PG-34 v3 .olean cache key, CI invocation flags, and statement pin",
+        "check-pg34-v3",
+        aliases=["pg34-v3"],
+        help="Audit PG-34 v3/v3.1 hardened .olean cache key, PR workflow CLI flags, import-closed replay, and statement pin",
     )
-    p_pg34_v3.add_argument("path", type=pathlib.Path, nargs="?", default=None, help="Optional JSON bundle to audit")
-    p_pg34_v3.add_argument("--self-test", action="store_true", help="Run 32-case PG-34 v3 benchmark suite")
+    p_pg34_v3.add_argument("path", type=pathlib.Path, nargs="?", default=None, help="JSON bundle to audit")
+    p_pg34_v3.add_argument("--self-test", action="store_true", help="Run 32-case core + 44-case PR CI PG-34 v3 benchmark suites")
+    p_pg34_v3.add_argument("--audit-workflows", type=pathlib.Path, default=None, help="Audit workflow YAML file or directory for CLI flags and .olean cache pin")
+    p_pg34_v3.add_argument("--olean-cache-dir", type=pathlib.Path, default=None, help="Verify or populate certified PG-34 v3 .olean cache directory")
+    p_pg34_v3.add_argument("--lean-files", nargs="*", type=pathlib.Path, default=None, help="Lean 4 files to compile/restore in .olean cache and replay via leanchecker --fresh")
+    p_pg34_v3.add_argument("--require-toolchain", action="store_true", help="Fail closed when lean/lake/leanchecker binaries are absent")
     p_pg34_v3.add_argument("--format", choices=["json", "sarif", "junit"], default="json")
     p_pg34_v3.add_argument("--sarif-out", type=pathlib.Path, default=None)
 
@@ -696,6 +733,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_sg.add_argument("--min-vs2", type=float, default=2.0, help="Minimum DivAlgo Vendi VS_2 diversity floor (default: 2.0)")
     p_sg.add_argument("--sarif-out", type=pathlib.Path, default=None)
     p_sg.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_g72 = sub.add_parser(
+        "check-g72",
+        aliases=["g72"],
+        help="Audit pre-execution SpecGuard spec-vs-test conflicts & emit SARIF 2.1.0 + RFC 6962 JCS receipt (G72 v2.1.0)",
+    )
+    p_g72.add_argument("--spec", type=pathlib.Path, default=None, help="Path to specification file containing @ensures contracts")
+    p_g72.add_argument("--test", type=pathlib.Path, default=None, help="Path to Python test file containing assertions")
+    p_g72.add_argument("--func", default=None, help="Optional target function name (audits all constrained functions if omitted)")
+    p_g72.add_argument("--self-test", dest="g72_self_test", action="store_true", help="Run deterministic G72 v2.1.0 self-test and benchmark")
+    p_g72.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path with RFC 6962 receipt")
+    p_g72.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     p_g96 = sub.add_parser(
         "check-g96",
@@ -1164,13 +1213,39 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         for p in args.paths:
             raw = p.read_bytes()
             if p.suffix.lower() == ".json":
-                raw = canonical_json_bytes(json.loads(raw.decode("utf-8")))
+                try:
+                    parsed_j = _strict_json_loads_cli(raw.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError) as exc:
+                    return _emit_cli_error(
+                        "REJECT_STRICT_JSON_PARSE",
+                        f"Strict JSON parse failed for {p}: {exc}",
+                        fmt=args.format,
+                        artifact_uri=str(p),
+                        suite_name="ProofGate.Merkle",
+                    )
+                raw = canonical_json_bytes(parsed_j)
             payloads.append(raw)
         tree = MerkleTree(payloads)
         out: Dict[str, Any] = {"tree_size": tree.size, "root": tree.root_hex}
         if args.proof_index is not None:
+            if args.proof_index < 0 or args.proof_index >= tree.size:
+                return _emit_cli_error(
+                    "REJECT_MERKLE_PROOF_INDEX_OOB",
+                    f"proof-index {args.proof_index} out of range [0, {tree.size - 1}]",
+                    fmt=args.format,
+                    artifact_uri=str(args.paths[0]),
+                    suite_name="ProofGate.Merkle",
+                )
             out["inclusion_proof"] = tree.inclusion_proof(args.proof_index)
         if args.consistency_old is not None:
+            if args.consistency_old < 0 or args.consistency_old > tree.size:
+                return _emit_cli_error(
+                    "REJECT_MERKLE_CONSISTENCY_OOB",
+                    f"consistency-old {args.consistency_old} out of range [0, {tree.size}]",
+                    fmt=args.format,
+                    artifact_uri=str(args.paths[0]),
+                    suite_name="ProofGate.Merkle",
+                )
             out["consistency_proof"] = tree.consistency_proof(args.consistency_old)
         if args.format == "junit":
             print(export_junit_xml({"verdict": "ACCEPT", "primary_code": "MERKLE_ROOT", "violations": []}, suite_name="ProofGate.Merkle"))
@@ -1183,11 +1258,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.cmd == "slsa-attest":
         subjects: List[Dict[str, Any]] = []
         raw_payloads: List[bytes] = []
+        seen_names: Dict[str, int] = {}
         for p in args.paths:
             raw = p.read_bytes()
             raw_payloads.append(raw)
+            base_nm = p.name
+            if base_nm in seen_names:
+                seen_names[base_nm] += 1
+                subj_name = f"{p.parent.name}/{base_nm}" if p.parent.name else f"{base_nm}#{seen_names[base_nm]}"
+            else:
+                seen_names[base_nm] = 1
+                subj_name = base_nm
             subjects.append({
-                "name": p.name,
+                "name": subj_name,
                 "digest": {"sha256": hashlib.sha256(raw).hexdigest()},
             })
         ext_params: Dict[str, Any] = {"inputs": [str(p) for p in args.paths]}
@@ -1201,6 +1284,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         key_bytes: Optional[bytes] = None
         if args.hmac_key is not None:
+            if not args.hmac_key:
+                return _emit_cli_error(
+                    "REJECT_EMPTY_HMAC_KEY",
+                    "--hmac-key cannot be empty (fail-closed)",
+                    fmt=args.format,
+                    artifact_uri=str(args.paths[0]),
+                    suite_name="ProofGate.SLSA",
+                )
             key_bytes = args.hmac_key.encode("utf-8")
         elif args.hmac_key_env and os.environ.get(args.hmac_key_env):
             key_bytes = os.environ[args.hmac_key_env].encode("utf-8")
@@ -1451,16 +1542,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 0 if live_out["verdict"] in ("ACCEPT", "SKIPPED_NO_TOOLCHAIN") and (not args.require_toolchain or live_out["verdict"] == "ACCEPT") else 1
 
-    if args.cmd in ("pg34-v3", "check-pg34-v3"):
+    if args.cmd in ("check-pg34-v3", "pg34-v3"):
         from .pg34_v3_hardened_cache_replay_pin import (
             audit_ci_invocation_mode_v3,
+            audit_workflow_yaml_cli_and_olean_cache_v3,
+            compute_certified_cache_key_v3,
+            run_pg34_v31_pr_ci_suite_44,
             run_pg34_v3_suite_32,
             to_sarif_v210,
+            verify_or_populate_olean_cache_v3,
+            verify_statement_pin_and_claim_map_v3,
         )
 
-        def _emit_pg34_v3(payload: dict, uri: str, audit_id: str) -> int:
+        def _emit_pg34_v3(payload: dict, uri: str, audit_id: str, allow_skip_toolchain: bool = False) -> int:
             findings = [
-                {"rule_id": str(v).split(":", 1)[0], "message": str(v), "uri": uri}
+                {
+                    "rule_id": str(v).split("@", 1)[0].split(":", 1)[0],
+                    "message": str(v),
+                    "uri": str(v).split("@", 1)[1] if "@" in str(v) else uri,
+                }
                 for v in payload.get("violations", [])
             ]
             sarif_obj = to_sarif_v210(audit_id, findings)
@@ -1471,17 +1571,132 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if args.format == "sarif":
                 print(sarif_txt)
             elif args.format == "junit":
-                print(_strip_chr36(export_junit_xml(payload, suite_name="ProofGate.PG34V3CachePin")))
+                print(_strip_chr36(export_junit_xml(payload, suite_name="ProofGate.PG34V3HardenedGate")))
             else:
                 print(_strip_chr36(json.dumps(payload, indent=2, ensure_ascii=False)))
-            return 0 if payload.get("verdict") == "ACCEPT" else 1
+            verdict = payload.get("verdict")
+            if allow_skip_toolchain and verdict == "SKIPPED_NO_TOOLCHAIN":
+                return 0
+            return 0 if verdict == "ACCEPT" else 1
 
         if args.self_test:
-            return _emit_pg34_v3(dict(run_pg34_v3_suite_32()), "pg34-v3-self-test", "pg34-v3-selftest")
+            rep_v3 = dict(run_pg34_v3_suite_32())
+            rep_v31 = run_pg34_v31_pr_ci_suite_44()
+            rep_v3["v31_pr_ci_suite_44"] = rep_v31
+            if not rep_v31.get("all_passed"):
+                rep_v3["verdict"] = "REJECT"
+                rep_v3["primary_code"] = "PG34_V31_REJECT"
+                rep_v3["violations"] = list(rep_v3.get("violations", [])) + ["PG34_V31_SUITE_FAILURE"]
+            return _emit_pg34_v3(rep_v3, "pg34-v3-self-test", "pg34-v3-selftest")
+
+        if args.audit_workflows is not None:
+            wf_target = args.audit_workflows
+            wf_map: dict[str, str] = {}
+            if wf_target.is_file():
+                wf_map[wf_target.as_posix()] = wf_target.read_text(encoding="utf-8")
+            elif wf_target.is_dir():
+                for p_wf in sorted(wf_target.glob("*.y*ml")):
+                    if p_wf.is_file():
+                        wf_map[p_wf.as_posix()] = p_wf.read_text(encoding="utf-8")
+            wf_rep = audit_workflow_yaml_cli_and_olean_cache_v3(
+                wf_map,
+                require_proofgate_yml=wf_target.is_dir() or wf_target.name == "proofgate.yml",
+            )
+            return _emit_pg34_v3(wf_rep, wf_target.as_posix(), "pg34-v3-workflows")
+
+        if args.olean_cache_dir is not None:
+            ol_rep = verify_or_populate_olean_cache_v3(
+                args.olean_cache_dir,
+                args.lean_files or (),
+                require_toolchain=args.require_toolchain,
+            )
+            return _emit_pg34_v3(
+                ol_rep,
+                args.olean_cache_dir.as_posix(),
+                "pg34-v3-olean-cache",
+                allow_skip_toolchain=not args.require_toolchain,
+            )
+
         if args.path is None:
-            return _emit_pg34_v3({"verdict": "REJECT", "violations": ["PG34_V3_MISSING_INPUT"]}, "pg34-v3", "pg34-v3-missing")
-        bundle = json.loads(args.path.read_text(encoding="utf-8"))
-        return _emit_pg34_v3(audit_ci_invocation_mode_v3(bundle), str(args.path), "pg34-v3-audit")
+            return _emit_pg34_v3(
+                {
+                    "verdict": "REJECT",
+                    "primary_code": "PG34_V3_MISSING_INPUT",
+                    "violations": ["PG34_V3_MISSING_INPUT"],
+                },
+                "pg34-v3",
+                "pg34-v3-missing",
+            )
+
+        try:
+            raw_v3 = args.path.read_text(encoding="utf-8")
+            bundle_v3 = json.loads(raw_v3)
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            return _emit_pg34_v3(
+                {
+                    "verdict": "REJECT",
+                    "primary_code": "PG34_V3_INPUT_ERROR",
+                    "violations": [f"PG34_V3_INPUT_ERROR:{exc}"],
+                },
+                args.path.name,
+                "pg34-v3-input-error",
+            )
+
+        if not isinstance(bundle_v3, dict) or not any(
+            k in bundle_v3 for k in ("cache_key", "cmd_tokens", "statement_pin")
+        ):
+            return _emit_pg34_v3(
+                {
+                    "verdict": "REJECT",
+                    "primary_code": "PG34_V3_EMPTY_BUNDLE",
+                    "violations": ["PG34_V3_EMPTY_BUNDLE"],
+                },
+                args.path.name,
+                "pg34-v3-empty",
+            )
+
+        violations_v3: list[str] = []
+        out_v3: dict = {}
+        if "cache_key" in bundle_v3 and isinstance(bundle_v3["cache_key"], dict):
+            ck = bundle_v3["cache_key"]
+            ck_bins = ck["binary_hashes"] if "binary_hashes" in ck else ck.get("bin_digests", {})
+            ck_fw = ck["framework_compiled_sha256"] if "framework_compiled_sha256" in ck else ck.get("flags_witness_sha256", "")
+            ck_res = compute_certified_cache_key_v3(
+                ck.get("toolchain", ""),
+                ck.get("manifest_sha256", ""),
+                ck.get("lakefile_sha256", ""),
+                ck_bins,
+                ck_fw,
+                ck.get("env_vars", {}),
+            )
+            out_v3["cache_key"] = ck_res
+            if not ck_res.get("ok"):
+                err_list = ck_res.get("errors") or ck_res.get("reasons") or ["CACHE_KEY_REJECT"]
+                violations_v3.extend(str(r) for r in err_list)
+        if "cmd_tokens" in bundle_v3:
+            cmd_res = audit_ci_invocation_mode_v3(
+                tuple(bundle_v3.get("cmd_tokens") or ()),
+                bool(bundle_v3.get("dirty_workspace", True)),
+            )
+            out_v3["invocation"] = cmd_res
+            if not cmd_res.get("safe"):
+                violations_v3.extend(str(r) for r in cmd_res.get("reasons", ["INVOCATION_REJECT"]))
+        if "statement_pin" in bundle_v3 and isinstance(bundle_v3["statement_pin"], dict):
+            sp = bundle_v3["statement_pin"]
+            files_bytes = {k: str(v).encode("utf-8") for k, v in (sp.get("actual_files") or {}).items()}
+            sp_res = verify_statement_pin_and_claim_map_v3(
+                sp.get("pinned_statements") or {},
+                sp.get("actual_statements") or {},
+                sp.get("claim_entries") or [],
+                files_bytes,
+            )
+            out_v3["statement_pin"] = sp_res
+            if not sp_res.get("ok"):
+                violations_v3.extend(str(r) for r in sp_res.get("reasons", ["STATEMENT_PIN_REJECT"]))
+        out_v3["verdict"] = "ACCEPT" if not violations_v3 else "REJECT"
+        out_v3["primary_code"] = "PG34_V3_PASS" if not violations_v3 else violations_v3[0]
+        out_v3["violations"] = violations_v3
+        return _emit_pg34_v3(out_v3, args.path.name, "pg34-v3-bundle")
 
     if args.cmd in ("pg34-v4", "check-pg34-v4"):
         from .pg34_v4_paranoid_cache_comparator_gate import (
@@ -2311,6 +2526,150 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(res_sg, indent=2, ensure_ascii=False)))
         return 0 if res_sg.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-g72", "g72"):
+        try:
+            from vitrin.proofgate_g72_specguard_exact_vas2_lev import (
+                build_g72_sarif_and_rfc6962_receipt,
+                check_all_spec_test_conflicts,
+                check_spec_test_conflict,
+                run_self_test_and_benchmark,
+                select_diverse_frontier,
+            )
+        except ImportError:
+            from .g72_specguard_exact_vas2_lev import (
+                build_g72_sarif_and_rfc6962_receipt,
+                check_all_spec_test_conflicts,
+                check_spec_test_conflict,
+                run_self_test_and_benchmark,
+                select_diverse_frontier,
+            )
+
+        if args.g72_self_test and args.spec is None and args.test is None:
+            st_g72 = run_self_test_and_benchmark()
+            st_report = check_spec_test_conflict(
+                "@ensures result >= 0",
+                "assert clamp_pos(-5) == 0" + chr(10) + "assert clamp_pos(3) == 3",
+                "clamp_pos",
+            )
+            st_frontier = {
+                "selected_indices": list(st_g72.get("selected_indices", [0])),
+                "vs2_after": float(st_g72.get("vs2_after", 1.0)),
+                "vas2": [0.0],
+            }
+            st_bundle = build_g72_sarif_and_rfc6962_receipt(
+                st_report,
+                st_frontier,
+                artifact_uri="vitrin/proofgate_g72_specguard_exact_vas2_lev.py",
+            )
+            st_sarif = st_bundle["sarif"]
+            st_sarif_txt = _strip_chr36(json.dumps(st_sarif, indent=2, ensure_ascii=False, allow_nan=False))
+            if args.sarif_out is not None:
+                args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+                args.sarif_out.write_text(st_sarif_txt + chr(10), encoding="utf-8")
+            st_out: Dict[str, Any] = {
+                "verdict": "ACCEPT" if st_g72.get("status") == "PASS" else "REJECT",
+                "primary_code": "G72_SELFTEST_PASS" if st_g72.get("status") == "PASS" else "G72_SELFTEST_FAIL",
+                "violations": [] if st_g72.get("status") == "PASS" else ["G72_SELFTEST_FAIL"],
+                "self_test": st_g72,
+                "rfc6962_merkle_root": st_bundle["rfc6962_merkle_root"],
+                "leaf_hashes": st_bundle["leaf_hashes"],
+                "rfc6962_receipt": st_bundle["rfc6962_receipt"],
+                "sarif_out": str(args.sarif_out) if args.sarif_out is not None else None,
+            }
+            if args.format == "sarif":
+                print(st_sarif_txt)
+            elif args.format == "junit":
+                print(_strip_chr36(export_junit_xml(st_out, suite_name="ProofGate.G72SpecGuard")))
+            else:
+                print(_strip_chr36(json.dumps(st_out, indent=2, ensure_ascii=False, allow_nan=False)))
+            return 0 if st_out["verdict"] == "ACCEPT" else 1
+
+        if args.spec is None or args.test is None:
+            return _emit_cli_error(
+                "REJECT_G72_MISSING_INPUT",
+                "check-g72 requires both --spec <spec_path> and --test <test_py_path> (or --self-test)",
+                fmt=args.format,
+                artifact_uri=str(args.test or args.spec or "unknown"),
+                suite_name="ProofGate.G72SpecGuard",
+                sarif_out=args.sarif_out,
+            )
+
+        try:
+            spec_text = args.spec.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return _emit_cli_error(
+                "REJECT_G72_SPEC_READ_ERROR",
+                f"Cannot read --spec file {args.spec}: {exc}",
+                fmt=args.format,
+                artifact_uri=str(args.spec),
+                suite_name="ProofGate.G72SpecGuard",
+                sarif_out=args.sarif_out,
+            )
+
+        try:
+            test_code = args.test.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return _emit_cli_error(
+                "REJECT_G72_TEST_READ_ERROR",
+                f"Cannot read --test file {args.test}: {exc}",
+                fmt=args.format,
+                artifact_uri=str(args.test),
+                suite_name="ProofGate.G72SpecGuard",
+                sarif_out=args.sarif_out,
+            )
+
+        explicit_fn = (args.func or "").strip()
+        try:
+            if explicit_fn:
+                func_name = explicit_fn
+                g72_report = check_spec_test_conflict(spec_text, test_code, func_name)
+            else:
+                func_name, g72_report = check_all_spec_test_conflicts(spec_text, test_code, None)
+            g72_frontier = select_diverse_frontier([test_code], [1.0], target_k=1)
+        except SyntaxError as exc:
+            return _emit_cli_error(
+                "REJECT_G72_TEST_SYNTAX_ERROR",
+                f"Python syntax error in --test file {args.test}: {exc}",
+                fmt=args.format,
+                artifact_uri=str(args.test),
+                suite_name="ProofGate.G72SpecGuard",
+                sarif_out=args.sarif_out,
+            )
+
+        g72_bundle = build_g72_sarif_and_rfc6962_receipt(
+            g72_report,
+            g72_frontier,
+            artifact_uri=str(args.test),
+        )
+        g72_sarif = g72_bundle["sarif"]
+        g72_sarif_txt = _strip_chr36(json.dumps(g72_sarif, indent=2, ensure_ascii=False, allow_nan=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(g72_sarif_txt + chr(10), encoding="utf-8")
+
+        violations_g72 = [f"PG-G72-{c['kind']}" for c in g72_report.conflicts]
+        out_g72: Dict[str, Any] = {
+            "verdict": "REJECT" if g72_report.is_conflicted else "ACCEPT",
+            "primary_code": violations_g72[0] if violations_g72 else "G72_SPECGUARD_CLEAN",
+            "violations": violations_g72,
+            "func_name": func_name,
+            "is_conflicted": g72_report.is_conflicted,
+            "conflicts": g72_report.conflicts,
+            "lean4_certificate_skeleton": g72_report.lean4_certificate_skeleton,
+            "frontier": g72_frontier,
+            "rfc6962_merkle_root": g72_bundle["rfc6962_merkle_root"],
+            "leaf_hashes": g72_bundle["leaf_hashes"],
+            "rfc6962_receipt": g72_bundle["rfc6962_receipt"],
+            "sarif_out": str(args.sarif_out) if args.sarif_out is not None else None,
+        }
+        if args.format == "sarif":
+            print(g72_sarif_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(out_g72, suite_name="ProofGate.G72SpecGuard")))
+        else:
+            print(_strip_chr36(json.dumps(out_g72, indent=2, ensure_ascii=False, allow_nan=False)))
+        return 0 if not g72_report.is_conflicted else 1
 
     if args.cmd in ("check-g96", "g96"):
         from .g96_proofvmm_recursor_bwvendi_gate import (
