@@ -37,6 +37,8 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "check-harness-rpc-durable",
     "check-g46-guardaware",
     "check-parity-v8",
+    "check-inv10",
+    "check-ci-quota",
 )
 
 

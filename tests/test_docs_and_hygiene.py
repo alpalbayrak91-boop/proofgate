@@ -31,7 +31,7 @@ class TestDocsAndHygiene(unittest.TestCase):
             if path.is_dir():
                 continue
             rel = path.relative_to(REPO_ROOT).as_posix()
-            if rel == ".git" or rel.startswith(".git/") or "__pycache__/" in rel or ".egg-info/" in rel:
+            if rel == ".git" or rel.startswith(".git/") or rel.startswith("dist/") or "__pycache__/" in rel or ".pytest_cache/" in rel or ".egg-info/" in rel:
                 continue
             cnt = path.read_bytes().count(36)
             if cnt:
@@ -99,6 +99,8 @@ class TestDocsAndHygiene(unittest.TestCase):
             ("ProofGateRepoReuseD8D14DifferentialSoundness.lean", 11),
             ("ProofGateG77V2HardenedSoundness.lean", 28),
             ("ProofGateV210SfdrBoseBartroffOmniGateSoundness.lean", 24),
+            ("ProofGateInv10TransitiveAxiomV21Soundness.lean", 13),
+            ("Konu5ProofGateV210QuotaSoundness.lean", 18),
         ]
         for fname, min_thms in specs:
             lean_text = (REPO_ROOT / "formal" / fname).read_text(encoding="utf-8")

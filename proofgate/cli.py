@@ -554,6 +554,24 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_par8.add_argument("--sarif", "--sarif-out", dest="sarif", type=pathlib.Path, default=None, help="Optional path to write SARIF v2.1.0 output")
     p_par8.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_inv10 = sub.add_parser(
+        "check-inv10",
+        help="Audit Lean 4 source or DAG for INV-10 strict transitive axiom closure",
+    )
+    p_inv10.add_argument("path", nargs="?", type=pathlib.Path, default=None, help="Path to Lean 4 source file")
+    p_inv10.add_argument("--self-test", action="store_true", help="Run INV-10 deterministic self-test")
+    p_inv10.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional path to write SARIF v2.1.0 output")
+    p_inv10.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_quota = sub.add_parser(
+        "check-ci-quota",
+        help="Audit GitHub Actions runner SKU costs, whole-minute rounding, Bayesian quota risk & Marketplace metadata (KONU-5)",
+    )
+    p_quota.add_argument("path", nargs="?", type=pathlib.Path, default=None, help="Optional path to action.yml to audit")
+    p_quota.add_argument("--self-test", action="store_true", help="Run KONU-5 CI quota & Marketplace self-test")
+    p_quota.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional path to write SARIF v2.1.0 output")
+    p_quota.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     return parser
 
 
@@ -1821,6 +1839,53 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(json.dumps(p_res.to_dict(), indent=2, ensure_ascii=False))
         return 0 if p_res.passed else 1
+
+    if args.cmd == "check-inv10":
+        from .inv10_transitive_axiom_gate import audit_lean_inv10_source, run_inv10_self_test
+
+        if args.self_test or args.path is None:
+            inv_rep = run_inv10_self_test()
+            artifact_u = "selftest://inv10"
+        else:
+            src_inv = args.path.read_text(encoding="utf-8")
+            inv_rep = audit_lean_inv10_source(src_inv, target=args.path.name).to_dict()
+            artifact_u = args.path.name
+        sarif_inv = export_sarif(findings_from_gate_result(inv_rep, artifact_uri=artifact_u), kural3_zero_chr36=True)
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(json.dumps(sarif_inv, indent=2, ensure_ascii=False) + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(json.dumps(sarif_inv, indent=2, ensure_ascii=False))
+        elif args.format == "junit":
+            print(export_junit_xml(inv_rep, suite_name="ProofGate.Inv10TransitiveAxiomGate"))
+        else:
+            print(json.dumps(inv_rep, indent=2, ensure_ascii=False))
+        return 0 if inv_rep.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd == "check-ci-quota":
+        from .action_runner import ALLOWED_ACTION_MODES
+        from .ci_quota_marketplace_radar import audit_action_yml_marketplace, run_konu5_ci_quota_self_test
+
+        if args.self_test or args.path is None:
+            default_action = pathlib.Path(__file__).resolve().parent.parent / "action.yml"
+            act_txt = default_action.read_text(encoding="utf-8") if default_action.is_file() else None
+            q_rep = run_konu5_ci_quota_self_test(action_yml_text=act_txt, runner_allowed_modes=ALLOWED_ACTION_MODES)
+            artifact_q = "action.yml"
+        else:
+            act_txt = args.path.read_text(encoding="utf-8")
+            q_rep = audit_action_yml_marketplace(act_txt, ALLOWED_ACTION_MODES)
+            artifact_q = args.path.name
+        sarif_q = export_sarif(findings_from_gate_result(q_rep, artifact_uri=artifact_q), kural3_zero_chr36=True)
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(json.dumps(sarif_q, indent=2, ensure_ascii=False) + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(json.dumps(sarif_q, indent=2, ensure_ascii=False))
+        elif args.format == "junit":
+            print(export_junit_xml(q_rep, suite_name="ProofGate.Konu5CiQuotaMarketplaceRadar"))
+        else:
+            print(json.dumps(q_rep, indent=2, ensure_ascii=False))
+        return 0 if q_rep.get("verdict") == "ACCEPT" else 1
 
     return 2
 

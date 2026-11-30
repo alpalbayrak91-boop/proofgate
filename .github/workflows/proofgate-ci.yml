@@ -1,0 +1,65 @@
+name: ProofGate v2.1 Unified Action & CI Quota Gate
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/0ab375cd-bd1a-4b28-963e-596db421b42d"
+      - "feat/FLEX-202611291332-09FD96"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  action-inv10-quota-sarif:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run zero-dependency ProofGate v2.1 test suite
+        run: python -W error::DeprecationWarning -m unittest discover -s tests -v
+      - name: Verify INV-10 transitive axiom gate and SARIF v2.1.0 output
+        run: |
+          python -W error -m proofgate.cli check-inv10 --self-test --sarif-out proofgate-inv10.sarif.json --format json
+          python -W error -m proofgate.cli check-inv10 formal/ProofGateInv10TransitiveAxiomV21Soundness.lean --format json
+      - name: Verify KONU-5 CI quota, rounding & Marketplace readiness gate
+        run: |
+          python -W error -m proofgate.cli check-ci-quota --self-test --sarif-out proofgate-quota.sarif.json --format json
+          python -W error -m proofgate.cli check-ci-quota action.yml --format json
+      - name: Build and verify bit-identical dist/proofgate-v2.1.0-action.zip
+        run: |
+          python -W error scripts/build_action_dist.py --verify
+          sha256sum -c dist/proofgate-v2.1.0-action.zip.sha256
+      - name: Verify zero chr(36) KURAL-3 policy across code, formal, workflows, and docs
+        run: |
+          python - << 'PY'
+          import pathlib, sys
+          root = pathlib.Path(".")
+          exempt = {"funding.json"}
+          hits = [
+              p.as_posix() for p in root.rglob("*")
+              if p.is_file()
+              and ".git" not in p.parts
+              and "__pycache__" not in p.parts
+              and not p.name.endswith(".zip")
+              and p.as_posix() not in exempt
+              and bytes([36]) in p.read_bytes()
+          ]
+          if hits:
+              print("KURAL-3 VIOLATION:", hits)
+              sys.exit(1)
+          print("KURAL-3 OK: 0 chr(36) bytes across audited repository files")
+          PY
+      - name: Upload OASIS SARIF 2.1.0 to GitHub Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: proofgate-inv10.sarif.json
+          category: proofgate-v21-inv10
