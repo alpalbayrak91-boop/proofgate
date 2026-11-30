@@ -102,3 +102,44 @@ jobs:
         with:
           name: pg34-v3-olean-replay-sarif
           path: pg34_v3_olean_replay.sarif
+
+  g96-proxyshift-bha-sarif-gate:
+    name: G96, ProxyShift-SLOT & BHA-Whittle SARIF v2.1.0 Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run check-g96 self-test (SARIF v2.1.0)
+        run: |
+          python3 -m proofgate.cli check-g96 --self-test --sarif-out g96_selftest.sarif
+
+      - name: Run check-proxyshift-slot self-test (SARIF v2.1.0)
+        run: |
+          python3 -m proofgate.cli check-proxyshift-slot --self-test --sarif-out proxyshift_slot.sarif
+
+      - name: Run check-bha-whittle self-test (SARIF v2.1.0)
+        run: |
+          python3 -m proofgate.cli check-bha-whittle --self-test --sarif-out bha_whittle.sarif
+
+      - name: Verify OASIS SARIF v2.1.0 schema and zero-chr36 hygiene
+        run: |
+          python3 -c "import json, pathlib; files=[pathlib.Path('g96_selftest.sarif'), pathlib.Path('proxyshift_slot.sarif'), pathlib.Path('bha_whittle.sarif')]; assert all(f.is_file() and f.read_bytes().count(36)==0 for f in files); docs=[json.loads(f.read_text('utf-8')) for f in files]; assert all(d.get('version')=='2.1.0' and 'rules' in d['runs'][0]['tool']['driver'] for d in docs)"
+
+      - name: Run G96, ProxyShift-SLOT & BHA-Whittle unit test suites
+        run: |
+          python3 -W error::DeprecationWarning -m unittest tests.test_cli_check_g96 tests.test_cli_check_proxyshift_slot tests.test_cli_check_bha_whittle tests.test_bha_whittle_router -v
+
+      - name: Upload G96, ProxyShift-SLOT & BHA-Whittle SARIF artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: g96-proxyshift-bha-sarif-bundle
+          path: |
+            g96_selftest.sarif
+            proxyshift_slot.sarif
+            bha_whittle.sarif

@@ -286,6 +286,34 @@ def _selftest_lean_deadend_scanner() -> bool:
     )
 
 
+def _selftest_proxyshift_slot_gate() -> bool:
+    from .proxyshift_slot_gate import (
+        proxyshift_slot_gate_bps,
+        run_self_test as run_ps_self_test,
+    )
+    st = run_ps_self_test()
+    return (
+        st.get("status") == "PASS"
+        and st.get("verdict") == "ACCEPT"
+        and bool(st.get("adversarial_demo_rejected"))
+        and proxyshift_slot_gate_bps.__code__.co_names == ()
+    )
+
+
+def _selftest_bha_whittle_gate() -> bool:
+    from .bha_whittle_sarif_gate import (
+        bha_whittle_5ring_gate_bps,
+        run_self_test as run_bhaw_self_test,
+    )
+    st = run_bhaw_self_test()
+    return (
+        st.get("status") == "PASS"
+        and st.get("verdict") == "ACCEPT"
+        and bool(st.get("adversarial_demo_rejected"))
+        and bha_whittle_5ring_gate_bps.__code__.co_names == ()
+    )
+
+
 def run_cli_self_test() -> Dict[str, Any]:
     """Deterministic offline self-test exercising all ProofGate verification layers including AST v3.1 and v13.4.2 SetOption Guard."""
     lean_ok = check_lean_source(
@@ -456,6 +484,8 @@ def run_cli_self_test() -> Dict[str, Any]:
         "g96_proofvmm_recursor_bwvendi_gate": _selftest_g96_gate(),
         "loader_guard_vacuous_skip_vendi_gate": _selftest_loader_vacuous_skip_gate(),
         "lean_deadend_scanner_v21": _selftest_lean_deadend_scanner(),
+        "proxyshift_slot_gate": _selftest_proxyshift_slot_gate(),
+        "bha_whittle_sarif_gate": _selftest_bha_whittle_gate(),
     }
     return {
         "version": "2.1.0",
@@ -961,6 +991,30 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_lds.add_argument("--adversarial-demo", dest="lds_adv_demo", action="store_true", help="Run adversarial RT6..RT9 demo returning exit code 1")
     p_lds.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
     p_lds.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_pslot = sub.add_parser(
+        "check-proxyshift-slot",
+        aliases=["proxyshift-slot"],
+        help="Audit unlabeled proxy-to-deploy shift via SinkSLOT O(L*N) & Pure-AST gate (ProxyShift-SLOT v1.0)",
+    )
+    p_pslot.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional feature bundle JSON path")
+    p_pslot.add_argument("--self-test", dest="pslot_self_test", action="store_true", help="Run clean + adversarial ProxyShift-SLOT self-test")
+    p_pslot.add_argument("--adversarial-demo", dest="pslot_adv_demo", action="store_true", help="Run adversarial proxy-artifact demo (returns exit code 1)")
+    p_pslot.add_argument("--lambda-bps", type=int, default=15000, help="Shift penalty lambda in basis points (default: 15000)")
+    p_pslot.add_argument("--min-accept-bps", type=int, default=5000, help="Minimum transfer score in basis points (default: 5000)")
+    p_pslot.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+    p_pslot.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_bhaw = sub.add_parser(
+        "check-bha-whittle",
+        aliases=["bha-whittle"],
+        help="Audit BHA-Whittle v1.2.0 multi-window UCB-hazard, RFC 9110 Retry-After/ETag & Lock-80 SpendGuard (SARIF v2.1.0)",
+    )
+    p_bhaw.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional BHA-Whittle bundle JSON path")
+    p_bhaw.add_argument("--self-test", dest="bhaw_self_test", action="store_true", help="Run clean + adversarial + 500-PBT BHA-Whittle self-test")
+    p_bhaw.add_argument("--adversarial-demo", dest="bhaw_adv_demo", action="store_true", help="Run adversarial Lock-80/RFC9110/ETag demo (returns exit code 1)")
+    p_bhaw.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+    p_bhaw.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     return parser
 
@@ -3476,6 +3530,110 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(lds_pub, indent=2, ensure_ascii=False, allow_nan=False)))
         return 0 if lds_pub.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-proxyshift-slot", "proxyshift-slot"):
+        from .proxyshift_slot_gate import (
+            audit_unlabeled_proxy_deploy_shift,
+            build_proxyshift_slot_adversarial_demo_bundle,
+            export_proxyshift_slot_sarif_v210,
+            run_self_test as run_ps_self_test,
+        )
+
+        ps_uri = str(args.path) if args.path is not None else "proofgate/proxyshift_slot_gate.py"
+        if args.pslot_adv_demo:
+            ps_res = audit_unlabeled_proxy_deploy_shift(
+                build_proxyshift_slot_adversarial_demo_bundle(),
+                lam_bps=int(args.lambda_bps),
+                min_accept_bps=int(args.min_accept_bps),
+            )
+        elif args.pslot_self_test or args.path is None:
+            ps_res = run_ps_self_test(
+                lam_bps=int(args.lambda_bps),
+                min_accept_bps=int(args.min_accept_bps),
+            )
+        else:
+            try:
+                raw_ps = args.path.read_text(encoding="utf-8")
+                if chr(36) in raw_ps:
+                    raise ValueError("Forbidden ASCII-36 byte in ProxyShift-SLOT JSON input")
+                ps_obj = _strict_json_loads_cli(raw_ps)
+                if not isinstance(ps_obj, dict):
+                    raise ValueError("ProxyShift-SLOT bundle JSON root must be an object")
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                return _emit_cli_error(
+                    "REJECT_PROXYSHIFT_INVALID_INPUT",
+                    str(exc),
+                    fmt=args.format,
+                    artifact_uri=ps_uri,
+                    suite_name="ProofGate.ProxyShiftSLOT",
+                    sarif_out=args.sarif_out,
+                )
+            ps_res = audit_unlabeled_proxy_deploy_shift(
+                ps_obj,
+                lam_bps=int(args.lambda_bps),
+                min_accept_bps=int(args.min_accept_bps),
+            )
+
+        ps_sarif = export_proxyshift_slot_sarif_v210(ps_res, artifact_uri=ps_uri)
+        ps_sarif_txt = _strip_chr36(json.dumps(ps_sarif, indent=2, ensure_ascii=False, allow_nan=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(ps_sarif_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(ps_sarif_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(ps_res, suite_name="ProofGate.ProxyShiftSLOT")))
+        else:
+            print(_strip_chr36(json.dumps(ps_res, indent=2, ensure_ascii=False, allow_nan=False)))
+        return 0 if ps_res.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-bha-whittle", "bha-whittle"):
+        from .bha_whittle_sarif_gate import (
+            audit_bha_whittle_bundle,
+            build_bha_whittle_adversarial_demo_bundle,
+            export_bha_whittle_sarif_v210,
+            run_self_test as run_bhaw_self_test,
+        )
+
+        bh_uri = str(args.path) if args.path is not None else "proofgate/bha_whittle_sarif_gate.py"
+        if args.bhaw_adv_demo:
+            bh_res = audit_bha_whittle_bundle(
+                build_bha_whittle_adversarial_demo_bundle(),
+                artifact_uri=bh_uri,
+            )
+        elif args.bhaw_self_test or args.path is None:
+            bh_res = run_bhaw_self_test()
+        else:
+            try:
+                raw_bh = args.path.read_text(encoding="utf-8")
+                if chr(36) in raw_bh:
+                    raise ValueError("Forbidden ASCII-36 byte in BHA-Whittle JSON input")
+                bh_obj = _strict_json_loads_cli(raw_bh)
+                if not isinstance(bh_obj, dict):
+                    raise ValueError("BHA-Whittle bundle JSON root must be an object")
+                bh_res = audit_bha_whittle_bundle(bh_obj, artifact_uri=bh_uri)
+            except (OSError, UnicodeDecodeError, ValueError, TypeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_BHA_WHITTLE_INVALID_INPUT",
+                    str(exc),
+                    fmt=args.format,
+                    artifact_uri=bh_uri,
+                    suite_name="ProofGate.BHAWhittleV120",
+                    sarif_out=args.sarif_out,
+                )
+
+        bh_sarif = export_bha_whittle_sarif_v210(bh_res, artifact_uri=bh_uri)
+        bh_sarif_txt = _strip_chr36(json.dumps(bh_sarif, indent=2, ensure_ascii=False, allow_nan=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(bh_sarif_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(bh_sarif_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(bh_res, suite_name="ProofGate.BHAWhittleV120")))
+        else:
+            print(_strip_chr36(json.dumps(bh_res, indent=2, ensure_ascii=False, allow_nan=False)))
+        return 0 if bh_res.get("verdict") == "ACCEPT" else 1
 
     return 2
 
