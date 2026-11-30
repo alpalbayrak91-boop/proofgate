@@ -234,6 +234,17 @@ def run_cli_self_test() -> Dict[str, Any]:
     )
     sub_ok = audit_lean_substance("theorem t (n : Nat) (h : n > 0) : n >= 1 := by omega\n", strict=True)
 
+    from .decl_axiom_parity_gate import verify_proof_decl_axiom_parity as _verify_parity_v4
+    parity_v4_ok = _verify_parity_v4(
+        "namespace ST\ntheorem t_ok : True := trivial\nend ST\n",
+        "'ST.t_ok' does not depend on any axioms\n",
+        1,
+    )
+    parity_v4_bad = _verify_parity_v4(
+        "namespace ST\ndef c1 : Char := '\"'\naxiom evil : False\ndef c2 : Char := '\"'\ntheorem t_ok : True := trivial\nend ST\n",
+        "'ST.t_ok' does not depend on any axioms\n",
+        1,
+    )
     parity_v8_ok = verify_proof_decl_axiom_parity_v8(
         "namespace ST\ntheorem t_ok : True := trivial\nend ST\n",
         "'ST.t_ok' does not depend on any axioms\n",
@@ -348,6 +359,12 @@ def run_cli_self_test() -> Dict[str, Any]:
             and audit_pg34_proof_and_ci_vendi_pool(build_pg34_ci_v2_showcase_operator_pool())["verdict"] == "ACCEPT"
             and audit_pg34_ci_v2_bundle(build_pg34_ci_v2_adversarial_demo_bundle()).verdict == "REJECT"
             and pg34_ci_v2_6ring_gate_bps(100, 100, 100, 100, 100, 100) == 66080
+        ),
+        "decl_axiom_parity_v4": (
+            parity_v4_ok.passed
+            and parity_v4_ok.score_bps == 20000
+            and (not parity_v4_bad.passed)
+            and parity_v4_bad.score_bps == 4
         ),
         "decl_axiom_parity_v8": (
             parity_v8_ok.passed
@@ -695,6 +712,65 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_g72.add_argument("--self-test", dest="g72_self_test", action="store_true", help="Run deterministic G72 v2.0 self-test and benchmark")
     p_g72.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path with RFC 6962 receipt")
     p_g72.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_par4 = sub.add_parser(
+        "check-decl-axiom-parity",
+        aliases=["decl-axiom-parity"],
+        help="Audit Lean 4 declaration-count and #print axioms parity via DeclAxiomParity v4.0.0 (D1-D16)",
+    )
+    p_par4.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Path to Lean 4 source file")
+    p_par4.add_argument(
+        "--axioms-file",
+        "--axioms-stdout",
+        dest="axioms_file",
+        type=pathlib.Path,
+        default=None,
+        help="Path to captured Lean #print axioms stdout",
+    )
+    p_par4.add_argument(
+        "--expected",
+        "--expected-count",
+        dest="expected",
+        type=int,
+        default=None,
+        help="Expected number of declared theorems/lemmas",
+    )
+    p_par4.add_argument(
+        "--no-classical",
+        "--disallow-classical",
+        dest="no_classical",
+        action="store_true",
+        help="Reject Classical.choice",
+    )
+    p_par4.add_argument(
+        "--allow-phantom-receipts",
+        "--lenient-phantom-receipts",
+        dest="allow_phantom_receipts",
+        action="store_true",
+        help="Allow phantom #print axioms receipts",
+    )
+    p_par4.add_argument(
+        "--allow-duplicate-receipts",
+        "--lenient-duplicate-receipts",
+        dest="allow_duplicate_receipts",
+        action="store_true",
+        help="Allow duplicate #print axioms receipts",
+    )
+    p_par4.add_argument(
+        "--self-test",
+        dest="parity_v4_self_test",
+        action="store_true",
+        help="Run deterministic DeclAxiomParity v4.0.0 self-test and 10k PBT",
+    )
+    p_par4.add_argument(
+        "--sarif",
+        "--sarif-out",
+        dest="sarif_out",
+        type=pathlib.Path,
+        default=None,
+        help="Optional OASIS SARIF v2.1.0 output file path",
+    )
+    p_par4.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     return parser
 
@@ -2597,6 +2673,88 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(out_g72, indent=2, ensure_ascii=False, allow_nan=False)))
         return 0 if not g72_report.is_conflicted else 1
+
+    if args.cmd in ("check-decl-axiom-parity", "decl-axiom-parity"):
+        from .decl_axiom_parity_gate import (
+            export_decl_axiom_parity_sarif_v210 as export_v4_sarif,
+            run_self_test as run_v4_self_test,
+            verify_proof_decl_axiom_parity as verify_v4,
+        )
+
+        if args.parity_v4_self_test:
+            st_v4 = run_v4_self_test()
+            ok_v4 = bool(st_v4.get("status") == "PASS" and st_v4.get("verdict") == "ACCEPT")
+            out_dict_v4 = dict(st_v4)
+            out_dict_v4["passed"] = ok_v4
+            out_dict_v4.setdefault("score_bps", 20000 if ok_v4 else 0)
+            out_dict_v4.setdefault("coverage_bps", 10000 if ok_v4 else 0)
+            out_dict_v4.setdefault("findings", [])
+            out_dict_v4.setdefault("primary_code", "PARITY_V4_SELFTEST_PASS" if ok_v4 else "PARITY_V4_SELFTEST_FAIL")
+            out_dict_v4.setdefault("violations", [] if ok_v4 else ["PARITY_V4_SELFTEST_FAIL"])
+            sarif_v4 = export_v4_sarif(out_dict_v4, artifact_uri="formal/ProofGateDeclAxiomParitySoundness.lean")
+        else:
+            if args.path is None:
+                return _emit_cli_error(
+                    "REJECT_PARITY_V4_MISSING_INPUT",
+                    "check-decl-axiom-parity requires <lean_path> (or --self-test)",
+                    fmt=args.format,
+                    artifact_uri="unknown",
+                    suite_name="ProofGate.DeclAxiomParityGate",
+                    sarif_out=args.sarif_out,
+                )
+            try:
+                lean_src_v4 = args.path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_PARITY_V4_LEAN_READ_ERROR",
+                    f"Cannot read Lean source file {args.path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.DeclAxiomParityGate",
+                    sarif_out=args.sarif_out,
+                )
+            if args.axioms_file is not None:
+                try:
+                    ax_src_v4 = args.axioms_file.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    return _emit_cli_error(
+                        "REJECT_PARITY_V4_AXIOMS_READ_ERROR",
+                        f"Cannot read --axioms-file {args.axioms_file}: {exc}",
+                        fmt=args.format,
+                        artifact_uri=str(args.path),
+                        suite_name="ProofGate.DeclAxiomParityGate",
+                        sarif_out=args.sarif_out,
+                    )
+            else:
+                ax_src_v4 = ""
+
+            res_v4 = verify_v4(
+                lean_src_v4,
+                ax_src_v4,
+                expected_theorem_count=args.expected if args.expected is not None else 0,
+                allow_classical=not args.no_classical,
+                strict_phantom_receipts=not args.allow_phantom_receipts,
+                strict_duplicate_receipts=not args.allow_duplicate_receipts,
+            )
+            out_dict_v4 = res_v4.to_dict()
+            v4_codes = [f["code"] for f in res_v4.findings]
+            out_dict_v4.setdefault("primary_code", v4_codes[0] if v4_codes else "PARITY_V4_CLEAN")
+            out_dict_v4.setdefault("violations", v4_codes)
+            ok_v4 = bool(res_v4.verdict == "ACCEPT" and res_v4.passed is True)
+            sarif_v4 = export_v4_sarif(res_v4, artifact_uri=str(args.path))
+
+        raw_json_v4 = _strip_chr36(json.dumps(out_dict_v4, indent=2, ensure_ascii=False))
+        raw_sarif_v4 = _strip_chr36(json.dumps(sarif_v4, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(raw_sarif_v4 + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(raw_sarif_v4)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(out_dict_v4, suite_name="ProofGate.DeclAxiomParityGate")))
+        else:
+            print(raw_json_v4)
+        return 0 if ok_v4 else 1
 
     return 2
 
