@@ -78,9 +78,18 @@ jobs:
           INPUT_MODE=check-v270-bartleby INPUT_TARGET=--self-test INPUT_FORMAT=json INPUT_SARIF_OUT=sarif-out/action-v271-bartleby.sarif.json python -W error::DeprecationWarning -m proofgate.action_runner
           INPUT_MODE=tvg-audit INPUT_TARGET=--self-test INPUT_FORMAT=json INPUT_SARIF_OUT=sarif-out/action-tvg-v33.sarif.json python -W error::DeprecationWarning -m proofgate.action_runner
           INPUT_MODE=heat-vendi-audit INPUT_TARGET=--self-test INPUT_FORMAT=json INPUT_SARIF_OUT=sarif-out/action-heat-vendi.sarif.json python -W error::DeprecationWarning -m proofgate.action_runner
+          INPUT_MODE=check-repo-ci INPUT_TARGET=--self-test INPUT_FORMAT=json INPUT_SARIF_OUT=sarif-out/action-repo-ci-v272.sarif.json python -W error::DeprecationWarning -m proofgate.action_runner
+          INPUT_MODE=check-preexec-specguard INPUT_TARGET=--self-test INPUT_FORMAT=json INPUT_SARIF_OUT=sarif-out/action-specguard-v13.sarif.json python -W error::DeprecationWarning -m proofgate.action_runner
+      - name: Dogfood Zero-chr36 Composite action.yml directly
+        uses: ./
+        env:
+          INPUT_MODE: check-repo-ci
+          INPUT_TARGET: --self-test
+          INPUT_FORMAT: json
+          INPUT_SARIF_OUT: sarif-out/composite-dogfood-v272.sarif.json
       - name: Enforce strict OASIS SARIF v2.1.0 root schema & zero-chr36 hygiene on emitted SARIF
         run: |
-          python -c "import json, pathlib; files=list(pathlib.Path('sarif-out').glob('*.sarif.json')); assert len(files)==4, files; [(_ for _ in ()).throw(AssertionError(f)) for f in files if f.read_bytes().count(36)>0 or not set(json.loads(f.read_text()).keys()).issubset({'version','runs','properties'})]"
+          python -c "import json, pathlib; files=list(pathlib.Path('sarif-out').glob('*.sarif.json')); assert len(files)>=6, files; [(_ for _ in ()).throw(AssertionError(f)) for f in files if f.read_bytes().count(36)>0 or not set(json.loads(f.read_text()).keys()).issubset({'version','runs','properties'})]"
       - name: Upload SARIF v2.1.0 audit bundle artifact
         uses: actions/upload-artifact@v4
         with:
@@ -123,6 +132,10 @@ jobs:
           ~/.elan/bin/lean --trust=0 -DwarningAsError=true formal/ProofGateTvgV33WlEqNormQvsSoundness.lean
           ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_ci_olean/ProofGateCiV271SarifActionHookSoundness.olean formal/ProofGateCiV271SarifActionHookSoundness.lean
           LEAN_PATH=/tmp/pg_ci_olean ~/.elan/bin/leanchecker ProofGateCiV271SarifActionHookSoundness
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_ci_olean/ProofGateSpecGuardPreExecSoundness.olean formal/ProofGateSpecGuardPreExecSoundness.lean
+          LEAN_PATH=/tmp/pg_ci_olean ~/.elan/bin/leanchecker ProofGateSpecGuardPreExecSoundness
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_ci_olean/ProofGateV272CompositePortfolioCiSoundness.olean formal/ProofGateV272CompositePortfolioCiSoundness.lean
+          LEAN_PATH=/tmp/pg_ci_olean ~/.elan/bin/leanchecker ProofGateV272CompositePortfolioCiSoundness
       - name: Verify PG-34 CI v2 certified .olean SHA-256 + StatementPin + C++ leanchecker replay
         run: |
           ~/.elan/bin/elan default leanprover/lean4:v4.36.0

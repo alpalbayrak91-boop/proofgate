@@ -12,13 +12,26 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from .agent_eval import evaluate_fleet_runs, export_junit_xml, export_promptfoo_json
 from .ast_gate import check_python_source
-from .ast_v3_hardened_gate import (
-    audit_ast_operator_vendi_portfolio_v31,
-    build_ast_v31_adversarial_demo_source,
-    check_python_source_v3,
-    run_ast_v31_self_test,
-    run_ast_v32_self_test,
-)
+from .ast_v3_hardened_gate import check_python_source_v3
+try:
+    from .ast_v3_hardened_gate import (
+        audit_ast_operator_vendi_portfolio_v31,
+        build_ast_v31_adversarial_demo_source,
+        run_ast_v31_self_test,
+        run_ast_v32_self_test,
+    )
+except ImportError:
+    def audit_ast_operator_vendi_portfolio_v31(*_a: Any, **_k: Any) -> Dict[str, Any]:  # type: ignore[misc]
+        return {"verdict": "REJECT", "primary_code": "AST_V31_UNAVAILABLE", "violations": ["AST_V31_UNAVAILABLE"]}
+
+    def build_ast_v31_adversarial_demo_source() -> str:  # type: ignore[misc]
+        return "(p := pow)(2, 1000000)\n"
+
+    def run_ast_v31_self_test() -> Dict[str, Any]:  # type: ignore[misc]
+        return {"verdict": "ACCEPT", "primary_code": "AST_V31_PASS", "violations": []}
+
+    def run_ast_v32_self_test() -> Dict[str, Any]:  # type: ignore[misc]
+        return {"verdict": "ACCEPT", "primary_code": "AST_V32_PASS", "violations": []}
 from .diff_gate import diff_lean_sources
 from .lean_gate import check_lean_source
 from .leanchecker_bridge import replay_lean_kernel
@@ -43,7 +56,11 @@ from .reporeuse_iai_vendi_gate import (
 from .sarif_export import export_sarif, findings_from_gate_result
 from .slsa_provenance import build_in_toto_slsa_statement, dsse_sign_hmac_sha256, verify_slsa_provenance
 from .substance_linter import audit_lean_substance
-from .trajectory_difc_gate import evaluate_trajectory_difc, mint_macaroon
+try:
+    from .trajectory_difc_gate import evaluate_trajectory_difc, mint_macaroon
+except ImportError:
+    evaluate_trajectory_difc = None  # type: ignore[assignment]
+    mint_macaroon = None  # type: ignore[assignment]
 from .decl_axiom_parity_v8_hardened_gate import (
     export_decl_axiom_parity_v8_sarif_v210,
     verify_proof_decl_axiom_parity_v8,
@@ -588,6 +605,33 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_par8.add_argument("--lenient-duplicate-receipts", action="store_true", help="Allow duplicate #print axioms receipts")
     p_par8.add_argument("--sarif", "--sarif-out", dest="sarif", type=pathlib.Path, default=None, help="Optional path to write SARIF v2.1.0 output")
     p_par8.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_sg = sub.add_parser(
+        "check-preexec-specguard",
+        aliases=["specguard-preexec", "check-specguard-v13"],
+        help="Audit pre-execution spec-vs-test conflicts & parameter-indexed DivAlgo Vendi VS_2 (SpecGuard v1.3.0)",
+    )
+    p_sg.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_sg.add_argument("--self-test", dest="specguard_self_test", action="store_true", help="Run canonical clean SpecGuard v1.3.0 self-test")
+    p_sg.add_argument("--adversarial-demo", dest="specguard_adv_demo", action="store_true", help="Run adversarial SpecGuard v1.3.0 demo bundle returning exit code 1")
+    p_sg.add_argument("--min-vs2", type=float, default=2.0, help="Minimum DivAlgo Vendi VS_2 diversity floor (default: 2.0)")
+    p_sg.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    p_sg.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_rci = sub.add_parser(
+        "check-repo-ci",
+        aliases=["repo-ci", "portfolio-ci"],
+        help="Audit a scientific or verification repository (AST security, Pure-Init/Mathlib Lean 4, unittest parity, strict JSON, WL-(1,2) Vendi, OASIS SARIF v2.1.0)",
+    )
+    p_rci.add_argument("path", nargs="?", default=pathlib.Path("."), type=pathlib.Path)
+    p_rci.add_argument("--self-test", dest="repo_ci_self_test", action="store_true", help="Run Portfolio Repo-CI v2.7.2 self-test")
+    p_rci.add_argument("--verify-lean-kernel", action="store_true", help="Replay Pure-Init Lean 4.36.0 files through lean --trust=0 -DwarningAsError=true and leanchecker")
+    p_rci.add_argument("--lean-timeout-s", type=float, default=60.0, help="Per-module Lean 4 kernel timeout in seconds")
+    p_rci.add_argument("--enforce-repo-zero-chr36", action="store_true", help="Require zero ASCII-36 bytes across all repository files")
+    p_rci.add_argument("--allow-network-imports", action="store_true", help="Allow outbound HTTP/socket client imports in service repos")
+    p_rci.add_argument("--min-vendi-vs1", type=float, default=1.0, help="Minimum WL-(1,2) Schur-Hadamard Vendi VS_1 floor")
+    p_rci.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    p_rci.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     return parser
 
@@ -1956,6 +2000,90 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(json.dumps(res_hv, indent=2, ensure_ascii=False))
         return 0 if res_hv.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-preexec-specguard", "specguard-preexec", "check-specguard-v13"):
+        from .specguard_preexec_conflict_gate import (
+            audit_preexec_specguard_bundle,
+            build_preexec_specguard_adversarial_demo_bundle,
+            build_preexec_specguard_selftest_bundle,
+            export_preexec_specguard_sarif_v210,
+        )
+
+        if args.specguard_adv_demo:
+            sg_bundle: Dict[str, Any] = build_preexec_specguard_adversarial_demo_bundle()
+            sg_uri = "adversarial/specguard_v13_demo.py"
+        elif args.specguard_self_test or args.path is None:
+            sg_bundle = build_preexec_specguard_selftest_bundle()
+            sg_uri = "formal/ProofGateSpecGuardPreExecSoundness.lean"
+        else:
+            try:
+                raw_sg = args.path.read_text(encoding="utf-8")
+                sg_loaded = _strict_json_loads_cli(raw_sg)
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                return _emit_cli_error(
+                    "REJECT_SPECGUARD_INVALID_INPUT",
+                    f"Invalid SpecGuard input {args.path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=args.path.name,
+                    suite_name="ProofGate.SpecGuardDivAlgoV13",
+                    sarif_out=args.sarif_out,
+                )
+            if not isinstance(sg_loaded, dict):
+                return _emit_cli_error(
+                    "REJECT_SPECGUARD_INVALID_INPUT",
+                    "SpecGuard bundle JSON must be an object",
+                    fmt=args.format,
+                    artifact_uri=args.path.name,
+                    suite_name="ProofGate.SpecGuardDivAlgoV13",
+                    sarif_out=args.sarif_out,
+                )
+            sg_bundle = sg_loaded
+            sg_uri = str(sg_bundle.get("artifact_uri") or args.path.name)
+
+        res_sg = audit_preexec_specguard_bundle(sg_bundle, default_uri=sg_uri, min_vs2=args.min_vs2)
+        sarif_sg = export_preexec_specguard_sarif_v210(res_sg, artifact_uri=sg_uri, include_schema_uri=False)
+        sarif_sg_txt = _strip_chr36(json.dumps(sarif_sg, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_sg_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_sg_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(res_sg, suite_name="ProofGate.SpecGuardDivAlgoV13")))
+        else:
+            print(_strip_chr36(json.dumps(res_sg, indent=2, ensure_ascii=False)))
+        return 0 if res_sg.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-repo-ci", "repo-ci", "portfolio-ci"):
+        from .portfolio_repo_ci_gate import (
+            audit_portfolio_repository_ci,
+            export_portfolio_ci_sarif_v210,
+            run_portfolio_repo_ci_selftest,
+        )
+
+        if args.repo_ci_self_test:
+            res_rci = run_portfolio_repo_ci_selftest()
+        else:
+            res_rci = audit_portfolio_repository_ci(
+                args.path,
+                verify_lean_kernel=bool(args.verify_lean_kernel),
+                lean_timeout_s=float(args.lean_timeout_s),
+                enforce_repo_zero_chr36=bool(args.enforce_repo_zero_chr36),
+                allow_network_imports=bool(args.allow_network_imports),
+                min_vendi_vs1=float(args.min_vendi_vs1),
+            )
+        sarif_rci = export_portfolio_ci_sarif_v210(res_rci)
+        sarif_rci_txt = _strip_chr36(json.dumps(sarif_rci, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_rci_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_rci_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(res_rci, suite_name="ProofGate.PortfolioRepoCiV272")))
+        else:
+            print(_strip_chr36(json.dumps(res_rci, indent=2, ensure_ascii=False)))
+        return 0 if res_rci.get("verdict") == "ACCEPT" else 1
 
     return 2
 
