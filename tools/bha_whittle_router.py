@@ -29,7 +29,7 @@ IS_ID = "IS-AMAHMUT-434A54"
 EYLEM_ID = "EYLEM-15160-11301350"
 COST_USD = "0.0000 USD"
 PROOFGATE_REPO_URL = "https://github.com/alpalbayrak91-boop/proofgate"
-PROOFGATE_EVIDENCE_COMMIT_SHA = "main"
+PROOFGATE_EVIDENCE_COMMIT_SHA = "31c15caaf511e1ffd4eaf3ded637e640f2c6398d"
 
 
 def _req_nonneg_int(name: str, val: Any) -> int:
@@ -302,6 +302,7 @@ def run_self_test() -> Dict[str, Any]:
 
     otf = build_otf_iff_concept_note_packet()
     assert otf["requested_total_usd"] == 90000
+    assert len(otf["evidence_commit_sha"]) == 40
 
     with open(__file__, "rb") as fh:
         raw = fh.read()
