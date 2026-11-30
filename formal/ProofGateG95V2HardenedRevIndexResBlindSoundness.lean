@@ -1,19 +1,9 @@
 /-!
 ProofGate G95 v2.0.0 Hardened Formal Soundness Kernel (Pure Init, zero external imports).
-Formally proves closure of G95-V1-D1..D6:
-  D1: Missing protected root & dangling edge fail-closed pruning soundness
-  D2: Bounded alpha/z-score, forgetting count domain (b + c <= n), exact integer n_eff shrinkage
-  D3: Non-empty candidate plane, unique acceptance, minGain >= 0, admittedCount > 0
-  D4: Lean 4 char-literal lexer state machine ('"' stays out of strLit, preserving sorry detection)
-  D5: Quality-weighted Vendi qVS2 zero-quality collapse & monotonicity
-  D6: 6-Ring Pure-AST Supermodular Gate v2 (sentinels, cliff=39000, step>=200, all 6 cyclic Hessians=+2)
+Formally proves closure of G95-V1-D1..D6 plus eylem #18318 cycle, multi-root & float-boundary guards.
 -/
 
 namespace ProofGateG95V2
-
--- ===========================================================================
--- D1: Hardened Compiled-Index Safe Pruning (Missing Root & Dangling Edge)
--- ===========================================================================
 
 def safeDeleteV2 (allRootsPresent noDanglingEdges intraUse crossUse isRoot : Bool) : Bool :=
   allRootsPresent && noDanglingEdges && (!intraUse) && (!crossUse) && (!isRoot)
@@ -29,10 +19,6 @@ theorem t02_dangling_edge_blocks_all_deletions (ar i c r : Bool) :
 theorem t03_intra_use_still_blocked (ar nd c r : Bool) :
     safeDeleteV2 ar nd true c r = false := by
   cases ar <;> cases nd <;> cases c <;> cases r <;> decide
-
--- ===========================================================================
--- D2: Resolution Blind-Spot Domain & Parameter Guards
--- ===========================================================================
 
 def validResBlindParams (nPrompts flips winsCand winsBase forgetB forgetC alphaBps zSumBps : Nat) : Bool :=
   decide (0 < nPrompts) &&
@@ -64,10 +50,6 @@ theorem t08_exact_neff_monotone (n f1 f2 : Nat) (h : f1 ≤ f2) :
     n - f2 ≤ n - f1 := by
   omega
 
--- ===========================================================================
--- D3: EngineTailor Hardened Acceptance Plane
--- ===========================================================================
-
 def planeCertifiedV2 (contractOk : Bool) (admittedCount : Nat) : Bool :=
   contractOk && decide (0 < admittedCount)
 
@@ -88,19 +70,15 @@ theorem t11_negative_min_gain_rejected (corr cm : Bool) (lat baseLat : Nat) (gai
   have hnot : ¬ (0 ≤ minGain) := by omega
   cases corr <;> cases cm <;> simp [acceptCandidateV2, hnot]
 
--- ===========================================================================
--- D4: Lean 4 Char-Literal Lexer State Machine (Closes '"' Desync)
--- ===========================================================================
-
 inductive LexMode where
   | normal
   | strLit
   deriving DecidableEq
 
 inductive LexTok where
-  | charQuoteLit   -- Lean 4 char literal '"'
-  | doubleQuote    -- Raw "
-  | sorryTok       -- Escape token `sorry`
+  | charQuoteLit
+  | doubleQuote
+  | sorryTok
   deriving DecidableEq
 
 def stepLexerV2 (m : LexMode) (t : LexTok) : LexMode × Bool :=
@@ -125,10 +103,6 @@ theorem t13_string_literal_still_ignores_sorry :
     scanTokensV2 .normal [.doubleQuote, .sorryTok, .doubleQuote] = false := by
   decide
 
--- ===========================================================================
--- D5: Quality-Weighted Vendi qVS2 Collapse & Monotonicity (bps-scaled)
--- ===========================================================================
-
 def qvs2Scaled (meanQBps vs2Bps : Nat) : Nat :=
   meanQBps * vs2Bps
 
@@ -140,10 +114,6 @@ theorem t15_qvs2_monotone_in_quality (q1 q2 vs2Bps : Nat) (h : q1 ≤ q2) :
     qvs2Scaled q1 vs2Bps ≤ qvs2Scaled q2 vs2Bps := by
   unfold qvs2Scaled
   exact Nat.mul_le_mul_right vs2Bps h
-
--- ===========================================================================
--- D6: 6-Ring Pure-AST Supermodular Gate v2 (bps)
--- ===========================================================================
 
 def sentinelBool : Int := -38000
 def sentinelNonInt : Int := -34000
@@ -240,6 +210,44 @@ theorem t26_cyclic_hessian_50 (r0 r1 r2 r3 r4 r5 : Int) :
   simp only [Int.add_mul, Int.mul_add, Int.one_mul, Int.mul_one]
   omega
 
+def safeDeleteV2Cycle (allRootsPresent noDangling acyclicMod acyclicDecl noSelfLoop r1Reach r2Reach : Bool) : Bool :=
+  allRootsPresent && noDangling && acyclicMod && acyclicDecl && noSelfLoop && (!(r1Reach || r2Reach))
+
+theorem t27_cyclic_module_import_blocks_all_deletions (ar nd ad sl r1 r2 : Bool) :
+    safeDeleteV2Cycle ar nd false ad sl r1 r2 = false := by
+  cases ar <;> cases nd <;> cases ad <;> cases sl <;> cases r1 <;> cases r2 <;> decide
+
+theorem t28_decl_cycle_blocks_all_deletions (ar nd am sl r1 r2 : Bool) :
+    safeDeleteV2Cycle ar nd am false sl r1 r2 = false := by
+  cases ar <;> cases nd <;> cases am <;> cases sl <;> cases r1 <;> cases r2 <;> decide
+
+theorem t29_self_loop_blocks_all_deletions (ar nd am ad r1 r2 : Bool) :
+    safeDeleteV2Cycle ar nd am ad false r1 r2 = false := by
+  cases ar <;> cases nd <;> cases am <;> cases ad <;> cases r1 <;> cases r2 <;> decide
+
+theorem t30_multiroot_union_preserves_both_roots (ar nd am ad sl r1 r2 : Bool)
+    (h : r1 = true ∨ r2 = true) :
+    safeDeleteV2Cycle ar nd am ad sl r1 r2 = false := by
+  cases h with
+  | inl h1 => subst h1; cases ar <;> cases nd <;> cases am <;> cases ad <;> cases sl <;> cases r2 <;> decide
+  | inr h2 => subst h2; cases ar <;> cases nd <;> cases am <;> cases ad <;> cases sl <;> cases r1 <;> decide
+
+def vendiCertifiedV2 (thresholdsFiniteValid : Bool) (vs2Bps minVs2Bps qvs2Bps minQvs2Bps : Nat) : Bool :=
+  thresholdsFiniteValid && decide (minVs2Bps ≤ vs2Bps) && decide (minQvs2Bps ≤ qvs2Bps)
+
+theorem t31_invalid_float_threshold_rejects_vendi (vs2 minVs2 qvs2 minQvs2 : Nat) :
+    vendiCertifiedV2 false vs2 minVs2 qvs2 minQvs2 = false := by
+  simp [vendiCertifiedV2]
+
+def validFloatBoundsR2 (deltaMicro zAlphaBps zBetaBps : Nat) : Bool :=
+  decide (1 ≤ deltaMicro) && decide (deltaMicro < 500000) &&
+  decide (16448 ≤ zAlphaBps) && decide (zAlphaBps ≤ 100000) &&
+  decide (8416 ≤ zBetaBps) && decide (zBetaBps ≤ 100000)
+
+theorem t32_subnormal_or_overflow_delta_rejected (za zb : Nat) :
+    validFloatBoundsR2 0 za zb = false := by
+  simp [validFloatBoundsR2]
+
 #print axioms t01_missing_root_blocks_all_deletions
 #print axioms t04_alpha_zero_rejected
 #print axioms t07_forgetting_oob_rejected
@@ -248,5 +256,9 @@ theorem t26_cyclic_hessian_50 (r0 r1 r2 r3 r4 r5 : Int) :
 #print axioms t14_zero_quality_collapses_qvs2
 #print axioms t21_monotone_step_r0
 #print axioms t22_cyclic_hessian_01
+#print axioms t27_cyclic_module_import_blocks_all_deletions
+#print axioms t30_multiroot_union_preserves_both_roots
+#print axioms t31_invalid_float_threshold_rejects_vendi
+#print axioms t32_subnormal_or_overflow_delta_rejected
 
 end ProofGateG95V2

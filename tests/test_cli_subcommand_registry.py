@@ -4,11 +4,13 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import pathlib
 import re
 import unittest
+from unittest import mock
 
-from proofgate.action_runner import ALLOWED_ACTION_MODES
+from proofgate.action_runner import ALLOWED_ACTION_MODES, SARIF_OUT_MODES, run_from_env
 from proofgate.cli import main as cli_main
 from proofgate.cli import validate_unique_feat_branch_slug
 
@@ -33,9 +35,8 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "pg34-v4",
     "check-substance",
     "check-trajectory",
-    "check-g77",
-    "check-harness-rpc-durable",
     "check-g46-guardaware",
+    "check-decl-axiom-parity",
     "check-parity-v8",
     "check-g72",
     "check-ast-ffsm",
@@ -51,6 +52,7 @@ class TestCliSubcommandRegistry(unittest.TestCase):
         registered = set(re.findall(r'sub\.add_parser\(\s*"([a-z0-9-]+)"', cli_src))
         missing = sorted(set(REQUIRED_CLI_SUBCOMMANDS) - registered)
         self.assertEqual(missing, [], f"Missing CLI subcommands in proofgate/cli.py: {missing}")
+        self.assertEqual(len(REQUIRED_CLI_SUBCOMMANDS), len(set(REQUIRED_CLI_SUBCOMMANDS)))
         self.assertNotIn(chr(36), cli_src)
 
     def test_help_lists_all_required_subcommands_without_regression(self) -> None:
@@ -72,6 +74,7 @@ class TestCliSubcommandRegistry(unittest.TestCase):
         top_obj = json.loads(top_buf.getvalue())
         self.assertTrue(top_obj["all_pass"])
         self.assertTrue(top_obj["checks"]["ast_v3_gate"])
+        self.assertTrue(top_obj["checks"]["decl_axiom_parity_v4"])
 
         sub_buf = io.StringIO()
         with contextlib.redirect_stdout(sub_buf):
@@ -104,14 +107,49 @@ class TestCliSubcommandRegistry(unittest.TestCase):
         hrd_obj = json.loads(buf_hrd.getvalue())
         self.assertEqual(hrd_obj["verdict"], "ACCEPT")
 
+    def test_check_decl_axiom_parity_cli_and_action_runner_self_test(self) -> None:
+        for subcmd in ("check-decl-axiom-parity", "decl-axiom-parity"):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli_main([subcmd, "--self-test", "--format", "json"])
+            self.assertEqual(rc, 0)
+            raw = buf.getvalue()
+            self.assertNotIn(chr(36), raw)
+            payload = json.loads(raw)
+            self.assertEqual(payload["verdict"], "ACCEPT")
+            self.assertTrue(payload["passed"])
+
+        self.assertIn("check-decl-axiom-parity", ALLOWED_ACTION_MODES)
+        self.assertIn("check-decl-axiom-parity", SARIF_OUT_MODES)
+        action_yml = (REPO_ROOT / "action.yml").read_text(encoding="utf-8")
+        self.assertIn("check-decl-axiom-parity", action_yml)
+        self.assertNotIn(chr(36), action_yml)
+
+        act_buf = io.StringIO()
+        env_patch = {
+            "INPUT_MODE": "check-decl-axiom-parity",
+            "INPUT_TARGET": "--self-test",
+            "INPUT_FORMAT": "json",
+            "INPUT_STRICT": "true",
+            "INPUT_SARIF_OUT": "",
+        }
+        with mock.patch.dict(os.environ, env_patch, clear=False):
+            with contextlib.redirect_stdout(act_buf):
+                rc_act = run_from_env()
+        self.assertEqual(rc_act, 0)
+        act_obj = json.loads(act_buf.getvalue())
+        self.assertEqual(act_obj["verdict"], "ACCEPT")
+
     def test_action_modes_cover_core_cli_subcommands(self) -> None:
         for mode in (
             "check-lean",
+            "check-lean-v3",
             "check-ast",
             "check-ast-v3",
             "check-reporeuse",
-    "check-clique-unroll",
+            "check-clique-unroll",
             "check-g77",
+            "check-harness-rpc-durable",
             "check-sfdr-v210",
             "diff-lean",
             "spec-diff",
@@ -122,10 +160,8 @@ class TestCliSubcommandRegistry(unittest.TestCase):
             "check-pg34-ci-v2",
             "check-substance",
             "check-trajectory",
-            "check-lean-v3",
-            "check-g77",
-            "check-harness-rpc-durable",
             "check-g46-guardaware",
+            "check-decl-axiom-parity",
             "check-g72",
             "check-ast-ffsm",
             "check-lsvas",

@@ -868,16 +868,13 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_cg31 = sub.add_parser(
         "check-compass-g31",
         aliases=["compass-g31", "g31"],
-        help="Audit Lean 4 source & AST portfolios via Compass Gate 3.1 Hardened (Guillemet-Interp-SecVar-IntDBM-RenyiVendi)",
+        help="Audit Lean Compass G31 v3.2 Guillemet/SecVar/DBM/DeBruijn/TotalDUR + SARIF v2.1.0 & RFC 6962 JCS receipt",
     )
-    p_cg31.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional Lean 4 source file to audit")
-    p_cg31.add_argument("--target", dest="g31_targets", action="append", default=None, help="Optional target theorem name(s) for review cone")
-    p_cg31.add_argument("--vendi-py", nargs="+", type=pathlib.Path, default=None, help="Compute alpha-invariant AST kernel & Renyi Vendi over Python files")
-    p_cg31.add_argument("--idf", action="store_true", help="Enable smooth IDF weighting for AST kernel")
-    p_cg31.add_argument("--order-q", type=float, default=2.0, help="Renyi Vendi order q > 0 (default: 2.0)")
-    p_cg31.add_argument("--self-test", dest="g31_self_test", action="store_true", help="Run deterministic Compass G31 D1-D6 & G32 self-test")
-    p_cg31.add_argument("--adversarial-demo", dest="g31_adv_demo", action="store_true", help="Run s!-interpolated axiom-smuggling demo returning exit code 1")
+    p_cg31.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional .lean file to audit")
+    p_cg31.add_argument("--self-test", dest="cg31_self_test", action="store_true", help="Run clean G31 preset self-test")
+    p_cg31.add_argument("--adversarial-demo", dest="cg31_adv_demo", action="store_true", help="Run adversarial G31 preset demo")
     p_cg31.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+    p_cg31.add_argument("--receipt-out", type=pathlib.Path, default=None, help="Optional RFC 6962 JCS receipt output path")
     p_cg31.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     p_rtw4 = sub.add_parser(
@@ -3072,109 +3069,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if lsvas_rep.get("verdict") == "ACCEPT" else 1
 
     if args.cmd in ("check-compass-g31", "compass-g31", "g31"):
-        from .compass_g31_guillemet_secvar_typeannot_dur_gate import (
-            ProofGateG31HardenedAuditor,
-            alpha_invariant_ast_kernel_v31,
-            run_g31_self_test,
-            safe_vendi_renyi_total_dur_v31,
+        from .compass_g31_sarif_jcs_binder import (
+            DEFAULT_ADVERSARIAL_LEAN_SOURCE,
+            DEFAULT_CLEAN_LEAN_SOURCE,
+            bind_compass_g31_sarif_and_jcs_receipt,
         )
-
-        if args.vendi_py:
-            try:
-                py_progs = [p.read_text(encoding="utf-8") for p in args.vendi_py]
-                k_mat = alpha_invariant_ast_kernel_v31(py_progs, use_idf_weighting=bool(args.idf))
-                v_res = safe_vendi_renyi_total_dur_v31(k_mat, order_q=float(args.order_q))
-            except (OSError, UnicodeDecodeError, ValueError) as exc:
-                return _emit_cli_error(
-                    "REJECT_G31_VENDI_INPUT",
-                    str(exc),
-                    fmt=args.format,
-                    artifact_uri="compass_g31_vendi",
-                    suite_name="ProofGate.CompassG31",
-                    sarif_out=args.sarif_out,
-                )
-            v_res_out = dict(v_res)
-            v_res_out["verdict"] = "ACCEPT" if v_res.get("valid") else "REJECT"
-            v_res_out["primary_code"] = "G31_VENDI_OK" if v_res.get("valid") else "G31_VENDI_INVALID"
-            v_res_out["violations"] = [] if v_res.get("valid") else ["G31_VENDI_INVALID"]
-            print(_strip_chr36(json.dumps(v_res_out, indent=2, ensure_ascii=False, allow_nan=False)))
-            return 0 if v_res_out["verdict"] == "ACCEPT" else 1
-
-        g31_auditor = ProofGateG31HardenedAuditor()
-        if args.g31_adv_demo:
-            q1 = chr(39)
-            q2 = chr(34)
-            adv_lean = "def fmt : String := s!" + q2 + "{" + q1 + q2 + q1 + "}" + q2 + "\naxiom hidden_evil : False\ntheorem t : 0 = 1 := False.elim hidden_evil\n"
-            g31_rep_obj = g31_auditor.audit(adv_lean, target_theorems=args.g31_targets)
-            g31_uri = "adversarial_g31_interp.lean"
-            g31_json: Dict[str, Any] = {
-                "verdict": "ACCEPT" if g31_rep_obj.passed else "REJECT",
-                "primary_code": g31_rep_obj.findings[0].rule_id if g31_rep_obj.findings else "G31_CLEAN",
-                "violations": [f.rule_id for f in g31_rep_obj.findings],
-                "passed": g31_rep_obj.passed,
-                "stats": g31_rep_obj.stats,
-                "currency": "USD",
-            }
-            g31_sarif = g31_rep_obj.to_sarif(uri=g31_uri)
-        elif args.g31_self_test or args.path is None:
-            st_g31 = run_g31_self_test()
-            ok_g31 = bool(st_g31.get("all_passed"))
-            g31_uri = "proofgate/compass_g31_guillemet_secvar_typeannot_dur_gate.py"
-            g31_json = dict(st_g31)
-            g31_json["verdict"] = "ACCEPT" if ok_g31 else "REJECT"
-            g31_json["primary_code"] = "COMPASS_G31_SELFTEST_PASS" if ok_g31 else "COMPASS_G31_SELFTEST_FAIL"
-            g31_json["violations"] = [] if ok_g31 else ["COMPASS_G31_SELFTEST_FAIL"]
-            clean_rep_obj = g31_auditor.audit("theorem clean_demo (n : Nat) : n + 0 = n := Nat.add_zero n\n")
-            g31_sarif = clean_rep_obj.to_sarif(uri=g31_uri)
+        if args.cg31_adv_demo:
+            cg31_src = DEFAULT_ADVERSARIAL_LEAN_SOURCE
+            cg31_uri = "formal/AdversarialCompassG31Demo.lean"
+        elif args.path is not None:
+            cg31_src = args.path.read_text(encoding="utf-8")
+            cg31_uri = str(args.path)
         else:
-            try:
-                lean_g31 = args.path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError) as exc:
-                return _emit_cli_error(
-                    "REJECT_G31_FILE_READ_ERROR",
-                    str(exc),
-                    fmt=args.format,
-                    artifact_uri=args.path.name,
-                    suite_name="ProofGate.CompassG31",
-                    sarif_out=args.sarif_out,
-                )
-            g31_uri = str(args.path)
-            g31_rep_obj = g31_auditor.audit(lean_g31, target_theorems=args.g31_targets)
-            g31_json = {
-                "verdict": "ACCEPT" if g31_rep_obj.passed else "REJECT",
-                "primary_code": "COMPASS_G31_PASS" if g31_rep_obj.passed else (g31_rep_obj.findings[0].rule_id if g31_rep_obj.findings else "COMPASS_G31_REJECT"),
-                "violations": [f.rule_id for f in g31_rep_obj.findings],
-                "file": g31_uri,
-                "passed": g31_rep_obj.passed,
-                "stats": g31_rep_obj.stats,
-                "review_cone_nodes": g31_rep_obj.review_cone_nodes,
-                "pruned_nodes": g31_rep_obj.pruned_nodes,
-                "findings": [
-                    {
-                        "rule_id": f.rule_id,
-                        "severity": f.severity,
-                        "decl_name": f.decl_name,
-                        "line_no": f.line_no,
-                        "detail": f.detail,
-                    }
-                    for f in g31_rep_obj.findings
-                ],
-                "currency": "USD",
-            }
-            g31_sarif = g31_rep_obj.to_sarif(uri=args.path.name)
-
-        g31_sarif_txt = _strip_chr36(json.dumps(g31_sarif, indent=2, ensure_ascii=False, allow_nan=False))
+            cg31_src = DEFAULT_CLEAN_LEAN_SOURCE
+            cg31_uri = "formal/ProofGateCompassG31Soundness.lean"
+        cg31_bundle = bind_compass_g31_sarif_and_jcs_receipt(cg31_src, artifact_uri=cg31_uri)
+        cg31_sarif_txt = _strip_chr36(json.dumps(cg31_bundle["sarif"], indent=2, ensure_ascii=False))
         if args.sarif_out is not None:
             args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
-            args.sarif_out.write_text(g31_sarif_txt + chr(10), encoding="utf-8")
+            args.sarif_out.write_text(cg31_sarif_txt + chr(10), encoding="utf-8")
+        if args.receipt_out is not None:
+            args.receipt_out.parent.mkdir(parents=True, exist_ok=True)
+            rec_txt = _strip_chr36(json.dumps(cg31_bundle["rfc6962_jcs_receipt"], indent=2, ensure_ascii=False))
+            args.receipt_out.write_text(rec_txt + chr(10), encoding="utf-8")
+        cg31_pub = {k: v for k, v in cg31_bundle.items() if k != "sarif"}
         if args.format == "sarif":
-            print(g31_sarif_txt)
+            print(cg31_sarif_txt)
         elif args.format == "junit":
-            print(_strip_chr36(export_junit_xml(g31_json, suite_name="ProofGate.CompassG31")))
+            print(_strip_chr36(export_junit_xml(cg31_pub, suite_name="ProofGate.CompassG31")))
         else:
-            print(_strip_chr36(json.dumps(g31_json, indent=2, ensure_ascii=False, allow_nan=False)))
-        return 0 if g31_json.get("verdict") == "ACCEPT" else 1
-
+            print(_strip_chr36(json.dumps(cg31_pub, indent=2, ensure_ascii=False)))
+        return 0 if cg31_bundle.get("verdict") == "ACCEPT" else 1
     if args.cmd in ("check-rover-tw4", "rover-tw4", "tw4-dp"):
         from .rover_tw4_dp_v690_gate import (
             audit_rover_tw4_egraph_json,
