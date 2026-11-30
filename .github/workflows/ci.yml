@@ -75,6 +75,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Run mandatory ProofGate check-lean-v3 --self-test smoke gate (fail-fast)
+        run: python -W error::DeprecationWarning -m proofgate.cli check-lean-v3 --self-test --format json
       - name: Run ProofGate-Live v2.7.1 Bartleby + SpecGuard v1.2 + Trilogy-6 + Loader-Parity Gate
         run: |
           mkdir -p sarif-out
