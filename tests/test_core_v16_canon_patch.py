@@ -12,7 +12,7 @@ from pathlib import Path
 
 from proofgate import ast_gate, lean_gate, slsa_provenance
 
-PROJECTS_ROOT = Path(__file__).resolve().parents[3]
+PROJECTS_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_chr36_hygiene_canon_patch() -> None:
@@ -171,3 +171,35 @@ def test_clean_zero_fp_on_canon_patch_soundness_lean() -> None:
     assert res.verdict == "ACCEPT", f"Unexpected FP on CanonPatchSoundness.lean: {res.violations}"
     assert res.theorem_count == 12
     assert res.cov_bps == 10000
+
+import unittest
+
+
+class TestCoreV16CanonPatchUnittest(unittest.TestCase):
+    def test_01_chr36_hygiene_canon_patch(self) -> None:
+        test_chr36_hygiene_canon_patch()
+
+    def test_02_pg_core_d1_attr_prefixed_theorem_rejected(self) -> None:
+        test_pg_core_d1_attr_prefixed_theorem_rejected()
+
+    def test_03_pg_core_d2a_section_and_top_variable_vacuity_and_isolation(self) -> None:
+        test_pg_core_d2a_section_and_top_variable_vacuity_and_isolation()
+
+    def test_04_pg_core_d2b_forall_vacuity_rejected(self) -> None:
+        test_pg_core_d2b_forall_vacuity_rejected()
+
+    def test_05_pg_core_d3_metaprog_without_unsafe_rejected_strict(self) -> None:
+        test_pg_core_d3_metaprog_without_unsafe_rejected_strict()
+
+    def test_06_pg_core_d4_d5_ast_gate_blocks_work_and_pow_bombs(self) -> None:
+        test_pg_core_d4_d5_ast_gate_blocks_work_and_pow_bombs()
+
+    def test_07_pg_core_d6_slsa_dupkey_dupsubject_temporal_inversion(self) -> None:
+        test_pg_core_d6_slsa_dupkey_dupsubject_temporal_inversion()
+
+    def test_08_clean_zero_fp_on_canon_patch_soundness_lean(self) -> None:
+        test_clean_zero_fp_on_canon_patch_soundness_lean()
+
+
+if __name__ == "__main__":
+    unittest.main()

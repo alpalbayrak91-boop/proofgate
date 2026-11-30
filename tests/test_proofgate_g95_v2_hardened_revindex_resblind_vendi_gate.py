@@ -212,3 +212,35 @@ def test_canonical_benchmark_and_zero_chr36():
     ]:
         text = (root / rel).read_text(encoding="utf-8")
         assert chr(36) not in text
+
+import unittest
+
+
+class TestProofGateG95V2HardenedRevIndexResBlindVendiGateUnittest(unittest.TestCase):
+    def test_01_d1_missing_root_and_dangling_edge_differential(self) -> None:
+        test_d1_missing_root_and_dangling_edge_differential()
+
+    def test_02_d2_resolution_blind_spot_bypasses_differential(self) -> None:
+        test_d2_resolution_blind_spot_bypasses_differential()
+
+    def test_03_d3_enginetailor_bypasses_differential(self) -> None:
+        test_d3_enginetailor_bypasses_differential()
+
+    def test_04_d4_python_ast_and_lean_char_desync_differential(self) -> None:
+        test_d4_python_ast_and_lean_char_desync_differential()
+
+    def test_05_d5_zero_quality_vendi_and_jacobi_n24_differential(self) -> None:
+        test_d5_zero_quality_vendi_and_jacobi_n24_differential()
+
+    def test_06_d6_sarif_uri_percent_and_bidi_differential(self) -> None:
+        test_d6_sarif_uri_percent_and_bidi_differential()
+
+    def test_07_pure_ast_6ring_gate_sentinels_and_pbt_1000(self) -> None:
+        test_pure_ast_6ring_gate_sentinels_and_pbt_1000()
+
+    def test_08_canonical_benchmark_and_zero_chr36(self) -> None:
+        test_canonical_benchmark_and_zero_chr36()
+
+
+if __name__ == "__main__":
+    unittest.main()

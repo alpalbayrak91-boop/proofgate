@@ -1,4 +1,4 @@
-"""in-toto Statement v1, SLSA Provenance v1.0, and DSSEv1 PAE HMAC-SHA256 attestation toolkit."""
+"""in-toto Statement v1, SLSA Provenance v1.0, and DSSEv1 PAE HMAC-SHA256 attestation toolkit (Core v1.9 Trilogy-4)."""
 from __future__ import annotations
 
 import base64
@@ -7,7 +7,9 @@ import datetime as _dt
 import hashlib
 import hmac
 import json
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+import posixpath
+import unicodedata
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .muhur_rfc6962 import canonical_json_bytes
 
@@ -35,14 +37,29 @@ def _utc_now_iso() -> str:
     return _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+_SLSA_HEX_LOWER = frozenset("0123456789abcdef")
+
+
 def _validate_sha256_hex(digest: str) -> bool:
-    if not isinstance(digest, str) or len(digest) != 64:
+    if type(digest) is not str or len(digest) != 64:
         return False
-    try:
-        raw = bytes.fromhex(digest)
-    except ValueError:
-        return False
-    return len(raw) == 32
+    return all(ch in _SLSA_HEX_LOWER for ch in digest)
+
+
+def _strict_json_loads_slsa(raw_text: str) -> Any:
+    """RFC 8259 strict JSON decoder rejecting NaN/Infinity and duplicate object keys (PG-SLSA-D1)."""
+    def _reject_const(tok: str) -> Any:
+        raise ValueError(f"Non-RFC8259 JSON constant rejected: {tok}")
+
+    def _no_dup_pairs(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"Duplicate JSON key rejected: {k}")
+            out[k] = v
+        return out
+
+    return json.loads(raw_text, parse_constant=_reject_const, object_pairs_hook=_no_dup_pairs)
 
 
 def build_in_toto_slsa_statement(
@@ -62,14 +79,22 @@ def build_in_toto_slsa_statement(
     """Construct a strict in-toto Statement v1 carrying a SLSA Provenance v1.0 predicate."""
     if not subjects:
         raise ValueError("in-toto Statement v1 requires at least one subject")
+    if not isinstance(build_type, str) or not build_type.strip():
+        raise ValueError("build_type must be a non-empty string")
+    if not isinstance(builder_id, str) or not builder_id.strip():
+        raise ValueError("builder_id must be a non-empty string")
 
     norm_subjects: List[Dict[str, Any]] = []
+    seen_names: set[str] = set()
     for sub in subjects:
         name = str(sub.get("name", "")).strip()
         digest_map = sub.get("digest") or {}
         sha256_hex = str(digest_map.get("sha256", "")).lower().strip()
         if not name:
             raise ValueError("each subject must define a non-empty 'name'")
+        if name in seen_names:
+            raise ValueError(f"duplicate subject name rejected: '{name}'")
+        seen_names.add(name)
         if not _validate_sha256_hex(sha256_hex):
             raise ValueError(f"subject '{name}' must define a valid 64-hex digest.sha256")
         norm_subjects.append({"name": name, "digest": {"sha256": sha256_hex}})
@@ -82,13 +107,13 @@ def build_in_toto_slsa_statement(
     ).hexdigest()[:24]
 
     build_def: Dict[str, Any] = {
-        "buildType": str(build_type),
+        "buildType": build_type.strip(),
         "externalParameters": dict(external_parameters or {}),
         "internalParameters": dict(internal_parameters or {}),
         "resolvedDependencies": [dict(d) for d in (resolved_dependencies or ())],
     }
 
-    builder_obj: Dict[str, Any] = {"id": str(builder_id)}
+    builder_obj: Dict[str, Any] = {"id": builder_id.strip()}
     if builder_version:
         builder_obj["version"] = {str(k): str(v) for k, v in builder_version.items()}
 
@@ -117,6 +142,8 @@ def dsse_pae(payload_type: str, payload: bytes) -> bytes:
     """Compute DSSEv1 Pre-Authentication Encoding (PAE) bytes."""
     if not isinstance(payload_type, str) or not payload_type:
         raise ValueError("payload_type must be a non-empty string")
+    if not isinstance(payload, (bytes, bytearray)):
+        raise TypeError("payload must be bytes or bytearray")
     pt_bytes = payload_type.encode("utf-8")
     raw_payload = bytes(payload)
     return b"DSSEv1 %d %b %d %b" % (len(pt_bytes), pt_bytes, len(raw_payload), raw_payload)
@@ -130,8 +157,10 @@ def dsse_sign_hmac_sha256(
     keyid: str = "",
 ) -> Dict[str, Any]:
     """Wrap raw payload bytes in a DSSEv1 envelope signed with HMAC-SHA256 over PAE."""
-    if not key:
-        raise ValueError("HMAC signing key must be non-empty")
+    if not isinstance(key, (bytes, bytearray)) or not key:
+        raise ValueError("HMAC signing key must be non-empty bytes")
+    if not isinstance(payload, (bytes, bytearray)):
+        raise TypeError("payload must be bytes or bytearray")
     raw_payload = bytes(payload)
     pae_bytes = dsse_pae(payload_type, raw_payload)
     sig_bytes = hmac.new(bytes(key), pae_bytes, hashlib.sha256).digest()
@@ -156,7 +185,7 @@ def dsse_verify_hmac_sha256(
     expected_keyid: Optional[str] = None,
 ) -> Optional[bytes]:
     """Verify a DSSEv1 HMAC-SHA256 envelope fail-closed; returns decoded payload bytes or None."""
-    if not key or not isinstance(envelope, Mapping):
+    if not isinstance(key, (bytes, bytearray)) or not key or not isinstance(envelope, Mapping):
         return None
     payload_type = envelope.get("payloadType")
     payload_b64 = envelope.get("payload")
@@ -222,7 +251,7 @@ def verify_slsa_provenance(
 
     stmt_sha = hashlib.sha256(raw_payload).hexdigest()
     try:
-        stmt = json.loads(raw_payload.decode("utf-8"))
+        stmt = _strict_json_loads_slsa(raw_payload.decode("utf-8"))
     except Exception:
         return SLSAVerificationResult(
             verdict="REJECT",
@@ -250,13 +279,28 @@ def verify_slsa_provenance(
             nm = item.get("name")
             dig = item.get("digest")
             sha_hex = dig.get("sha256") if isinstance(dig, Mapping) else None
-            if not isinstance(nm, str) or not nm or not isinstance(sha_hex, str) or not _validate_sha256_hex(sha_hex):
+            if (
+                type(nm) is not str
+                or not nm.strip()
+                or nm != nm.strip()
+                or type(sha_hex) is not str
+                or not _validate_sha256_hex(sha_hex)
+            ):
                 violations.append("REJECT_SLSA_MALFORMED_SUBJECT")
                 continue
-            actual_subjects[nm] = sha_hex.lower()
+            canon_nm = posixpath.normpath(unicodedata.normalize("NFC", nm).replace("\\", "/"))
+            if nm in actual_subjects or canon_nm in actual_subjects:
+                violations.append("REJECT_SLSA_DUPLICATE_SUBJECT")
+                continue
+            actual_subjects[nm] = sha_hex
+            if canon_nm != nm:
+                actual_subjects[canon_nm] = sha_hex
 
     if expected_subjects is not None:
         for exp_name, exp_sha in expected_subjects.items():
+            if not isinstance(exp_sha, str) or not _validate_sha256_hex(exp_sha):
+                violations.append("REJECT_SLSA_SUBJECT_DIGEST_MISMATCH")
+                break
             got = actual_subjects.get(exp_name)
             if got is None or got != exp_sha.lower():
                 violations.append("REJECT_SLSA_SUBJECT_DIGEST_MISMATCH")
@@ -268,16 +312,34 @@ def verify_slsa_provenance(
     else:
         bdef = pred.get("buildDefinition")
         rdet = pred.get("runDetails")
-        if not isinstance(bdef, Mapping) or not isinstance(bdef.get("buildType"), str) or not bdef.get("buildType"):
+        if not isinstance(bdef, Mapping) or not isinstance(bdef.get("buildType"), str) or not bdef.get("buildType").strip():
             violations.append("REJECT_SLSA_MISSING_BUILD_DEFINITION")
         if not isinstance(rdet, Mapping) or not isinstance(rdet.get("builder"), Mapping):
             violations.append("REJECT_SLSA_MISSING_RUN_DETAILS")
         else:
             got_bid = rdet["builder"].get("id")
-            if not isinstance(got_bid, str) or not got_bid:
+            if not isinstance(got_bid, str) or not got_bid.strip():
                 violations.append("REJECT_SLSA_MISSING_BUILDER_ID")
             elif expected_builder_id is not None and got_bid != expected_builder_id:
                 violations.append("REJECT_SLSA_BUILDER_ID_MISMATCH")
+            meta = rdet.get("metadata")
+            if isinstance(meta, Mapping):
+                s_on, f_on = meta.get("startedOn"), meta.get("finishedOn")
+                if s_on is not None and f_on is not None:
+                    if type(s_on) is not str or type(f_on) is not str:
+                        violations.append("REJECT_SLSA_INVALID_TIMESTAMP")
+                    else:
+                        try:
+                            s_iso = s_on[:-1] + "+00:00" if s_on.endswith(("Z", "z")) else s_on
+                            f_iso = f_on[:-1] + "+00:00" if f_on.endswith(("Z", "z")) else f_on
+                            ts_s = _dt.datetime.fromisoformat(s_iso)
+                            ts_f = _dt.datetime.fromisoformat(f_iso)
+                            if ts_s.tzinfo is None or ts_f.tzinfo is None or ts_s.tzinfo.utcoffset(ts_s) is None or ts_f.tzinfo.utcoffset(ts_f) is None:
+                                violations.append("REJECT_SLSA_INVALID_TIMESTAMP")
+                            elif ts_s > ts_f:
+                                violations.append("REJECT_SLSA_INVERTED_TIMESTAMPS")
+                        except ValueError:
+                            violations.append("REJECT_SLSA_INVALID_TIMESTAMP")
 
     unique_v = sorted(set(violations))
     if unique_v:

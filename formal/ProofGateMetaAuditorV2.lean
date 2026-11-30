@@ -460,6 +460,11 @@ theorem t14_differential_64_corpus_exact_checksum :
     sumScores64 = -1629000 :=
   ⟨rfl, rfl, rfl⟩
 
+#print axioms ble_add_left
+#print axioms bitmask8_zero_eq_pass
+#print axioms bitmask8_le_255
+#print axioms fail_flags_score_le_neg24000
+#print axioms pass_flags_score_ge_10000
 #print axioms t01_clopper_pearson_59_sharp_threshold
 #print axioms t02_clopper_pearson_monotone_step
 #print axioms t03_clopper_pearson_sound_for_all_ge_59

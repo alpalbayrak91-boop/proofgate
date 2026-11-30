@@ -8,7 +8,7 @@ import pathlib
 import random
 import xml.etree.ElementTree as ET
 
-import pytest
+import unittest
 
 from proofgate import agent_eval as legacy
 from proofgate import agent_eval_v3_hardened_gate as v3
@@ -78,7 +78,7 @@ def test_d2_unified_4gate_6tier_coherence_and_no_promptfoo_inflation() -> None:
 
 def test_d3_exact_wilson_no_overflow_and_strict_sub_10000() -> None:
     # Legacy OverflowError on 10**310
-    with pytest.raises(OverflowError):
+    with unittest.TestCase().assertRaises(OverflowError):
         legacy.wilson_ci_bps(1, 10**310)
 
     # v3 handles 10**500 cleanly without overflow
@@ -118,7 +118,7 @@ def test_d4_exact_page_cusum_zero_ieee754_drift_and_nonneg_guard() -> None:
     assert rep2["final_cusum_exact"] == "99/10"
 
     # Negative observation rejected
-    with pytest.raises(ValueError):
+    with unittest.TestCase().assertRaises(ValueError):
         v3_c.update(-1.0)
 
 
@@ -212,3 +212,33 @@ def test_pure_ast_gate_structural_hygiene_and_zero_chr36() -> None:
     ):
         txt = (root / rel).read_text(encoding="utf-8")
         assert chr(36) not in txt
+
+
+class TestAgentEvalV3HardenedGateUnittest(unittest.TestCase):
+    def test_01_d1_junit_and_promptfoo_false_green_repro_and_v3_closure(self) -> None:
+        test_d1_junit_and_promptfoo_false_green_repro_and_v3_closure()
+
+    def test_02_d2_unified_4gate_6tier_coherence_and_no_promptfoo_inflation(self) -> None:
+        test_d2_unified_4gate_6tier_coherence_and_no_promptfoo_inflation()
+
+    def test_03_d3_exact_wilson_no_overflow_and_strict_sub_10000(self) -> None:
+        test_d3_exact_wilson_no_overflow_and_strict_sub_10000()
+
+    def test_04_d4_exact_page_cusum_zero_ieee754_drift_and_nonneg_guard(self) -> None:
+        test_d4_exact_page_cusum_zero_ieee754_drift_and_nonneg_guard()
+
+    def test_05_d5_strict_duration_and_metadata_validation(self) -> None:
+        test_d5_strict_duration_and_metadata_validation()
+
+    def test_06_d6_sybil_duplicate_run_id_veto(self) -> None:
+        test_d6_sybil_duplicate_run_id_veto()
+
+    def test_07_pbt_10000_exact_wilson_conservatism_and_supermodular_gate(self) -> None:
+        test_pbt_10000_exact_wilson_conservatism_and_supermodular_gate()
+
+    def test_08_pure_ast_gate_structural_hygiene_and_zero_chr36(self) -> None:
+        test_pure_ast_gate_structural_hygiene_and_zero_chr36()
+
+
+if __name__ == "__main__":
+    unittest.main()
