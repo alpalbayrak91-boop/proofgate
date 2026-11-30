@@ -143,6 +143,14 @@ _RULE_CATALOG: Dict[str, Tuple[str, str, str, str]] = {
     "REJECT_G88_LOW_VENDI_VS2": ("PG-G88-005", "G88 Order-2 Vendi Score VS_2 below floor", "error", "Strategy pool Order-2 Vendi Score VS_2 fell below diversity floor."),
     "REJECT_G88_LOW_VAS_COLLAPSE": ("PG-G88-006", "G88 Vendi Anomaly Score clone collapse", "error", "Mean leave-one-out VAS collapsed near zero indicating clone-dominated pool."),
     "REJECT_REPOR_LOW_QUALITY_GATED_VENDI": ("PG-REPOR-004", "Quality-gated deduplicated Vendi Score below threshold", "error", "Deduplicated candidate operator pool fell below minimum VS_1 or VS_2 diversity floor."),
+    "PG-G72-EMPTY_POSTCONDITION_DOMAIN": ("PG-G72-EMPTY_POSTCONDITION_DOMAIN", "SpecGuard postcondition interval is empty", "error", "Specification @ensures lower and upper bounds have empty intersection."),
+    "PG-G72-POINT_VALUE_CONFLICT": ("PG-G72-POINT_VALUE_CONFLICT", "SpecGuard conflicting point equality expectations", "error", "Specification and test require distinct outputs on identical inputs."),
+    "PG-G72-FORBIDDEN_POINT_CONFLICT": ("PG-G72-FORBIDDEN_POINT_CONFLICT", "SpecGuard equality vs inequality conflict", "error", "One constraint forbids a point value that another constraint asserts."),
+    "PG-G72-TEST_OUTSIDE_INTENT_RANGE": ("PG-G72-TEST_OUTSIDE_INTENT_RANGE", "SpecGuard test expectation violates @ensures range", "error", "Test assertion lies outside the @ensures postcondition interval."),
+    "REJECT_G72_MISSING_INPUT": ("PG-G72-005", "Missing --spec or --test input for check-g72", "error", "Both --spec and --test paths are required unless --self-test is passed."),
+    "REJECT_G72_SPEC_READ_ERROR": ("PG-G72-006", "Unreadable --spec file for check-g72", "error", "Specification file could not be read as UTF-8 text."),
+    "REJECT_G72_TEST_READ_ERROR": ("PG-G72-007", "Unreadable --test file for check-g72", "error", "Python test file could not be read as UTF-8 text."),
+    "REJECT_G72_TEST_SYNTAX_ERROR": ("PG-G72-008", "Python syntax error in --test file for check-g72", "error", "Python test file failed ast.parse verification."),
 }
 
 

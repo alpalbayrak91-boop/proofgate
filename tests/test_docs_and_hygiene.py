@@ -101,6 +101,7 @@ class TestDocsAndHygiene(unittest.TestCase):
             ("ProofGateV210SfdrBoseBartroffOmniGateSoundness.lean", 24),
             ("ProofGateSpecGuardPreExecV12Soundness.lean", 34),
             ("ProofGateCiV271SarifActionHookSoundness.lean", 24),
+            ("ProofGateCliCheckG72V21Soundness.lean", 18),
         ]
         for fname, min_thms in specs:
             lean_text = (REPO_ROOT / "formal" / fname).read_text(encoding="utf-8")

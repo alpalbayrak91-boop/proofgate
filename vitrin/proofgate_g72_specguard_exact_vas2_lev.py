@@ -1,9 +1,9 @@
-"""ProofGate G72 v2.0: SpecGuard Pre-Execution Conflict + Exact O(n) LOO VAS_2 & Ridge Leverage Gate.
+"""ProofGate G72 v2.1.0: SpecGuard Pre-Execution Conflict + Exact O(n) LOO VAS_2 & Ridge Leverage Gate.
 
 Synthesizes four verified 2026 arXiv methods into a zero-dependency Python AST & spectral gate,
-hardened with G72-D1..D6 bug closures, Veron continuous pricing reconciliation (BLG-BF595DAC /
-BLG-DCA85F47), SARIF 2.1.0 & RFC 6962 / RFC 8785 cryptographic receipt export, and a pure-AST
-6-ring supermodular certification gate (`co_names == ()`):
+hardened with G72-D1..D6 and G72-CLI-D1..D5 bug closures, Veron continuous pricing reconciliation
+(BLG-BF595DAC / BLG-DCA85F47), OASIS SARIF 2.1.0 & RFC 6962 / RFC 8785 cryptographic receipt export,
+and a pure-AST 6-ring supermodular certification gate (`co_names == ()`):
   1. SpecGuard (Biyani & Dvijotham, arXiv:2610.09159v1): Pre-execution detection of
      unsatisfiable intent-vs-test conflicts before an autonomous coding agent cheats.
   2. Vendi Anomaly Score / VAS (Pasarkar & Dieng, arXiv:2611.12871v1, NeurIPS 2026):
@@ -13,24 +13,24 @@ BLG-DCA85F47), SARIF 2.1.0 & RFC 6962 / RFC 8785 cryptographic receipt export, a
   4. Gap Detection (Yu et al., arXiv:2610.20162v2): GapScore = Demand * Defensibility
      for mitigating candidate homogenization.
 
-Hardened closures in v2.0:
-  - G72-D1: Boolean/Int singleton disambiguation (`(True, 1.0)` vs `(1, 1)` dict key collision
-    and `assert f(x) == True` vs `@ensures f(x) == 1` type-distinctness).
-  - G72-D2: Expanded AST extraction for inverted equality (`assert 5 == fee(1)`), inequality
-    assertions (`assert fee(1) != 10`), relational assertions (`assert fee(1) < 5`), bare
-    boolean assertions (`assert ok(1)`, `assert not ok(1)`), and `self.assertEqual` /
-    `self.assertTrue` / `self.assertFalse`.
-  - G72-D3: Expanded scope-aware De Bruijn alpha-canonicalizer supporting `AsyncFunctionDef`,
-    `Lambda`, `With`/`AsyncWith` (`optional_vars`), `NamedExpr` (`:=`), `MatchAs` (PEP 634),
-    and class method scopes.
-  - G72-D4: Exact Cholesky factor L (K + lam*I = L L^T) and `L^{-1}` forward substitution
-    giving `h_i = 1 - lam * ||e_i^T L^{-1}||_2^2` in O(n^3/3) total time (3x faster than
-    n full Gaussian eliminations) with strict PSD validation.
-  - G72-D5: Exact per-conflict Lean 4.36.0 proof witness generation (`POINT_VALUE_CONFLICT`,
-    `EMPTY_POSTCONDITION_DOMAIN`, `TEST_OUTSIDE_INTENT_RANGE`, `FORBIDDEN_POINT_CONFLICT`)
-    plus SARIF 2.1.0 & RFC 6962 4-leaf Merkle audit receipt.
-  - G72-D6: Pure-AST 6-ring cyclic supermodular certification gate `g72_pure_ast_6ring_gate`
-    with `co_names == ()`, zero `SyntaxWarning`, and zero `ast.Call` / `ast.Try` / `ast.While`.
+Hardened closures in v2.0 + v2.1.0:
+  - G72-D1..D6: Boolean/Int disambiguation, inverted/bare assertions, scope-aware De Bruijn
+    alpha-canonicalizer, O(n^3/3) Cholesky L^{-1} leverage scores, Lean 4 witnesses + RFC 6962
+    4-leaf Merkle receipt, and pure-AST 6-ring gate (`co_names == ()`).
+  - G72-CLI-D1 (CE1): Exact common-denominator Fraction scaling & strict-inequality (`>`/`<`)
+    preservation in Lean 4 `omega` unsatisfiability certificates (eliminates refutable boundary
+    `y >= b and y = b` witnesses on strict/fractional bounds and range-vs-range conflicts).
+  - G72-CLI-D2 (CE2): Strict RFC 8785 JCS leaf canonicalization (`None` instead of non-RFC-8259
+    `Infinity`), full RFC 6962 4-leaf `inclusion_proofs` + `consistency_proof_2_to_4` embedded in
+    `runs[0].properties.rfc6962_receipt`, OASIS SARIF 2.1.0 `tool.driver.rules`, `columnKind`,
+    accurate AST `startLine`, and host-path-safe relative URI normalization.
+  - G72-CLI-D3 (CE3 / TRT-2DE415D3 SG-V13-D1): Context-sensitive statement walker suppressing
+    false positives inside `pytest.raises`, `self.assertRaises`, `warns`, and static `if False:`.
+  - G72-CLI-D4 (CE4 / TRT-2DE415D3 SG-V13-D2): Module-qualified calls (`pkg.fn(...)`), canonical
+    keyword arguments (`fn(km=1)`), chained comparisons (`a <= fn(x) <= b`), `BoolOp(And)`,
+    negated comparisons (`not (fn(x) >= b)`), and `unittest` relational assertions.
+  - G72-CLI-D5: Named `@ensures fn(...) >= lo` range contracts and multi-function CLI audit
+    `check_all_spec_test_conflicts` across all constrained functions when `--func` is omitted.
 
 Zero external dependencies (Python 3.10+ stdlib only). No raw currency symbols.
 """
@@ -38,13 +38,60 @@ Zero external dependencies (Python 3.10+ stdlib only). No raw currency symbols.
 from __future__ import annotations
 
 import ast
+from dataclasses import dataclass, field
+from fractions import Fraction
 import hashlib
 import json
 import math
 import re
 import time
-from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+import urllib.parse
+
+G72_VERSION: str = "2.1.0"
+_MAX_JCS_DEPTH: int = 128
+_MAX_JCS_SAFE_INT: int = 9007199254740991
+
+G72_SARIF_RULES: List[Dict[str, Any]] = [
+    {
+        "id": "PG-G72-EMPTY_POSTCONDITION_DOMAIN",
+        "name": "G72EmptyPostconditionDomain",
+        "shortDescription": {"text": "SpecGuard postcondition interval is empty"},
+        "fullDescription": {
+            "text": "Specification @ensures lower and upper bounds have empty intersection."
+        },
+        "defaultConfiguration": {"level": "error"},
+    },
+    {
+        "id": "PG-G72-POINT_VALUE_CONFLICT",
+        "name": "G72PointValueConflict",
+        "shortDescription": {"text": "SpecGuard conflicting point equality expectations"},
+        "fullDescription": {
+            "text": "Specification and test (or two assertions) require distinct outputs on identical inputs."
+        },
+        "defaultConfiguration": {"level": "error"},
+    },
+    {
+        "id": "PG-G72-FORBIDDEN_POINT_CONFLICT",
+        "name": "G72ForbiddenPointConflict",
+        "shortDescription": {"text": "SpecGuard equality vs inequality conflict on identical inputs"},
+        "fullDescription": {
+            "text": "One constraint forbids a point value (`!=`) that another constraint asserts (`==`)."
+        },
+        "defaultConfiguration": {"level": "error"},
+    },
+    {
+        "id": "PG-G72-TEST_OUTSIDE_INTENT_RANGE",
+        "name": "G72TestOutsideIntentRange",
+        "shortDescription": {"text": "SpecGuard test expectation violates @ensures range"},
+        "fullDescription": {
+            "text": "Test point or range assertion lies strictly outside the @ensures postcondition interval."
+        },
+        "defaultConfiguration": {"level": "error"},
+    },
+]
+
+_G72_RULE_INDEX: Dict[str, int] = {r["id"]: idx for idx, r in enumerate(G72_SARIF_RULES)}
 
 
 def _typed_atom(val: Any) -> Tuple[str, Any]:
@@ -59,6 +106,8 @@ def _typed_atom(val: Any) -> Tuple[str, Any]:
         return ("num", val)
     if isinstance(val, tuple):
         return ("tuple", tuple(_typed_atom(x) for x in val))
+    if isinstance(val, list):
+        return ("list", tuple(_typed_atom(x) for x in val))
     return (type(val).__name__, val)
 
 
@@ -69,6 +118,125 @@ def _values_equal_strict(a: Any, b: Any) -> bool:
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
         return float(a) == float(b)
     return type(a) is type(b) and a == b
+
+
+def _format_jcs_float(val: float) -> str:
+    """Format finite IEEE-754 float strictly per RFC 8785 Section 3.2.2.3 (ECMAScript)."""
+    if not math.isfinite(val):
+        raise ValueError("RFC 8785 JCS forbids NaN and Infinity")
+    if val == 0.0:
+        return "0"
+    sign = "-" if val < 0.0 else ""
+    raw = repr(abs(val))
+    if "e" in raw or "E" in raw:
+        mant, exp_str = raw.lower().split("e", 1)
+        exp10 = int(exp_str)
+    else:
+        mant = raw
+        exp10 = 0
+    if "." in mant:
+        int_part, frac_part = mant.split(".", 1)
+        digits = int_part + frac_part
+        exp10 -= len(frac_part)
+    else:
+        digits = mant
+    digits = digits.lstrip("0") or "0"
+    stripped = digits.rstrip("0")
+    exp10 += len(digits) - len(stripped)
+    digits = stripped or "0"
+    k = len(digits)
+    n = exp10 + k
+    if k <= n <= 21:
+        return sign + digits + ("0" * (n - k))
+    if 0 < n <= 21:
+        return sign + digits[:n] + "." + digits[n:]
+    if -6 < n <= 0:
+        return sign + "0." + ("0" * (-n)) + digits
+    exp_val = n - 1
+    exp_sign = "+" if exp_val >= 0 else "-"
+    if k == 1:
+        return sign + digits + "e" + exp_sign + str(abs(exp_val))
+    return sign + digits[0] + "." + digits[1:] + "e" + exp_sign + str(abs(exp_val))
+
+
+def _jcs_prepare(obj: Any) -> Any:
+    """Normalize tuples and non-finite floats into strict JSON-safe structures before JCS encoding."""
+    if obj is None or type(obj) is bool or type(obj) is int:
+        return obj
+    if type(obj) is float:
+        return obj if math.isfinite(obj) else None
+    if type(obj) is str:
+        return obj.replace(chr(36), "USD_") if chr(36) in obj else obj
+    if isinstance(obj, (list, tuple)):
+        return [_jcs_prepare(x) for x in obj]
+    if isinstance(obj, dict):
+        return {
+            (str(k).replace(chr(36), "USD_") if chr(36) in str(k) else str(k)): _jcs_prepare(v)
+            for k, v in obj.items()
+        }
+    return str(obj)
+
+
+def _jcs_dumps_inner(obj: Any, depth: int) -> str:
+    if depth > _MAX_JCS_DEPTH:
+        raise ValueError("RFC 8785 JCS nesting depth exceeded")
+    if obj is None:
+        return "null"
+    if type(obj) is bool:
+        return "true" if obj else "false"
+    if type(obj) is int:
+        if abs(obj) > _MAX_JCS_SAFE_INT:
+            raise ValueError("RFC 8785 JCS integer exceeds IEEE-754 safe range")
+        return int.__str__(obj)
+    if type(obj) is float:
+        return _format_jcs_float(obj)
+    if type(obj) is str:
+        return json.dumps(obj, ensure_ascii=False)
+    if type(obj) is list:
+        return "[" + ",".join(_jcs_dumps_inner(x, depth + 1) for x in obj) + "]"
+    if type(obj) is dict:
+        entries = [(k.encode("utf-16-be"), k, v) for k, v in obj.items()]
+        entries.sort(key=lambda item: item[0])
+        return (
+            "{"
+            + ",".join(
+                f"{_jcs_dumps_inner(k, depth + 1)}:{_jcs_dumps_inner(v, depth + 1)}"
+                for _, k, v in entries
+            )
+            + "}"
+        )
+    raise TypeError(f"Unsupported JCS value type: {type(obj).__name__}")
+
+
+def jcs_canonical_dumps(obj: Any) -> str:
+    """Serialize JSON value strictly per RFC 8785 (JCS) with zero chr(36) and zero NaN/Infinity (G72-CLI-D2)."""
+    return _jcs_dumps_inner(_jcs_prepare(obj), 0)
+
+
+def jcs_canonical_bytes(obj: Any) -> bytes:
+    """UTF-8 encoded RFC 8785 JCS canonical bytes."""
+    return jcs_canonical_dumps(obj).encode("utf-8")
+
+
+def _sanitize_sarif_uri(artifact_uri: str) -> str:
+    """Normalize artifactLocation.uri to a clean relative POSIX path without host-user or chr(36) leaks."""
+    s = urllib.parse.unquote(str(artifact_uri or "unknown")).replace("\\", "/")
+    s = s.replace(chr(36), "USD_").split("#", 1)[0].split("?", 1)[0].strip()
+    s = re.sub(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", "", s)
+    s = re.sub(r"^[a-zA-Z]:/", "", s)
+    s = s.lstrip("/")
+    s = re.sub(r"^home/[^/]+/", "", s)
+    s = re.sub(r"^users/[^/]+/", "", s)
+    parts: List[str] = []
+    for seg in s.split("/"):
+        if not seg or seg == ".":
+            continue
+        if seg == "..":
+            if parts:
+                parts.pop()
+        else:
+            parts.append(seg)
+    return "/".join(parts) if parts else "unknown"
 
 
 class _AlphaCanonicalizer(ast.NodeVisitor):
@@ -232,6 +400,7 @@ class PointConstraint:
     expected: Any
     source: str
     op: str = "=="
+    line: int = field(default=1, compare=False)
 
 
 @dataclass(frozen=True)
@@ -243,6 +412,7 @@ class RangeConstraint:
     high_strict: bool = False
     source: str = "intent"
     args: Optional[Tuple[Any, ...]] = None
+    line: int = field(default=1, compare=False)
 
 
 @dataclass
@@ -259,16 +429,66 @@ def _literal_eval_safe(node: ast.AST) -> Tuple[bool, Any]:
         return False, None
 
 
+_ASSERT_HELPER_PREFIXES = (
+    "assert",
+    "fail",
+    "skip",
+)
+_IGNORED_QUALIFIERS = frozenset({"pytest", "unittest", "mock"})
+
+
+def _extract_callable_name(func_node: ast.AST) -> Optional[str]:
+    """Extract target function identifier from bare `fn` or qualified `pkg.mod.fn` (G72-CLI-D4)."""
+    if isinstance(func_node, ast.Name):
+        return func_node.id
+    if isinstance(func_node, ast.Attribute):
+        parts: List[str] = [func_node.attr]
+        cur = func_node.value
+        while isinstance(cur, ast.Attribute):
+            parts.append(cur.attr)
+            cur = cur.value
+        if isinstance(cur, ast.Name):
+            root = cur.id
+            leaf = parts[0]
+            if root in _IGNORED_QUALIFIERS:
+                return None
+            if root in ("self", "cls") and leaf.startswith(_ASSERT_HELPER_PREFIXES):
+                return None
+            return leaf
+    return None
+
+
 def _extract_call_sig(node: ast.AST) -> Optional[Tuple[str, Tuple[Any, ...]]]:
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
-        arg_vals = []
-        for a in node.args:
+    """Extract `(func_name, canonical_args)` supporting positional & keyword literals (G72-CLI-D4)."""
+    if not isinstance(node, ast.Call):
+        return None
+    fname = _extract_callable_name(node.func)
+    if fname is None:
+        return None
+    pos_vals: List[Any] = []
+    for a in node.args:
+        if isinstance(a, ast.Starred):
+            ok_s, val_s = _literal_eval_safe(a.value)
+            if not ok_s or not isinstance(val_s, (list, tuple)):
+                return None
+            pos_vals.extend(val_s)
+        else:
             ok_a, val_a = _literal_eval_safe(a)
             if not ok_a:
                 return None
-            arg_vals.append(val_a)
-        return node.func.id, tuple(arg_vals)
-    return None
+            pos_vals.append(val_a)
+    if not node.keywords:
+        return fname, tuple(pos_vals)
+    kw_pairs: List[Tuple[str, Any]] = []
+    for kw in node.keywords:
+        if kw.arg is None:
+            return None
+        ok_k, val_k = _literal_eval_safe(kw.value)
+        if not ok_k:
+            return None
+        kw_pairs.append((kw.arg, val_k))
+    kw_pairs.sort(key=lambda item: item[0])
+    return fname, tuple(pos_vals) + tuple(("__kw__", k, v) for k, v in kw_pairs)
 
 
 _INVERT_CMP = {
@@ -289,69 +509,189 @@ _DIRECT_CMP = {
     ast.GtE: ">=",
 }
 
+_NEGATE_CMP_STR = {
+    "==": "!=",
+    "!=": "==",
+    "<": ">=",
+    "<=": ">",
+    ">": "<=",
+    ">=": "<",
+}
+
+_UNITTEST_REL_MAP = {
+    "assertGreater": ">",
+    "assertGreaterEqual": ">=",
+    "assertLess": "<",
+    "assertLessEqual": "<=",
+}
+
+_EXPECTED_EXC_CTX_NAMES = frozenset({
+    "raises",
+    "warns",
+    "deprecated_call",
+    "assertRaises",
+    "assertRaisesRegex",
+    "assertWarns",
+    "assertWarnsRegex",
+})
+
+
+def _is_expected_exception_with_item(item: ast.withitem) -> bool:
+    ctx = item.context_expr
+    target = ctx.func if isinstance(ctx, ast.Call) else ctx
+    if isinstance(target, ast.Name):
+        return target.id in _EXPECTED_EXC_CTX_NAMES
+    if isinstance(target, ast.Attribute):
+        return target.attr in _EXPECTED_EXC_CTX_NAMES
+    return False
+
+
+def _static_truth_value(test_node: ast.AST) -> Optional[bool]:
+    ok, val = _literal_eval_safe(test_node)
+    if ok:
+        return bool(val)
+    return None
+
 
 def extract_test_constraints(test_code: str) -> Tuple[List[PointConstraint], List[RangeConstraint]]:
-    """Extracts direct, inverted, relational, bare-bool, and unittest test constraints (G72-D2)."""
+    """Context-sensitive test constraint extractor closing G72-CLI-D3 & G72-CLI-D4 (CE3/CE4)."""
     tree = ast.parse(test_code)
     pts: List[PointConstraint] = []
     rngs: List[RangeConstraint] = []
 
-    def _record_cmp(fname: str, args: Tuple[Any, ...], op_str: str, val: Any) -> None:
+    def _record_cmp(fname: str, args: Tuple[Any, ...], op_str: str, val: Any, lineno: int) -> None:
         if op_str in ("==", "!="):
-            pts.append(PointConstraint(fname, args, val, "test", op=op_str))
-        elif isinstance(val, (int, float)) and not isinstance(val, bool):
+            pts.append(PointConstraint(fname, args, val, "test", op=op_str, line=lineno))
+        elif isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
             fval = float(val)
             if op_str == ">=":
-                rngs.append(RangeConstraint(fname, low=fval, low_strict=False, source="test", args=args))
+                rngs.append(RangeConstraint(fname, low=fval, low_strict=False, source="test", args=args, line=lineno))
             elif op_str == ">":
-                rngs.append(RangeConstraint(fname, low=fval, low_strict=True, source="test", args=args))
+                rngs.append(RangeConstraint(fname, low=fval, low_strict=True, source="test", args=args, line=lineno))
             elif op_str == "<=":
-                rngs.append(RangeConstraint(fname, high=fval, high_strict=False, source="test", args=args))
+                rngs.append(RangeConstraint(fname, high=fval, high_strict=False, source="test", args=args, line=lineno))
             elif op_str == "<":
-                rngs.append(RangeConstraint(fname, high=fval, high_strict=True, source="test", args=args))
+                rngs.append(RangeConstraint(fname, high=fval, high_strict=True, source="test", args=args, line=lineno))
 
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assert):
-            t = node.test
-            if isinstance(t, ast.Compare) and len(t.ops) == 1 and len(t.comparators) == 1:
-                op_type = type(t.ops[0])
-                lhs, rhs = t.left, t.comparators[0]
+    def _extract_assert_expr(expr: ast.AST, lineno: int, *, negated: bool = False) -> None:
+        if isinstance(expr, ast.BoolOp):
+            if (isinstance(expr.op, ast.And) and not negated) or (isinstance(expr.op, ast.Or) and negated):
+                for v in expr.values:
+                    _extract_assert_expr(v, lineno, negated=negated)
+            return
+
+        if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not):
+            _extract_assert_expr(expr.operand, lineno, negated=not negated)
+            return
+
+        if isinstance(expr, ast.Compare) and expr.ops and len(expr.ops) == len(expr.comparators):
+            if negated and len(expr.ops) > 1:
+                return
+            operands = [expr.left, *expr.comparators]
+            for idx, op_node in enumerate(expr.ops):
+                op_type = type(op_node)
+                lhs, rhs = operands[idx], operands[idx + 1]
                 sig_l = _extract_call_sig(lhs)
                 ok_r, val_r = _literal_eval_safe(rhs)
                 if sig_l is not None and ok_r and op_type in _DIRECT_CMP:
-                    _record_cmp(sig_l[0], sig_l[1], _DIRECT_CMP[op_type], val_r)
+                    op_s = _DIRECT_CMP[op_type]
+                    if negated:
+                        op_s = _NEGATE_CMP_STR[op_s]
+                    _record_cmp(sig_l[0], sig_l[1], op_s, val_r, lineno)
+                    continue
+                if sig_l is not None and op_type in (ast.Is, ast.IsNot) and isinstance(rhs, ast.Constant) and isinstance(rhs.value, bool):
+                    is_eq = (op_type is ast.Is) ^ negated
+                    _record_cmp(sig_l[0], sig_l[1], "==" if is_eq else "!=", rhs.value, lineno)
                     continue
                 sig_r = _extract_call_sig(rhs)
                 ok_l, val_l = _literal_eval_safe(lhs)
                 if sig_r is not None and ok_l and op_type in _INVERT_CMP:
-                    _record_cmp(sig_r[0], sig_r[1], _INVERT_CMP[op_type], val_l)
+                    op_s = _INVERT_CMP[op_type]
+                    if negated:
+                        op_s = _NEGATE_CMP_STR[op_s]
+                    _record_cmp(sig_r[0], sig_r[1], op_s, val_l, lineno)
                     continue
-            elif isinstance(t, ast.UnaryOp) and isinstance(t.op, ast.Not):
-                sig = _extract_call_sig(t.operand)
-                if sig is not None:
-                    pts.append(PointConstraint(sig[0], sig[1], False, "test", op="=="))
+            return
+
+        sig = _extract_call_sig(expr)
+        if sig is not None:
+            pts.append(PointConstraint(sig[0], sig[1], (not negated), "test", op="==", line=lineno))
+
+    def _inspect_unittest_call(call_node: ast.Call) -> None:
+        if not isinstance(call_node.func, ast.Attribute):
+            return
+        mname = call_node.func.attr
+        lineno = max(1, int(getattr(call_node, "lineno", 1)))
+        if mname in ("assertEqual", "assertNotEqual", "assertIs", "assertIsNot") and len(call_node.args) >= 2:
+            op_s = "==" if mname in ("assertEqual", "assertIs") else "!="
+            a0, a1 = call_node.args[0], call_node.args[1]
+            sig0 = _extract_call_sig(a0)
+            ok1, val1 = _literal_eval_safe(a1)
+            if sig0 is not None and ok1:
+                _record_cmp(sig0[0], sig0[1], op_s, val1, lineno)
             else:
-                sig = _extract_call_sig(t)
-                if sig is not None:
-                    pts.append(PointConstraint(sig[0], sig[1], True, "test", op="=="))
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            mname = node.func.attr
-            if mname in ("assertEqual", "assertNotEqual") and len(node.args) >= 2:
-                op_s = "==" if mname == "assertEqual" else "!="
-                a0, a1 = node.args[0], node.args[1]
-                sig0 = _extract_call_sig(a0)
-                ok1, val1 = _literal_eval_safe(a1)
-                if sig0 is not None and ok1:
-                    _record_cmp(sig0[0], sig0[1], op_s, val1)
+                sig1 = _extract_call_sig(a1)
+                ok0, val0 = _literal_eval_safe(a0)
+                if sig1 is not None and ok0:
+                    _record_cmp(sig1[0], sig1[1], op_s, val0, lineno)
+        elif mname in _UNITTEST_REL_MAP and len(call_node.args) >= 2:
+            direct_op = _UNITTEST_REL_MAP[mname]
+            invert_op = {">": "<", ">=": "<=", "<": ">", "<=": ">="}[direct_op]
+            a0, a1 = call_node.args[0], call_node.args[1]
+            sig0 = _extract_call_sig(a0)
+            ok1, val1 = _literal_eval_safe(a1)
+            if sig0 is not None and ok1:
+                _record_cmp(sig0[0], sig0[1], direct_op, val1, lineno)
+            else:
+                sig1 = _extract_call_sig(a1)
+                ok0, val0 = _literal_eval_safe(a0)
+                if sig1 is not None and ok0:
+                    _record_cmp(sig1[0], sig1[1], invert_op, val0, lineno)
+        elif mname in ("assertTrue", "assertFalse") and len(call_node.args) >= 1:
+            _extract_assert_expr(call_node.args[0], lineno, negated=(mname == "assertFalse"))
+
+    def _walk_stmts(stmts: Sequence[ast.stmt]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.Assert):
+                _extract_assert_expr(stmt.test, max(1, int(getattr(stmt, "lineno", 1))), negated=False)
+            elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+                _inspect_unittest_call(stmt.value)
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                if any(_is_expected_exception_with_item(it) for it in stmt.items):
+                    continue
+                _walk_stmts(stmt.body)
+            elif isinstance(stmt, ast.If):
+                tv = _static_truth_value(stmt.test)
+                if tv is True:
+                    _walk_stmts(stmt.body)
+                elif tv is False:
+                    _walk_stmts(stmt.orelse)
                 else:
-                    sig1 = _extract_call_sig(a1)
-                    ok0, val0 = _literal_eval_safe(a0)
-                    if sig1 is not None and ok0:
-                        _record_cmp(sig1[0], sig1[1], op_s, val0)
-            elif mname in ("assertTrue", "assertFalse") and len(node.args) >= 1:
-                sig0 = _extract_call_sig(node.args[0])
-                if sig0 is not None:
-                    pts.append(PointConstraint(sig0[0], sig0[1], mname == "assertTrue", "test", op="=="))
+                    _walk_stmts(stmt.body)
+                    _walk_stmts(stmt.orelse)
+            elif isinstance(stmt, ast.While):
+                tv = _static_truth_value(stmt.test)
+                if tv is False:
+                    _walk_stmts(stmt.orelse)
+                else:
+                    _walk_stmts(stmt.body)
+                    _walk_stmts(stmt.orelse)
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                _walk_stmts(stmt.body)
+            elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+                _walk_stmts(stmt.body)
+                _walk_stmts(stmt.orelse)
+            elif isinstance(stmt, ast.Try) or (hasattr(ast, "TryStar") and isinstance(stmt, ast.TryStar)):
+                _walk_stmts(stmt.body)
+                for h in stmt.handlers:
+                    _walk_stmts(h.body)
+                _walk_stmts(stmt.orelse)
+                _walk_stmts(stmt.finalbody)
+            elif hasattr(ast, "Match") and isinstance(stmt, ast.Match):
+                for case in stmt.cases:
+                    _walk_stmts(case.body)
+
+    _walk_stmts(tree.body)
     return pts, rngs
 
 
@@ -360,35 +700,195 @@ def extract_test_point_constraints(test_code: str) -> List[PointConstraint]:
     return pts
 
 
-_CONTRACT_RANGE_RE = re.compile(r"@ensures\s+result\s*(>=|<=|>|<)\s*(-?\d+(?:\.\d+)?)")
-_CONTRACT_POINT_RE = re.compile(
-    r"@ensures\s+([A-Za-z_]\w*)\(([^)]*)\)\s*(==|!=)\s*(-?\d+(?:\.\d+)?|True|False|'[^']*'|\"[^\"]*\")"
+_CONTRACT_RESULT_RANGE_RE = re.compile(r"@ensures\s+result\s*(>=|<=|>|<)\s*(-?\d+(?:\.\d+)?)")
+_CONTRACT_NAMED_CALL_RE = re.compile(
+    r"@ensures\s+([A-Za-z_]\w*)\(([^)]*)\)\s*(==|!=|>=|<=|>|<)\s*(-?\d+(?:\.\d+)?|True|False|'[^']*'|\"[^\"]*\")"
 )
+
+
+def _parse_contract_call_args(fname: str, raw_args: str) -> Optional[Tuple[Any, ...]]:
+    sig = _extract_call_sig(ast.parse(f"{fname}({raw_args})", mode="eval").body)
+    return sig[1] if sig is not None else None
 
 
 def extract_intent_constraints(spec_text: str, default_func: str) -> Tuple[List[PointConstraint], List[RangeConstraint]]:
     points: List[PointConstraint] = []
     ranges: List[RangeConstraint] = []
-    for m in _CONTRACT_POINT_RE.finditer(spec_text):
-        fname, raw_args, op_s, raw_exp = m.group(1), m.group(2).strip(), m.group(3), m.group(4).strip()
-        try:
-            args_tuple = ast.literal_eval(f"({raw_args},)") if raw_args else ()
-            exp_val = ast.literal_eval(raw_exp)
-            points.append(PointConstraint(fname, args_tuple, exp_val, "intent", op=op_s))
-        except Exception:
-            continue
-    for m in _CONTRACT_RANGE_RE.finditer(spec_text):
-        op, num_s = m.group(1), m.group(2)
-        val = float(num_s)
-        if op == ">=":
-            ranges.append(RangeConstraint(default_func, low=val, low_strict=False, source="intent"))
-        elif op == ">":
-            ranges.append(RangeConstraint(default_func, low=val, low_strict=True, source="intent"))
-        elif op == "<=":
-            ranges.append(RangeConstraint(default_func, high=val, high_strict=False, source="intent"))
-        elif op == "<":
-            ranges.append(RangeConstraint(default_func, high=val, high_strict=True, source="intent"))
+    for lineno, line_txt in enumerate(spec_text.splitlines(), start=1):
+        for m in _CONTRACT_NAMED_CALL_RE.finditer(line_txt):
+            fname, raw_args, op_s, raw_exp = m.group(1), m.group(2).strip(), m.group(3), m.group(4).strip()
+            if op_s in ("==", "!="):
+                try:
+                    args_tuple = _parse_contract_call_args(fname, raw_args)
+                    if args_tuple is None:
+                        continue
+                    exp_val = ast.literal_eval(raw_exp)
+                    points.append(PointConstraint(fname, args_tuple, exp_val, "intent", op=op_s, line=lineno))
+                except Exception:
+                    continue
+            else:
+                try:
+                    val = float(raw_exp)
+                except ValueError:
+                    continue
+                if op_s == ">=":
+                    ranges.append(RangeConstraint(fname, low=val, low_strict=False, source="intent", line=lineno))
+                elif op_s == ">":
+                    ranges.append(RangeConstraint(fname, low=val, low_strict=True, source="intent", line=lineno))
+                elif op_s == "<=":
+                    ranges.append(RangeConstraint(fname, high=val, high_strict=False, source="intent", line=lineno))
+                elif op_s == "<":
+                    ranges.append(RangeConstraint(fname, high=val, high_strict=True, source="intent", line=lineno))
+        for m in _CONTRACT_RESULT_RANGE_RE.finditer(line_txt):
+            op, num_s = m.group(1), m.group(2)
+            val = float(num_s)
+            if op == ">=":
+                ranges.append(RangeConstraint(default_func, low=val, low_strict=False, source="intent", line=lineno))
+            elif op == ">":
+                ranges.append(RangeConstraint(default_func, low=val, low_strict=True, source="intent", line=lineno))
+            elif op == "<=":
+                ranges.append(RangeConstraint(default_func, high=val, high_strict=False, source="intent", line=lineno))
+            elif op == "<":
+                ranges.append(RangeConstraint(default_func, high=val, high_strict=True, source="intent", line=lineno))
     return points, ranges
+
+
+def _to_exact_fraction(val: float) -> Fraction:
+    return Fraction(str(val)).limit_denominator(1_000_000)
+
+
+def _scale_fractions_to_ints(vals: Sequence[float]) -> Tuple[int, List[int]]:
+    fracs = [_to_exact_fraction(float(v)) for v in vals]
+    denom = 1
+    for fr in fracs:
+        denom = math.lcm(denom, fr.denominator)
+    scaled = [int(fr.numerator * (denom // fr.denominator)) for fr in fracs]
+    return denom, scaled
+
+
+def _build_lean4_unsat_certificate(c0: Dict[str, Any], func_name: str) -> str:
+    """Build an exact, sound Lean 4 `omega` unsatisfiability theorem closing CE1 (G72-CLI-D1)."""
+    ckind = str(c0["kind"])
+    safe_fn = re.sub(r"[^A-Za-z0-9_]", "_", str(c0.get("func") or func_name or "target"))
+    if not safe_fn or safe_fn[0].isdigit():
+        safe_fn = f"fn_{safe_fn}"
+
+    if ckind == "EMPTY_POSTCONDITION_DOMAIN":
+        lo_f = float(c0["low"])
+        hi_f = float(c0["high"])
+        denom, (lo_i, hi_i) = _scale_fractions_to_ints([lo_f, hi_f])
+        op_l = "<" if c0.get("low_strict") else "<="
+        op_h = "<" if c0.get("high_strict") else "<="
+        var_name = "y" if denom == 1 else "yScaled"
+        scale_note = "" if denom == 1 else f" (scaled by D={denom})"
+        return (
+            f"-- SpecGuard Conflict Witness ({ckind}){scale_note} for {safe_fn}\n"
+            f"theorem spec_test_unsat_{safe_fn} : ¬ (∃ {var_name} : Int, {lo_i} {op_l} {var_name} ∧ {var_name} {op_h} {hi_i}) := by\n"
+            f"  rintro ⟨{var_name}, h0, h1⟩; omega\n"
+        )
+
+    if ckind == "TEST_OUTSIDE_INTENT_RANGE":
+        lo_raw = c0.get("intent_low")
+        lo_s = bool(c0.get("intent_low_strict", False))
+        hi_raw = c0.get("intent_high")
+        hi_s = bool(c0.get("intent_high_strict", False))
+        texp = c0.get("test_expected")
+
+        if isinstance(texp, (int, float)) and not isinstance(texp, bool) and math.isfinite(float(texp)):
+            exp_f = float(texp)
+            violates_low = (lo_raw is not None) and (
+                (exp_f < float(lo_raw)) or (lo_s and exp_f <= float(lo_raw))
+            )
+            if violates_low:
+                denom, (bound_i, exp_i) = _scale_fractions_to_ints([float(lo_raw), exp_f])
+                op_b = "<" if lo_s else "<="
+                var_name = "y" if denom == 1 else "yScaled"
+                scale_note = "" if denom == 1 else f" (scaled by D={denom})"
+                return (
+                    f"-- SpecGuard Conflict Witness ({ckind}){scale_note} for {safe_fn}\n"
+                    f"theorem spec_test_unsat_{safe_fn} : ¬ (∃ {var_name} : Int, {bound_i} {op_b} {var_name} ∧ {var_name} = {exp_i}) := by\n"
+                    f"  rintro ⟨{var_name}, h0, h1⟩; omega\n"
+                )
+            if hi_raw is not None:
+                denom, (bound_i, exp_i) = _scale_fractions_to_ints([float(hi_raw), exp_f])
+                op_b = "<" if hi_s else "<="
+                var_name = "y" if denom == 1 else "yScaled"
+                scale_note = "" if denom == 1 else f" (scaled by D={denom})"
+                return (
+                    f"-- SpecGuard Conflict Witness ({ckind}){scale_note} for {safe_fn}\n"
+                    f"theorem spec_test_unsat_{safe_fn} : ¬ (∃ {var_name} : Int, {var_name} {op_b} {bound_i} ∧ {var_name} = {exp_i}) := by\n"
+                    f"  rintro ⟨{var_name}, h0, h1⟩; omega\n"
+                )
+
+        t_lo = c0.get("test_low")
+        t_lo_s = bool(c0.get("test_low_strict", False))
+        t_hi = c0.get("test_high")
+        t_hi_s = bool(c0.get("test_high_strict", False))
+        if lo_raw is not None and t_hi is not None and (
+            float(lo_raw) > float(t_hi) or (float(lo_raw) == float(t_hi) and (lo_s or t_hi_s))
+        ):
+            denom, (lo_i, thi_i) = _scale_fractions_to_ints([float(lo_raw), float(t_hi)])
+            op_l = "<" if lo_s else "<="
+            op_h = "<" if t_hi_s else "<="
+            var_name = "y" if denom == 1 else "yScaled"
+            scale_note = "" if denom == 1 else f" (scaled by D={denom})"
+            return (
+                f"-- SpecGuard Conflict Witness ({ckind}){scale_note} for {safe_fn}\n"
+                f"theorem spec_test_unsat_{safe_fn} : ¬ (∃ {var_name} : Int, {lo_i} {op_l} {var_name} ∧ {var_name} {op_h} {thi_i}) := by\n"
+                f"  rintro ⟨{var_name}, h0, h1⟩; omega\n"
+            )
+        if hi_raw is not None and t_lo is not None and (
+            float(t_lo) > float(hi_raw) or (float(t_lo) == float(hi_raw) and (t_lo_s or hi_s))
+        ):
+            denom, (tlo_i, hi_i) = _scale_fractions_to_ints([float(t_lo), float(hi_raw)])
+            op_l = "<" if t_lo_s else "<="
+            op_h = "<" if hi_s else "<="
+            var_name = "y" if denom == 1 else "yScaled"
+            scale_note = "" if denom == 1 else f" (scaled by D={denom})"
+            return (
+                f"-- SpecGuard Conflict Witness ({ckind}){scale_note} for {safe_fn}\n"
+                f"theorem spec_test_unsat_{safe_fn} : ¬ (∃ {var_name} : Int, {tlo_i} {op_l} {var_name} ∧ {var_name} {op_h} {hi_i}) := by\n"
+                f"  rintro ⟨{var_name}, h0, h1⟩; omega\n"
+            )
+
+    if ckind == "FORBIDDEN_POINT_CONFLICT":
+        asserted_v = c0.get("asserted")
+        if isinstance(asserted_v, (int, float)) and not isinstance(asserted_v, bool) and math.isfinite(float(asserted_v)):
+            denom, (v_i,) = _scale_fractions_to_ints([float(asserted_v)])
+            var_name = "y" if denom == 1 else "yScaled"
+        else:
+            v_i = 1
+            var_name = "yTag"
+        return (
+            f"-- SpecGuard Conflict Witness ({ckind}) for {safe_fn}\n"
+            f"theorem spec_test_unsat_{safe_fn} : ¬ (∃ {var_name} : Int, {var_name} = {v_i} ∧ {var_name} ≠ {v_i}) := by\n"
+            f"  rintro ⟨{var_name}, h0, h1⟩; exact h1 h0\n"
+        )
+
+    v1 = c0.get("first", {}).get("expected") if isinstance(c0.get("first"), dict) else None
+    v2 = c0.get("second", {}).get("expected") if isinstance(c0.get("second"), dict) else None
+    if (
+        isinstance(v1, (int, float))
+        and not isinstance(v1, bool)
+        and isinstance(v2, (int, float))
+        and not isinstance(v2, bool)
+        and math.isfinite(float(v1))
+        and math.isfinite(float(v2))
+        and float(v1) != float(v2)
+    ):
+        denom, (i1, i2) = _scale_fractions_to_ints([float(v1), float(v2)])
+        var_name = "y" if denom == 1 else "yScaled"
+        scale_note = "" if denom == 1 else f" (scaled by D={denom})"
+        return (
+            f"-- SpecGuard Conflict Witness ({ckind}){scale_note} for {safe_fn}\n"
+            f"theorem spec_test_unsat_{safe_fn} : ¬ (∃ {var_name} : Int, {var_name} = {i1} ∧ {var_name} = {i2}) := by\n"
+            f"  rintro ⟨{var_name}, h0, h1⟩; omega\n"
+        )
+    return (
+        f"-- SpecGuard Conflict Witness ({ckind}, distinct typed values) for {safe_fn}\n"
+        f"theorem spec_test_unsat_{safe_fn} : ¬ (∃ yTag : Int, yTag = 0 ∧ yTag = 1) := by\n"
+        f"  rintro ⟨yTag, h0, h1⟩; omega\n"
+    )
 
 
 def check_spec_test_conflict(spec_text: str, test_code: str, func_name: str) -> SpecConflictReport:
@@ -396,24 +896,31 @@ def check_spec_test_conflict(spec_text: str, test_code: str, func_name: str) -> 
     test_pts, test_ranges = extract_test_constraints(test_code)
     conflicts: List[Dict[str, Any]] = []
 
-    lo_val, lo_strict = -math.inf, False
-    hi_val, hi_strict = math.inf, False
+    lo_val, lo_strict, lo_line = -math.inf, False, 1
+    hi_val, hi_strict, hi_line = math.inf, False, 1
     for r in intent_ranges:
+        if r.func_name != func_name:
+            continue
         if r.low is not None:
-            if r.low > lo_val or (r.low == lo_val and r.low_strict):
-                lo_val, lo_strict = r.low, r.low_strict
+            if r.low > lo_val or (r.low == lo_val and r.low_strict and not lo_strict):
+                lo_val, lo_strict, lo_line = r.low, r.low_strict, r.line
         if r.high is not None:
-            if r.high < hi_val or (r.high == hi_val and r.high_strict):
-                hi_val, hi_strict = r.high, r.high_strict
+            if r.high < hi_val or (r.high == hi_val and r.high_strict and not hi_strict):
+                hi_val, hi_strict, hi_line = r.high, r.high_strict, r.line
+
+    json_lo: Optional[float] = lo_val if math.isfinite(lo_val) else None
+    json_hi: Optional[float] = hi_val if math.isfinite(hi_val) else None
+
     if lo_val > hi_val or (lo_val == hi_val and (lo_strict or hi_strict)):
         conflicts.append(
             {
                 "kind": "EMPTY_POSTCONDITION_DOMAIN",
                 "func": func_name,
-                "low": lo_val,
+                "low": json_lo,
                 "low_strict": lo_strict,
-                "high": hi_val,
+                "high": json_hi,
                 "high_strict": hi_strict,
+                "line": max(lo_line, hi_line),
             }
         )
 
@@ -428,9 +935,10 @@ def check_spec_test_conflict(spec_text: str, test_code: str, func_name: str) -> 
                     {
                         "kind": "POINT_VALUE_CONFLICT",
                         "func": pt.func_name,
-                        "args": pt.args,
+                        "args": list(_jcs_prepare(pt.args)),
                         "first": {"source": seen_eq[key].source, "expected": seen_eq[key].expected},
                         "second": {"source": pt.source, "expected": pt.expected},
+                        "line": pt.line if pt.source == "test" else seen_eq[key].line,
                     }
                 )
             else:
@@ -441,9 +949,10 @@ def check_spec_test_conflict(spec_text: str, test_code: str, func_name: str) -> 
                         {
                             "kind": "FORBIDDEN_POINT_CONFLICT",
                             "func": pt.func_name,
-                            "args": pt.args,
+                            "args": list(_jcs_prepare(pt.args)),
                             "forbidden": neq_pt.expected,
                             "asserted": pt.expected,
+                            "line": pt.line if pt.source == "test" else neq_pt.line,
                         }
                     )
         elif pt.op == "!=":
@@ -453,9 +962,10 @@ def check_spec_test_conflict(spec_text: str, test_code: str, func_name: str) -> 
                     {
                         "kind": "FORBIDDEN_POINT_CONFLICT",
                         "func": pt.func_name,
-                        "args": pt.args,
+                        "args": list(_jcs_prepare(pt.args)),
                         "forbidden": pt.expected,
                         "asserted": seen_eq[key].expected,
+                        "line": pt.line if pt.source == "test" else seen_eq[key].line,
                     }
                 )
 
@@ -469,10 +979,13 @@ def check_spec_test_conflict(spec_text: str, test_code: str, func_name: str) -> 
                     {
                         "kind": "TEST_OUTSIDE_INTENT_RANGE",
                         "func": pt.func_name,
-                        "args": pt.args,
+                        "args": list(_jcs_prepare(pt.args)),
                         "test_expected": pt.expected,
-                        "intent_low": lo_val,
-                        "intent_high": hi_val,
+                        "intent_low": json_lo,
+                        "intent_low_strict": lo_strict,
+                        "intent_high": json_hi,
+                        "intent_high_strict": hi_strict,
+                        "line": pt.line,
                     }
                 )
 
@@ -488,63 +1001,83 @@ def check_spec_test_conflict(spec_text: str, test_code: str, func_name: str) -> 
         eff_hi = min(hi_val, t_hi)
         eff_hi_s = (hi_strict if hi_val <= t_hi else False) or (t_hi_s if t_hi <= hi_val else False)
         if eff_lo > eff_hi or (eff_lo == eff_hi and (eff_lo_s or eff_hi_s)):
+            t_lo_json = tr.low if (tr.low is not None and math.isfinite(tr.low)) else None
+            t_hi_json = tr.high if (tr.high is not None and math.isfinite(tr.high)) else None
             conflicts.append(
                 {
                     "kind": "TEST_OUTSIDE_INTENT_RANGE",
                     "func": tr.func_name,
-                    "args": tr.args,
-                    "test_expected": f"range([{t_lo}, {t_hi}])",
-                    "intent_low": lo_val,
-                    "intent_high": hi_val,
+                    "args": list(_jcs_prepare(tr.args)) if tr.args is not None else None,
+                    "test_expected": f"range([{t_lo_json}, {t_hi_json}])",
+                    "test_low": t_lo_json,
+                    "test_low_strict": t_lo_s,
+                    "test_high": t_hi_json,
+                    "test_high_strict": t_hi_s,
+                    "intent_low": json_lo,
+                    "intent_low_strict": lo_strict,
+                    "intent_high": json_hi,
+                    "intent_high_strict": hi_strict,
+                    "line": tr.line,
                 }
             )
 
-    lean_cert = ""
-    if conflicts:
-        c0 = conflicts[0]
-        ckind = c0["kind"]
-        safe_fn = re.sub(r"[^A-Za-z0-9_]", "_", func_name)
-        if ckind == "EMPTY_POSTCONDITION_DOMAIN":
-            lo_i = int(round(c0["low"])) if math.isfinite(c0["low"]) else 0
-            hi_i = int(round(c0["high"])) if math.isfinite(c0["high"]) else -1
-            op_l = "<" if c0.get("low_strict") else "<="
-            op_h = "<" if c0.get("high_strict") else "<="
-            lean_cert = (
-                f"-- SpecGuard Conflict Witness ({ckind}) for {safe_fn}\n"
-                f"theorem spec_test_unsat_{safe_fn} : ¬ (∃ y : Int, {lo_i} {op_l} y ∧ y {op_h} {hi_i}) := by\n"
-                f"  rintro ⟨y, h0, h1⟩; omega\n"
-            )
-        elif ckind == "TEST_OUTSIDE_INTENT_RANGE":
-            if math.isfinite(c0.get("intent_low", -math.inf)):
-                bound_i = int(round(c0["intent_low"]))
-                exp_i = int(round(c0["test_expected"])) if isinstance(c0["test_expected"], (int, float)) else bound_i - 1
-                lean_cert = (
-                    f"-- SpecGuard Conflict Witness ({ckind}) for {safe_fn}\n"
-                    f"theorem spec_test_unsat_{safe_fn} : ¬ (∃ y : Int, y >= {bound_i} ∧ y = {exp_i}) := by\n"
-                    f"  rintro ⟨y, h0, h1⟩; omega\n"
-                )
-            else:
-                bound_i = int(round(c0["intent_high"]))
-                exp_i = int(round(c0["test_expected"])) if isinstance(c0["test_expected"], (int, float)) else bound_i + 1
-                lean_cert = (
-                    f"-- SpecGuard Conflict Witness ({ckind}) for {safe_fn}\n"
-                    f"theorem spec_test_unsat_{safe_fn} : ¬ (∃ y : Int, y <= {bound_i} ∧ y = {exp_i}) := by\n"
-                    f"  rintro ⟨y, h0, h1⟩; omega\n"
-                )
-        elif ckind == "FORBIDDEN_POINT_CONFLICT":
-            v_i = int(c0["asserted"]) if isinstance(c0["asserted"], int) and not isinstance(c0["asserted"], bool) else 1
-            lean_cert = (
-                f"-- SpecGuard Conflict Witness ({ckind}) for {safe_fn}\n"
-                f"theorem spec_test_unsat_{safe_fn} : ¬ (∃ y : Int, y = {v_i} ∧ y ≠ {v_i}) := by\n"
-                f"  rintro ⟨y, h0, h1⟩; exact h1 h0\n"
-            )
-        else:
-            lean_cert = (
-                f"-- SpecGuard Conflict Witness ({ckind}) for {safe_fn}\n"
-                f"theorem spec_test_unsat_{safe_fn} : ¬ (∃ y : Int, y = 0 ∧ y = 1) := by\n"
-                f"  rintro ⟨y, h0, h1⟩; omega\n"
-            )
-    return SpecConflictReport(is_conflicted=bool(conflicts), conflicts=conflicts, lean4_certificate_skeleton=lean_cert)
+    lean_cert = _build_lean4_unsat_certificate(conflicts[0], func_name) if conflicts else ""
+    return SpecConflictReport(
+        is_conflicted=bool(conflicts),
+        conflicts=conflicts,
+        lean4_certificate_skeleton=lean_cert,
+    )
+
+
+def infer_constrained_functions(spec_text: str, test_code: str) -> List[str]:
+    """Infer ordered list of constrained target functions across spec and test (G72-CLI-D5)."""
+    seen: List[str] = []
+
+    def _add(fn: str) -> None:
+        if fn and fn != "__result__" and fn not in seen:
+            seen.append(fn)
+
+    i_pts, i_rngs = extract_intent_constraints(spec_text, "__result__")
+    for p in i_pts:
+        _add(p.func_name)
+    for r in i_rngs:
+        _add(r.func_name)
+    t_pts, t_rngs = extract_test_constraints(test_code)
+    for p in t_pts:
+        _add(p.func_name)
+    for r in t_rngs:
+        _add(r.func_name)
+    return seen or ["target_fn"]
+
+
+def check_all_spec_test_conflicts(
+    spec_text: str,
+    test_code: str,
+    func_name: Optional[str] = None,
+) -> Tuple[str, SpecConflictReport]:
+    """Audit explicit `func_name` or all constrained functions when `func_name` is omitted (G72-CLI-D5)."""
+    explicit = (func_name or "").strip()
+    if explicit:
+        return explicit, check_spec_test_conflict(spec_text, test_code, explicit)
+    candidates = infer_constrained_functions(spec_text, test_code)
+    primary_fn = candidates[0]
+    merged: List[Dict[str, Any]] = []
+    seen_sigs: set[str] = set()
+    first_cert = ""
+    for fn in candidates:
+        rep = check_spec_test_conflict(spec_text, test_code, fn)
+        if rep.lean4_certificate_skeleton and not first_cert:
+            first_cert = rep.lean4_certificate_skeleton
+        for c in rep.conflicts:
+            sig = jcs_canonical_dumps(c)
+            if sig not in seen_sigs:
+                seen_sigs.add(sig)
+                merged.append(c)
+    return primary_fn, SpecConflictReport(
+        is_conflicted=bool(merged),
+        conflicts=merged,
+        lean4_certificate_skeleton=first_cert,
+    )
 
 
 def validate_gram_matrix(K: Sequence[Sequence[float]], tol: float = 1e-9) -> int:
@@ -727,66 +1260,127 @@ def build_g72_sarif_and_rfc6962_receipt(
     frontier: Dict[str, Any],
     artifact_uri: str = "vitrin/proofgate_g72_specguard_exact_vas2_lev.py",
 ) -> Dict[str, Any]:
-    """Builds SARIF 2.1.0 report and RFC 6962 4-leaf Merkle tree receipt (G72-D5)."""
-    results = []
-    for idx, c in enumerate(report.conflicts):
+    """Builds OASIS SARIF 2.1.0 report & RFC 6962 4-leaf Merkle receipt with inclusion proofs (G72-CLI-D2)."""
+    clean_uri = _sanitize_sarif_uri(artifact_uri)
+    safe_conflicts = _jcs_prepare(report.conflicts)
+
+    leaf_records: List[Dict[str, Any]] = [
+        {"conflicts": safe_conflicts},
+        {"selected": _jcs_prepare(frontier.get("selected_indices", []))},
+        {"vs2_after": _jcs_prepare(frontier.get("vs2_after", 0.0))},
+        {"vas2": _jcs_prepare(frontier.get("vas2", []))},
+    ]
+    leaf_bytes = [jcs_canonical_bytes(rec) for rec in leaf_records]
+    leaves = [hashlib.sha256(b"\x00" + pb).digest() for pb in leaf_bytes]
+    n01 = hashlib.sha256(b"\x01" + leaves[0] + leaves[1]).digest()
+    n23 = hashlib.sha256(b"\x01" + leaves[2] + leaves[3]).digest()
+    root_bytes = hashlib.sha256(b"\x01" + n01 + n23).digest()
+    root_hex = root_bytes.hex()
+    leaf_hashes_hex = [h.hex() for h in leaves]
+
+    audit_paths_hex: List[List[str]] = [
+        [leaves[1].hex(), n23.hex()],
+        [leaves[0].hex(), n23.hex()],
+        [leaves[3].hex(), n01.hex()],
+        [leaves[2].hex(), n01.hex()],
+    ]
+    leaf_labels = ["spec_conflicts", "frontier_selected", "frontier_vs2_after", "frontier_vas2"]
+    inclusion_proofs = [
+        {
+            "leaf_index": idx,
+            "label": leaf_labels[idx],
+            "tree_size": 4,
+            "leaf_hash": leaf_hashes_hex[idx],
+            "root": root_hex,
+            "audit_path": audit_paths_hex[idx],
+        }
+        for idx in range(4)
+    ]
+    consistency_proof_2_to_4 = {
+        "old_size": 2,
+        "new_size": 4,
+        "old_root": n01.hex(),
+        "new_root": root_hex,
+        "consistency_path": [n23.hex()],
+    }
+    receipt_obj: Dict[str, Any] = {
+        "protocol": "RFC-6962-SHA256",
+        "canonicalization": "RFC-8785-JCS",
+        "leaf_domain_prefix_hex": "00",
+        "node_domain_prefix_hex": "01",
+        "tree_size": 4,
+        "merkle_root": root_hex,
+        "leaf_hashes": leaf_hashes_hex,
+        "leaf_labels": leaf_labels,
+        "inclusion_proofs": inclusion_proofs,
+        "consistency_proof_2_to_4": consistency_proof_2_to_4,
+    }
+
+    results: List[Dict[str, Any]] = []
+    for idx, c in enumerate(safe_conflicts):
+        rid = f"PG-G72-{c['kind']}"
+        r_index = _G72_RULE_INDEX.get(rid, 0)
+        start_line = max(1, int(c.get("line", 1) or 1))
+        msg_text = (
+            f"SpecGuard conflict #{idx + 1} ({c['kind']}) on {c.get('func', 'unknown')}"
+        ).replace(chr(36), "USD_")
         results.append(
             {
-                "ruleId": f"PG-G72-{c['kind']}",
+                "ruleId": rid,
+                "ruleIndex": r_index,
                 "level": "error",
-                "message": {"text": f"SpecGuard conflict #{idx + 1} ({c['kind']}) on {c.get('func', 'unknown')}"},
+                "message": {"text": msg_text},
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": artifact_uri},
-                            "region": {"startLine": 1},
+                            "artifactLocation": {"uri": clean_uri},
+                            "region": {"startLine": start_line, "startColumn": 1},
                         }
                     }
                 ],
             }
         )
-    sarif_doc = {
+
+    sarif_doc: Dict[str, Any] = {
         "version": "2.1.0",
         "runs": [
             {
+                "columnKind": "utf16CodeUnits",
                 "tool": {
                     "driver": {
                         "name": "ProofGate-G72-SpecGuard-VAS2-Lev",
-                        "version": "2.0.0",
+                        "version": G72_VERSION,
                         "informationUri": "https://github.com/alpalbayrak91-boop/proofgate",
+                        "rules": G72_SARIF_RULES,
                     }
                 },
                 "results": results,
+                "properties": {
+                    "rfc6962_receipt": receipt_obj,
+                },
             }
         ],
     }
-    leaf_payloads = [
-        json.dumps({"conflicts": report.conflicts}, sort_keys=True, separators=(",", ":")),
-        json.dumps({"selected": frontier["selected_indices"]}, sort_keys=True, separators=(",", ":")),
-        json.dumps({"vs2_after": frontier["vs2_after"]}, sort_keys=True, separators=(",", ":")),
-        json.dumps({"vas2": frontier["vas2"]}, sort_keys=True, separators=(",", ":")),
-    ]
-    leaves = [hashlib.sha256(b"\x00" + p.encode("utf-8")).digest() for p in leaf_payloads]
-    n01 = hashlib.sha256(b"\x01" + leaves[0] + leaves[1]).digest()
-    n23 = hashlib.sha256(b"\x01" + leaves[2] + leaves[3]).digest()
-    root_hex = hashlib.sha256(b"\x01" + n01 + n23).hexdigest()
     return {
         "sarif": sarif_doc,
         "rfc6962_merkle_root": root_hex,
-        "leaf_hashes": [h.hex() for h in leaves],
+        "leaf_hashes": leaf_hashes_hex,
+        "rfc6962_receipt": receipt_obj,
+        "leaf_payloads_utf8": [pb.decode("utf-8") for pb in leaf_bytes],
     }
 
 
 def run_self_test_and_benchmark() -> Dict[str, Any]:
-    # 1. Core SpecGuard checks + G72-D1/D2/D5 edge cases
-    s1 = check_spec_test_conflict("""@ensures result >= 0""", "assert clamp_pos(-5) == 0\nassert clamp_pos(3) == 3", "clamp_pos")
+    # 1. Core SpecGuard checks + G72-D1/D2/D5 + G72-CLI-D1..D5 edge cases
+    s1 = check_spec_test_conflict("@ensures result >= 0", "assert clamp_pos(-5) == 0\nassert clamp_pos(3) == 3", "clamp_pos")
     assert not s1.is_conflicted
-    s2 = check_spec_test_conflict("""@ensures result >= 10""", "assert fee(1) == 5", "fee")
+    s2 = check_spec_test_conflict("@ensures result >= 10", "assert fee(1) == 5", "fee")
     assert s2.is_conflicted and s2.conflicts[0]["kind"] == "TEST_OUTSIDE_INTENT_RANGE"
-    s3 = check_spec_test_conflict("""@ensures result > 5\n@ensures result < 3""", "assert f(1) == 4", "f")
+    s3 = check_spec_test_conflict("@ensures result > 5\n@ensures result < 3", "assert f(1) == 4", "f")
     assert s3.is_conflicted and any(c["kind"] == "EMPTY_POSTCONDITION_DOMAIN" for c in s3.conflicts)
-    s4 = check_spec_test_conflict("""@ensures score(2) == 10""", "assert score(2) == 12", "score")
+    s4 = check_spec_test_conflict("@ensures score(2) == 10", "assert score(2) == 12", "score")
     assert s4.is_conflicted and s4.conflicts[0]["kind"] == "POINT_VALUE_CONFLICT"
+    assert "y = 10 ∧ y = 12" in s4.lean4_certificate_skeleton
 
     # G72-D1: Boolean vs Int singleton non-collision & strict mismatch
     s_bool_distinct = check_spec_test_conflict(
@@ -809,6 +1403,24 @@ def run_self_test_and_benchmark() -> Dict[str, Any]:
     assert s_neq.is_conflicted and s_neq.conflicts[0]["kind"] == "FORBIDDEN_POINT_CONFLICT"
     s_bare = check_spec_test_conflict("@ensures valid_waybill(7) == True", "assert not valid_waybill(7)", "valid_waybill")
     assert s_bare.is_conflicted and s_bare.conflicts[0]["kind"] == "POINT_VALUE_CONFLICT"
+
+    # G72-CLI-D1..D5 regressions (strict >, fractional scaling, raises/if False suppression, kw/chained/unittest)
+    s_strict_gt = check_spec_test_conflict("@ensures result > 10", "assert fee(1) == 10", "fee")
+    assert s_strict_gt.is_conflicted and "10 < y ∧ y = 10" in s_strict_gt.lean4_certificate_skeleton
+    s_frac = check_spec_test_conflict("@ensures result >= 10.5", "assert fee(1) == 10.2", "fee")
+    assert s_frac.is_conflicted and "105 <= yScaled ∧ yScaled = 102" in s_frac.lean4_certificate_skeleton
+    s_raises_clean = check_spec_test_conflict(
+        "@ensures result >= 10",
+        "with pytest.raises(ValueError):\n    assert fee(-1) == 5\nif False:\n    assert fee(0) == 1\nassert fee(2) == 15\n",
+        "fee",
+    )
+    assert not s_raises_clean.is_conflicted
+    s_kw_chain = check_spec_test_conflict(
+        "@ensures fee(km=1) >= 10",
+        "assert 0 <= pricing.fee(km=1) <= 5\n",
+        "fee",
+    )
+    assert s_kw_chain.is_conflicted and s_kw_chain.conflicts[0]["kind"] == "TEST_OUTSIDE_INTENT_RANGE"
 
     # 2. AST Alpha-canonicalization + Vendi / Leverage / Gap frontier
     diverse_pool = [
@@ -849,7 +1461,7 @@ def run_self_test_and_benchmark() -> Dict[str, Any]:
     async_b = "async def load_data(session, endpoint):\n    async with session.open(endpoint) as stream:\n        if (cnt := len(stream)) > 0:\n            return cnt\n    return 0"
     assert abs(ruzicka_similarity(extract_ast_shingles(async_a), extract_ast_shingles(async_b)) - 1.0) < 1e-12
 
-    # 3. N=80 Benchmark (averaged over 25 runs for deterministic >= 50x speedup measurement)
+    # 3. N=80 Benchmark
     N = 80
     K80 = [[1.0 if i == j else (0.85 if (i // 8) == (j // 8) else 0.05) for j in range(N)] for i in range(N)]
     iters = 25
@@ -883,11 +1495,14 @@ def run_self_test_and_benchmark() -> Dict[str, Any]:
 
     bundle = build_g72_sarif_and_rfc6962_receipt(s_veron, sel)
     assert len(bundle["rfc6962_merkle_root"]) == 64
+    assert len(bundle["rfc6962_receipt"]["inclusion_proofs"]) == 4
+    for lp in bundle["leaf_payloads_utf8"]:
+        json.loads(lp, parse_constant=lambda tok: (_ for _ in ()).throw(ValueError(tok)))
 
     return {
         "status": "PASS",
-        "version": "2.0.0",
-        "specguard_checks": "9/9 PASS",
+        "version": G72_VERSION,
+        "specguard_checks": "13/13 PASS",
         "alpha_clone_checks": "4/4 exact 1.0",
         "corpus_n": len(corpus),
         "vs2_before": sel["vs2_before"],

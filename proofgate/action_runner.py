@@ -33,6 +33,7 @@ ALLOWED_ACTION_MODES = frozenset({
     "check-v270-bartleby",
     "tvg-audit",
     "heat-vendi-audit",
+    "check-g72",
 })
 
 ALLOWED_ACTION_FORMATS = frozenset({"json", "sarif", "junit", "promptfoo"})
@@ -52,6 +53,7 @@ SARIF_OUT_MODES = frozenset({
     "check-v270-bartleby",
     "tvg-audit",
     "heat-vendi-audit",
+    "check-g72",
 })
 
 
@@ -162,7 +164,7 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         if sarif_out:
             repor_st_args.extend(["--sarif-out", sarif_out])
         return _invoke_cli_safe(repor_st_args)
-    if mode in ("check-g46-guardaware", "check-lean-v3", "check-v270-bartleby", "tvg-audit", "heat-vendi-audit") and target == "--self-test":
+    if mode in ("check-g46-guardaware", "check-lean-v3", "check-v270-bartleby", "tvg-audit", "heat-vendi-audit", "check-g72") and target == "--self-test":
         st_args: List[str] = [mode, "--self-test", "--format", fmt]
         if sarif_out:
             st_args.extend(["--sarif-out", sarif_out])
@@ -193,6 +195,10 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         if not base_path:
             return _reject_json("REJECT_MISSING_BASE_PATH", "INPUT_BASE_PATH is required for diff-lean")
         args.extend([base_path, target])
+    elif mode == "check-g72":
+        if not base_path:
+            return _reject_json("REJECT_MISSING_BASE_PATH", "INPUT_BASE_PATH (--spec) is required for check-g72")
+        args.extend(["--spec", base_path, "--test", target])
     elif mode == "check-reporeuse":
         if base_path:
             args.extend(["--incumbent", base_path])
