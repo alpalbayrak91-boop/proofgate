@@ -919,6 +919,19 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_lgv.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
     p_lgv.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_mv21 = sub.add_parser(
+        "check-meta-v2",
+        aliases=["meta-v2", "check-dr47"],
+        help="Audit Lean 4 + Python submissions via Meta-Auditor v2.1 (MV21-D1..D6), Vendi qVS_2 & DR-47 JCS receipt gate",
+    )
+    p_mv21.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional Lean 4 candidate path")
+    p_mv21.add_argument("--companion-py", type=pathlib.Path, default=None, help="Optional companion Python source path for INV-07")
+    p_mv21.add_argument("--self-test", dest="mv21_self_test", action="store_true", help="Run deterministic Meta-Auditor v2.1 self-test")
+    p_mv21.add_argument("--adversarial-demo", dest="mv21_adv_demo", action="store_true", help="Run fail-closed MV21-D1..D6 + DR-47 adversarial demo")
+    p_mv21.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+    p_mv21.add_argument("--receipt-out", type=pathlib.Path, default=None, help="Optional RFC 8785 JCS SHA-256 receipt output path")
+    p_mv21.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     return parser
 
 
@@ -3291,6 +3304,62 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(lgv_pub, indent=2, ensure_ascii=False, allow_nan=False)))
         return 0 if lgv_pub.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-meta-v2", "meta-v2", "check-dr47"):
+        import hashlib as _mv21_hashlib
+        from .meta_auditor_v21_gate import (
+            audit_lean_source_v21,
+            build_dr47_signed_receipt,
+            export_meta_auditor_v21_sarif,
+            run_meta_auditor_v21_adversarial_demo,
+            run_meta_auditor_v21_self_test,
+        )
+
+        mv21_uri = str(args.path) if args.path is not None else "formal/ProofGateMetaAuditorV21HardenedSoundness.lean"
+        mv21_receipt = None
+        if args.mv21_adv_demo:
+            mv21_rep = run_meta_auditor_v21_adversarial_demo()
+        elif args.mv21_self_test or args.path is None:
+            mv21_rep = run_meta_auditor_v21_self_test()
+            mv21_receipt = mv21_rep.get("rfc8785_jcs_receipt")
+        else:
+            try:
+                lean_raw = args.path.read_text(encoding="utf-8")
+                py_raw = args.companion_py.read_text(encoding="utf-8") if args.companion_py is not None else ""
+                mv21_rep = audit_lean_source_v21(lean_raw, py_raw)
+                mv21_receipt = build_dr47_signed_receipt(
+                    artifact_sha256=_mv21_hashlib.sha256(lean_raw.encode("utf-8")).hexdigest(),
+                    sample_size_n=64,
+                    observed_failures_k=0 if mv21_rep["pass"] else 1,
+                    lean_exit_code=0 if mv21_rep["pass"] else 1,
+                    sorry_ax_count=1 if mv21_rep["vector"]["hasSorry"] else 0,
+                )
+            except (OSError, UnicodeDecodeError, ValueError, TypeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_META_AUDITOR_V21_INVALID_INPUT",
+                    str(exc),
+                    fmt=args.format,
+                    artifact_uri=args.path.name,
+                    suite_name="ProofGate.MetaAuditorV21",
+                    sarif_out=args.sarif_out,
+                )
+
+        mv21_sarif = export_meta_auditor_v21_sarif(mv21_rep, artifact_uri=mv21_uri)
+        mv21_sarif_txt = _strip_chr36(json.dumps(mv21_sarif, indent=2, ensure_ascii=False, allow_nan=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(mv21_sarif_txt + chr(10), encoding="utf-8")
+        if args.receipt_out is not None and mv21_receipt is not None:
+            args.receipt_out.parent.mkdir(parents=True, exist_ok=True)
+            rec_txt = _strip_chr36(json.dumps(mv21_receipt, indent=2, ensure_ascii=False, allow_nan=False))
+            args.receipt_out.write_text(rec_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(mv21_sarif_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(mv21_rep, suite_name="ProofGate.MetaAuditorV21")))
+        else:
+            print(_strip_chr36(json.dumps(mv21_rep, indent=2, ensure_ascii=False, allow_nan=False)))
+        return 0 if mv21_rep.get("verdict") == "ACCEPT" else 1
 
     return 2
 

@@ -599,6 +599,25 @@ def run_differential_verification() -> Dict[str, Any]:
     return summary
 
 
+
+
+def audit_lean_source_v21_hardened(
+    lean_source: str,
+    python_companion_source: str = "",
+    sample_size_n: Any = 64,
+    observed_failures_k: Any = 0,
+    quality_bps: Any = 9000,
+) -> Dict[str, Any]:
+    from proofgate.meta_auditor_v21_gate import audit_lean_source_v21
+    return audit_lean_source_v21(
+        lean_source=lean_source,
+        python_companion_source=python_companion_source,
+        sample_size_n=sample_size_n,
+        observed_failures_k=observed_failures_k,
+        quality_bps=quality_bps,
+    )
+
+
 if __name__ == "__main__":
     report = run_differential_verification()
     print(json.dumps(report, indent=2))
