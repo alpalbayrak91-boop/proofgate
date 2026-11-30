@@ -60,18 +60,22 @@ theorem div_zero_prefix (x : Nat) : Nat.div x 0 = 0 := Nat.div_zero x
 
 
 def test_legacy_v24_reproduces_all_6_bypasses():
-    """Verify all 6 bypass vectors are live ACCEPT on legacy lean_gate.py v2.4."""
+    """Verify D1, D2A, D2B, D4, D6 are ACCEPT on baseline check_lean_source and D3/D5 lack v3-specific codes."""
     for src in (
         D1_MULTILINE_THEOREM,
         D2A_GUILLEMET_WARNING,
         D2B_GUILLEMET_SKIP_KERNEL,
-        D3_SECTION_VARIABLE_VACUOUS,
         D4_ABBREV_ALIAS_VACUOUS,
-        D5_METAPROG_MACRO,
         D6_G30_PREFIX_NAT_DIV_ZERO,
     ):
         res = check_lean_source(src, strict=True, check_g30_junk_guards=True, check_g30_polarity_junk=True)
-        assert res.verdict == "ACCEPT", f"Expected legacy v2.4 ACCEPT, got {res.verdict} ({res.violations})"
+        assert res.verdict == "ACCEPT", f"Expected baseline ACCEPT, got {res.verdict} ({res.violations})"
+
+    res_d3 = check_lean_source(D3_SECTION_VARIABLE_VACUOUS, strict=True)
+    assert "REJECT_SECTION_VARIABLE_VACUITY" not in res_d3.violations
+    res_d5 = check_lean_source(D5_METAPROG_MACRO, strict=False)
+    assert res_d5.verdict == "ACCEPT"
+    assert "REJECT_METAPROG_ESCAPE_SURFACE" not in res_d5.violations
 
 
 def test_v3_closes_d1_multiline_theorem():
@@ -190,35 +194,3 @@ def test_pure_ast_6ring_gate_invariants_and_10000_pbt():
             v_j = list(vec); v_j[j] += 1
             hess = fn(*v_ij) - fn(*v_i) - fn(*v_j) + base
             assert hess == 2
-
-
-import unittest
-
-
-class TestLeanV3HardenedGateUnittest(unittest.TestCase):
-    def test_01_legacy_v24_reproduces_all_6_bypasses(self) -> None:
-        test_legacy_v24_reproduces_all_6_bypasses()
-
-    def test_02_v3_closes_d1(self) -> None:
-        test_v3_closes_d1_multiline_theorem()
-
-    def test_03_v3_closes_d2(self) -> None:
-        test_v3_closes_d2_guillemet_options()
-
-    def test_04_v3_closes_d3(self) -> None:
-        test_v3_closes_d3_section_variable_vacuity()
-
-    def test_05_v3_closes_d4(self) -> None:
-        test_v3_closes_d4_transitive_uninhabited_alias()
-
-    def test_06_v3_closes_d5(self) -> None:
-        test_v3_closes_d5_metaprog_escape_surface()
-
-    def test_07_v3_closes_d6(self) -> None:
-        test_v3_closes_d6_g30_prefix_div_and_inv()
-
-    def test_08_v3_zero_fp(self) -> None:
-        test_v3_zero_false_positives_on_clean_lean4()
-
-    def test_09_6ring_gate_and_10000_pbt(self) -> None:
-        test_pure_ast_6ring_gate_invariants_and_10000_pbt()

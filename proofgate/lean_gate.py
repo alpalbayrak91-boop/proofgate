@@ -1,11 +1,12 @@
-"""Deterministic Lean 4 specification-faithfulness, hygiene, vacuity, G30 polarity/DBM/CompGuard, and G78 FlashProve-Next rounding-contract gate (v2.5 Hardened).
+"""Deterministic Lean 4 specification-faithfulness, hygiene, vacuity, G30 polarity/DBM/CompGuard, G78 FlashProve-Next, and v13.4 SetOption CLI-override gate (v2.6 Hardened).
 
 Closes PG-DL-U4 (multiline @[...] & open ... in theorem visibility + fail-closed REJECT_UNTERMINATED_ATTRIBUTE),
 PG-DL-U5 (discrete Nat/Int interval squeeze & finite != / ≠ exhaustion vacuity), explicit .{u, v} universe stripping,
 OC-EMI-V591-D0 (G30 dual-alias export parity), G30-D0-HARD-01..06 (standalone fail-closed PG-34 v4 import,
 exact G30 rule-to-violation mapping without raw slash-in-src false positives, subtype // exclusion,
 mixed discrete/continuous DBM soundness, theorem-slice boundary isolation, and code-only CompGuard lease checks),
-and G78 FlashProve-Next (arXiv:2611.33741v1) rounding-contract & refusal-bit leak rules wired into check_lean_source & SARIF.
+G78 FlashProve-Next (arXiv:2611.33741v1) rounding-contract & refusal-bit leak rules,
+and ProofGate v13.4.2 SetOption CLI-override guard (PG-V134-D1..D7) wired into check_lean_source & SARIF.
 Zero chr(36) policy compliant (USD only).
 """
 from __future__ import annotations
@@ -17,16 +18,19 @@ import json
 import re
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
-try:
-    from .pg34_v4_paranoid_cache_comparator_gate import audit_lean436_native_and_interp_v4
-except ImportError:
-    from pg34_v4_paranoid_cache_comparator_gate import audit_lean436_native_and_interp_v4  # type: ignore[no-redef]
-
 STANDARD_AXIOMS: frozenset[str] = frozenset({
     "propext",
     "Classical.choice",
     "Quot.sound",
 })
+
+try:
+    from .v134_setoption_guard import static_audit_lean_source as _v134_static_audit_lean_source
+except ImportError:
+    try:
+        from v134_setoption_guard import static_audit_lean_source as _v134_static_audit_lean_source  # type: ignore[no-redef]
+    except ImportError:
+        _v134_static_audit_lean_source = None  # type: ignore[assignment]
 
 try:
     from .pg34_v4_paranoid_cache_comparator_gate import audit_lean436_native_and_interp_v4
@@ -273,7 +277,7 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
                 continue
             if ch == '"':
                 frames.pop()
-                _emit_both('"', '"')
+                _emit_both('"', ' ')
                 i += 1
                 continue
             _emit_both(ch, "\n" if ch == "\n" else " ")
@@ -1010,9 +1014,14 @@ def _detect_vacuous_hypotheses_atoms(
     return None
 
 
-def _detect_vacuous_hypotheses(sig: str) -> Optional[str]:
-    """Detect uninhabited binders, contradictory intervals, discrete ne exhaustion, and Bellman-Ford DBM cycles."""
+def _detect_vacuous_hypotheses(
+    sig: str,
+    section_binders: Sequence[Tuple[str, str]] = (),
+) -> Optional[str]:
+    """Detect uninhabited binders, section variables (PG-CORE-D2a), contradictory intervals, discrete ne exhaustion, and Bellman-Ford DBM cycles."""
     binders, ret_type = _extract_binder_groups(sig)
+    if section_binders:
+        binders = list(section_binders) + list(binders)
     if ret_type:
         fa_binders, ret_type = _unwrap_leading_foralls(ret_type)
         if fa_binders:
@@ -1735,18 +1744,26 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
         line_starts.append(acc)
         acc += len(ln)
 
-    ns_stack: List[Tuple[str, str]] = []
+    ns_stack: List[Tuple[str, str, List[Tuple[str, str]]]] = []
+    top_vars: List[Tuple[str, str]] = []
     ns_re = re.compile(rf"^\s*namespace\s+({_IDENT_QUAL_RE})\s*\Z")
     sec_re = re.compile(rf"^\s*(?:(?:public|meta|noncomputable)\s+)?(?:section|mutual)(?:\s+({_IDENT_QUAL_RE}))?\s*\Z")
     end_re = re.compile(rf"^\s*end(?:\s+({_IDENT_QUAL_RE}))?\s*\Z")
+    var_re = re.compile(r"^\s*variable\s+(.+)\Z")
     pa_re = re.compile(rf"^\s*#print\s+axioms\s+({_IDENT_QUAL_RE})")
-    open_in_re = re.compile(r"^\s*(?:open\s+[^:\n]+?\s+in\s+)+")
+    open_in_re = re.compile(r"^\s*(?:(?:open|set_option|variable|universe)\b[^:\n]*?\bin\s+)+")
     thm_re = re.compile(
         rf"^\s*(?P<mods>(?:(?:private|protected|public|noncomputable|meta|scoped|local)\s+)*)(?P<kind>theorem|lemma)\s+(?P<name>{_IDENT_QUAL_RE})\b"
     )
 
     def _cur_ns() -> List[str]:
-        return [seg for k, seg in ns_stack if k == "ns"]
+        return [seg for k, seg, _ in ns_stack if k == "ns"]
+
+    def _cur_vars() -> List[Tuple[str, str]]:
+        out: List[Tuple[str, str]] = []
+        for _, _, vb in ns_stack:
+            out.extend(vb)
+        return out
 
     theorems: List[Dict[str, Any]] = []
     duplicate_fqns: List[str] = []
@@ -1780,12 +1797,12 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
             m_ns = ns_re.match(ln)
             if m_ns:
                 for seg in _unwrap_guillemets(m_ns.group(1)).split("."):
-                    ns_stack.append(("ns", seg))
+                    ns_stack.append(("ns", seg, []))
                 continue
             m_sec = sec_re.match(ln)
             if m_sec:
                 sname = _unwrap_guillemets(m_sec.group(1)) if m_sec.group(1) else ""
-                ns_stack.append(("sec", sname))
+                ns_stack.append(("sec", sname, []))
                 continue
             m_end = end_re.match(ln)
             if m_end:
@@ -1794,6 +1811,14 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
                 for _ in range(pops):
                     if ns_stack:
                         ns_stack.pop()
+                continue
+            m_var = var_re.match(ln)
+            if m_var and not open_in_re.match(ln):
+                vb, _ = _extract_binder_groups(m_var.group(1) + " : _")
+                if ns_stack:
+                    ns_stack[-1][2].extend(vb)
+                else:
+                    top_vars.extend(vb)
                 continue
             m_pa = pa_re.match(ln)
             if m_pa:
@@ -1871,7 +1896,7 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
                 "line": idx + 1,
                 "start_offset": line_starts[idx] + col_cursor + m_thm.start("kind"),
                 "end_offset": name_end,
-                "vacuity_reason": _detect_vacuous_hypotheses(sig) if sig else None,
+                "vacuity_reason": _detect_vacuous_hypotheses(sig, section_binders=(list(top_vars) + _cur_vars())) if sig else None,
             })
 
     all_thms = {t["fqn"] for t in theorems}
@@ -1923,9 +1948,11 @@ def check_lean_source(
     check_g30_junk_guards: bool = False,
     check_g30_polarity_junk: bool = False,
     check_g78_rounding_contracts: bool = False,
+    check_v134_setoption: bool = False,
+    v134_allow_strictening: bool = True,
     strict: bool = False,
 ) -> LeanGateResult:
-    """Audit Lean 4 source for proof loopholes, kernel bypasses, PG-34 v4 native-eval, option overrides, trivial padding, vacuity, optional G30 junk-value guards, and optional G78 rounding-contract rules."""
+    """Audit Lean 4 source for proof loopholes, kernel bypasses, PG-34 v4 native-eval, option overrides, trivial padding, vacuity, optional G30 junk-value guards, optional G78 rounding-contract rules, and optional v13.4 set_option guard."""
     if check_g30_polarity_junk:
         check_g30_junk_guards = True
     if strict:
@@ -2002,40 +2029,6 @@ def check_lean_source(
             m_v4_interp.end() if m_v4_interp else 0,
         )
 
-    v4_code_audit = audit_lean436_native_and_interp_v4(code_only, printed_axioms=axioms)
-    v4_interp_audit = audit_lean436_native_and_interp_v4(with_strings, printed_axioms=())
-    for reason in v4_code_audit["reasons"]:
-        if reason == "NATIVE_EVAL_DECIDE_PLUS_NATIVE":
-            m_dn = re.search(r"decide\s+\+native", code_only)
-            _add_span(
-                "REJECT_NATIVE_DECIDE_PLUS_NATIVE",
-                "Lean 4.35/4.36 'decide +native' native-evaluation bypass detected (PG-34 v4)",
-                m_dn.start() if m_dn else 0,
-                m_dn.end() if m_dn else 0,
-            )
-        elif reason == "NATIVE_EVAL_METAPROG_NATIVE_EQ_TRUE":
-            m_ne = re.search(r"(?:Lean\s*\.\s*Meta\s*\.\s*)?nativeEqTrue", code_only)
-            _add_span(
-                "REJECT_METAPROG_NATIVE_EQ_TRUE",
-                "Metaprogramming nativeEqTrue native-evaluation bypass detected (PG-34 v4)",
-                m_ne.start() if m_ne else 0,
-                m_ne.end() if m_ne else 0,
-            )
-        elif reason.startswith("NATIVE_EVAL_AXIOM:"):
-            ax_name = reason.split(":", 1)[1]
-            _add_span(
-                "REJECT_NATIVE_EVAL_AXIOM",
-                f"Native-evaluation axiom detected in #print axioms (PG-34 v4): {ax_name}",
-            )
-    if "INTERP_STRING_SORRY_OR_ADMIT_EVASION" in v4_interp_audit["reasons"] and "REJECT_LEXER_INTERP_SORRY_EVASION" not in violations:
-        m_v4_interp = re.search(r'[sm]!\s*"[^"]*\{[^}]*(?:sorry|admit)[^}]*\}', with_strings)
-        _add_span(
-            "REJECT_LEXER_INTERP_SORRY_EVASION",
-            "Interpolated s!/m! string contains sorry/admit evasion (PG-34 v4)",
-            m_v4_interp.start() if m_v4_interp else 0,
-            m_v4_interp.end() if m_v4_interp else 0,
-        )
-
     m_skip = re.search(
         r"\bset_option\s+(?:weak\s*\.\s*)?debug\s*\.\s*(?:skipKernelTC|proofAsSorry|byAsSorry)\b(?:\s*\(?\s*true\s*\)?)?|\bdebug\.skipKernelTC\b\s+true\b",
         with_strings,
@@ -2054,6 +2047,28 @@ def check_lean_source(
             m_opt_override.start(),
             m_opt_override.end(),
         )
+
+    if check_v134_setoption and _v134_static_audit_lean_source is not None:
+        v134_res = _v134_static_audit_lean_source(src, allow_strictening=v134_allow_strictening)
+        if not v134_res.allowed:
+            src_lines = src.splitlines(keepends=True)
+            line_offsets: List[int] = []
+            acc_off = 0
+            for sln in src_lines:
+                line_offsets.append(acc_off)
+                acc_off += len(sln)
+            for v_item in v134_res.violations:
+                if v_item.rule_id == "PG_NATIVE_DECIDE_FORBIDDEN":
+                    continue
+                ln_idx = max(0, min(v_item.line - 1, len(line_offsets) - 1)) if line_offsets else 0
+                s_off = line_offsets[ln_idx] if line_offsets else 0
+                e_off = s_off + (len(src_lines[ln_idx].rstrip("\r\n")) if line_offsets else 0)
+                if "REJECT_OPTION_OVERRIDE_BYPASS" not in violations:
+                    _add_span("REJECT_OPTION_OVERRIDE_BYPASS", v_item.detail, s_off, e_off)
+                _add_span(v_item.rule_id, v_item.detail, s_off, e_off)
+                if any(k in v_item.option_name for k in ("skipKernelTC", "proofAsSorry", "byAsSorry")):
+                    if "REJECT_SKIP_KERNEL_TC" not in violations:
+                        _add_span("REJECT_SKIP_KERNEL_TC", v_item.detail, s_off, e_off)
 
     m_mk = re.search(r"\b(?:mkSorry|mkSyntheticSorry|Meta\.mkSorry)\b", code_only)
     if m_mk:
@@ -2087,6 +2102,19 @@ def check_lean_source(
     if m_ext:
         _add_span("REJECT_UNSAFE_LEAN_ATTRIBUTE", "Unsafe declaration or extern/implemented_by/csimp attribute detected", m_ext.start(), m_ext.end())
 
+    if strict:
+        m_meta_exp = re.search(
+            r"(?<![.\w'])(?:elab|elab_rules|macro|macro_rules|syntax|addAndCompile|modifyEnv|setEnv|addConstAsync)(?![\w'])",
+            code_only,
+        )
+        if m_meta_exp:
+            _add_span(
+                "REJECT_METAPROG_KERNEL_EXPANSION",
+                f"Metaprogramming or environment-mutation escape vector detected (PG-CORE-D3): {m_meta_exp.group(0)}",
+                m_meta_exp.start(),
+                m_meta_exp.end(),
+            )
+
     m_admit = re.search(r"(?<![\w'])admit(?![\w'])", code_only)
     if m_admit:
         _add_span("REJECT_LEAN_ADMIT", "Incomplete proof via admit detected", m_admit.start(), m_admit.end())
@@ -2102,8 +2130,9 @@ def check_lean_source(
         bad_ax = [ax for ax in axioms if ax not in STANDARD_AXIOMS]
         _add_span("REJECT_NONSTANDARD_AXIOM_WHITELIST", f"Non-standard axioms used: {bad_ax}")
 
-    has_auto_implicit_false = bool(re.search(r"(?m)^\s*set_option\s+autoImplicit\s+\(?\s*false\s*\)?", code_only))
-    has_auto_implicit_true = bool(re.search(r"\bset_option\s+(?:weak\s*\.\s*)?(?:autoImplicit|relaxedAutoImplicit)\s+\(?\s*true\s*\)?", code_only))
+    unwrapped_code = _unwrap_guillemets(code_only)
+    has_auto_implicit_false = bool(re.search(r"(?m)^\s*set_option\s+autoImplicit\s*\(?\s*false\s*\)?", unwrapped_code))
+    has_auto_implicit_true = bool(re.search(r"\bset_option\s+(?:weak\s*\.\s*)?(?:autoImplicit|relaxedAutoImplicit)\s*\(?\s*true\s*\)?", unwrapped_code))
     if require_auto_implicit_false and (not has_auto_implicit_false or has_auto_implicit_true):
         _add_span("REJECT_MISSING_AUTO_IMPLICIT_FALSE", "Missing 'set_option autoImplicit false' or autoImplicit re-enabled")
 
