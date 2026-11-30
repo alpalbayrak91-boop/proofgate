@@ -58,6 +58,12 @@ jobs:
           python -W error::DeprecationWarning -m unittest tests.test_leanchecker_and_mcp -v
         env:
           PROOFGATE_REQUIRE_MCP_TESTS: "1"
+      - name: Install dev extra and verify full pytest collection and execution parity
+        run: |
+          python -m pip install --quiet -e ".[dev,mcp]"
+          python -W error::DeprecationWarning -m pytest -q
+        env:
+          PROOFGATE_REQUIRE_MCP_TESTS: "1"
 
   v271-bartleby-tvg-sarif-gate:
     runs-on: ubuntu-latest
