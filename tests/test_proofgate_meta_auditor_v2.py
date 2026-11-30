@@ -166,6 +166,22 @@ class TestProofGateMetaAuditorV2(unittest.TestCase):
         self.assertTrue(any("PG-OPTEQSAT-D2-LITERAL-VACUITY:5<2" in v for v in vac_res["opteqsat_violations"]))
         self.assertEqual(vac_res["score_bps"], -28000)
 
+        self_cmp_lean = (
+            "theorem bad_self_cmp (x : Nat) (h : x < x) : x = x + 1 := by omega\n"
+            "#print axioms bad_self_cmp\n"
+        )
+        sc_res = audit_opteqsat_candidate(self_cmp_lean, clean_py, sample_size_n=64, observed_failures_k=0)
+        self.assertFalse(sc_res["pass"])
+        self.assertTrue(any("PG-OPTEQSAT-D2-SELF-CMP:x<x" in v for v in sc_res["opteqsat_violations"]))
+
+        mod_expr_lean = (
+            "theorem mod_bound_ok (start M : Nat) (h : 0 < M) : start % M < M := Nat.mod_lt start h\n"
+            "#print axioms mod_bound_ok\n"
+        )
+        mod_res = audit_opteqsat_candidate(mod_expr_lean, clean_py, sample_size_n=64, observed_failures_k=0)
+        self.assertTrue(mod_res["pass"])
+        self.assertEqual(mod_res["opteqsat_violations"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
