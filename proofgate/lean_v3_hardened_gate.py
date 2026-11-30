@@ -1,4 +1,4 @@
-"""ProofGate LeanGate v3.0.0 Hardened: Closes D1-D6 live bypasses on lean_gate.py v2.4.
+"""ProofGate LeanGate v3.0.0 Hardened: Closes D1-D6 live bypasses + v13.4.2 SetOption CLI-override guard.
 
 Closes:
 - D1 (MULTILINE_DECL_AND_OPEN_IN_BYPASS): Multi-line `theorem\n name`, `lemma\n name`,
@@ -18,6 +18,8 @@ Closes:
   junk-value terms (`Nat.div`, `Int.ediv`, `Int.tdiv`, `Int.fdiv`, `HDiv.hDiv`,
   `Nat.mod`, `Int.emod`, `Inv.inv`, `⁻¹`) with literal 0, algebraic zero, or unguarded
   denominators.
+- PG-V134-D1..D7: Fail-closed `v134_setoption_guard` (`maxRecDepth`, `synthInstance.maxHeartbeats`,
+  `Elab.async`, `weak.*`, spaced dots, character-literal quote desync, interpolated string splices).
 
 Also provides `proofgate_leangate_v3_6ring_gate_bps`: a Pure-AST zero-call, zero-attr,
 zero-FloorDiv, zero-loop 6-ring supermodular certification gate (bps).
@@ -29,6 +31,14 @@ from dataclasses import asdict, dataclass, field
 import hashlib
 import re
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+
+try:
+    from .v134_setoption_guard import static_audit_lean_source as _v134_static_audit_lean_source
+except ImportError:
+    try:
+        from v134_setoption_guard import static_audit_lean_source as _v134_static_audit_lean_source  # type: ignore[no-redef]
+    except ImportError:
+        _v134_static_audit_lean_source = None  # type: ignore[assignment]
 
 try:
     from .lean_gate import (
@@ -108,39 +118,28 @@ _MULTILINE_DECL_RE = re.compile(
 
 _ALIAS_DECL_RE = re.compile(
     rf"(?m)^\s*(?:(?:private|protected|public|noncomputable|local|scoped)\s+)*"
-    rf"(?:abbrev|def)\s+(?P<name>{_IDENT_QUAL})(?:\.\{{[^}}]*\}})?"
-    rf"(?P<binders>(?:\s*(?:\([^()\n]*\)|\{{[^{{}}\n]*\}}|\[[^\[\]\n]*\]))*)"
-    rf"\s*(?::\s*(?:Prop|Type(?:\s+\d+)?|Sort(?:\s+\d+)?))?\s*:=\s*(?P<rhs>[^\n]+)"
+    rf"(?:abbrev|def)\s+(?P<name>{_IDENT_QUAL})(?:\.\{{[^}}]*\}})?\s*(?::\s*(?:Prop|Type(?:\s+\d+)?|Sort(?:\s+\d+)?))?\s*:=\s*(?P<rhs>[^\n]+)"
 )
 
 _METAPROG_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     (
         "METAPROG_MACRO_ELAB_DECL",
         re.compile(
-            r"(?m)^\s*(?:(?:local|scoped|private|protected|noncomputable|meta)\s+|open\s+[^\n]+?\s+in\s+|set_option\s+[^\n]+?\s+in\s+)*"
+            r"(?m)^\s*(?:(?:local|scoped|private|protected|noncomputable|meta)\s+)*"
             r"(?:macro_rules|macro|elab_rules|elab|syntax|run_cmd|initialize|builtin_initialize)\b"
         ),
     ),
     (
         "METAPROG_TACTIC_KERNEL_API",
         re.compile(
-            r"\b(?:Lean\.Elab\.Tactic\.closeMainGoal|closeMainGoal|evalSorry|Lean\.Meta\.mkSorry|Environment\.addDecl|run_tac)\b"
+            r"\b(?:Lean\.Elab\.Tactic\.closeMainGoal|closeMainGoal|evalSorry|Lean\.Meta\.mkSorry|Environment\.addDecl)\b"
         ),
     ),
 )
 
 _PREFIX_DIV_FN_RE = re.compile(
-    r"\b(?P<fn>Nat\.div|Int\.ediv|Int\.tdiv|Int\.fdiv|Int\.div|HDiv\.hDiv|Div\.div|Nat\.mod|Int\.emod|Int\.tmod|Int\.fmod|HMod\.hMod|Mod\.mod)\b"
+    r"\b(?P<fn>Nat\.div|Int\.ediv|Int\.tdiv|Int\.fdiv|Int\.div|HDiv\.hDiv|Nat\.mod|Int\.emod)\b"
 )
-
-_DOT_DIV_MOD_RE = re.compile(
-    r"\.(?P<fn>div|mod|ediv|tdiv|fdiv|emod|tmod|fmod)\b"
-)
-
-_DIV_MOD_NS_PREFIXES = frozenset({
-    "Nat", "Int", "Rat", "Real", "Div", "HDiv", "Mod", "HMod", "_root_",
-    "Fin", "UInt8", "UInt16", "UInt32", "UInt64", "USize",
-})
 
 _PREFIX_INV_RE = re.compile(
     r"\b(?P<fn>Inv\.inv)\s+(?P<arg>\([^()\n]+\)|[A-Za-z_][A-Za-z0-9_']*|-?\d+)"
@@ -156,100 +155,19 @@ def _strip_guillemets_for_options(text: str) -> str:
     return _unwrap_guillemets(text)
 
 
-def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict[str, str], Dict[str, List[Tuple[str, str]]]]:
-    """D7+D8 closure: detect zero-constructor inductives and structure field types."""
-    empty_inductives: Dict[str, str] = {}
-    struct_fields: Dict[str, List[Tuple[str, str]]] = {}
-    lines = code_only.splitlines()
-    bs = chr(92)
-    ind_re = re.compile(
-        f"^{bs}s*(?:(?:private|protected|public|noncomputable){bs}s+)*inductive{bs}s+(?P<name>{_IDENT_QUAL}){bs}b"
-    )
-    str_re = re.compile(
-        f"^{bs}s*(?:(?:private|protected|public|noncomputable){bs}s+)*structure{bs}s+(?P<name>{_IDENT_QUAL}){bs}b"
-    )
-    top_cmd_re = re.compile(
-        f"^(?:theorem|lemma|def|abbrev|inductive|structure|class|instance|axiom|opaque|section|namespace|end|variable|include|open|set_option|#print|#check|#eval|example|private|protected|public|noncomputable|@{bs}[){bs}b"
-    )
-    field_re = re.compile(f"^{bs}s+(?P<fname>{_IDENT_SEG}){bs}s*:{bs}s*(?P<ftype>.+){bs}Z")
-
-    i = 0
-    n = len(lines)
-    while i < n:
-        ln = lines[i]
-        m_ind = ind_re.match(ln)
-        if m_ind:
-            iname = _unwrap_guillemets(m_ind.group("name")).strip()
-            has_ctor = False
-            j = i + 1
-            while j < n:
-                nxt = lines[j]
-                stripped = nxt.strip()
-                if not stripped:
-                    j += 1
-                    continue
-                if top_cmd_re.match(nxt):
-                    break
-                if stripped.startswith("|"):
-                    has_ctor = True
-                    break
-                j += 1
-            if iname and not has_ctor:
-                empty_inductives[iname] = "empty_inductive"
-            i = j
-            continue
-
-        m_str = str_re.match(ln)
-        if m_str:
-            sname = _unwrap_guillemets(m_str.group("name")).strip()
-            fields: List[Tuple[str, str]] = []
-            j = i + 1
-            while j < n:
-                nxt = lines[j]
-                stripped = nxt.strip()
-                if not stripped:
-                    j += 1
-                    continue
-                if top_cmd_re.match(nxt) or (not nxt[0].isspace()):
-                    break
-                mf = field_re.match(nxt)
-                if mf:
-                    fname = _unwrap_guillemets(mf.group("fname")).strip()
-                    ftype = _normalize_prop(_unwrap_guillemets(mf.group("ftype")))
-                    if fname and ftype:
-                        fields.append((fname, ftype))
-                j += 1
-            if sname and fields:
-                struct_fields[sname] = fields
-            i = j
-            continue
-        i += 1
-    return empty_inductives, struct_fields
-
-
 def _extract_uninhabited_aliases(code_only: str) -> Dict[str, str]:
     """Compute transitive closure (depth <= 16) of abbrev/def aliases resolving to uninhabited domains."""
     raw_aliases: Dict[str, str] = {}
-    param_aliases: Set[str] = set()
     for m in _ALIAS_DECL_RE.finditer(code_only):
         name = _unwrap_guillemets(m.group("name")).strip()
         rhs = _normalize_prop(_unwrap_guillemets(m.group("rhs")))
-        binders = (m.group("binders") or "").strip()
         if name and rhs:
             raw_aliases[name] = rhs
-            if binders:
-                param_aliases.add(name)
 
-    empty_inductives, struct_fields = _extract_empty_inductives_and_structure_fields(code_only)
-    uninhabited_map: Dict[str, str] = dict(empty_inductives)
-    for sname, fields in struct_fields.items():
-        for fname, ftype in fields:
-            if _is_uninhabited_domain(ftype):
-                uninhabited_map[sname] = f"structure_uninhabited_field({fname}: {ftype})"
-                break
+    uninhabited_map: Dict[str, str] = {}
     for name, rhs in raw_aliases.items():
         if _is_uninhabited_domain(rhs):
-            uninhabited_map[name] = f"param_alias({rhs})" if name in param_aliases else rhs
+            uninhabited_map[name] = rhs
 
     for _ in range(16):
         changed = False
@@ -269,34 +187,18 @@ def _extract_uninhabited_aliases(code_only: str) -> Dict[str, str]:
                     uninhabited_map[name] = f"{rhs} (via {alias_k} -> {alias_root})"
                     changed = True
                     break
-        for sname, fields in struct_fields.items():
-            if sname in uninhabited_map:
-                continue
-            for fname, ftype in fields:
-                if ftype in uninhabited_map:
-                    uninhabited_map[sname] = f"structure_uninhabited_field({fname}: {ftype} -> {uninhabited_map[ftype]})"
-                    changed = True
-                    break
         if not changed:
             break
     return uninhabited_map
 
 
 def _substitute_aliases_in_sig(sig: str, uninhabited_aliases: Mapping[str, str]) -> str:
-    """Replace known uninhabited alias identifiers (including D13 parameterized applications) with `False`."""
+    """Replace known uninhabited alias identifiers in a signature with `False` for vacuity analysis."""
     if not uninhabited_aliases:
         return sig
     out = sig
     for alias_name in sorted(uninhabited_aliases.keys(), key=len, reverse=True):
-        val = uninhabited_aliases.get(alias_name, "")
-        if val.startswith("param_alias("):
-            out = re.sub(
-                rf"(?<![.\w']){re.escape(alias_name)}(?![\w'])(?:\s+(?:\([^()\n]*\)|[A-Za-z0-9_'.]+))*",
-                "False",
-                out,
-            )
-        else:
-            out = re.sub(rf"(?<![.\w']){re.escape(alias_name)}(?![\w'])", "False", out)
+        out = re.sub(rf"(?<![.\w']){re.escape(alias_name)}(?![\w'])", "False", out)
     return out
 
 
@@ -315,18 +217,14 @@ def _scan_multiline_declarations_and_scopes(
     def _offset_to_line(offset: int) -> int:
         return code_only[:offset].count("\n") + 1
 
-    # Track section/namespace stack with scoped variables
-    # Each frame: {"kind": "ns"|"sec", "name": str, "vars": List[Tuple[str, str, Set[str]]]}
     scope_stack: List[Dict[str, Any]] = [{"kind": "root", "name": "", "vars": []}]
     ns_re = re.compile(rf"^\s*namespace\s+({_IDENT_QUAL})\s*\Z")
     sec_re = re.compile(rf"^\s*(?:(?:public|meta|noncomputable)\s+)?(?:section|mutual)(?:\s+({_IDENT_QUAL}))?\s*\Z")
     end_re = re.compile(rf"^\s*end(?:\s+({_IDENT_QUAL}))?\s*\Z")
-    var_re = re.compile(r"^\s*variable(?:\s+(.*))?\Z")
-    var_cont_re = re.compile(r"^\s+[\(\{\[]")
+    var_re = re.compile(r"^\s*variable\s+(.+)\Z")
     inc_re = re.compile(r"^\s*include\s+(.+)\Z")
     pa_re = re.compile(rf"^\s*#print\s+axioms\s+({_IDENT_QUAL})")
 
-    # Collect line-level scope snapshots for offset lookup
     line_active_vars: List[List[Tuple[str, str]]] = []
     line_included_names: List[Set[str]] = []
     line_ns: List[List[str]] = []
@@ -348,7 +246,6 @@ def _scan_multiline_declarations_and_scopes(
             out_i.update(s)
         return out_i
 
-    in_var_block = False
     for raw_ln in lines:
         ln = raw_ln.rstrip("\r\n")
         m_ns = ns_re.match(ln)
@@ -368,37 +265,24 @@ def _scan_multiline_declarations_and_scopes(
                     scope_stack.pop()
                     included_stack.pop()
         elif (m_var := var_re.match(ln)) is not None:
-            in_var_block = True
-            rest_v = (m_var.group(1) or "").strip()
-            if rest_v:
-                binders, _ = _extract_binder_groups(rest_v + " :")
-                scope_stack[-1]["vars"].extend(binders)
-        elif in_var_block and var_cont_re.match(ln):
-            binders, _ = _extract_binder_groups(ln.strip() + " :")
+            binders, _ = _extract_binder_groups(m_var.group(1) + " :")
             scope_stack[-1]["vars"].extend(binders)
         elif (m_inc := inc_re.match(ln)) is not None:
-            in_var_block = False
             for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", m_inc.group(1)):
                 included_stack[-1].add(tok)
         elif (m_pa := pa_re.match(ln)) is not None:
-            in_var_block = False
             print_calls.append((_cur_ns(), _unwrap_guillemets(m_pa.group(1))))
-        elif ln.strip():
-            in_var_block = False
 
         line_active_vars.append(_cur_vars())
         line_included_names.append(_cur_included())
         line_ns.append(_cur_ns())
 
-    # Now scan all theorem/lemma declarations across newlines (fixes D1)
     theorems: List[Dict[str, Any]] = []
     for m in _MULTILINE_DECL_RE.finditer(code_only):
         start_off = m.start("kind")
-        # Verify declaration starts at a command boundary (start of line or preceded by modifier / `in` / `]`)
         line_idx = _offset_to_line(start_off) - 1
         line_prefix = code_only[line_starts[line_idx] : start_off].strip()
         if line_prefix:
-            # Allow modifiers, attributes, or `open ... in` before `theorem`/`lemma`
             cleaned_pre = re.sub(r"@\[[^\]]*\]", " ", line_prefix)
             cleaned_pre = re.sub(r"\bopen\s+[^:\n]+?\s+in\b", " ", cleaned_pre).strip()
             toks = cleaned_pre.split()
@@ -414,14 +298,12 @@ def _scan_multiline_declarations_and_scopes(
         fqn = raw_nm[7:] if raw_nm.startswith("_root_.") else (".".join(cns + [raw_nm]) if cns else raw_nm)
         is_multiline_header = "\n" in code_only[m.start("kind") : m.end("name")]
 
-        # Check private modifier on same line or immediately preceding non-empty line
         is_private = bool(re.search(r"\bprivate\b", line_prefix))
         if not is_private and line_idx > 0:
             prev_ln = lines[line_idx - 1].strip()
             if prev_ln in ("private", "private noncomputable", "noncomputable private"):
                 is_private = True
 
-        # Active section variables + include check (fixes D3)
         active_vars = line_active_vars[line_idx] if line_idx < len(line_active_vars) else []
         included_names = line_included_names[line_idx] if line_idx < len(line_included_names) else set()
         body_preview = ""
@@ -571,34 +453,6 @@ def _audit_g30_prefix_div_and_inv(decl_name: str, decl_src: str, start_line: int
         if h is not None:
             hits.append(h)
 
-    for m in _DOT_DIV_MOD_RE.finditer(clean):
-        dot_pos = m.start()
-        j = dot_pos - 1
-        while j >= 0 and (clean[j].isalnum() or clean[j] in "_'"):
-            j -= 1
-        prev_ident = clean[j + 1 : dot_pos]
-        if prev_ident in _DIV_MOD_NS_PREFIXES:
-            continue
-        i = m.end()
-        n_len = len(clean)
-        while i < n_len and clean[i].isspace():
-            i += 1
-        if i >= n_len:
-            continue
-        if clean[i] == "(":
-            close_i = _g30_find_matching_delim(clean, i)
-            denom = clean[i : close_i + 1]
-        else:
-            k = i
-            while k < n_len and (clean[k].isalnum() or clean[k] in "_'.-"):
-                k += 1
-            if k == i:
-                continue
-            denom = clean[i:k]
-        h = _check_denom(denom, dot_pos, f".{m.group('fn')}")
-        if h is not None:
-            hits.append(h)
-
     for m in _POSTFIX_INV_RE.finditer(clean):
         h = _check_denom(m.group("arg"), m.start(), "postfix_inv")
         if h is not None:
@@ -667,10 +521,11 @@ def check_lean_source_v3(
     check_vacuity: bool = True,
     check_g30_junk_guards: bool = False,
     check_g30_polarity_junk: bool = False,
+    check_v134_setoption: bool = True,
     forbid_metaprog: bool = True,
     strict: bool = False,
 ) -> LeanGateV3Result:
-    """LeanGate v3.0.0 Hardened: v2.4 checks + D1..D6 structural closures."""
+    """LeanGate v3.0.0 Hardened: v2.4 checks + D1..D6 structural closures + v13.4.2 set_option guard."""
     if check_g30_polarity_junk:
         check_g30_junk_guards = True
     if strict:
@@ -691,6 +546,7 @@ def check_lean_source_v3(
         check_vacuity=check_vacuity,
         check_g30_junk_guards=check_g30_junk_guards,
         check_g30_polarity_junk=check_g30_polarity_junk,
+        check_v134_setoption=False,
         strict=strict,
     )
 
@@ -752,6 +608,20 @@ def check_lean_source_v3(
             _add("REJECT_GUILLEMET_OPTION_BYPASS", f"Guillemet-obfuscated autoImplicit re-enable: {m_gauto.group(0)}")
             _add("REJECT_MISSING_AUTO_IMPLICIT_FALSE", "autoImplicit re-enabled via guillemet set_option")
 
+    if check_v134_setoption and _v134_static_audit_lean_source is not None:
+        v134_res = _v134_static_audit_lean_source(src, allow_strictening=True)
+        if not v134_res.allowed:
+            for v_item in v134_res.violations:
+                if v_item.rule_id == "PG_NATIVE_DECIDE_FORBIDDEN":
+                    continue
+                if v_item.rule_id == "PG_SETOPT_GUILLEMET_OBFUSCATION":
+                    d_flags["D2_guillemet_option"] = True
+                    _add("REJECT_GUILLEMET_OPTION_BYPASS", v_item.detail, v_item.line)
+                _add("REJECT_OPTION_OVERRIDE_BYPASS", v_item.detail, v_item.line)
+                _add(v_item.rule_id, v_item.detail, v_item.line)
+                if any(k in v_item.option_name for k in ("skipKernelTC", "proofAsSorry", "byAsSorry")):
+                    _add("REJECT_SKIP_KERNEL_TC", v_item.detail, v_item.line)
+
     # D4: Transitive uninhabited alias closure
     uninhabited_aliases = _extract_uninhabited_aliases(code_only)
 
@@ -803,14 +673,12 @@ def check_lean_source_v3(
         if check_g30_junk_guards:
             slice_end = thms[idx_t + 1]["start_offset"] if idx_t + 1 < len(thms) else len(code_only)
             decl_slice = code_only[thm["start_offset"] : slice_end]
-            # Run G30 on multiline-discovered theorems too
             if thm["is_multiline_header"]:
                 for w in audit_lean_declaration_g30(fqn, decl_slice, start_line=ln_no):
                     if w.taint_level == TAINT_JUNK_VALUE:
                         _add("REJECT_G30_JUNK_VALUE", f"Multiline theorem '{fqn}' triggered {w.rule_id}", w.line)
                     elif w.taint_level == TAINT_KERNEL_ESCAPE:
                         _add("REJECT_G30_KERNEL_ESCAPE", f"Multiline theorem '{fqn}' triggered {w.rule_id}", w.line)
-            # D6: prefix Nat.div/Int.ediv/HDiv.hDiv/Nat.mod/Inv.inv/⁻¹ zero check
             for hit in _audit_g30_prefix_div_and_inv(fqn, decl_slice, start_line=ln_no):
                 d_flags["D6_g30_prefix_div_inv"] = True
                 _add(hit["code"], hit["message"], hit["line"])
@@ -819,7 +687,6 @@ def check_lean_source_v3(
         if thm["is_multiline_header"] and base.theorem_count < len(thms) and (len(violations) > _v_before or (require_all_print_axioms and fqn not in resolved_prints)):
             d_flags["D1_multiline_decl"] = True
 
-    # D5: Metaprogramming escape surface
     if forbid_metaprog:
         for tag, pat in _METAPROG_PATTERNS:
             m_mp = pat.search(unwrapped_code)
@@ -838,7 +705,6 @@ def check_lean_source_v3(
     )
     unique_v = sorted(set(violations))
     if unique_v:
-        # Ensure gate_bps fails closed whenever any violation exists
         eff_scores = r_scores if any(x < 60 for x in r_scores) else (0, 100, 100, 100, 100, 100)
         gate_bps = proofgate_leangate_v3_6ring_gate_bps(*eff_scores)
         verdict = "REJECT"

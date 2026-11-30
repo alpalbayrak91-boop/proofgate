@@ -1,11 +1,12 @@
-"""Deterministic Lean 4 specification-faithfulness, hygiene, vacuity, G30 polarity/DBM/CompGuard, and G78 FlashProve-Next rounding-contract gate (v2.5 Hardened).
+"""Deterministic Lean 4 specification-faithfulness, hygiene, vacuity, G30 polarity/DBM/CompGuard, G78 FlashProve-Next, and v13.4 SetOption CLI-override gate (v2.6 Hardened).
 
 Closes PG-DL-U4 (multiline @[...] & open ... in theorem visibility + fail-closed REJECT_UNTERMINATED_ATTRIBUTE),
 PG-DL-U5 (discrete Nat/Int interval squeeze & finite != / ≠ exhaustion vacuity), explicit .{u, v} universe stripping,
 OC-EMI-V591-D0 (G30 dual-alias export parity), G30-D0-HARD-01..06 (standalone fail-closed PG-34 v4 import,
 exact G30 rule-to-violation mapping without raw slash-in-src false positives, subtype // exclusion,
 mixed discrete/continuous DBM soundness, theorem-slice boundary isolation, and code-only CompGuard lease checks),
-and G78 FlashProve-Next (arXiv:2611.33741v1) rounding-contract & refusal-bit leak rules wired into check_lean_source & SARIF.
+G78 FlashProve-Next (arXiv:2611.33741v1) rounding-contract & refusal-bit leak rules,
+and ProofGate v13.4.2 SetOption CLI-override guard (PG-V134-D1..D7) wired into check_lean_source & SARIF.
 Zero chr(36) policy compliant (USD only).
 """
 from __future__ import annotations
@@ -22,6 +23,14 @@ STANDARD_AXIOMS: frozenset[str] = frozenset({
     "Classical.choice",
     "Quot.sound",
 })
+
+try:
+    from .v134_setoption_guard import static_audit_lean_source as _v134_static_audit_lean_source
+except ImportError:
+    try:
+        from v134_setoption_guard import static_audit_lean_source as _v134_static_audit_lean_source  # type: ignore[no-redef]
+    except ImportError:
+        _v134_static_audit_lean_source = None  # type: ignore[assignment]
 
 try:
     from .pg34_v4_paranoid_cache_comparator_gate import audit_lean436_native_and_interp_v4
@@ -268,7 +277,7 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
                 continue
             if ch == '"':
                 frames.pop()
-                _emit_both('"', '"')
+                _emit_both('"', ' ')
                 i += 1
                 continue
             _emit_both(ch, "\n" if ch == "\n" else " ")
@@ -1939,9 +1948,11 @@ def check_lean_source(
     check_g30_junk_guards: bool = False,
     check_g30_polarity_junk: bool = False,
     check_g78_rounding_contracts: bool = False,
+    check_v134_setoption: bool = False,
+    v134_allow_strictening: bool = True,
     strict: bool = False,
 ) -> LeanGateResult:
-    """Audit Lean 4 source for proof loopholes, kernel bypasses, PG-34 v4 native-eval, option overrides, trivial padding, vacuity, optional G30 junk-value guards, and optional G78 rounding-contract rules."""
+    """Audit Lean 4 source for proof loopholes, kernel bypasses, PG-34 v4 native-eval, option overrides, trivial padding, vacuity, optional G30 junk-value guards, optional G78 rounding-contract rules, and optional v13.4 set_option guard."""
     if check_g30_polarity_junk:
         check_g30_junk_guards = True
     if strict:
@@ -2036,6 +2047,28 @@ def check_lean_source(
             m_opt_override.start(),
             m_opt_override.end(),
         )
+
+    if check_v134_setoption and _v134_static_audit_lean_source is not None:
+        v134_res = _v134_static_audit_lean_source(src, allow_strictening=v134_allow_strictening)
+        if not v134_res.allowed:
+            src_lines = src.splitlines(keepends=True)
+            line_offsets: List[int] = []
+            acc_off = 0
+            for sln in src_lines:
+                line_offsets.append(acc_off)
+                acc_off += len(sln)
+            for v_item in v134_res.violations:
+                if v_item.rule_id == "PG_NATIVE_DECIDE_FORBIDDEN":
+                    continue
+                ln_idx = max(0, min(v_item.line - 1, len(line_offsets) - 1)) if line_offsets else 0
+                s_off = line_offsets[ln_idx] if line_offsets else 0
+                e_off = s_off + (len(src_lines[ln_idx].rstrip("\r\n")) if line_offsets else 0)
+                if "REJECT_OPTION_OVERRIDE_BYPASS" not in violations:
+                    _add_span("REJECT_OPTION_OVERRIDE_BYPASS", v_item.detail, s_off, e_off)
+                _add_span(v_item.rule_id, v_item.detail, s_off, e_off)
+                if any(k in v_item.option_name for k in ("skipKernelTC", "proofAsSorry", "byAsSorry")):
+                    if "REJECT_SKIP_KERNEL_TC" not in violations:
+                        _add_span("REJECT_SKIP_KERNEL_TC", v_item.detail, s_off, e_off)
 
     m_mk = re.search(r"\b(?:mkSorry|mkSyntheticSorry|Meta\.mkSorry)\b", code_only)
     if m_mk:
