@@ -684,6 +684,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_sg.add_argument("--sarif-out", type=pathlib.Path, default=None)
     p_sg.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_g72 = sub.add_parser(
+        "check-g72",
+        aliases=["g72"],
+        help="Audit pre-execution SpecGuard spec-vs-test conflicts & emit SARIF 2.1.0 + RFC 6962 receipt (G72 v2.0)",
+    )
+    p_g72.add_argument("--spec", type=pathlib.Path, default=None, help="Path to specification file containing @ensures contracts")
+    p_g72.add_argument("--test", type=pathlib.Path, default=None, help="Path to Python test file containing assertions")
+    p_g72.add_argument("--func", default=None, help="Optional target function name (inferred from spec/test if omitted)")
+    p_g72.add_argument("--self-test", dest="g72_self_test", action="store_true", help="Run deterministic G72 v2.0 self-test and benchmark")
+    p_g72.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path with RFC 6962 receipt")
+    p_g72.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     return parser
 
 
@@ -2401,6 +2413,190 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(res_sg, indent=2, ensure_ascii=False)))
         return 0 if res_sg.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-g72", "g72"):
+        try:
+            from vitrin.proofgate_g72_specguard_exact_vas2_lev import (
+                build_g72_sarif_and_rfc6962_receipt,
+                check_spec_test_conflict,
+                extract_test_constraints,
+                run_self_test_and_benchmark,
+                select_diverse_frontier,
+            )
+        except ImportError:
+            from .g72_specguard_exact_vas2_lev import (
+                build_g72_sarif_and_rfc6962_receipt,
+                check_spec_test_conflict,
+                extract_test_constraints,
+                run_self_test_and_benchmark,
+                select_diverse_frontier,
+            )
+
+        if args.g72_self_test and args.spec is None and args.test is None:
+            st_g72 = run_self_test_and_benchmark()
+            st_report = check_spec_test_conflict(
+                "@ensures result >= 0",
+                "assert clamp_pos(-5) == 0" + chr(10) + "assert clamp_pos(3) == 3",
+                "clamp_pos",
+            )
+            st_frontier = {
+                "selected_indices": list(st_g72.get("selected_indices", [0])),
+                "vs2_after": float(st_g72.get("vs2_after", 1.0)),
+                "vas2": [0.0],
+            }
+            st_bundle = build_g72_sarif_and_rfc6962_receipt(
+                st_report,
+                st_frontier,
+                artifact_uri="vitrin/proofgate_g72_specguard_exact_vas2_lev.py",
+            )
+            st_sarif = st_bundle["sarif"]
+            st_sarif["runs"][0]["properties"] = {
+                "rfc6962_receipt": {
+                    "merkle_root": st_bundle["rfc6962_merkle_root"],
+                    "leaf_hashes": st_bundle["leaf_hashes"],
+                    "tree_size": len(st_bundle["leaf_hashes"]),
+                }
+            }
+            st_sarif_txt = _strip_chr36(json.dumps(st_sarif, indent=2, ensure_ascii=False))
+            if args.sarif_out is not None:
+                args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+                args.sarif_out.write_text(st_sarif_txt + chr(10), encoding="utf-8")
+            st_out: Dict[str, Any] = {
+                "verdict": "ACCEPT" if st_g72.get("status") == "PASS" else "REJECT",
+                "primary_code": "G72_SELFTEST_PASS" if st_g72.get("status") == "PASS" else "G72_SELFTEST_FAIL",
+                "violations": [] if st_g72.get("status") == "PASS" else ["G72_SELFTEST_FAIL"],
+                "self_test": st_g72,
+                "rfc6962_merkle_root": st_bundle["rfc6962_merkle_root"],
+                "leaf_hashes": st_bundle["leaf_hashes"],
+                "sarif_out": str(args.sarif_out) if args.sarif_out is not None else None,
+            }
+            if args.format == "sarif":
+                print(st_sarif_txt)
+            elif args.format == "junit":
+                print(_strip_chr36(export_junit_xml(st_out, suite_name="ProofGate.G72SpecGuard")))
+            else:
+                print(_strip_chr36(json.dumps(st_out, indent=2, ensure_ascii=False)))
+            return 0 if st_out["verdict"] == "ACCEPT" else 1
+
+        if args.spec is None or args.test is None:
+            return _emit_cli_error(
+                "REJECT_G72_MISSING_INPUT",
+                "check-g72 requires both --spec <spec_path> and --test <test_py_path> (or --self-test)",
+                fmt=args.format,
+                artifact_uri=str(args.test or args.spec or "unknown"),
+                suite_name="ProofGate.G72SpecGuard",
+                sarif_out=args.sarif_out,
+            )
+
+        try:
+            spec_text = args.spec.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return _emit_cli_error(
+                "REJECT_G72_SPEC_READ_ERROR",
+                f"Cannot read --spec file {args.spec}: {exc}",
+                fmt=args.format,
+                artifact_uri=str(args.spec),
+                suite_name="ProofGate.G72SpecGuard",
+                sarif_out=args.sarif_out,
+            )
+
+        try:
+            test_code = args.test.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return _emit_cli_error(
+                "REJECT_G72_TEST_READ_ERROR",
+                f"Cannot read --test file {args.test}: {exc}",
+                fmt=args.format,
+                artifact_uri=str(args.test),
+                suite_name="ProofGate.G72SpecGuard",
+                sarif_out=args.sarif_out,
+            )
+
+        func_name = (args.func or "").strip()
+        if not func_name:
+            m_fn = re.search(r"@ensures\s+([A-Za-z_]\w*)\s*\(", spec_text)
+            if m_fn:
+                func_name = m_fn.group(1)
+        if not func_name:
+            try:
+                t_pts, t_rngs = extract_test_constraints(test_code)
+            except SyntaxError as exc:
+                return _emit_cli_error(
+                    "REJECT_G72_TEST_SYNTAX_ERROR",
+                    f"Python syntax error in --test file {args.test}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(args.test),
+                    suite_name="ProofGate.G72SpecGuard",
+                    sarif_out=args.sarif_out,
+                )
+            if t_pts:
+                func_name = t_pts[0].func_name
+            elif t_rngs:
+                func_name = t_rngs[0].func_name
+            else:
+                func_name = "target_fn"
+
+        try:
+            g72_report = check_spec_test_conflict(spec_text, test_code, func_name)
+            g72_frontier = select_diverse_frontier([test_code], [1.0], target_k=1)
+        except SyntaxError as exc:
+            return _emit_cli_error(
+                "REJECT_G72_TEST_SYNTAX_ERROR",
+                f"Python syntax error in --test file {args.test}: {exc}",
+                fmt=args.format,
+                artifact_uri=str(args.test),
+                suite_name="ProofGate.G72SpecGuard",
+                sarif_out=args.sarif_out,
+            )
+
+        g72_bundle = build_g72_sarif_and_rfc6962_receipt(
+            g72_report,
+            g72_frontier,
+            artifact_uri=str(args.test),
+        )
+        g72_sarif = g72_bundle["sarif"]
+        g72_sarif["runs"][0]["properties"] = {
+            "rfc6962_receipt": {
+                "merkle_root": g72_bundle["rfc6962_merkle_root"],
+                "leaf_hashes": g72_bundle["leaf_hashes"],
+                "tree_size": len(g72_bundle["leaf_hashes"]),
+            }
+        }
+        g72_sarif_txt = _strip_chr36(json.dumps(g72_sarif, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(g72_sarif_txt + chr(10), encoding="utf-8")
+
+        def _g72_json_safe(obj: Any) -> Any:
+            if isinstance(obj, float) and not math.isfinite(obj):
+                return None
+            if isinstance(obj, dict):
+                return {k: _g72_json_safe(v) for k, v in obj.items()}
+            if isinstance(obj, (list, tuple)):
+                return [_g72_json_safe(v) for v in obj]
+            return obj
+
+        violations_g72 = [f"PG-G72-{c['kind']}" for c in g72_report.conflicts]
+        out_g72: Dict[str, Any] = {
+            "verdict": "REJECT" if g72_report.is_conflicted else "ACCEPT",
+            "primary_code": violations_g72[0] if violations_g72 else "G72_SPECGUARD_CLEAN",
+            "violations": violations_g72,
+            "func_name": func_name,
+            "is_conflicted": g72_report.is_conflicted,
+            "conflicts": _g72_json_safe(g72_report.conflicts),
+            "lean4_certificate_skeleton": g72_report.lean4_certificate_skeleton,
+            "frontier": g72_frontier,
+            "rfc6962_merkle_root": g72_bundle["rfc6962_merkle_root"],
+            "leaf_hashes": g72_bundle["leaf_hashes"],
+            "sarif_out": str(args.sarif_out) if args.sarif_out is not None else None,
+        }
+        if args.format == "sarif":
+            print(g72_sarif_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(out_g72, suite_name="ProofGate.G72SpecGuard")))
+        else:
+            print(_strip_chr36(json.dumps(out_g72, indent=2, ensure_ascii=False, allow_nan=False)))
+        return 0 if not g72_report.is_conflicted else 1
 
     return 2
 
