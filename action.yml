@@ -40,6 +40,10 @@ inputs:
     description: "Enforce zero ASCII-36 bytes across all repository files in check-repo-ci mode (true/false)"
     required: false
     default: "false"
+  allow_network_imports:
+    description: "Allow outbound stdlib/HTTP imports in dataset downloader repos (true/false)"
+    required: false
+    default: "false"
   sarif_out:
     description: "Optional relative file path to write zero-chr36 OASIS SARIF v2.1.0 report"
     required: false

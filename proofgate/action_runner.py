@@ -229,6 +229,10 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
     if enforce_c36 is None:
         return _reject_json("REJECT_INVALID_BOOLEAN_FLAG", enforce_c36_err or "Invalid INPUT_ENFORCE_REPO_ZERO_CHR36")
 
+    allow_net, allow_net_err = _parse_strict_bool(_inp("INPUT_ALLOW_NETWORK_IMPORTS"), default=False)
+    if allow_net is None:
+        return _reject_json("REJECT_INVALID_BOOLEAN_FLAG", allow_net_err or "Invalid INPUT_ALLOW_NETWORK_IMPORTS")
+
     target = (_inp("INPUT_TARGET") or ("." if mode in ("check-repo-ci", "repo-ci", "portfolio-ci") else "")).strip()
     base_path = (_inp("INPUT_BASE_PATH") or "").strip()
     sarif_out = (_inp("INPUT_SARIF_OUT") or "").strip()
@@ -344,6 +348,8 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
             args.append("--verify-lean-kernel")
         if enforce_c36:
             args.append("--enforce-repo-zero-chr36")
+        if allow_net:
+            args.append("--allow-network-imports")
     if sarif_out and mode in SARIF_OUT_MODES:
         args.extend(["--sarif-out", sarif_out])
     args.extend(["--format", fmt])

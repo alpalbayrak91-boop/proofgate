@@ -829,6 +829,11 @@ def _extract_wl12_profile_py(source: str) -> Tuple[Dict[str, int], Dict[str, int
             op_tag = f"{nty}:{type(node.op).__name__}"
         elif isinstance(node, ast.Compare) and node.ops:
             op_tag = f"Compare:{type(node.ops[0]).__name__}"
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name):
+                op_tag = f"Call:{node.func.id}"
+            elif isinstance(node.func, ast.Attribute):
+                op_tag = f"CallAttr:{node.func.attr}"
         wl1[op_tag] = wl1.get(op_tag, 0) + 1
         sig2 = f"{op_tag}({','.join(child_tags[:4])})"
         wl2[sig2] = wl2.get(sig2, 0) + 1
