@@ -838,6 +838,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_g96.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
     p_g96.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_g26_vas = sub.add_parser(
+        "check-g26-vas",
+        help="Audit Lean 4 source or AST portfolio via Gate 2.6+ Hardened v4, 2N Octagon DBM, LOO-VAS_2 & OC-EMI (SARIF v2.1.0)",
+    )
+    p_g26_vas.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_g26_vas.add_argument("--self-test", action="store_true", help="Run canonical clean Gate 2.6+ v4 + BLG-BF595DAC 6-op self-test")
+    p_g26_vas.add_argument("--adversarial-demo", action="store_true", help="Run adversarial D1..D6 + Sybil EMI clone demo returning exit code 1")
+    p_g26_vas.add_argument("--tau", type=float, default=1.0, help="Shrinkage parameter tau >= 1.0 for Vendi VS_2")
+    p_g26_vas.add_argument("--min-vs2", type=float, default=3.0, help="Minimum zero-preserving Vendi VS_2 floor")
+    p_g26_vas.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path")
+    p_g26_vas.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     return parser
 
 
@@ -2921,6 +2933,67 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(g96_public, indent=2, ensure_ascii=False, allow_nan=False)))
         return 0 if g96_res.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd == "check-g26-vas":
+        from .g26_v4_hardened_vas_emi_sarif_gate import (
+            assert_kural3_zero_chr36_g26,
+            audit_g26_vas_bundle,
+            build_g26_v4_adversarial_demo_bundle,
+            build_g26_v4_selftest_bundle,
+            export_g26_vas_sarif_v210,
+            strict_json_loads_g26,
+        )
+
+        if args.adversarial_demo:
+            g26_obj: Dict[str, Any] = build_g26_v4_adversarial_demo_bundle()
+            g26_uri = str(g26_obj.get("artifact_uri", "formal/g26_adversarial_demo.lean"))
+        elif args.self_test or args.path is None:
+            g26_obj = build_g26_v4_selftest_bundle()
+            g26_uri = str(g26_obj.get("artifact_uri", "formal/ProofGateG26V4HardenedVasEmiSoundness.lean"))
+        else:
+            try:
+                raw_g26 = args.path.read_text(encoding="utf-8")
+                if args.path.suffix.lower() == ".json":
+                    loaded_g26 = strict_json_loads_g26(raw_g26)
+                    if not isinstance(loaded_g26, dict):
+                        raise ValueError("Gate 2.6+ JSON input must be an object")
+                    g26_obj = loaded_g26
+                    g26_uri = str(g26_obj.get("artifact_uri", args.path.name))
+                else:
+                    g26_obj = {"lean_source": raw_g26, "artifact_uri": args.path.name}
+                    g26_uri = args.path.name
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                return _emit_cli_error(
+                    "REJECT_STRICT_JSON_PARSE",
+                    f"Invalid input in {args.path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.G26HardenedV4VasEmi",
+                    sarif_out=args.sarif_out,
+                )
+        res_g26 = audit_g26_vas_bundle(
+            g26_obj,
+            default_uri=g26_uri,
+            tau=args.tau,
+            min_vs2=args.min_vs2,
+        )
+        sarif_g26 = export_g26_vas_sarif_v210(res_g26, artifact_uri=g26_uri)
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            sarif_txt = json.dumps(sarif_g26, indent=2, ensure_ascii=False)
+            assert_kural3_zero_chr36_g26(sarif_txt)
+            args.sarif_out.write_text(sarif_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            out_s = json.dumps(sarif_g26, indent=2, ensure_ascii=False)
+            assert_kural3_zero_chr36_g26(out_s)
+            print(out_s)
+        elif args.format == "junit":
+            print(export_junit_xml(res_g26, suite_name="ProofGate.G26HardenedV4VasEmi"))
+        else:
+            out_j = json.dumps(res_g26, indent=2, ensure_ascii=False)
+            assert_kural3_zero_chr36_g26(out_j)
+            print(out_j)
+        return 0 if res_g26.get("verdict") == "ACCEPT" else 1
 
     return 2
 
