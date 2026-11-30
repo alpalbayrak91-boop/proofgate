@@ -157,6 +157,31 @@ jobs:
           sarif_file: sarif-skd/proofgate-sakaguchi-v20.sarif.json
           category: proofgate-sakaguchi-drift-v20
 
+  lean-deadend-static-gate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run EYLEM-584 v2.2 Static Lean Dead-End Pre-Gate across formal/ & adversarial fixture
+        run: |
+          mkdir -p sarif-deadend
+          python -W error::DeprecationWarning scripts/scan_lean_deadend.py formal --sample-fixture tests/fixtures/lean_deadend_sample.lean --jobs 2 --output sarif-deadend/deadend_scan.json --sarif-out sarif-deadend/proofgate-lean-deadend.sarif.json --gh-annotations
+          python -W error::DeprecationWarning -m proofgate.cli check-lean-deadend --self-test --sarif-out sarif-deadend/cli-selftest-lean-deadend.sarif.json --format json
+          INPUT_MODE=check-lean-deadend INPUT_TARGET=--self-test INPUT_FORMAT=json INPUT_SARIF_OUT=sarif-deadend/action-selftest-lean-deadend.sarif.json python -W error::DeprecationWarning -m proofgate.action_runner
+          INPUT_MODE=check-lean-deadend INPUT_TARGET=formal INPUT_FORMAT=json INPUT_SARIF_OUT=sarif-deadend/action-formal-lean-deadend.sarif.json python -W error::DeprecationWarning -m proofgate.action_runner
+          python -c "import json, pathlib; files=list(pathlib.Path('sarif-deadend').glob('*.sarif.json')); assert len(files)==4, files; [(_ for _ in ()).throw(AssertionError(f)) for f in files if f.read_bytes().count(36)>0 or not set(json.loads(f.read_text()).keys()).issubset({'version','runs','properties'})]; rep=json.loads(pathlib.Path('sarif-deadend/deadend_scan.json').read_text()); assert rep['summary']['clean'] is True and rep['sample_verification']['findings_count']==14"
+      - name: Upload Lean Dead-End SARIF v2.1.0 to GitHub Code Scanning
+        uses: github/codeql-action/upload-sarif@v3
+        continue-on-error: true
+        with:
+          sarif_file: sarif-deadend/proofgate-lean-deadend.sarif.json
+          category: proofgate-lean-deadend-v22
+
   lean-kernel-replay:
     runs-on: ubuntu-latest
     steps:

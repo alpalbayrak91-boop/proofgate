@@ -12,6 +12,8 @@ import ast
 import importlib.util
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -428,6 +430,57 @@ class TestSampleFixtureAndCommittedArtifacts(unittest.TestCase):
         self.assertEqual(st["vendi_vs2"], 12.0)
         self.assertEqual(st["clone_vendi_vs2"], 1.0)
         self.assertEqual(st["gate_5ring_bps"], 68000)
+
+
+    def test_27_rt10_inductive_decoy_plus_macro_and_helper_syntax_quote_dot_admit_caught(self) -> None:
+        nl = chr(10)
+        src = nl.join([
+            "inductive Decoy where",
+            "  | admit",
+            'macro "sneak_adm" : tactic => `(tactic| .admit)',
+            "macro_rules | `(tactic| sneak_mr) => `(tactic| .admit)",
+            'elab "sneak_el" : tactic => do Lean.Elab.Tactic.evalTactic (← `(tactic| .admit))',
+            "def helperQuote : Lean.MacroM (Lean.TSyntax `tactic) := `(tactic| .admit)",
+            "theorem pwn : False := by sneak_adm",
+            "",
+        ])
+        findings = scanner.scan_lean_text(src, "Rt10MacroDecoy.lean")
+        self.assertEqual(
+            [(f.location, f.rule_id) for f in findings],
+            [
+                ("Rt10MacroDecoy.lean:3", "PG-DEADEND-ADMIT"),
+                ("Rt10MacroDecoy.lean:4", "PG-DEADEND-ADMIT"),
+                ("Rt10MacroDecoy.lean:5", "PG-DEADEND-ADMIT"),
+                ("Rt10MacroDecoy.lean:6", "PG-DEADEND-ADMIT"),
+            ],
+        )
+
+    def test_28_d3_standalone_script_invocation_without_pythonpath_succeeds(self) -> None:
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        with tempfile.TemporaryDirectory() as td:
+            out_json = Path(td) / "standalone_out.json"
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), str(FORMAL_SOUNDNESS_PATH), "--output", str(out_json)],
+                cwd=td,
+                env=clean_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(out_json.is_file())
+
+    def test_29_perf_v22_parallel_jobs_byte_identical_determinism(self) -> None:
+        formal_dir = ROOT_DIR / "formal"
+        rep1 = scanner.scan_targets([formal_dir], repo_root=ROOT_DIR, jobs=1)
+        rep2 = scanner.scan_targets([formal_dir], repo_root=ROOT_DIR, jobs=2)
+        self.assertEqual(rep1["report_sha256"], rep2["report_sha256"])
+        self.assertTrue(rep1["summary"]["clean"])
+
+    def test_30_ci_yml_wires_dedicated_static_gate_and_kernel_replay(self) -> None:
+        ci_yml = (ROOT_DIR / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("lean-deadend-static-gate:", ci_yml)
+        self.assertIn("leanchecker Eylem584ScanLeanDeadendSoundness", ci_yml)
+        self.assertNotIn(chr(36), ci_yml)
 
 
 if __name__ == "__main__":

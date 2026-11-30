@@ -459,6 +459,55 @@ theorem t18_gate5ring_pass_sound
             (fun h => Bool.noConfusion h)
             (fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩)))))
 
+/-- v2.2 RT10 hardened `admit` decision (`isBenignLocalAdmitEnumV22`): strengthens v2.1 by
+    ADDITIONALLY requiring `(!inMacroOrElab)` and `(!inSyntaxQuote)` so that `inductive Decoy | admit`
+    cannot suppress `` `(tactic| .admit) `` inside `macro`, `macro_rules`, `elab`, or helper defs. -/
+def isBenignLocalAdmitEnumV22
+    (hasLocalAdmitCtor inTacticBy inMacroOrElab inSyntaxQuote isMethodDotAdmit isIndArmOrAnonDot : Bool) : Bool :=
+  hasLocalAdmitCtor && (!inTacticBy) && (!inMacroOrElab) && (!inSyntaxQuote) &&
+  (!isMethodDotAdmit) && isIndArmOrAnonDot
+
+def admitFlaggedV22
+    (hasLocalAdmitCtor inTacticBy inMacroOrElab inSyntaxQuote isMethodDotAdmit isIndArmOrAnonDot : Bool) : Bool :=
+  !(isBenignLocalAdmitEnumV22 hasLocalAdmitCtor inTacticBy inMacroOrElab inSyntaxQuote isMethodDotAdmit isIndArmOrAnonDot)
+
+/-- T19 (RT10 witness & v2.1 refutation): When `hasLocalAdmitCtor = true` and `inTacticBy = false`,
+    a syntax-quoted `` `(tactic| .admit) `` inside a `macro` escaped v2.1 (`admitFlagged = false`),
+    whereas v2.2 flags it (`admitFlaggedV22 = true`). -/
+theorem t19_rt10_macro_syntax_quote_escape_closed :
+    admitFlagged true false false true = false ∧
+    admitFlaggedV22 true false true true false true = true :=
+  ⟨rfl, rfl⟩
+
+/-- T20: Universal syntax-quote blocking — inside any `` `(...) `` / `` `[...] `` syntax quotation
+    (`inSyntaxQuote = true`), `.admit` / `admit` is unconditionally flagged even outside `by` and `macro`. -/
+theorem t20_rt10_syntax_quote_always_flagged
+    (hasLocal inBy inMacro isMethod isArm : Bool) :
+    admitFlaggedV22 hasLocal inBy inMacro true isMethod isArm = true :=
+  Bool.casesOn (motive := fun a => admitFlaggedV22 a inBy inMacro true isMethod isArm = true) hasLocal
+    rfl
+    (Bool.casesOn (motive := fun b => admitFlaggedV22 true b inMacro true isMethod isArm = true) inBy
+      (Bool.casesOn (motive := fun c => admitFlaggedV22 true false c true isMethod isArm = true) inMacro rfl rfl)
+      rfl)
+
+/-- T21: Universal macro/elab declaration blocking — inside any `macro`, `macro_rules`, `elab`,
+    or `elab_rules` declaration (`inMacroOrElab = true`), `admit` is unconditionally flagged. -/
+theorem t21_rt10_macro_elab_decl_always_flagged
+    (hasLocal inBy inQuote isMethod isArm : Bool) :
+    admitFlaggedV22 hasLocal inBy true inQuote isMethod isArm = true :=
+  Bool.casesOn (motive := fun a => admitFlaggedV22 a inBy true inQuote isMethod isArm = true) hasLocal
+    rfl
+    (Bool.casesOn (motive := fun b => admitFlaggedV22 true b true inQuote isMethod isArm = true) inBy rfl rfl)
+
+/-- T22: Monotone security refinement — every token flagged by v2.1 (`admitFlagged = true`)
+    remains flagged by v2.2 (`admitFlaggedV22 = true`), while clean non-macro/non-quote enums still pass. -/
+theorem t22_v22_monotone_refines_v21
+    (hasLocal inBy inMacro inQuote isMethod isArm : Bool)
+    (hv21 : admitFlagged hasLocal inBy isMethod isArm = true) :
+    admitFlaggedV22 hasLocal inBy inMacro inQuote isMethod isArm = true := by
+  cases hasLocal <;> cases inBy <;> cases inMacro <;> cases inQuote <;> cases isMethod <;> cases isArm <;>
+    first | rfl | cases hv21
+
 #print axioms t01_deadend_584_cli_override_refuted_and_caught
 #print axioms t02_rt3_debug_by_as_sorry_caught
 #print axioms t03_rt4_skip_kernel_tc_caught
@@ -478,5 +527,9 @@ theorem t18_gate5ring_pass_sound
 #print axioms t16_rt9_tactic_by_scope_blocks_inductive_decoy
 #print axioms t17_fp1_term_enum_outside_by_accepted
 #print axioms t18_gate5ring_pass_sound
+#print axioms t19_rt10_macro_syntax_quote_escape_closed
+#print axioms t20_rt10_syntax_quote_always_flagged
+#print axioms t21_rt10_macro_elab_decl_always_flagged
+#print axioms t22_v22_monotone_refines_v21
 
 end AlpLab.ProofGate.Eylem584ScanLeanDeadend
