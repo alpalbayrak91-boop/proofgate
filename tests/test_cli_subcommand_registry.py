@@ -38,6 +38,7 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "check-g46-guardaware",
     "check-parity-v8",
     "check-g72",
+    "check-compass-g31",
 )
 
 
@@ -123,6 +124,7 @@ class TestCliSubcommandRegistry(unittest.TestCase):
             "check-harness-rpc-durable",
             "check-g46-guardaware",
             "check-g72",
+    "check-compass-g31",
         ):
             self.assertIn(mode, ALLOWED_ACTION_MODES)
 

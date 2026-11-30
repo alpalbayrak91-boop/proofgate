@@ -252,6 +252,15 @@ def _selftest_g96_gate() -> bool:
     )
 
 
+
+def _selftest_compass_g31_gate() -> bool:
+    from .compass_g31_guillemet_secvar_typeannot_dur_gate import (
+        audit_compass_g31_bundle, build_compass_g31_adversarial_demo_bundle, build_compass_g31_selftest_bundle, compass_g31_readiness_gate_bps
+    )
+    ok_r = audit_compass_g31_bundle(build_compass_g31_selftest_bundle())
+    bad_r = audit_compass_g31_bundle(build_compass_g31_adversarial_demo_bundle())
+    return ok_r.get("verdict") == "ACCEPT" and bad_r.get("verdict") == "REJECT" and compass_g31_readiness_gate_bps.__code__.co_names == ()
+
 def run_cli_self_test() -> Dict[str, Any]:
     """Deterministic offline self-test exercising all ProofGate verification layers including AST v3.1 and v13.4.2 SetOption Guard."""
     lean_ok = check_lean_source(
@@ -411,6 +420,7 @@ def run_cli_self_test() -> Dict[str, Any]:
             and parity_v8_d35_bad.score_bps == 4
         ),
         "g72_specguard_gate": _selftest_g72_gate(),
+        "compass_g31_guillemet_secvar_typeannot_dur_gate": _selftest_compass_g31_gate(),
         "decl_axiom_parity_v4": (
             parity_v4_ok.passed
             and parity_v4_ok.score_bps == 20000
@@ -837,6 +847,19 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_g96.add_argument("--trivial-pred", action="append", default=None, help="Trivially-True predicate name(s) to flag in .lean mode")
     p_g96.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
     p_g96.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_g31 = sub.add_parser(
+        "check-compass-g31",
+        aliases=["check-g31", "compass-g31"],
+        help="Audit Lean 4 Compass DAG, Discrete Int DBM, De Bruijn & Renyi VS_2 Total-DUR (Gate 3.1 v3.1.2)",
+    )
+    p_g31.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Path to .lean source or .json G31 bundle")
+    p_g31.add_argument("--self-test", dest="g31_self_test", action="store_true", help="Run clean + adversarial Gate 3.1 self-test")
+    p_g31.add_argument("--adversarial-demo", dest="g31_adv_demo", action="store_true", help="Run adversarial Gate 3.1 demo returning exit code 1")
+    p_g31.add_argument("--min-vs2", type=float, default=2.50, help="Minimum Renyi VS_2 diversity floor (default: 2.50)")
+    p_g31.add_argument("--min-dur", type=float, default=0.50, help="Minimum total-population DUR floor (default: 0.50)")
+    p_g31.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+    p_g31.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     return parser
 
@@ -2921,6 +2944,49 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(g96_public, indent=2, ensure_ascii=False, allow_nan=False)))
         return 0 if g96_res.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-compass-g31", "check-g31", "compass-g31"):
+        from .compass_g31_guillemet_secvar_typeannot_dur_gate import (
+            audit_compass_g31_bundle, audit_compass_g31_lean_source, build_compass_g31_adversarial_demo_bundle, build_compass_g31_selftest_bundle, compass_g31_readiness_gate_bps
+        )
+        if args.g31_adv_demo:
+            g31_res = audit_compass_g31_bundle(build_compass_g31_adversarial_demo_bundle(), min_vs2=float(args.min_vs2), min_dur=float(args.min_dur))
+        elif args.g31_self_test or args.path is None:
+            ok_g31 = audit_compass_g31_bundle(build_compass_g31_selftest_bundle(), min_vs2=float(args.min_vs2), min_dur=float(args.min_dur))
+            adv_g31 = audit_compass_g31_bundle(build_compass_g31_adversarial_demo_bundle(), min_vs2=float(args.min_vs2), min_dur=float(args.min_dur))
+            g31_res = dict(ok_g31)
+            g31_res["adversarial_caught_count"] = adv_g31["findings_count"]
+            g31_res["adversarial_rejected"] = adv_g31["verdict"] == "REJECT"
+            g31_res["co_names_empty"] = compass_g31_readiness_gate_bps.__code__.co_names == ()
+            if not (ok_g31["verdict"] == "ACCEPT" and adv_g31["verdict"] == "REJECT" and g31_res["co_names_empty"]):
+                g31_res["verdict"] = "REJECT"
+        else:
+            try:
+                raw_g31 = args.path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error("REJECT_G31_IO_ERROR", str(exc), fmt=args.format, artifact_uri=args.path.name, suite_name="ProofGate.CompassG31", sarif_out=args.sarif_out)
+            if args.path.suffix.lower() == ".json":
+                try:
+                    loaded_g31 = json.loads(raw_g31)
+                except ValueError as exc:
+                    return _emit_cli_error("REJECT_G31_INVALID_JSON", str(exc), fmt=args.format, artifact_uri=args.path.name, suite_name="ProofGate.CompassG31", sarif_out=args.sarif_out)
+                if not isinstance(loaded_g31, dict):
+                    return _emit_cli_error("REJECT_G31_INVALID_BUNDLE", "G31 bundle must be a JSON object", fmt=args.format, artifact_uri=args.path.name, suite_name="ProofGate.CompassG31", sarif_out=args.sarif_out)
+                g31_res = audit_compass_g31_bundle(loaded_g31, min_vs2=float(args.min_vs2), min_dur=float(args.min_dur))
+            else:
+                g31_res = audit_compass_g31_lean_source(raw_g31, artifact_uri=args.path.name)
+        sarif_g31_txt = _strip_chr36(json.dumps(g31_res["sarif_v210"], indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_g31_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_g31_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(g31_res, suite_name="ProofGate.CompassG31")))
+        else:
+            out_g31 = {k: v for k, v in g31_res.items() if k != "sarif_v210"}
+            print(_strip_chr36(json.dumps(out_g31, indent=2, ensure_ascii=False)))
+        return 0 if g31_res.get("verdict") == "ACCEPT" else 1
 
     return 2
 

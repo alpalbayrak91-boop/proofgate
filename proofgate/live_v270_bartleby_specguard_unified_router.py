@@ -110,6 +110,16 @@ BRIAR_GUARDED_POST_PATHS_V270: Tuple[str, ...] = (
     "/v2/audit/briar-rts/sarif",
     "/check-briar-rts",
 )
+COMPASS_G31_GET_PATHS_V270: Tuple[str, ...] = (
+    "/v2/audit/compass-g31/health",
+    "/v2/audit/compass-g31/rules",
+    "/check-compass-g31/health",
+)
+COMPASS_G31_POST_PATHS_V270: Tuple[str, ...] = (
+    "/v2/audit/compass-g31",
+    "/v2/audit/compass-g31/sarif",
+    "/check-compass-g31",
+)
 BRIAR_GUARDED_GET_PATHS_V270: Tuple[str, ...] = (
     "/v2/audit/briar-rts/health",
     "/v2/audit/briar-rts/rules",
@@ -1264,6 +1274,37 @@ def handle_unified_v270_http(
             )
         return 200, jhdr, _canon_json_bytes_v270(build_v270_unified_health(endpoint=path))
 
+    if path in COMPASS_G31_GET_PATHS_V270:
+        if method_up != "GET":
+            return 405, jhdr, _canon_json_bytes_v270({"error": "METHOD_NOT_ALLOWED", "allowed": ["GET"], "path": path, "currency": "USD"})
+        from . import compass_g31_guillemet_secvar_typeannot_dur_gate as _g31_mod
+        if path.endswith("/rules"):
+            return 200, jhdr, _canon_json_bytes_v270({"engine": "ProofGate-G31-Guillemet-Interp-SecVar-TotalDUR", "gate_version": _g31_mod.GATE31_VERSION, "rule_count": len(_g31_mod.RULE_CATALOG_G31), "rules": _g31_mod.RULE_CATALOG_G31, "currency": "USD"})
+        return 200, jhdr, _canon_json_bytes_v270({"status": "ok", "engine": "ProofGate-G31-Guillemet-Interp-SecVar-TotalDUR", "router_version": ROUTER_VERSION_V270, "gate_version": _g31_mod.GATE31_VERSION, "endpoint": path, "operator_id": _g31_mod.GATE31_OPERATOR_ID, "formal_proof": _g31_mod.GATE31_FORMAL_PROOF, "co_names_empty": _g31_mod.compass_g31_readiness_gate_bps.__code__.co_names == (), "currency": "USD", "kural3_chr36_bytes": 0})
+    if path in COMPASS_G31_POST_PATHS_V270:
+        if method_up != "POST":
+            return 405, jhdr, _canon_json_bytes_v270({"error": "METHOD_NOT_ALLOWED", "allowed": ["POST"], "path": path, "currency": "USD"})
+        ct_g31 = lower_hdrs.get("content-type", "").split(";")[0].strip().lower()
+        if ct_g31 != "application/json":
+            return 415, jhdr, _canon_json_bytes_v270({"error": "UNSUPPORTED_MEDIA_TYPE", "expected": "application/json", "currency": "USD"})
+        if len(body_bytes) > MAX_HTTP_BODY_BYTES_V270:
+            return 413, jhdr, _canon_json_bytes_v270({"error": "CONTENT_TOO_LARGE", "max_bytes": MAX_HTTP_BODY_BYTES_V270, "currency": "USD"})
+        try:
+            req_g31 = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
+        except Exception as exc:
+            return 422, jhdr, _canon_json_bytes_v270({"verdict": "REJECT", "code": "REJECT_G31_SCHEMA_422", "error": str(exc), "currency": "USD"})
+        if not isinstance(req_g31, Mapping):
+            return 422, jhdr, _canon_json_bytes_v270({"verdict": "REJECT", "code": "REJECT_G31_SCHEMA_422", "error": "Body must be a JSON object", "currency": "USD"})
+        from . import compass_g31_guillemet_secvar_typeannot_dur_gate as _g31_mod
+        preset_g31 = str(req_g31.get("preset") or "").strip().lower()
+        bundle_g31 = _g31_mod.build_compass_g31_selftest_bundle() if preset_g31 == "selftest" else (_g31_mod.build_compass_g31_adversarial_demo_bundle() if preset_g31 in ("adversarial", "demo_reject") else dict(req_g31))
+        res_g31 = _g31_mod.audit_compass_g31_bundle(bundle_g31)
+        http_st_g31 = 200 if res_g31["verdict"] == "ACCEPT" else 422
+        if path.endswith("/sarif"):
+            return http_st_g31, {**STRICT_HTTP_HEADERS_V270, "Content-Type": "application/sarif+json; charset=utf-8"}, _canon_json_bytes_v270(res_g31["sarif_v210"])
+        out_g31 = {k: v for k, v in res_g31.items() if k != "sarif_v210"}
+        out_g31["currency"] = "USD"
+        return http_st_g31, jhdr, _canon_json_bytes_v270(out_g31)
     # 2. SpecGuard v1.2 routes (closes CE12 / D11 HTTP 404)
     if path in (SPECGUARD_GET_PATHS_V270 + SPECGUARD_POST_PATHS_V270):
         if _V241_MOD is not None:
@@ -1590,6 +1631,8 @@ def build_v270_fastapi_router() -> Any:
         + SPECGUARD_POST_PATHS_V270
         + BRIAR_GUARDED_GET_PATHS_V270
         + BRIAR_GUARDED_POST_PATHS_V270
+        + COMPASS_G31_GET_PATHS_V270
+        + COMPASS_G31_POST_PATHS_V270
         + (_V260_MOD.TRILOGY6_GET_HEALTH_PATHS_V260 if _V260_MOD else ())
         + (_V260_MOD.TRILOGY6_GET_RULES_PATHS_V260 if _V260_MOD else ())
         + (_V260_MOD.V260_OWNED_POST_PATHS if _V260_MOD else ())

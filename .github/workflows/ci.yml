@@ -123,6 +123,10 @@ jobs:
           ~/.elan/bin/lean --trust=0 -DwarningAsError=true formal/ProofGateTvgV33WlEqNormQvsSoundness.lean
           ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_ci_olean/ProofGateCiV271SarifActionHookSoundness.olean formal/ProofGateCiV271SarifActionHookSoundness.lean
           LEAN_PATH=/tmp/pg_ci_olean ~/.elan/bin/leanchecker ProofGateCiV271SarifActionHookSoundness
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_ci_olean/ProofGateCompassG31Soundness.olean formal/ProofGateCompassG31Soundness.lean
+          LEAN_PATH=/tmp/pg_ci_olean ~/.elan/bin/leanchecker ProofGateCompassG31Soundness
+          python -W error -m proofgate.cli check-substance formal/ProofGateCompassG31Soundness.lean --format json
+          python -W error -m proofgate.cli check-compass-g31 --self-test --sarif-out /tmp/pg_ci_olean/compass_g31.sarif.json --format json
       - name: Verify PG-34 CI v2 certified .olean SHA-256 + StatementPin + C++ leanchecker replay
         run: |
           ~/.elan/bin/elan default leanprover/lean4:v4.36.0
