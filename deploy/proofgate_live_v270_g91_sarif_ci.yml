@@ -1,0 +1,73 @@
+name: proofgate-live-v270-g91-sarif-regression-ci
+
+on:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main", "feat/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+  security-events: write
+
+jobs:
+  proofgate-live-v270-g91-sarif-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Enforce KURAL-3 zero-chr36 hygiene across v2.7.0 and G91 CI SARIF artifacts
+        run: >
+          python3 -W error -c "import pathlib;
+          files = [
+          'proofgate/g91_proteus_reforge_adaptr4j_gate.py',
+          'proofgate/g91_proteus_reforge_adaptr4j_router.py',
+          'proofgate/live_v270_g91_ci_sarif_bridge.py',
+          'tests/test_g91_proteus_reforge_adaptr4j_gate.py',
+          'tests/test_proofgate_live_v270_g91_sarif_ci.py',
+          'formal/ProofGateG91ProteusReforgeAdaptr4jSoundness.lean',
+          'formal/ProofGateLiveV270G91SarifCiSoundness.lean',
+          '.github/workflows/proofgate_live_v270_g91_sarif_ci.yml'
+          ];
+          bad = [f for f in files if pathlib.Path(f).read_bytes().count(36) > 0];
+          assert not bad, bad"
+
+      - name: Run ProofGate G91 and v2.7.0 CI SARIF Pytest Suite (0 warnings)
+        run: >
+          PYTHONPATH=. python3 -W error -m pytest -q
+          tests/test_g91_proteus_reforge_adaptr4j_gate.py
+          tests/test_proofgate_live_v270_g91_sarif_ci.py
+
+      - name: Execute ProofGate-Live v2.7.0 + G91 Automated Regression & SARIF v2.1.0 Gate
+        id: v270_g91_sarif
+        run: |
+          PYTHONPATH=. python3 -W error proofgate/live_v270_g91_ci_sarif_bridge.py \
+            --sarif-out proofgate_v270_g91.sarif \
+            --receipt-out proofgate_v270_g91_receipt.json
+
+      - name: Upload OASIS SARIF v2.1.0 to GitHub Code Scanning
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: proofgate_v270_g91.sarif
+          category: proofgate-live-v270-g91-ci
+
+      - name: Archive SARIF v2.1.0 and RFC 6962 Merkle Receipt Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proofgate-live-v270-g91-sarif-artifacts
+          path: |
+            proofgate_v270_g91.sarif
+            proofgate_v270_g91_receipt.json
