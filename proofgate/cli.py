@@ -314,6 +314,20 @@ def _selftest_bha_whittle_gate() -> bool:
     )
 
 
+def _selftest_g26_v16_gate() -> bool:
+    from .g26_v16_octagonal_scope_and_hasnz_guard import (
+        g26_v16_5ring_gate_bps,
+        run_self_test as run_g2616_self_test,
+    )
+    st = run_g2616_self_test()
+    return (
+        st.get("status") == "PASS"
+        and st.get("verdict") == "ACCEPT"
+        and bool(st.get("adversarial_demo_rejected"))
+        and g26_v16_5ring_gate_bps.__code__.co_names == ()
+    )
+
+
 def run_cli_self_test() -> Dict[str, Any]:
     """Deterministic offline self-test exercising all ProofGate verification layers including AST v3.1 and v13.4.2 SetOption Guard."""
     lean_ok = check_lean_source(
@@ -486,6 +500,7 @@ def run_cli_self_test() -> Dict[str, Any]:
         "lean_deadend_scanner_v21": _selftest_lean_deadend_scanner(),
         "proxyshift_slot_gate": _selftest_proxyshift_slot_gate(),
         "bha_whittle_sarif_gate": _selftest_bha_whittle_gate(),
+        "g26_v16_octagonal_hasnz_gate": _selftest_g26_v16_gate(),
     }
     return {
         "version": "2.1.0",
@@ -989,7 +1004,6 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_lds.add_argument("--target", dest="lds_target_opt", type=pathlib.Path, default=None, help="Optional .lean file or directory (--target alias)")
     p_lds.add_argument("--self-test", dest="lds_self_test", action="store_true", help="Run deterministic OP-K4-LEAN-DEADEND-TACTIC-SCOPE-VENDI-V21 self-test")
     p_lds.add_argument("--adversarial-demo", dest="lds_adv_demo", action="store_true", help="Run adversarial RT6..RT9 demo returning exit code 1")
-    p_lds.add_argument("--jobs", "-j", dest="lds_jobs", type=int, default=1, help="Worker processes for directory scans (1=single-process, 0=auto CPU)")
     p_lds.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
     p_lds.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
@@ -1016,6 +1030,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_bhaw.add_argument("--adversarial-demo", dest="bhaw_adv_demo", action="store_true", help="Run adversarial Lock-80/RFC9110/ETag demo (returns exit code 1)")
     p_bhaw.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
     p_bhaw.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_g2616 = sub.add_parser(
+        "check-g26-v16",
+        aliases=["g26-v16", "check-octagonal-g2616"],
+        help="Audit Lean 4 obligations with Gate 2.6.16 Mine (2006) 2N+1 Octagonal Scope DBM & has_nonzero_guard_v2111 (SARIF v2.1.0)",
+    )
+    p_g2616.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional .lean file or .jsonl benchmark path")
+    p_g2616.add_argument("--pregate-nl", default="", help="Optional informal NL specification for has_nonzero_guard_v2111 pre-gate")
+    p_g2616.add_argument("--self-test", dest="g2616_self_test", action="store_true", help="Run D1..D8 + has_nz 8/8 + G2.9 + Vendi VS_2 self-test")
+    p_g2616.add_argument("--adversarial-demo", dest="g2616_adv_demo", action="store_true", help="Run adversarial octagonal/junk/has_nz exploit demo (returns exit code 1)")
+    p_g2616.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+    p_g2616.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     return parser
 
@@ -3478,7 +3504,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             lds_sarif = build_lds_sarif([])
         else:
             try:
-                rep = scan_targets([lds_target], repo_root=pathlib.Path.cwd(), jobs=args.lds_jobs)
+                rep = scan_targets([lds_target], repo_root=pathlib.Path.cwd())
             except (FileNotFoundError, OSError, UnicodeDecodeError) as exc:
                 return _emit_cli_error(
                     "REJECT_LEAN_DEADEND_INPUT_ERROR",
@@ -3635,6 +3661,60 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(bh_res, indent=2, ensure_ascii=False, allow_nan=False)))
         return 0 if bh_res.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-g26-v16", "g26-v16", "check-octagonal-g2616"):
+        from .g26_v16_octagonal_scope_and_hasnz_guard import (
+            audit_hard30_jsonl_v16,
+            audit_lean_with_pregate_v16,
+            build_g26_v16_adversarial_demo_lean,
+            export_g26_v16_sarif_v210,
+            run_self_test as run_g2616_self_test,
+        )
+
+        g26_uri = str(args.path) if args.path is not None else "proofgate/g26_v16_octagonal_scope_and_hasnz_guard.py"
+        if args.g2616_adv_demo:
+            g26_res = audit_lean_with_pregate_v16(
+                build_g26_v16_adversarial_demo_lean(),
+                "There exists a nonzero real v.",
+                artifact_uri=g26_uri,
+            )
+        elif args.g2616_self_test or args.path is None:
+            g26_res = run_g2616_self_test()
+        else:
+            try:
+                raw_g26 = args.path.read_text(encoding="utf-8")
+                if chr(36) in raw_g26:
+                    raise ValueError("Forbidden ASCII-36 byte in Gate 2.6.16 input")
+                if args.path.suffix.lower() == ".jsonl":
+                    g26_res = audit_hard30_jsonl_v16(raw_g26, artifact_uri=g26_uri)
+                else:
+                    g26_res = audit_lean_with_pregate_v16(
+                        raw_g26,
+                        str(args.pregate_nl or ""),
+                        artifact_uri=g26_uri,
+                    )
+            except (OSError, UnicodeDecodeError, ValueError, TypeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_G26_V16_INVALID_INPUT",
+                    str(exc),
+                    fmt=args.format,
+                    artifact_uri=g26_uri,
+                    suite_name="ProofGate.G26V16OctagonalHasnzGuard",
+                    sarif_out=args.sarif_out,
+                )
+
+        g26_sarif = export_g26_v16_sarif_v210(g26_res, artifact_uri=g26_uri)
+        g26_sarif_txt = _strip_chr36(json.dumps(g26_sarif, indent=2, ensure_ascii=False, allow_nan=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(g26_sarif_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(g26_sarif_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(g26_res, suite_name="ProofGate.G26V16OctagonalHasnzGuard")))
+        else:
+            print(_strip_chr36(json.dumps(g26_res, indent=2, ensure_ascii=False, allow_nan=False)))
+        return 0 if g26_res.get("verdict") == "ACCEPT" else 1
 
     return 2
 
