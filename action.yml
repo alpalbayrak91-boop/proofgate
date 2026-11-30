@@ -5,7 +5,7 @@ branding:
   color: "green"
 inputs:
   mode:
-    description: "Verification mode: check-lean, check-ast, check-ast-v3, check-reporeuse, check-g77, check-sfdr-v210, diff-lean, spec-diff, check-kernel, check-pg34-ci-v2, check-v270-bartleby, tvg-audit, heat-vendi-audit, check-substance, check-trajectory, eval-agents, check-lean-v3, check-clique-unroll, check-harness-rpc-durable, check-g46-guardaware, check-decl-axiom-parity, check-g72, check-ast-ffsm, merkle-root, slsa-attest, check-lsvas, check-compass-g31, check-rover-tw4, check-loader-vacuous-skip"
+    description: "Verification mode: check-lean, check-ast, check-ast-v3, check-reporeuse, check-g77, check-sfdr-v210, diff-lean, spec-diff, check-kernel, check-pg34-ci-v2, check-v270-bartleby, tvg-audit, heat-vendi-audit, check-substance, check-trajectory, eval-agents, check-lean-v3, check-clique-unroll, check-harness-rpc-durable, check-g46-guardaware, check-decl-axiom-parity, check-g72, check-ast-ffsm, merkle-root, slsa-attest, check-lsvas, check-compass-g31, check-rover-tw4, check-loader-vacuous-skip, check-meta-v2"
     required: true
     default: "check-lean"
   target:
