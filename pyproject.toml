@@ -47,6 +47,7 @@ LivePlayground = "https://proofgate-live-918888670706.us-central1.run.app"
 
 [project.optional-dependencies]
 mcp = ["mcp>=1.0"]
+dev = ["pytest>=7.0"]
 
 [project.scripts]
 proofgate = "proofgate.cli:main"

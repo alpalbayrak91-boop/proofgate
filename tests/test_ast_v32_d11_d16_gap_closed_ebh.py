@@ -259,7 +259,11 @@ class TestCloakFemAstV32GapVasClosedEbh(unittest.TestCase):
         self.assertEqual(sub["verdict"], "ACCEPT")
         self.assertEqual(sub["substance_bps"], 10000)
         import os
-        if os.environ.get('PROOFGATE_REQUIRE_LEAN_TESTS', '').strip() == '1' and discover_lean_toolchain() is not None:
+        req_lean = os.environ.get('PROOFGATE_REQUIRE_LEAN_TESTS', '').strip() == '1'
+        if discover_lean_toolchain() is None:
+            if req_lean:
+                self.fail('PROOFGATE_REQUIRE_LEAN_TESTS=1 but lean binary was not found')
+        else:
             rk = replay_lean_kernel(lean_p, fresh=False, require_toolchain=True)
             self.assertEqual(rk.verdict, "ACCEPT", rk.stderr_excerpt)
 

@@ -146,16 +146,118 @@ def proofgate_ci_v271_sarif_action_6ring_gate_bps(r0: Any, r1: Any, r2: Any, r3:
     )
 
 
-def _is_testcase_base(base_node: ast.expr) -> bool:
-    if isinstance(base_node, ast.Name) and base_node.id == "TestCase":
-        return True
+_IMPORT_ERROR_HANDLER_NAMES = frozenset({"ImportError", "ModuleNotFoundError", "Exception", "BaseException"})
+
+
+def _is_testcase_base(base_node: ast.expr, known_testcase_classes: Optional[Sequence[str]] = None) -> bool:
+    known = set(known_testcase_classes or ())
+    if isinstance(base_node, ast.Name):
+        return base_node.id == "TestCase" or base_node.id in known
     if isinstance(base_node, ast.Attribute) and base_node.attr == "TestCase":
         return True
     return False
 
 
+def _catches_import_error(handler: ast.ExceptHandler) -> bool:
+    if handler.type is None:
+        return True
+    if isinstance(handler.type, ast.Name):
+        return handler.type.id in _IMPORT_ERROR_HANDLER_NAMES
+    if isinstance(handler.type, ast.Tuple):
+        return any(
+            isinstance(elt, ast.Name) and elt.id in _IMPORT_ERROR_HANDLER_NAMES
+            for elt in handler.type.elts
+        )
+    return False
+
+
+def _expr_roots_in_pytest(expr: ast.expr) -> bool:
+    cur: ast.expr = expr
+    if isinstance(cur, ast.Call):
+        cur = cur.func
+    while isinstance(cur, ast.Attribute):
+        cur = cur.value
+    return isinstance(cur, ast.Name) and cur.id == "pytest"
+
+
+def _scan_unguarded_pytest_usage(
+    stmts: Sequence[ast.stmt],
+    *,
+    guarded: bool = False,
+) -> Tuple[bool, List[str]]:
+    has_unguarded_import = False
+    unguarded_decorators: List[str] = []
+
+    for stmt in stmts:
+        if isinstance(stmt, ast.Import):
+            if not guarded and any(a.name == "pytest" or a.name.startswith("pytest.") for a in stmt.names):
+                has_unguarded_import = True
+        elif isinstance(stmt, ast.ImportFrom):
+            if not guarded and stmt.module and (stmt.module == "pytest" or stmt.module.startswith("pytest.")):
+                has_unguarded_import = True
+        elif isinstance(stmt, ast.Try):
+            try_guarded = guarded or any(_catches_import_error(h) for h in stmt.handlers)
+            imp_b, dec_b = _scan_unguarded_pytest_usage(stmt.body, guarded=try_guarded)
+            has_unguarded_import = has_unguarded_import or imp_b
+            unguarded_decorators.extend(dec_b)
+            for h in stmt.handlers:
+                imp_h, dec_h = _scan_unguarded_pytest_usage(h.body, guarded=guarded)
+                has_unguarded_import = has_unguarded_import or imp_h
+                unguarded_decorators.extend(dec_h)
+            for sub_list in (stmt.orelse, stmt.finalbody):
+                imp_s, dec_s = _scan_unguarded_pytest_usage(sub_list, guarded=guarded)
+                has_unguarded_import = has_unguarded_import or imp_s
+                unguarded_decorators.extend(dec_s)
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if not guarded:
+                for dec in stmt.decorator_list:
+                    if _expr_roots_in_pytest(dec):
+                        unguarded_decorators.append(stmt.name)
+            imp_f, dec_f = _scan_unguarded_pytest_usage(stmt.body, guarded=guarded)
+            has_unguarded_import = has_unguarded_import or imp_f
+            unguarded_decorators.extend(dec_f)
+        else:
+            for field_val in ast.iter_child_nodes(stmt):
+                if isinstance(field_val, ast.stmt):
+                    imp_c, dec_c = _scan_unguarded_pytest_usage([field_val], guarded=guarded)
+                    has_unguarded_import = has_unguarded_import or imp_c
+                    unguarded_decorators.extend(dec_c)
+
+    return has_unguarded_import, sorted(set(unguarded_decorators))
+
+
+def _required_positional_arity(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    total_pos = len(fn_node.args.posonlyargs) + len(fn_node.args.args)
+    return max(0, total_pos - len(fn_node.args.defaults))
+
+
+def _reachable_testcase_methods(cls_node: ast.ClassDef) -> List[ast.FunctionDef | ast.AsyncFunctionDef]:
+    methods: Dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    for item in cls_node.body:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            methods[item.name] = item
+
+    lifecycle_roots = {"setUp", "tearDown", "setUpClass", "tearDownClass"}
+    reachable = {
+        m_name for m_name in methods
+        if m_name.startswith("test_") or m_name in lifecycle_roots
+    }
+    changed = True
+    while changed:
+        changed = False
+        for m_name in list(reachable):
+            m_node = methods[m_name]
+            for sub in ast.walk(m_node):
+                if isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name):
+                    if sub.value.id in ("self", "cls", cls_node.name) and sub.attr in methods:
+                        if sub.attr not in reachable:
+                            reachable.add(sub.attr)
+                            changed = True
+    return [methods[m_name] for m_name in sorted(reachable)]
+
+
 def audit_unittest_discover_parity(repo_root: Optional[pathlib.Path] = None) -> Dict[str, Any]:
-    """Fast O(N) pure-AST audit verifying every tests/test_*.py is stdlib unittest discoverable."""
+    """Pure-AST call-graph & fixture-arity audit verifying every tests/test_*.py is unittest discoverable."""
     root = (repo_root or pathlib.Path(__file__).resolve().parents[1]).resolve()
     tests_dir = root / "tests"
 
@@ -167,24 +269,79 @@ def audit_unittest_discover_parity(repo_root: Optional[pathlib.Path] = None) -> 
     for path in sorted(tests_dir.glob("test_*.py")):
         raw = path.read_text(encoding="utf-8")
         tree = ast.parse(raw, filename=str(path))
-        bare_defs = 0
-        class_cases = 0
-        unconditional_pytest = False
 
+        top_test_arity: Dict[str, int] = {}
+        top_classes: List[ast.ClassDef] = []
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
-                bare_defs += 1
-            elif isinstance(node, ast.ClassDef) and any(_is_testcase_base(b) for b in node.bases):
-                for item in node.body:
-                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test_"):
-                        class_cases += 1
-            elif isinstance(node, ast.Import):
-                if any(alias.name == "pytest" or alias.name.startswith("pytest.") for alias in node.names):
-                    unconditional_pytest = True
-            elif isinstance(node, ast.ImportFrom):
-                if node.module and (node.module == "pytest" or node.module.startswith("pytest.")):
-                    unconditional_pytest = True
+                top_test_arity[node.name] = _required_positional_arity(node)
+            elif isinstance(node, ast.ClassDef):
+                top_classes.append(node)
 
+        known_tc: List[str] = []
+        tc_changed = True
+        while tc_changed:
+            tc_changed = False
+            for cls_node in top_classes:
+                if cls_node.name not in known_tc and any(_is_testcase_base(b, known_tc) for b in cls_node.bases):
+                    known_tc.append(cls_node.name)
+                    tc_changed = True
+
+        tc_set = set(known_tc)
+        class_cases = 0
+        direct_call_max_arity: Dict[str, int] = {}
+        bridged_by_helper: set[str] = set()
+
+        for cls_node in top_classes:
+            if cls_node.name not in tc_set:
+                continue
+            for item in cls_node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test_"):
+                    class_cases += 1
+
+            reachable_methods = _reachable_testcase_methods(cls_node)
+            helper_has_dynamic_call = any(
+                (not m.name.startswith("test_"))
+                and any(isinstance(sub, ast.Call) for sub in ast.walk(m))
+                for m in reachable_methods
+            )
+            for m_node in reachable_methods:
+                for sub in ast.walk(m_node):
+                    if isinstance(sub, ast.Call):
+                        if isinstance(sub.func, ast.Name) and sub.func.id in top_test_arity:
+                            has_unpack = any(isinstance(a, ast.Starred) for a in sub.args) or any(
+                                kw.arg is None for kw in sub.keywords
+                            )
+                            provided = (
+                                999
+                                if has_unpack
+                                else len(sub.args) + sum(1 for kw in sub.keywords if kw.arg is not None)
+                            )
+                            prev = direct_call_max_arity.get(sub.func.id, -1)
+                            if provided > prev:
+                                direct_call_max_arity[sub.func.id] = provided
+                        if helper_has_dynamic_call:
+                            for arg in sub.args:
+                                if isinstance(arg, ast.Name) and arg.id in top_test_arity:
+                                    bridged_by_helper.add(arg.id)
+                                elif isinstance(arg, (ast.Tuple, ast.List, ast.Set)):
+                                    for elt in arg.elts:
+                                        if isinstance(elt, ast.Name) and elt.id in top_test_arity:
+                                            bridged_by_helper.add(elt.id)
+
+        unconditional_pytest, unguarded_decorators = _scan_unguarded_pytest_usage(tree.body, guarded=False)
+
+        orphan_top_tests: List[str] = []
+        unbridged_fixture_tests: List[str] = []
+        for fn_name, req_arity in sorted(top_test_arity.items()):
+            in_direct = fn_name in direct_call_max_arity
+            in_bridge = fn_name in bridged_by_helper
+            if not in_direct and not in_bridge:
+                orphan_top_tests.append(fn_name)
+            elif not in_bridge and direct_call_max_arity.get(fn_name, -1) < req_arity:
+                unbridged_fixture_tests.append(fn_name)
+
+        bare_defs = len(top_test_arity)
         total_unittest_cases += class_cases
         total_top_level_defs += bare_defs
         entry = {
@@ -192,9 +349,19 @@ def audit_unittest_discover_parity(repo_root: Optional[pathlib.Path] = None) -> 
             "unittest_cases": class_cases,
             "top_level_def_tests": bare_defs,
             "unconditional_pytest_import": unconditional_pytest,
+            "unguarded_pytest_decorators": unguarded_decorators,
+            "orphan_top_level_tests": orphan_top_tests,
+            "unbridged_fixture_tests": unbridged_fixture_tests,
         }
         modules_report.append(entry)
-        if unconditional_pytest or class_cases < 1 or class_cases < bare_defs:
+        if (
+            unconditional_pytest
+            or bool(unguarded_decorators)
+            or class_cases < 1
+            or class_cases < bare_defs
+            or bool(orphan_top_tests)
+            or bool(unbridged_fixture_tests)
+        ):
             blind_modules.append(entry)
 
     return {
@@ -626,7 +793,13 @@ def run_v271_ci_regression_and_sarif_gate(
                         "uri": f"tests/{bm['module']}",
                         "line": 1,
                         "column": 1,
-                        "message": f"Unittest discover found {bm['unittest_cases']} cases vs {bm['top_level_def_tests']} bare def test_*",
+                        "message": (
+                            f"Unittest discover found {bm['unittest_cases']} cases vs "
+                            f"{bm['top_level_def_tests']} bare def test_* "
+                            f"(orphans={bm.get('orphan_top_level_tests', [])}, "
+                            f"unbridged={bm.get('unbridged_fixture_tests', [])}, "
+                            f"decorators={bm.get('unguarded_pytest_decorators', [])})"
+                        ),
                     }
                 )
 
