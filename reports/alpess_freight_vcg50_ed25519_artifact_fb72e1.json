@@ -1,0 +1,199 @@
+{
+  "account": "faruki985310",
+  "canonicalization": "RFC8785-JCS",
+  "ed25519_public_key_hex": "a2bb40a1514e4f0306fa608d3247f05a138f7107ae842aba4fb84aba544e50e3",
+  "leaves": [
+    {
+      "ed25519_signature_hex": "2aeb4372e458828d14b7b836d152e60873f514d56722b609ef19b9437ce24d3462eee3b561d8c5d6c108b9d822335b3ecaad7b8f09fec0a8c88ebe7382ffac09",
+      "jcs_sha256": "5f99197c89cdc56a38261e0157b662b008c78e612bf541f995d220c4e30494df",
+      "leaf_index": 0,
+      "payload": {
+        "decide_used_only_on": [
+          "AlpessFreightVCG50.vcg50_strong_bb_impossibility_witness",
+          "AlpessFreightVCG50.omega_bwCap2_exact_prefix_and_nonvacuity"
+        ],
+        "kernel_replay_code": "KERNEL_REPLAY_ACCEPT",
+        "kernel_replay_verdict": "ACCEPT",
+        "leaf_type": "PROOFGATE_LEAN4_TRUST0_RECEIPT",
+        "lean_bytes": 36474,
+        "lean_file": "formal/AlpessFreightGraph50VcgSoundness.lean",
+        "lean_rc": 0,
+        "lean_sha256": "8bbe3a892b672993b80374b0345ec124dcfbf08727d99a98efe3c57c7bf8271d",
+        "lean_trust_level": 0,
+        "leanchecker_rc": 0,
+        "package_code": "HIBRIT-KESIF-202611301335-FB72E1",
+        "print_axioms_coverage_bps": 10000,
+        "public_printed_theorem_count": 21,
+        "static_primary_code": "QED_ACCEPT",
+        "static_verdict": "ACCEPT",
+        "theorem_count_total": 36,
+        "toolchain": "leanprover--lean4---v4.36.0",
+        "topic_id": "KONU-8-ALPESS-PLATFORM"
+      },
+      "rfc6962_audit_path": [
+        "6910a2693124ba33ebf90d68564b2d047a786a6cd8bccb74a3f5aef67df0ce2b",
+        "4f8e500e3748693ba78c66906d2e9e401ba17a729e159c4f419bae7c9d6087e3"
+      ]
+    },
+    {
+      "ed25519_signature_hex": "223bd460a684c5d2aaff283dbdacbf427fff736ddaed566275eefefcbf40cfdabcb50ceeaf7edc620fa4a251df56c942b313c313e886bdd63c36ab24202e7606",
+      "jcs_sha256": "a558839c916730942bc1794fc071df8d6d9f30d8e6d8bd8078937a1c1e9179da",
+      "leaf_index": 1,
+      "payload": {
+        "leaf_type": "ALPESS_FREIGHTGRAPH50_VCG_SIMULATION",
+        "metrics": {
+          "cavallo_rebate_dsic_violations": 0,
+          "corridor_arc_count": 196,
+          "dsic_unilateral_deviation_trials": 1000,
+          "dsic_violations": 0,
+          "green_laffont_counterexample": {
+            "hub0_payment_cents": 95000,
+            "total_surplus_cents": 95000,
+            "total_surplus_usd": "950.00 USD",
+            "winner": "marmaraDirect"
+          },
+          "hub_count": 50,
+          "ir_violations": 0,
+          "pg17_anchor_corridors": [
+            {
+              "code": "KOR-01",
+              "dst": "BURSA_SANAYI_MIKRO",
+              "km": "164.20",
+              "mean_km_usd": "0.11450 USD",
+              "src": "TR_BUR_DEPO_02"
+            },
+            {
+              "code": "KOR-03",
+              "dst": "KOCAELI_OSB_GRID",
+              "km": "111.90",
+              "mean_km_usd": "0.12840 USD",
+              "src": "TR_IST_DEPO_01"
+            },
+            {
+              "code": "KOR-06",
+              "dst": "GEBZE_KIMYA_OSB",
+              "km": "50.00",
+              "mean_km_usd": "0.09650 USD",
+              "src": "TR_IST_DEPO_01"
+            },
+            {
+              "code": "KOR-07",
+              "dst": "DILOVASI_LIMAN_HUB",
+              "km": "51.00",
+              "mean_km_usd": "0.09800 USD",
+              "src": "TR_IST_DEPO_01"
+            }
+          ],
+          "sample_alpess_escrow_cents": 11495,
+          "sample_auction_winner": "PLAN_ANATOLIA_RING",
+          "sample_cavallo_rebate_cents": 0,
+          "sample_gross_vcg_revenue_cents": 11495,
+          "sample_social_welfare_cents": 414199,
+          "weak_budget_balance_satisfied": true
+        }
+      },
+      "rfc6962_audit_path": [
+        "f561a6090e2c2dd00e2b9615e385d139e71ec6dddd4bb37760f75f61642c5d9b",
+        "4f8e500e3748693ba78c66906d2e9e401ba17a729e159c4f419bae7c9d6087e3"
+      ]
+    },
+    {
+      "ed25519_signature_hex": "b09b49076182bc23ff9c2eab6720e4c15ffcc5fe33eb08ff27b22a80e9b7408d019368fd01d7df50e0f4e751867e52957b29c5d6a59bcea78a2ee7eef40f9b06",
+      "jcs_sha256": "507a6906966b042659e348bac001d4f78277945153f0cd899ae8682c3d64636b",
+      "leaf_index": 2,
+      "payload": {
+        "leaf_type": "OMEGA_LEAN_CONJECTURE_AND_OEIS_CHECK",
+        "omega_lean": {
+          "conjectures_checked": [
+            {
+              "id": "OMEGA-CONJ-01",
+              "lean_theorems": [
+                "AlpessFreightVCG50.vcg50_incentive_compatible",
+                "AlpessFreightVCG50.vcg50_weak_budget_balance"
+              ],
+              "statement": "50-node FreightGraph Clarke VCG satisfies universal DSIC and Weak Budget Balance",
+              "status": "PROVED_LEAN4_TRUST0"
+            },
+            {
+              "counterexample_surplus_usd": "950.00 USD",
+              "id": "OMEGA-CONJ-02",
+              "lean_theorems": [
+                "AlpessFreightVCG50.vcg50_strong_bb_impossibility_witness"
+              ],
+              "statement": "50-node FreightGraph Clarke VCG satisfies unconditional Strong Budget Balance (revenue = 0)",
+              "status": "REFUTED_COUNTEREXAMPLE"
+            },
+            {
+              "id": "OMEGA-CONJ-03",
+              "lean_theorems": [
+                "AlpessFreightVCG50.cavallo_rebate_vcg50_ic",
+                "AlpessFreightVCG50.cavallo_rebate_vcg50_bb_and_escrow_conservation",
+                "AlpessFreightVCG50.capped_cavallo_opponent_payment_floor"
+              ],
+              "statement": "Bid-cap-aware Cavallo rebate preserves 50-node DSIC without post-hoc clamp and closes Alpess escrow",
+              "status": "PROVED_LEAN4_TRUST0"
+            },
+            {
+              "id": "OMEGA-CONJ-04",
+              "lean_theorems": [
+                "AlpessFreightVCG50.omega_bwCap2_fourth_order_law",
+                "AlpessFreightVCG50.omega_bwCap2_exact_prefix_and_nonvacuity"
+              ],
+              "statement": "Bidirected Wheel BW_m cap-2 zero-deadhead circulations satisfy (x - 2)(x^3 - 5x^2 + 2) = 0",
+              "status": "PROVED_LEAN4_TRUST0_AND_BRUTEFORCE_M1_M3"
+            }
+          ],
+          "oeis_candidate_bw_cap2_m1_to_12": [
+            7,
+            29,
+            127,
+            601,
+            2907,
+            14201,
+            69643,
+            342081,
+            1681363,
+            8266249,
+            40644523,
+            199854769
+          ],
+          "oeis_candidate_bw_cap2_m49_50node_decimal": "7844186815491051001764684646319507",
+          "oeis_known_anchor_A061703": [
+            4,
+            12,
+            34,
+            108,
+            344,
+            1104,
+            3546,
+            11396
+          ],
+          "oeis_known_anchor_A124696": [
+            3,
+            7,
+            15,
+            35,
+            83,
+            199,
+            479,
+            1155
+          ],
+          "oeis_live_api_matches": 0,
+          "oeis_local_392k_matches": 0
+        }
+      },
+      "rfc6962_audit_path": [
+        "784e0467d6439b215c1892f7765a24b87fe3a2a97d74b5182aac301d445948c9"
+      ]
+    }
+  ],
+  "merkle_root_ed25519_signature_hex": "d58039214bdbde6902cbb478e5dc72b7b79431e17b897234ef03e3a10854b6ed627f1d20f0e9bb95f7e89257e5b697d252a97f379a0fae0af333d97383b86308",
+  "merkle_root_hex": "9d22d7d46b1f65e7de7caf27b816ef4a1f1baa749dbd49569ae604cd4bf3dd39",
+  "merkle_standard": "RFC6962-SHA256",
+  "merkle_tree_size": 3,
+  "package_code": "HIBRIT-KESIF-202611301335-FB72E1",
+  "runtime_cost_usd": "0.00 USD",
+  "schema": "alplab.proofgate.ed25519.v1",
+  "signature_algorithm": "RFC8032-Ed25519",
+  "topic_id": "KONU-8-ALPESS-PLATFORM"
+}
