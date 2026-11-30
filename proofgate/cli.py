@@ -1004,6 +1004,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_lds.add_argument("--target", dest="lds_target_opt", type=pathlib.Path, default=None, help="Optional .lean file or directory (--target alias)")
     p_lds.add_argument("--self-test", dest="lds_self_test", action="store_true", help="Run deterministic OP-K4-LEAN-DEADEND-TACTIC-SCOPE-VENDI-V21 self-test")
     p_lds.add_argument("--adversarial-demo", dest="lds_adv_demo", action="store_true", help="Run adversarial RT6..RT9 demo returning exit code 1")
+    p_lds.add_argument("--jobs", "-j", dest="lds_jobs", type=int, default=1, help="Worker processes for directory scans (1=single-process, 0=auto CPU)")
     p_lds.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
     p_lds.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
@@ -3504,7 +3505,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             lds_sarif = build_lds_sarif([])
         else:
             try:
-                rep = scan_targets([lds_target], repo_root=pathlib.Path.cwd())
+                rep = scan_targets([lds_target], repo_root=pathlib.Path.cwd(), jobs=args.lds_jobs)
             except (FileNotFoundError, OSError, UnicodeDecodeError) as exc:
                 return _emit_cli_error(
                     "REJECT_LEAN_DEADEND_INPUT_ERROR",
