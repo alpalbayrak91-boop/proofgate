@@ -1,0 +1,104 @@
+name: ProofGate PG-34 v3 .olean Cache & CLI Flag PR Gate
+
+on:
+  pull_request:
+  push:
+    branches: [main, "feat/**"]
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  pg34-v3-cli-flag-and-sarif-gate:
+    name: PG-34 v3 CLI Flag & SARIF v2.1.0 Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate workflow YAML syntax and zero-chr36 KURAL-3 hygiene
+        run: |
+          python3 -m pip install --quiet pyyaml
+          python3 -c "import pathlib, yaml; p=pathlib.Path('.github/workflows/proofgate.yml'); raw=p.read_bytes(); assert raw.count(36)==0; doc=yaml.safe_load(raw.decode('utf-8')); assert isinstance(doc, dict) and 'jobs' in doc"
+
+      - name: Run PG-34 v3 .olean cache & CLI flag self-test (SARIF v2.1.0)
+        run: |
+          python3 -m proofgate.cli check-pg34-v3 --self-test --sarif-out pg34_v3.sarif
+
+      - name: Audit repository workflow YAML CLI flags and .olean cache pin rules
+        run: |
+          python3 -m proofgate.cli check-pg34-v3 --audit-workflows .github/workflows --sarif-out pg34_v3_workflows.sarif
+
+      - name: Run PG-34 v3 & v3.1 unit and regression test suite
+        run: |
+          python3 -W error::DeprecationWarning -m unittest tests.test_proofgate_pg34_v3_hardened_cache_replay_pin -v
+
+      - name: Verify OASIS SARIF v2.1.0 schema and zero-chr36 hygiene on emitted SARIF files
+        run: |
+          python3 -c "import json, pathlib; files=[pathlib.Path('pg34_v3.sarif'), pathlib.Path('pg34_v3_workflows.sarif')]; assert all(f.is_file() and f.read_bytes().count(36)==0 for f in files); docs=[json.loads(f.read_text('utf-8')) for f in files]; assert all(d.get('version')=='2.1.0' and 'rules' in d['runs'][0]['tool']['driver'] for d in docs)"
+
+      - name: Upload PG-34 v3 SARIF artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pg34-v3-sarif-bundle
+          path: pg34_v3*.sarif
+
+      - name: Upload PG-34 v3 SARIF to GitHub Code Scanning
+        uses: github/codeql-action/upload-sarif@v3
+        continue-on-error: true
+        with:
+          sarif_file: pg34_v3.sarif
+          category: proofgate-pg34-v3-pr-gate
+
+  pg34-v3-olean-cache-and-kernel-replay:
+    name: PG-34 v3 Certified .olean Cache & Lean 4.36.0 Kernel Replay
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Lean 4.36.0 toolchain (lean, lake, leanchecker) via elan
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none --no-modify-path
+          ~/.elan/bin/elan toolchain install leanprover/lean4:v4.36.0
+          ~/.elan/bin/elan default leanprover/lean4:v4.36.0
+          ~/.elan/bin/lean --version
+          ~/.elan/bin/leanchecker --help || true
+
+      - name: Restore or save PG-34 v3 .olean cache directory
+        uses: actions/cache@v4
+        with:
+          path: .pg34_olean_cache
+          key: pg34-v3-olean-lean-v4.36.0-r1
+
+      - name: Verify zero-axiom Pure-Init proof on ProofGatePg34V3PrCiGateSoundness.lean
+        run: |
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true formal/ProofGatePg34V3PrCiGateSoundness.lean > /tmp/pg34_v31_axioms.out
+          python3 -c "import pathlib; out=pathlib.Path('/tmp/pg34_v31_axioms.out').read_text('utf-8'); lines=[l for l in out.splitlines() if l.strip()]; assert len(lines)==12 and all('does not depend on any axioms' in l for l in lines), lines"
+
+      - name: Enforce certified .olean SHA-256 cache manifest, --trust=0 build, and leanchecker --fresh replay
+        run: |
+          python3 -m proofgate.cli check-pg34-v3 --olean-cache-dir .pg34_olean_cache --lean-files formal/ProofGatePg34V3HardenedCacheReplayPinSoundness.lean formal/ProofGatePg34V3PrCiGateSoundness.lean --require-toolchain --sarif-out pg34_v3_olean_replay.sarif
+          python3 -m proofgate.cli check-pg34-v3 --olean-cache-dir .pg34_olean_cache --lean-files formal/ProofGatePg34V3HardenedCacheReplayPinSoundness.lean formal/ProofGatePg34V3PrCiGateSoundness.lean --require-toolchain --format json > /tmp/pg34_v3_second_hit.json
+          python3 -c "import json, pathlib; rep=json.loads(pathlib.Path('/tmp/pg34_v3_second_hit.json').read_text('utf-8')); assert rep['verdict']=='ACCEPT' and rep['cache_key_hit'] is True and len(rep['restorable'])==2 and rep['rebuilt']==[] and len(rep['replayed'])==2, rep"
+
+      - name: Upload certified .olean replay SARIF artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pg34-v3-olean-replay-sarif
+          path: pg34_v3_olean_replay.sarif
