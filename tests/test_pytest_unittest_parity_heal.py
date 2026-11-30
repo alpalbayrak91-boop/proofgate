@@ -19,7 +19,7 @@ from proofgate.v271_ci_sarif_action_hook import (
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
-class TestPytestUnittestParityHeal(unittest.TestCase):
+class TestPytestUnittestParityHeal(unittest.TestCase):  
     def test_01_d1_detects_orphaned_top_level_tests_even_when_class_cases_exceed_bare_defs(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -240,6 +240,38 @@ class TestPytestUnittestParityHeal(unittest.TestCase):
             self.assertEqual(rk.verdict, "ACCEPT", rk.stderr_excerpt)
             self.assertNotIn("Classical.choice", rk.stdout_excerpt)
             self.assertNotIn("sorryAx", rk.stdout_excerpt)
+
+    def test_11_globals_subscript_bridge_accepted_and_missing_arg_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            tests_dir = root / "tests"
+            tests_dir.mkdir()
+            (tests_dir / "test_globals_ok.py").write_text(
+                "import pathlib, tempfile, unittest\n\n"
+                "def test_same_name(tmp_path):\n    assert tmp_path.is_dir()\n\n"
+                "class TestGlobalsBridge(unittest.TestCase):\n"
+                "    def test_same_name(self):\n"
+                "        with tempfile.TemporaryDirectory() as d:\n"
+                "            globals()['test_same_name'](pathlib.Path(d))\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(audit_unittest_discover_parity(root)["passed"])
+
+        with tempfile.TemporaryDirectory() as td2:
+            root2 = pathlib.Path(td2)
+            tests_dir2 = root2 / "tests"
+            tests_dir2.mkdir()
+            (tests_dir2 / "test_globals_bad_arity.py").write_text(
+                "import unittest\n\n"
+                "def test_same_name(tmp_path):\n    assert tmp_path is not None\n\n"
+                "class TestGlobalsBad(unittest.TestCase):\n"
+                "    def test_same_name(self):\n"
+                "        globals()['test_same_name']()\n",
+                encoding="utf-8",
+            )
+            rep2 = audit_unittest_discover_parity(root2)
+            self.assertFalse(rep2["passed"])
+            self.assertEqual(rep2["blind_modules"][0]["unbridged_fixture_tests"], ["test_same_name"])
 
 
 if __name__ == "__main__":

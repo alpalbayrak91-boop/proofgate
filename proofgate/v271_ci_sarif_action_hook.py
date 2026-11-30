@@ -308,7 +308,20 @@ def audit_unittest_discover_parity(repo_root: Optional[pathlib.Path] = None) -> 
             for m_node in reachable_methods:
                 for sub in ast.walk(m_node):
                     if isinstance(sub, ast.Call):
+                        called_top: Optional[str] = None
                         if isinstance(sub.func, ast.Name) and sub.func.id in top_test_arity:
+                            called_top = sub.func.id
+                        elif (
+                            isinstance(sub.func, ast.Subscript)
+                            and isinstance(sub.func.value, ast.Call)
+                            and isinstance(sub.func.value.func, ast.Name)
+                            and sub.func.value.func.id == "globals"
+                            and isinstance(sub.func.slice, ast.Constant)
+                            and isinstance(sub.func.slice.value, str)
+                            and sub.func.slice.value in top_test_arity
+                        ):
+                            called_top = sub.func.slice.value
+                        if called_top is not None:
                             has_unpack = any(isinstance(a, ast.Starred) for a in sub.args) or any(
                                 kw.arg is None for kw in sub.keywords
                             )
@@ -317,9 +330,9 @@ def audit_unittest_discover_parity(repo_root: Optional[pathlib.Path] = None) -> 
                                 if has_unpack
                                 else len(sub.args) + sum(1 for kw in sub.keywords if kw.arg is not None)
                             )
-                            prev = direct_call_max_arity.get(sub.func.id, -1)
+                            prev = direct_call_max_arity.get(called_top, -1)
                             if provided > prev:
-                                direct_call_max_arity[sub.func.id] = provided
+                                direct_call_max_arity[called_top] = provided
                         if helper_has_dynamic_call:
                             for arg in sub.args:
                                 if isinstance(arg, ast.Name) and arg.id in top_test_arity:
