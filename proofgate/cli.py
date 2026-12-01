@@ -793,6 +793,38 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_hv.add_argument("--sarif-out", type=pathlib.Path, default=None)
     p_hv.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_par5 = sub.add_parser(
+        "check-decl-axiom-parity-v5",
+        aliases=["decl-axiom-parity-v5", "check-parity-v5", "parity-v5"],
+        help="Audit Lean 4 declaration-count and #print axioms parity via DeclAxiomParity v5.0.0 Hardened (D17-D22 closure)",
+    )
+    p_par5.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_par5.add_argument("--axioms-stdout", type=pathlib.Path, default=None, help="Path to Lean #print axioms stdout capture file")
+    p_par5.add_argument("--expected-count", type=int, default=None, help="Expected number of declared theorems (positive integer)")
+    p_par5.add_argument("--no-classical", action="store_true", help="Reject Classical.choice in #print axioms receipts")
+    p_par5.add_argument("--allow-phantom-receipts", action="store_true", help="Do not reject extra #print axioms receipts")
+    p_par5.add_argument("--allow-duplicate-receipts", action="store_true", help="Do not reject duplicate #print axioms receipts")
+    p_par5.add_argument("--self-test", dest="parity_v5_self_test", action="store_true", help="Run canonical DeclAxiomParity v5.0.0 self-test (D17-D22 + 10000 PBT)")
+    p_par5.add_argument("--adversarial-demo", dest="parity_v5_adv_demo", action="store_true", help="Run adversarial D17-D22 demo returning exit code 1")
+    p_par5.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
+    p_par5.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_par7 = sub.add_parser(
+        "check-parity-v7",
+        aliases=["parity-v7", "check-decl-axiom-parity-v7", "decl-axiom-parity-v7"],
+        help="Audit Lean 4 declaration-count and #print axioms parity via DeclAxiomParity v7.0.0 Hardened (D29-D34 closure)",
+    )
+    p_par7.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_par7.add_argument("--axioms-stdout", type=pathlib.Path, default=None, help="Path to Lean #print axioms stdout capture file")
+    p_par7.add_argument("--expected-count", type=int, default=None, help="Expected number of declared theorems (positive integer)")
+    p_par7.add_argument("--no-classical", action="store_true", help="Reject Classical.choice in #print axioms receipts")
+    p_par7.add_argument("--allow-phantom-receipts", action="store_true", help="Do not reject extra #print axioms receipts")
+    p_par7.add_argument("--allow-duplicate-receipts", action="store_true", help="Do not reject duplicate #print axioms receipts")
+    p_par7.add_argument("--self-test", dest="parity_v7_self_test", action="store_true", help="Run canonical DeclAxiomParity v7.0.0 self-test (D29-D34 + 10000 PBT)")
+    p_par7.add_argument("--adversarial-demo", dest="parity_v7_adv_demo", action="store_true", help="Run adversarial D29-D34 demo returning exit code 1")
+    p_par7.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
+    p_par7.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     p_par8 = sub.add_parser(
         "check-parity-v8",
         aliases=["check-decl-axiom-parity-v8", "decl-axiom-parity-v8"],
@@ -2599,6 +2631,259 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(json.dumps(res_g46, indent=2, ensure_ascii=False))
         return 0 if res_g46.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-decl-axiom-parity-v5", "decl-axiom-parity-v5", "check-parity-v5", "parity-v5"):
+        from .decl_axiom_parity_v5_hardened_gate import (
+            MODULE_VERSION_DECL_AXIOM_PARITY_V5,
+            export_decl_axiom_parity_sarif_v210 as export_v5_sarif,
+            run_self_test as run_v5_self_test,
+            verify_proof_decl_axiom_parity_v5,
+        )
+
+        if getattr(args, "parity_v5_adv_demo", False):
+            adv_src_v5 = chr(10).join([
+                "namespace AdvV5",
+                'def «a"b» : Nat := 0',
+                "axiom evil_d17 : False",
+                'def «c"d» : Nat := 0',
+                "theorem «hidden_d18» : True := trivial",
+                "theorem t1' : True := by decide +revert +native",
+                "@[csimp] theorem csimp_d22 : True = True := rfl",
+                "end AdvV5",
+                "",
+            ])
+            adv_out_v5 = "'AdvV5.t1' does not depend on any axioms" + chr(10)
+            out_uri_v5 = "formal/decl_axiom_parity_v5_adversarial_demo.lean"
+            res_v5 = verify_proof_decl_axiom_parity_v5(
+                adv_src_v5,
+                adv_out_v5,
+                expected_theorem_count=1,
+                allow_classical=not args.no_classical,
+                strict_phantom_receipts=not args.allow_phantom_receipts,
+                strict_duplicate_receipts=not args.allow_duplicate_receipts,
+            )
+            out_dict_v5 = res_v5.to_dict()
+            out_passed_v5 = bool(res_v5.verdict == "ACCEPT" and res_v5.passed is True)
+            sarif_v5 = export_v5_sarif(res_v5, artifact_uri=out_uri_v5)
+        elif getattr(args, "parity_v5_self_test", False) or (args.path is None and args.axioms_stdout is None):
+            st_v5 = run_v5_self_test()
+            ok_v5 = bool(st_v5.get("status") == "PASS" and st_v5.get("verdict") == "ACCEPT" and st_v5.get("chr36_count", 1) == 0)
+            out_dict_v5 = {
+                "verdict": "ACCEPT" if ok_v5 else "REJECT",
+                "passed": ok_v5,
+                "module_version": MODULE_VERSION_DECL_AXIOM_PARITY_V5,
+                "score_bps": 20000 if ok_v5 else 0,
+                "coverage_bps": 10000 if ok_v5 else 0,
+                "findings": [],
+                "certificate_sha256": hashlib.sha256(json.dumps(st_v5, sort_keys=True).encode("utf-8")).hexdigest(),
+                "self_test": st_v5,
+            }
+            out_uri_v5 = "formal/ProofGateCliCheckDeclAxiomParityV5Soundness.lean"
+            out_passed_v5 = ok_v5
+            sarif_v5 = export_v5_sarif(out_dict_v5, artifact_uri=out_uri_v5)
+        else:
+            if args.path is None:
+                return _emit_cli_error(
+                    "REJECT_MISSING_LEAN_PATH",
+                    "Missing Lean source path for check-decl-axiom-parity-v5",
+                    fmt=args.format,
+                    artifact_uri="unknown",
+                    suite_name="ProofGate.DeclAxiomParityV5",
+                    sarif_out=args.sarif_out,
+                )
+            if args.axioms_stdout is None:
+                return _emit_cli_error(
+                    "REJECT_MISSING_AXIOMS_STDOUT",
+                    "Missing --axioms-stdout file path for check-decl-axiom-parity-v5 (fail-closed)",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.DeclAxiomParityV5",
+                    sarif_out=args.sarif_out,
+                )
+            if args.expected_count is None or type(args.expected_count) is not int or args.expected_count <= 0:
+                return _emit_cli_error(
+                    "REJECT_INVALID_EXPECTED_COUNT",
+                    f"--expected-count must be a positive integer, got {args.expected_count!r}",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.DeclAxiomParityV5",
+                    sarif_out=args.sarif_out,
+                )
+            try:
+                lean_src_v5 = args.path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    f"Cannot read Lean file {args.path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.DeclAxiomParityV5",
+                    sarif_out=args.sarif_out,
+                )
+            try:
+                ax_src_v5 = args.axioms_stdout.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    f"Cannot read axioms stdout file {args.axioms_stdout}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(args.axioms_stdout),
+                    suite_name="ProofGate.DeclAxiomParityV5",
+                    sarif_out=args.sarif_out,
+                )
+            res_v5 = verify_proof_decl_axiom_parity_v5(
+                lean_src_v5,
+                ax_src_v5,
+                expected_theorem_count=args.expected_count,
+                allow_classical=not args.no_classical,
+                strict_phantom_receipts=not args.allow_phantom_receipts,
+                strict_duplicate_receipts=not args.allow_duplicate_receipts,
+            )
+            out_dict_v5 = res_v5.to_dict()
+            out_uri_v5 = str(args.path)
+            out_passed_v5 = bool(res_v5.verdict == "ACCEPT" and res_v5.passed is True)
+            sarif_v5 = export_v5_sarif(res_v5, artifact_uri=out_uri_v5)
+
+        raw_json_v5 = _strip_chr36(json.dumps(out_dict_v5, indent=2, ensure_ascii=False))
+        raw_sarif_v5 = _strip_chr36(json.dumps(sarif_v5, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(raw_sarif_v5 + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(raw_sarif_v5)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(out_dict_v5, suite_name="ProofGate.DeclAxiomParityV5")))
+        else:
+            print(raw_json_v5)
+        return 0 if out_passed_v5 else 1
+
+    if args.cmd in ("check-parity-v7", "parity-v7", "check-decl-axiom-parity-v7", "decl-axiom-parity-v7"):
+        from .decl_axiom_parity_v7_hardened_gate import (
+            MODULE_VERSION_DECL_AXIOM_PARITY_V7,
+            export_decl_axiom_parity_sarif_v210 as export_v7_sarif,
+            run_self_test as run_v7_self_test,
+            verify_proof_decl_axiom_parity_v7,
+        )
+
+        if getattr(args, "parity_v7_adv_demo", False):
+            adv_src_v7 = chr(10).join([
+                "import Lean",
+                "namespace AdvV7",
+                "def k_d31 := @Lean.addDecl",
+                "declare_syntax_cat mycat_d32",
+                "theorem u_hidden.{u} (α : Type u) (x : α) : x = x := sorry",
+                "theorem pub_t : True := trivial",
+                "end AdvV7",
+                "",
+            ])
+            adv_out_v7 = chr(10).join([
+                "/tmp/my dir/AdvV7.lean:5:0: info: 'AdvV7.u_hidden' depends on axioms: [sorryAx]",
+                "/tmp/my dir/AdvV7.lean:6:0: info: 'AdvV7.pub_t' does not depend on any axioms",
+                "",
+            ])
+            out_uri_v7 = "formal/decl_axiom_parity_v7_adversarial_demo.lean"
+            res_v7 = verify_proof_decl_axiom_parity_v7(
+                adv_src_v7,
+                adv_out_v7,
+                expected_theorem_count=1,
+                allow_classical=not args.no_classical,
+                strict_phantom_receipts=not args.allow_phantom_receipts,
+                strict_duplicate_receipts=not args.allow_duplicate_receipts,
+            )
+            out_dict_v7 = res_v7.to_dict()
+            out_passed_v7 = bool(res_v7.verdict == "ACCEPT" and res_v7.passed is True)
+            sarif_v7 = export_v7_sarif(res_v7, artifact_uri=out_uri_v7)
+        elif getattr(args, "parity_v7_self_test", False) or (args.path is None and args.axioms_stdout is None):
+            st_v7 = run_v7_self_test()
+            ok_v7 = bool(st_v7.get("status") == "PASS" and st_v7.get("verdict") == "ACCEPT" and st_v7.get("chr36_count", 1) == 0)
+            out_dict_v7 = {
+                "verdict": "ACCEPT" if ok_v7 else "REJECT",
+                "passed": ok_v7,
+                "module_version": MODULE_VERSION_DECL_AXIOM_PARITY_V7,
+                "score_bps": 20000 if ok_v7 else 0,
+                "coverage_bps": 10000 if ok_v7 else 0,
+                "findings": [],
+                "certificate_sha256": hashlib.sha256(json.dumps(st_v7, sort_keys=True).encode("utf-8")).hexdigest(),
+                "self_test": st_v7,
+            }
+            out_uri_v7 = "formal/ProofGateCliCheckParityV7Soundness.lean"
+            out_passed_v7 = ok_v7
+            sarif_v7 = export_v7_sarif(out_dict_v7, artifact_uri=out_uri_v7)
+        else:
+            if args.path is None:
+                return _emit_cli_error(
+                    "REJECT_MISSING_LEAN_PATH",
+                    "Missing Lean source path for check-parity-v7",
+                    fmt=args.format,
+                    artifact_uri="unknown",
+                    suite_name="ProofGate.DeclAxiomParityV7",
+                    sarif_out=args.sarif_out,
+                )
+            if args.axioms_stdout is None:
+                return _emit_cli_error(
+                    "REJECT_MISSING_AXIOMS_STDOUT",
+                    "Missing --axioms-stdout file path for check-parity-v7 (fail-closed)",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.DeclAxiomParityV7",
+                    sarif_out=args.sarif_out,
+                )
+            if args.expected_count is None or type(args.expected_count) is not int or args.expected_count <= 0:
+                return _emit_cli_error(
+                    "REJECT_INVALID_EXPECTED_COUNT",
+                    f"--expected-count must be a positive integer, got {args.expected_count!r}",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.DeclAxiomParityV7",
+                    sarif_out=args.sarif_out,
+                )
+            try:
+                lean_src_v7 = args.path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    f"Cannot read Lean file {args.path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.DeclAxiomParityV7",
+                    sarif_out=args.sarif_out,
+                )
+            try:
+                ax_src_v7 = args.axioms_stdout.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    f"Cannot read axioms stdout file {args.axioms_stdout}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(args.axioms_stdout),
+                    suite_name="ProofGate.DeclAxiomParityV7",
+                    sarif_out=args.sarif_out,
+                )
+            res_v7 = verify_proof_decl_axiom_parity_v7(
+                lean_src_v7,
+                ax_src_v7,
+                expected_theorem_count=args.expected_count,
+                allow_classical=not args.no_classical,
+                strict_phantom_receipts=not args.allow_phantom_receipts,
+                strict_duplicate_receipts=not args.allow_duplicate_receipts,
+            )
+            out_dict_v7 = res_v7.to_dict()
+            out_uri_v7 = str(args.path)
+            out_passed_v7 = bool(res_v7.verdict == "ACCEPT" and res_v7.passed is True)
+            sarif_v7 = export_v7_sarif(res_v7, artifact_uri=out_uri_v7)
+
+        raw_json_v7 = _strip_chr36(json.dumps(out_dict_v7, indent=2, ensure_ascii=False))
+        raw_sarif_v7 = _strip_chr36(json.dumps(sarif_v7, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(raw_sarif_v7 + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(raw_sarif_v7)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(out_dict_v7, suite_name="ProofGate.DeclAxiomParityV7")))
+        else:
+            print(raw_json_v7)
+        return 0 if out_passed_v7 else 1
 
     if args.cmd in ("check-parity-v8", "check-decl-axiom-parity-v8", "decl-axiom-parity-v8"):
         lean_src = args.path.read_text(encoding="utf-8")
