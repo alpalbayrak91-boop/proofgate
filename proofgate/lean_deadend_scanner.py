@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 OPERATOR_ID = "OP-K4-LEAN-DEADEND-TACTIC-SCOPE-VENDI-V21"
-SCANNER_VERSION = "2.1.0"
+SCANNER_VERSION = "2.3.0"
 LG_DEADEND_SCORE_MIN = 52000
 LG_DEADEND_FLOOR_PENALTY = -28000
 FORBIDDEN_CHAR = chr(36)
@@ -158,6 +158,14 @@ RULE_CATALOG: dict[str, dict[str, str]] = {
         "category": "axiom",
         "shortDescription": "Metaprogramming Declaration.axiomDecl injection detected in Lean source",
     },
+    "PG-DEADEND-TRUST-COMPILER": {
+        "category": "axiom",
+        "shortDescription": "Unverified compiler-reduction axiom (native_decide / ofReduceBool / ofReduceNat / trustCompiler)",
+    },
+    "PG-DEADEND-CODEGEN-OVERRIDE": {
+        "category": "axiom",
+        "shortDescription": "Code-generator runtime override attribute (implemented_by / csimp / extern) detected",
+    },
     "PG-DEADEND-LEX-UNTERMINATED": {
         "category": "lexical_integrity",
         "shortDescription": "Unterminated comment or string literal (fail-closed lexical guard)",
@@ -167,6 +175,23 @@ RULE_CATALOG: dict[str, dict[str, str]] = {
         "shortDescription": "Invisible Trojan Source BiDi/zero-width control character in Lean source",
     },
 }
+
+TRUST_COMPILER_CHAINS: frozenset[str] = frozenset(
+    {
+        "native_decide",
+        "Lean.Parser.Tactic.nativeDecide",
+        "ofReduceBool",
+        "Lean.ofReduceBool",
+        "ofReduceNat",
+        "Lean.ofReduceNat",
+        "trustCompiler",
+        "Lean.trustCompiler",
+    }
+)
+
+CODEGEN_OVERRIDE_ATTRS: frozenset[str] = frozenset(
+    {"implemented_by", "implementedBy", "csimp", "extern"}
+)
 
 SORRYAX_CHAINS: frozenset[str] = frozenset(
     {
@@ -800,6 +825,7 @@ def scan_lean_text(source: str, file_label: str = "<memory>") -> list[DeadendFin
     in_macro_or_elab_decl = False
     tactic_by_depths: list[int] = []
     syntax_quote_depths: list[int] = []
+    attr_bracket_depths: list[int] = []
     i = 0
     m = len(tokens)
     while i < m:
@@ -816,6 +842,28 @@ def scan_lean_text(source: str, file_label: str = "<memory>") -> list[DeadendFin
                 syntax_quote_depths.pop()
             else:
                 break
+        while attr_bracket_depths and tok.bracket_depth <= attr_bracket_depths[-1]:
+            if tok.text == "]" and tok.bracket_depth == attr_bracket_depths[-1]:
+                attr_bracket_depths.pop()
+                break
+            if tok.bracket_depth < attr_bracket_depths[-1]:
+                attr_bracket_depths.pop()
+            else:
+                break
+        if (
+            tok.text == "@"
+            and (i + 1) < m
+            and tokens[i + 1].text == "["
+            and tok.end_offset == tokens[i + 1].start_offset
+        ):
+            attr_bracket_depths.append(tokens[i + 1].bracket_depth)
+        elif (
+            tok.kind == "IDENT"
+            and norm == "attribute"
+            and (i + 1) < m
+            and tokens[i + 1].text == "["
+        ):
+            attr_bracket_depths.append(tokens[i + 1].bracket_depth)
 
         if (
             tok.text == "`"
@@ -1128,6 +1176,59 @@ def scan_lean_text(source: str, file_label: str = "<memory>") -> list[DeadendFin
                     i = max(i + 1, chain_end)
                     continue
 
+            # 4. RT11: native_decide / ofReduceBool / ofReduceNat / trustCompiler
+            if (
+                not adj_quote
+                and not adj_dot_enum
+                and (
+                    norm_chain in TRUST_COMPILER_CHAINS
+                    or norm in ("native_decide", "ofReduceBool", "ofReduceNat", "trustCompiler")
+                )
+            ):
+                tok_disp = raw_chain if norm_chain in TRUST_COMPILER_CHAINS else tok.text
+                findings.append(
+                    DeadendFinding(
+                        file=file_label,
+                        line=tok.line,
+                        column=tok.column,
+                        rule_id="PG-DEADEND-TRUST-COMPILER",
+                        category="axiom",
+                        token=tok_disp,
+                        message=(
+                            f"Compiler-trust reduction `{tok_disp}` introduces `Lean.trustCompiler` "
+                            "without compiler warnings under `--trust=0 -DwarningAsError=true`"
+                        ),
+                        snippet=_snippet(tok.line),
+                    )
+                )
+                i = max(i + 1, chain_end if norm_chain in TRUST_COMPILER_CHAINS else (i + 1))
+                continue
+
+            # 5. RT12: @[implemented_by ...] / @[csimp] / @[extern ...] inside attribute brackets
+            if (
+                len(attr_bracket_depths) > 0
+                and not adj_quote
+                and not adj_dot_enum
+                and norm in CODEGEN_OVERRIDE_ATTRS
+            ):
+                findings.append(
+                    DeadendFinding(
+                        file=file_label,
+                        line=tok.line,
+                        column=tok.column,
+                        rule_id="PG-DEADEND-CODEGEN-OVERRIDE",
+                        category="axiom",
+                        token=tok.text,
+                        message=(
+                            f"Attribute `@[{tok.text}]` overrides runtime codegen reduction and breaks "
+                            "`native_decide` soundness under `--trust=0 -DwarningAsError=true`"
+                        ),
+                        snippet=_snippet(tok.line),
+                    )
+                )
+                i += 1
+                continue
+
         i += 1
 
     findings.sort(key=lambda f: (f.file, f.line, f.column, f.rule_id))
@@ -1376,6 +1477,8 @@ def run_self_test() -> dict[str, Any]:
         ("p10_meta_axiom", "def f := Lean.Declaration.axiomDecl" + nl, "PG-DEADEND-AXIOM-META"),
         ("p11_unclosed_comment", "/- outer /- nested -/ still open" + nl, "PG-DEADEND-LEX-UNTERMINATED"),
         ("p12_trojan_bidi", "theorem t : 1 = 1 := " + bidi_rlo + "rfl" + nl, "PG-DEADEND-TROJAN-BIDI"),
+        ("p13_rt11_trust_compiler", "theorem t : true = true := by native_decide" + nl, "PG-DEADEND-TRUST-COMPILER"),
+        ("p14_rt12_codegen_override", "def f := true" + nl + "@[implemented_by f] def g := false" + nl, "PG-DEADEND-CODEGEN-OVERRIDE"),
     ]
     probe_vectors: list[list[float]] = []
     all_probes_caught = True
