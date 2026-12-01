@@ -1,0 +1,135 @@
+{
+  "account": "faruki985310",
+  "canonicalization": "RFC8785-JCS",
+  "ed25519_public_key_hex": "20f89a5045e152e9694af6c9e7022249fa5bb8604f241b64375ba4433be28975",
+  "leaves": [
+    {
+      "ed25519_signature_hex": "d088fced7c5cacdcf541c2842fb36f994f3037fb424cee896d4db38e4be57d0509ca0b0a1c13bb6f62af1c037eba0617ef6c99ba99ce9bbbe9b6c0dcdcb6470f",
+      "jcs_sha256": "14c077a3306a75d8f916300e4642bff7bb62015466a3d7b67d899b8f10f81d88",
+      "leaf_index": 0,
+      "payload": {
+        "decide_used_only_on_finite_witnesses": [
+          "AlpessFreightBaileyCavallo50.vcg50_green_laffont_strong_bb_refuted",
+          "AlpessFreightBaileyCavallo50.naive_failsafe_rebate_breaks_dsic_50",
+          "AlpessFreightBaileyCavallo50.guo50_twoslot_94pct_witness",
+          "AlpessFreightBaileyCavallo50.omega_finite_sequence_witnesses"
+        ],
+        "kernel_replay_code": "KERNEL_REPLAY_ACCEPT",
+        "kernel_replay_verdict": "ACCEPT",
+        "leaf_type": "PROOFGATE_LEAN4_TRUST0_BAILEY_CAVALLO_RECEIPT",
+        "lean_bytes": 63476,
+        "lean_file": "formal/AlpessFreightGraph50BaileyCavalloOmega.lean",
+        "lean_rc": 0,
+        "lean_sha256": "83f5505fac76c73b084089214a0ee0b56451de451875126c8d03499b6327905c",
+        "lean_trust_level": 0,
+        "leanchecker_rc": 0,
+        "package_code": "HIBRIT-KESIF-202611301335-FB72E1",
+        "print_axioms_coverage_bps": 10000,
+        "public_printed_theorem_count": 25,
+        "static_primary_code": "QED_ACCEPT",
+        "static_verdict": "ACCEPT",
+        "theorem_count_total": 68,
+        "toolchain": "leanprover--lean4---v4.36.0",
+        "topic_id": "KONU-8-ALPESS-PLATFORM"
+      },
+      "rfc6962_audit_path": [
+        "2fe7a8b892868f074adddfac859a62103d92ffd180c5c4671d7bf322c7c6b387",
+        "552638b599b37d40e4d3c7ca94465a8a1caf50741f99fd15db19c8fdd912b3e4"
+      ]
+    },
+    {
+      "ed25519_signature_hex": "aaad71b3fdeec8cda9647936a08cbe87eda94280bb5a94f242295e2783e8942e91c5a271973af588ba162ba68b2286660dd38627fc8d5c02cc393bff2e18310a",
+      "jcs_sha256": "5464bea5dbdfb8916563d6c456a24da1fe3b950bc8949e300dec75376a0b76d2",
+      "leaf_index": 1,
+      "payload": {
+        "leaf_type": "ALPESS_BAILEY_CAVALLO_50NODE_SIMULATION",
+        "simulation": {
+          "corridor_edge_count": 196,
+          "dsic_trials": 1000,
+          "dsic_violations": 0,
+          "guo_50hub_2slot_worst_case": {
+            "escrow_basis_shares": 60000,
+            "escrow_usd": "12.00 USD",
+            "gross_basis_shares": 1000000,
+            "gross_usd": "200.00 USD",
+            "rebate_basis_shares": 940000,
+            "rebate_usd": "188.00 USD",
+            "redistribution_ratio_pct": 94
+          },
+          "hub_count": 50,
+          "ir_violations": 0,
+          "red_team_naive_failsafe_counterexample": {
+            "dsic_violation_gain_cents": 4000,
+            "dsic_violation_gain_usd": "40.00 USD",
+            "shaded_gross_clarke_cents": 170000,
+            "shaded_hub0_utility_cents": 104000,
+            "truthful_gross_clarke_cents": 0,
+            "truthful_hub0_utility_cents": 100000,
+            "truthful_raw_subgame_rebate_cents": 12000
+          },
+          "unconditional_bb_violations": 0
+        }
+      },
+      "rfc6962_audit_path": [
+        "06d02c59fd40a9a394fed33770beda91f99daf115f21ab5417b161f56a143929",
+        "552638b599b37d40e4d3c7ca94465a8a1caf50741f99fd15db19c8fdd912b3e4"
+      ]
+    },
+    {
+      "ed25519_signature_hex": "49b91bcdc00f3d705834b86558f5378293eb38f1680e973542aa98504470115c280e3b59e3cfb5fb6dc57f9db8b8342019b432a6432f5f662f39c3b21b1ca809",
+      "jcs_sha256": "c85f1c1b852e007b854a550f3e7028d0ab8dc2111d1504296fa85878849f5a77",
+      "leaf_index": 2,
+      "payload": {
+        "leaf_type": "OMEGA_LEAN_4TIER_EULERIAN_HIERARCHY",
+        "omega_lean": {
+          "charpoly": "x^3 - 8*x^2 + 16*x - 8 = (x - 2)*(x^2 - 6*x + 4)",
+          "oeis_local_392167_matches": 0,
+          "oeis_web_matches": 0,
+          "tier0_no2cycle_OEIS_A124696_m1_to_6": [
+            3,
+            7,
+            15,
+            35,
+            83,
+            199
+          ],
+          "tier1_cap1_OEIS_A061703_m1_to_6": [
+            4,
+            12,
+            34,
+            108,
+            344,
+            1104
+          ],
+          "tier3_eulerian_50node_bw49_decimal": "170317209140563930298726101966389248",
+          "tier3_eulerian_OEIS_candidate_m1_to_12": [
+            8,
+            32,
+            152,
+            768,
+            3968,
+            20672,
+            108032,
+            565248,
+            2958848,
+            15491072,
+            81108992,
+            424685568
+          ]
+        }
+      },
+      "rfc6962_audit_path": [
+        "657e576cc02396de937ad90752839870a6482a7dff12c41f77359f135faa89d6"
+      ]
+    }
+  ],
+  "merkle_root_ed25519_signature_hex": "aba4c28446eebd05f399bbc2b6ae3bff0cb14873d16a1ed8b37855016450bb78e052b7af3916475bda1cdb5decf01d6e792ea9123ebf1655ed88877e83cd120d",
+  "merkle_root_hex": "b496a1847fe26893b2bea7d3d68fbcedceed7bc20ba55993f32d4e831990d074",
+  "merkle_standard": "RFC6962-SHA256",
+  "merkle_tree_size": 3,
+  "package_code": "HIBRIT-KESIF-202611301335-FB72E1",
+  "runtime_cost_usd": "0.00 USD",
+  "schema": "alplab.proofgate.ed25519.bailey_cavallo.v1",
+  "signature_algorithm": "RFC8032-Ed25519",
+  "topic_id": "KONU-8-ALPESS-PLATFORM"
+}
