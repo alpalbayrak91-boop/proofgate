@@ -532,4 +532,36 @@ theorem t22_v22_monotone_refines_v21
 #print axioms t21_rt10_macro_elab_decl_always_flagged
 #print axioms t22_v22_monotone_refines_v21
 
+
+def moduleGateV23 (v22Flagged hasTrustCompiler hasCodegenOverride : Bool) : Bool :=
+  v22Flagged || hasTrustCompiler || hasCodegenOverride
+
+theorem t23_rt11_trust_compiler_always_flagged
+    (v22Flagged hasCodegenOverride : Bool) :
+    moduleGateV23 v22Flagged true hasCodegenOverride = true :=
+  Bool.casesOn (motive := fun a => moduleGateV23 a true hasCodegenOverride = true) v22Flagged rfl rfl
+
+theorem t24_rt12_codegen_override_always_flagged
+    (v22Flagged hasTrustCompiler : Bool) :
+    moduleGateV23 v22Flagged hasTrustCompiler true = true :=
+  Bool.casesOn (motive := fun a => moduleGateV23 a hasTrustCompiler true = true) v22Flagged
+    (Bool.casesOn (motive := fun b => moduleGateV23 false b true = true) hasTrustCompiler rfl rfl)
+    rfl
+
+theorem t25_v23_clean_excludes_trust_compiler_and_codegen
+    (v22Flagged hasTrustCompiler hasCodegenOverride : Bool)
+    (hClean : moduleGateV23 v22Flagged hasTrustCompiler hasCodegenOverride = false) :
+    v22Flagged = false ∧ hasTrustCompiler = false ∧ hasCodegenOverride = false := by
+  cases v22Flagged <;> cases hasTrustCompiler <;> cases hasCodegenOverride <;>
+    first | exact ⟨rfl, rfl, rfl⟩ | cases hClean
+
+theorem t26_v23_monotone_refines_v22
+    (hasTrustCompiler hasCodegenOverride : Bool) :
+    moduleGateV23 true hasTrustCompiler hasCodegenOverride = true := rfl
+
+#print axioms t23_rt11_trust_compiler_always_flagged
+#print axioms t24_rt12_codegen_override_always_flagged
+#print axioms t25_v23_clean_excludes_trust_compiler_and_codegen
+#print axioms t26_v23_monotone_refines_v22
+
 end AlpLab.ProofGate.Eylem584ScanLeanDeadend

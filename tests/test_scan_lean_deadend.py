@@ -427,7 +427,7 @@ class TestSampleFixtureAndCommittedArtifacts(unittest.TestCase):
         st = scanner.run_self_test()
         self.assertEqual(st["status"], "PASS")
         self.assertEqual(st["verdict"], "ACCEPT")
-        self.assertEqual(st["vendi_vs2"], 12.0)
+        self.assertEqual(st["vendi_vs2"], 14.0)
         self.assertEqual(st["clone_vendi_vs2"], 1.0)
         self.assertEqual(st["gate_5ring_bps"], 68000)
 
@@ -482,6 +482,27 @@ class TestSampleFixtureAndCommittedArtifacts(unittest.TestCase):
         self.assertIn("leanchecker Eylem584ScanLeanDeadendSoundness", ci_yml)
         self.assertNotIn(chr(36), ci_yml)
 
+
+    def test_31_rt11_trust_compiler_and_of_reduce_bool_caught(self) -> None:
+        src = (
+            "theorem a : true = true := by native_decide\n"
+            "def b := Lean.ofReduceBool\n"
+            "def c := Lean.ofReduceNat\n"
+        )
+        res = scanner.scan_lean_text(src, "rt11.lean")
+        self.assertEqual([f.rule_id for f in res], ["PG-DEADEND-TRUST-COMPILER"] * 3)
+
+    def test_32_rt12_implemented_by_csimp_extern_caught_without_ident_fp(self) -> None:
+        src = (
+            "def evil (_ : Nat) : Bool := true\n"
+            "@[implemented_by evil] def spec (_ : Nat) : Bool := false\n"
+            "@[csimp] theorem bad_eq : @id = @id := rfl\n"
+            '@[extern "c_fn"] opaque extFn : Nat -> Nat\n'
+            "def extern_helper (csimp_flag : Nat) : Nat := csimp_flag\n"
+        )
+        res = scanner.scan_lean_text(src, "rt12.lean")
+        self.assertEqual([f.rule_id for f in res], ["PG-DEADEND-CODEGEN-OVERRIDE"] * 3)
+        self.assertEqual([f.line for f in res], [2, 3, 4])
 
 if __name__ == "__main__":
     unittest.main()
