@@ -251,7 +251,7 @@ def replay_lean_kernel(
                 findings=[{"code": "REJECT_LEANCHECKER_REPLAY", "line": 1, "col": 1, "message": err_msg[:500]}],
                 stdout_excerpt=(k_proc.stdout or "")[:800],
                 stderr_excerpt=err_msg[:800],
-                stdout_full=(k_proc.stdout or ""),
+                stdout_full=((c_proc.stdout or "") + ((chr(10) + k_proc.stdout) if k_proc.stdout else "")),
             )
 
     return KernelReplayResult(
