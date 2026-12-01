@@ -499,8 +499,9 @@ class TestDiffGateV3Hardened(unittest.TestCase):
         self.assertEqual(rk.verdict, "ACCEPT", rk.stderr_excerpt)
         self.assertEqual(rk.lean_rc, 0)
         self.assertEqual(rk.leanchecker_rc, 0)
-        self.assertNotIn("sorryAx", rk.stdout_excerpt)
-        p8 = verify_proof_decl_axiom_parity_v8(src, rk.stdout_excerpt, 19)
+        full_out = rk.stdout_full or rk.stdout_excerpt
+        self.assertNotIn("sorryAx", full_out)
+        p8 = verify_proof_decl_axiom_parity_v8(src, full_out, 19)
         self.assertTrue(p8.passed, p8.findings)
         self.assertEqual(p8.actual_theorem_count, 19)
         self.assertEqual(p8.matched_receipt_count, 19)
@@ -514,6 +515,20 @@ class TestDiffGateV3Hardened(unittest.TestCase):
         ):
             data = (REPO_ROOT / rel).read_text(encoding="utf-8")
             self.assertNotIn(chr(36), data, f"Forbidden chr(36) found in {rel}")
+
+    def test_36_full_19_theorem_print_axioms_exceeds_800_chars_and_passes_v8_parity(self) -> None:
+        lean_path = REPO_ROOT / "formal" / "ProofGateDiffGateV3HardenedSoundness.lean"
+        src = lean_path.read_text(encoding="utf-8")
+        theorem_names = [line.split()[1] for line in src.splitlines() if line.startswith("theorem ")]
+        self.assertEqual(len(theorem_names), 19)
+        simulated_stdout = "".join(f"'ProofGate.DiffGateV3.{name}' does not depend on any axioms\n" for name in theorem_names)
+        self.assertGreater(len(simulated_stdout), 800)
+        self.assertFalse(verify_proof_decl_axiom_parity_v8(src, simulated_stdout[:800], 19).passed)
+        p8_full = verify_proof_decl_axiom_parity_v8(src, simulated_stdout, 19)
+        self.assertTrue(p8_full.passed, p8_full.findings)
+        self.assertEqual(p8_full.actual_theorem_count, 19)
+        self.assertEqual(p8_full.matched_receipt_count, 19)
+        self.assertEqual(p8_full.score_bps, 20000)
 
 
 if __name__ == "__main__":
