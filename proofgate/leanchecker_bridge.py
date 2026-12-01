@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Official Lean 4 C++ independent kernel replay bridge (lean -R + leanchecker).
 
 Combines static AST/spec-faithfulness verification with Lean's external C++ .olean

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G84: CrossCheck I Integer-Only Farkas & Tropical (max,+) Cost Certificate
 + AbCD Confidence-Weighted Equivalence Debate + Leave-One-Out VAS_2 AST Gate.
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G76 (v0.76.2): Hardened Confluent Bottom-Up AC-Multiset E-Graph Canonicalizer,
 Fail-Closed GapScore (Demand x Defensibility) Evolutionary Selector, PSD-Verified Vendi VS_2 /
 Exact O(N) VAS_2, Lean 4 Kernel-vs-Native Trust-Boundary Gate, and Zero-Call 6-Ring Gate.

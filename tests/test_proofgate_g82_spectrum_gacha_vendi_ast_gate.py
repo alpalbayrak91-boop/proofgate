@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Verification test suite for ProofGate G82 (SPECTRUM + Gacha + VS_2/VAS_2 + /audit/g82 router)."""
 from __future__ import annotations
 

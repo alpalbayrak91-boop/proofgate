@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Comprehensive unit, adversarial, PBT, CLI, MCP, and Lean --trust=0 tests for Layer 6 TrajectoryDIFCGate."""
 from __future__ import annotations
 

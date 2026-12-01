@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate 3-Valued Epistemic Authorization + 2-Point Convex Mixture e-BH Admission Gate.
 
 Implements anytime-valid skill/claim portfolio admission combining:

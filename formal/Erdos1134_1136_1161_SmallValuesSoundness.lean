@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-
 AlpLab KONU-3-LEAN4-META-DENETIM — IS-GUNDEM-01
 Erdős #1134, #1136, #1161 Pure-Init Lean 4.36.0 Soundness & Exact Small-Value Certificate

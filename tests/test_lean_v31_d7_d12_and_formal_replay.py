@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Zero-dependency unittest suite for LeanGate v3.1.0 (D7..D12 closure) & CI Lean 4.36.0 formal replay."""
 from __future__ import annotations
 

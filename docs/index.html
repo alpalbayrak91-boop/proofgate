@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; img-src 'self' data:; style-src 'sha256-+7af5Mf4LTUJ8BrIvfDIIZCM0Pg3x5jJ19vw9H+U2Sw='; script-src 'sha256-TQ8z07fdY4XfLZicVmerCe8/rXJ1ABhQfFH1FH6dTeY='">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; img-src 'self' data:; style-src 'sha256-etym8cT7SqerDiKRZEXp4/ff8lOlwUnRFTZ+d9ZrdoA='; script-src 'sha256-TQ8z07fdY4XfLZicVmerCe8/rXJ1ABhQfFH1FH6dTeY='">
   <title>ProofGate v1.0 Omni-Gate — Interactive Verification Studio</title>
   <style>:root{--bg:#090d16;--panel:#111827;--panel2:#0d1424;--line:#24324d;--ink:#eef4ff;--muted:#9aa9c4;--acc:#38bdf8;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444;--violet:#a78bfa}
 *{box-sizing:border-box}
@@ -54,11 +54,15 @@ th,td{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left;vertic
 th{color:var(--muted);font-weight:700;background:#0b1220}
 svg.viz{width:100%;height:auto;background:#060a12;border:1px solid var(--line);border-radius:9px;display:block;margin-top:10px}
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-.foot{color:var(--muted);font-size:.78rem;margin-top:16px;text-align:center}</style>
+.foot{color:var(--muted);font-size:.78rem;margin-top:16px;text-align:center}
+.skip-link{position:absolute;left:-9999px;top:auto;width:1px;height:1px;overflow:hidden}
+.skip-link:focus{position:static;width:auto;height:auto;display:inline-block;padding:8px 12px;margin:0 0 12px;background:var(--acc);color:#061224;font-weight:700;border-radius:8px;text-decoration:none}
+a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--acc);outline-offset:2px}</style>
 </head>
 <body>
 <div class="shell">
-  <section class="hero">
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+  <header class="hero">
     <h1>ProofGate v1.0 Omni-Gate — Interactive Verification Studio</h1>
     <p class="lead">Zero-dependency deterministic verification combining Lean 4 faithfulness/vacuity/PR-diff gating, static Python AST sandboxing, RFC 8785 JCS + RFC 6962 inclusion &amp; consistency proofs, SLSA Provenance v1.0 DSSEv1 attestations, SARIF v2.1.0 export, and non-compensatory multi-agent evaluation.</p>
     <div class="badges">
@@ -67,7 +71,7 @@ svg.viz{width:100%;height:auto;background:#060a12;border:1px solid var(--line);b
       <span class="badge">0 External CDNs / 0 Network Calls</span>
       <span class="badge ok">16 Lean 4 Soundness Theorems (0 incomplete proofs)</span>
     </div>
-  </section>
+  </header>
 
   <nav class="tabs" aria-label="Verification Studio Modules">
     <button class="tab active" type="button" data-panel="panelLean">1. Lean 4 Gate &amp; Vacuity</button>
@@ -77,6 +81,7 @@ svg.viz{width:100%;height:auto;background:#060a12;border:1px solid var(--line);b
     <button class="tab" type="button" data-panel="panelMatrix">5. Competitor Matrix</button>
   </nav>
 
+  <main id="main-content">
   <section id="panelLean" class="panel active">
     <div class="card">
       <h2>Lean 4 Specification-Faithfulness, Lexer &amp; Vacuity Checker</h2>
@@ -102,7 +107,7 @@ theorem add_pos_ok (a b : Nat) (ha : 0 &lt; a) : 0 &lt; a + b := by
 
 #print axioms add_pos_ok</textarea>
       <table>
-        <thead><tr><th>SARIF Rule</th><th>Code</th><th>UTF-16 Location</th><th>Diagnostic</th></tr></thead>
+        <thead><tr><th scope="col">SARIF Rule</th><th scope="col">Code</th><th scope="col">UTF-16 Location</th><th scope="col">Diagnostic</th></tr></thead>
         <tbody id="leanTable"></tbody>
       </table>
     </div>
@@ -124,7 +129,7 @@ theorem add_pos_ok (a b : Nat) (ha : 0 &lt; a) : 0 &lt; a + b := by
         total += x * x
     return total</textarea>
       <table>
-        <thead><tr><th>SARIF Rule</th><th>Code</th><th>Location</th><th>Diagnostic</th></tr></thead>
+        <thead><tr><th scope="col">SARIF Rule</th><th scope="col">Code</th><th scope="col">Location</th><th scope="col">Diagnostic</th></tr></thead>
         <tbody id="astTable"></tbody>
       </table>
     </div>
@@ -137,7 +142,7 @@ theorem add_pos_ok (a b : Nat) (ha : 0 &lt; a) : 0 &lt; a + b := by
       <div class="grid2">
         <div>
           <label for="merkleLeaves">Receipt Payloads (1 JSON/text record per line; JCS canonicalized)</label>
-          <textarea id="merkleLeaves">{"event":"lean_checked","status":"QED_ACCEPT","cost_usd":"0.00"}
+          <textarea id="merkleLeaves" aria-label="RFC 6962 Merkle leaves JSON lines">{"event":"lean_checked","status":"QED_ACCEPT","cost_usd":"0.00"}
 {"event":"ast_checked","status":"AST_SAFE_ACCEPT","cost_usd":"0.00"}
 {"event":"diff_checked","status":"DIFF_EQUIV_ACCEPT","renamed":1}
 {"event":"eval_fleet","wilson_lcb_bps":8120,"cusum_quarantined":false}</textarea>
@@ -195,12 +200,12 @@ theorem add_pos_ok (a b : Nat) (ha : 0 &lt; a) : 0 &lt; a + b := by
       <table>
         <thead>
           <tr>
-            <th>Capability</th>
-            <th>ProofGate v1.0 Omni-Gate</th>
-            <th>Semgrep / CodeQL</th>
-            <th>Sigstore / in-toto / SLSA</th>
-            <th>lean4checker / SafeVerify</th>
-            <th>Inspect AI / Promptfoo</th>
+            <th scope="col">Capability</th>
+            <th scope="col">ProofGate v1.0 Omni-Gate</th>
+            <th scope="col">Semgrep / CodeQL</th>
+            <th scope="col">Sigstore / in-toto / SLSA</th>
+            <th scope="col">lean4checker / SafeVerify</th>
+            <th scope="col">Inspect AI / Promptfoo</th>
           </tr>
         </thead>
         <tbody>

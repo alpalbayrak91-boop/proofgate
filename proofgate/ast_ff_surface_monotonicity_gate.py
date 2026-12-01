@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate AST Fast-Forward & Auto-Publish Surface Monotonicity Gate (PG-AST-FFSM v1.0.0).
 
 Closes the structural blind spots uncovered during EYLEM-623-11301350 and EYLEM-623-OTOYAYIN-FFSM-WIRE:

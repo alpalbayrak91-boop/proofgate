@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit, PBT, and CLI tests for non-compensatory agent evaluation, Wilson LCB, Page-CUSUM, and CLI."""
 from __future__ import annotations
 

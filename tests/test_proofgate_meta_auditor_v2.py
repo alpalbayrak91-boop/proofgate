@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """
 tests/test_proofgate_meta_auditor_v2.py
 Unit & Property-Based Test Suite for IS-AALPESS-BB3844 (ProofGate Meta-Auditor v2).

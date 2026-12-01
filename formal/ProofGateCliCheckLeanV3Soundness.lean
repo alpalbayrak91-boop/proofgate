@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
   AlpLab Bulut MCP -- KONU-3-LEAN4-META-DENETIM
   ProofGate CLI `check-lean-v3` Soundness (Exit-Code Parity, Fail-Closed File/chr36/D1-D6, Format Invariance)

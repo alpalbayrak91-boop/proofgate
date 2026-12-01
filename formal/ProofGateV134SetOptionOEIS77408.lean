@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate v13.4.2: Hardened Fail-Closed `set_option` CLI-Override Guard,
 6-Ring Supermodular Certification Gate & OEIS A077408 Soundness

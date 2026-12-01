@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Zero-dependency unittest CLI integration tests for ProofGate check-parity-v8 (DeclAxiomParity v8.0.0, D35-D40)."""
 
 from __future__ import annotations

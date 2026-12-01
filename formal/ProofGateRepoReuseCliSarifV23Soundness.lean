@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 # ProofGate RepoReuse AST v2.3.0, IaI Delegation & SARIF PG-REPOR-001..004 Soundness
 

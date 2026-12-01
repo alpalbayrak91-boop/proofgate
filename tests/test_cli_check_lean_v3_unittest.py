@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Zero-dependency stdlib unittest suite for ProofGate CLI check-lean-v3 subcommand."""
 from __future__ import annotations
 

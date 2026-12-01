@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """SARIF v2.1.0 exporter compatible with GitHub Code Scanning and VS Code SARIF Viewer (Core v1.9 Trilogy-4 + PG-33 + G78 + v13.4 SetOption)."""
 from __future__ import annotations
 

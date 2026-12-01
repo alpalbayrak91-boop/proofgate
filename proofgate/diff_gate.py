@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 r"""ProofGate DiffGate v2.3: Hardened Lean 4 PR Specification Diff Gate.
 
 Closes D1..D8, PG-DL-U1..U3/U6, and PG-DG-V23-D1..D4:

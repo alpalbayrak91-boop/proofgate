@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate AgentEval v3.0.0 Hardened Multi-Agent Trajectory & Fleet Gate.
 
 Closes 6 live structural defects (PG-EVAL-V3-D1..D6) reproduced on

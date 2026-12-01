@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """IS-AMAHOKA-AA65AA: Universal Pure-Init formal/*.lean --trust=0 + 0 sorryAx + leanchecker gate.
 
 Builds on BLG-81F11F44 (INV-10 transitive axiom audit), BLG-DC5842AF (public theorem sync),

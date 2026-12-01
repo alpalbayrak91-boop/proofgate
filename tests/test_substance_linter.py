@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Tests for ProofGate v1.4.0 Lean 4 mathematical substance & non-tautology linter."""
 from __future__ import annotations
 

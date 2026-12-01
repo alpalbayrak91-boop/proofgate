@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 r"""ProofGate Declaration-Count & Axiom-Safety Parity Gate (v4.0.0 Hardened).
 
 KONU-3-LEAN4-META-DENETIM deliverable (FLEX-202611281742-BA5F58).

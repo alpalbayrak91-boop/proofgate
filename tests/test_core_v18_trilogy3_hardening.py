@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Regression and adversarial tests for ProofGate Core v1.8 Trilogy-3 Hardening (PG-DIFF-D1..D3, PG-ACT-D1..D3, PG-CLI-D1..D3)."""
 from __future__ import annotations
 

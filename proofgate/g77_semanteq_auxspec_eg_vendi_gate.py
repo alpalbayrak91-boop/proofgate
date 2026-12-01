@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G77 (v0.77.0) Package Module: SemantEq-ProofAudit, Entailment-Graph Frontier & Residue,
 AuXSpec Executable-Postcondition Agreement, Zero-Preserving Vendi VS_2/VAS_2, CLI (check-g77),
 and Cloud Run HTTP (/v1/audit/g77, /v1/audit/g77/sarif, /v1/audit/g77/health) Gate.

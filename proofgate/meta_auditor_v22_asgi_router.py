@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate Meta-Auditor v2.2 Cloud Run / ASGI Router & IS-APARSKA-DB5089 Empirical Benchmark.
 
 Package: EYLEM-18776-11301950 (KONU-4-ONCU-ARGE-VITRIN / ProofGate)

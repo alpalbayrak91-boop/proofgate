@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Reproducible 120-Trajectory Benchmark (AgentTrajectoryBench-120) for ProofGate v2.0.0 Layer 6.
 
 Generates and evaluates 120 deterministic multi-step autonomous agent trajectories:

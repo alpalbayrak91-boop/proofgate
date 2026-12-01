@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Deterministic Lean 4 mathematical substance & non-tautology linter (ProofGate v1.4.0)."""
 from __future__ import annotations
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """
 Pytest suite for AlpLab IS-GUNDEM-01: Erdos #1134, #1136, and #1161 small-value sequences.
 Cost: 0.0000 USD.

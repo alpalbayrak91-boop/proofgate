@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 # ProofGate v2.7.1 CI, SARIF v2.1.0 Strict Root & Action Hook Soundness
 Package: SAAT-fsporkulubu9-202611300520

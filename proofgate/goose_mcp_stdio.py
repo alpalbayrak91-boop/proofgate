@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate for goose — Zero-dependency MCP JSON-RPC 2.0 stdio extension.
 
 Provides deterministic, fail-closed security and formal verification gates for

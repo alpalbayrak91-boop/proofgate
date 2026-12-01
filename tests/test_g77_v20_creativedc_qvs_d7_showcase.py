@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Comprehensive verification suite for ProofGate G77 v2.0.0 + KONU-4 CreativeDC/IaI qVS_2 & D7a..D7c."""
 from __future__ import annotations
 

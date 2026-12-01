@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate G77 (v0.77.0) Formal Soundness Proofs (Pure Init, Lean 4.36.0, 0 sorryAx).
 Covers:

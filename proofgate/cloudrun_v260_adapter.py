@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Zero-deletion Cloud Run adapter for ProofGate-Live v2.6.0 Unified Router.
 
 Package: FLEX-202611291416-EEA09B | Topic: KONU-4-ONCU-ARGE-VITRIN

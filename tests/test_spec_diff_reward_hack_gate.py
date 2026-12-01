@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit tests for ProofGate v3.2 spec_diff_reward_hack_gate and proofgate-formal-gate skill."""
 from __future__ import annotations
 

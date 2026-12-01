@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 # ProofGate-Live v2.5.0: Trilogy-6 + REFORGE + POMA + CrossCheck + BinderHash Formal Soundness
 

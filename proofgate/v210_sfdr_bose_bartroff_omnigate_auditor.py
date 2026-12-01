@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate v2.1.0 Omni-Gate Multi-Pipeline Stable FDR (sFDR), Bose-Bartroff Certified E-Value
 Inclusion Envelope, and Quality-Weighted Vendi (qVS_2 / VAS_2) Release Auditor.
 

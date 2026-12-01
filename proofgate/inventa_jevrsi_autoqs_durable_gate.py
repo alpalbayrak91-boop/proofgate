@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate Inventa-JevRSI-AutoQS & CloudRun (/v1/audit/harness-rpc-durable) v2.1 Hardened Gate.
 
 Closes IS-AFSPORK-A4EA21 (HRD-V1-D01..D04), HRD-V2-D01..D06, and HRD-V2.1 Bypasses 01..03:

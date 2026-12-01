@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate G96 Formal Soundness (Pure-Init Lean 4, zero external imports).
 Covers:

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate LeanGate v3.0.0 Hardened: Closes D1-D6 live bypasses on lean_gate.py v2.4.
 
 Closes:

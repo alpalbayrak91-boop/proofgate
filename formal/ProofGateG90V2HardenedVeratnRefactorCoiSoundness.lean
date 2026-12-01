@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate G90 v2.0.0 (Hardened): Formal Soundness of the 6-Ring Supermodular Gate,
 VERA-TN Lexicographic Tie-Break Monotonicity, RefactorPlatform Active Propagation,

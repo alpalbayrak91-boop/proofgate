@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate Declaration-Count & Axiom-Safety Parity Gate v8.0.0 Soundness Proof.
 KONU-3-LEAN4-META-DENETIM (IS-K3-PG-DECL-AXIOM-PARITY-V8-20261129).

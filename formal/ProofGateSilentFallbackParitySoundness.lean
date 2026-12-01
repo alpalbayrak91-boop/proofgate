@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 # ProofGate Silent-Fallback Unmasking & Differential Parity Soundness
 

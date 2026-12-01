@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Regression tests for ProofGate v6.2.1 Soft tau=0.65 / C_i>=0.33 TVG SARIF Gate."""
 from __future__ import annotations
 

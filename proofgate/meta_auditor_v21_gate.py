@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """
 proofgate/meta_auditor_v21_gate.py
 Package: EYLEM-18776-11301950 (KONU-4-ONCU-ARGE-VITRIN / ProofGate)

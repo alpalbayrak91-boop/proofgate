@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Zero-dependency unittest suite for ProofGate G77 v2.0.0 Hardened Gate (`PG-G77-V2-D1..D6`)."""
 from __future__ import annotations
 

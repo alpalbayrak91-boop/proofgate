@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """CLI, SARIF v2.1.0, Pure-AST & Lock-80 SpendGuard tests for check-bha-whittle."""
 from __future__ import annotations
 

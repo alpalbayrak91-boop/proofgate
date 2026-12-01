@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Deterministic validator for ProofGate GSoC 2027 PSF Sub-Org Project Ideas & Co-Mentor Roster.
 
 Enforces the structural requirements of https://python-gsoc.org/mentors.html:

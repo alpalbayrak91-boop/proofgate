@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-
 ProofGate G90-G93 Unified ASGI Registry & PR Quorum Soundness (Lean 4.36.0)
 Compiles with --trust=0 -DwarningAsError=true, 0 sorryAx, 0 Classical.choice.

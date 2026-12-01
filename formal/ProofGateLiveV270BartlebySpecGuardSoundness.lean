@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 # ProofGate-Live v2.7.0 Bartleby Epistemic-Normative Firewall, Flow-Sensitive AST & SpecGuard Soundness
 

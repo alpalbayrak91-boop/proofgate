@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Optional FastMCP v2.0.0 server exposing ProofGate verification gates cleanly to AI agents."""
 from __future__ import annotations
 

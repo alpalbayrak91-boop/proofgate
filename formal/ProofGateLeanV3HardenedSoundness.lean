@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
   AlpLab Bulut MCP — KONU-3-LEAN4-META-DENETIM
   ProofGate LeanGate v3.0.0 Hardened Soundness (D1-D6 Closure & 6-Ring Supermodular Gate)

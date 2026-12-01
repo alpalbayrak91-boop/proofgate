@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Tests for ProofGate v1.2.0 official Lean C++ leanchecker bridge and optional FastMCP server."""
 from __future__ import annotations
 

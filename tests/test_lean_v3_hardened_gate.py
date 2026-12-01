@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Regression, adversarial D1-D6, zero-FP, and 10000-PBT suite for ProofGate LeanGate v3.0.0 Hardened."""
 from __future__ import annotations
 

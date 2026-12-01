@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 r"""SwitchConn-Gate k=1 Matroid Intersection, Vendi VS_2 Diversity Optimizer,
 and Alpess Continuous-Pricing Corridor Backup Router (Zero-Dependency ProofGate Module).
 

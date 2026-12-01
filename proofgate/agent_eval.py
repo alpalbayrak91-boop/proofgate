@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Multi-agent trajectory evaluator with lexicographic 4-gate/6-tier lattice, Wilson LCB, and Page-CUSUM."""
 from __future__ import annotations
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """
 tools/proofgate_meta_auditor_v2.py
 Work Item: IS-AALPESS-BB3844 (KONU-3-LEAN4-META-DENETIM / ProofGate)

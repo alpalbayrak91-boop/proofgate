@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit tests for webcrypto_ed25519_merkle_trust0.mjs (Node.js WebCrypto Ed25519 + Merkle + Trust=0)."""
 
 import json

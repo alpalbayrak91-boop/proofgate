@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Deterministic Lean 4 specification-faithfulness, hygiene, vacuity, G30 polarity/DBM/CompGuard, G78 FlashProve-Next, and v13.4 SetOption CLI-override gate (v2.6 Hardened).
 
 Closes PG-DL-U4 (multiline @[...] & open ... in theorem visibility + fail-closed REJECT_UNTERMINATED_ATTRIBUTE),

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Regression, hostile-probe, 10k-PBT, KONU-3 Counter-Model (CM1..CM6), CLI & Cloud Run HTTP
 integration tests for ProofGate Gate 4.6 -> v4.7.0 Hardened (rev 4.7.1-cm6).
 """

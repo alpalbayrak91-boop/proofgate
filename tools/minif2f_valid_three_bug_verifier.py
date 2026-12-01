@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Independent verifier for three formalization bugs in yangky11/miniF2F-lean4 (MiniF2F/Valid).
 
 Target commit: 5746b7d6c47855ce1294bed87329618ff7f1bc31

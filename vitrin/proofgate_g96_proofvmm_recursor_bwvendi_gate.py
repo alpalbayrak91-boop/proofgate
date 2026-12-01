@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G96: ProofVMM Compile-Faithfulness Gap, Recursor-Elimination Transport Audit,
 and Bures-Wasserstein Spectral/Organizational Diversity Decomposition.
 

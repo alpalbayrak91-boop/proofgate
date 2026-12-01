@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Zero-dependency CLI integration tests for `proofgate check-lean-v3` (and alias `lean-v3`)."""
 from __future__ import annotations
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Comprehensive pytest -W error suite for ProofGate SpecGuard v1.2.0 + /v2/audit/specguard-preexec ASGI/HTTP Router."""
 from __future__ import annotations
 

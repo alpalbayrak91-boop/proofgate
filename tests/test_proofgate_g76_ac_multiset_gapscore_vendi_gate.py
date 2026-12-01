@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Pytest & unittest suite for ProofGate G76 (v0.76.2 hardened)."""
 from __future__ import annotations
 

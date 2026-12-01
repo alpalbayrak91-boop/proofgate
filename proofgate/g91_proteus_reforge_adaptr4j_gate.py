@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G91: Proteus-OT Binding Graph + REFORGE 6-Stage Evidence + AdaptR4j Guard + Schur-PSD Vendi.
 
 Literature grounding (verified live via arXiv API, 2026-11-29):

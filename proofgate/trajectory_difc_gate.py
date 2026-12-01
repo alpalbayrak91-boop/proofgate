@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Layer 6 Trajectory Security Gate: DIFC Lattice + Macaroon Capabilities + Schema Epoch Firewall.
 
 Implements a deterministic, zero-dependency multi-step trajectory verifier for autonomous AI agents,

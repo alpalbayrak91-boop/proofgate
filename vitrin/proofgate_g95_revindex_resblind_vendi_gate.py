@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G95 v1.0.0: Compiled-Index Safe Pruning, Resolution Blind-Spot Power Gate,
 EngineTailor Protected Acceptance Plane, Schur-PSD Vendi Audit & Zero-Call 6-Ring Pure-AST Gate.
 

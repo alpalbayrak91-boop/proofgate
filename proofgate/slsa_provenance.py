@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """in-toto Statement v1, SLSA Provenance v1.0, and DSSEv1 PAE HMAC-SHA256 attestation toolkit (Core v1.9 Trilogy-4)."""
 from __future__ import annotations
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """KONU-4 Kol-4 Independent Counterexample, Spec-Gaming & AST Vendi Red-Team Auditor.
 
 Implements and verifies:

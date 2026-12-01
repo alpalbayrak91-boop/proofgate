@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unittest suite for ProofGate-Live /v2/decl-axiom-parity ASGI 3.0 + FastAPI + Unified v2.7.0 Router."""
 from __future__ import annotations
 

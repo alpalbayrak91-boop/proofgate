@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 # ProofGate RepoReuse v2.2.0 (e2ada67) -> v2.3.0 (16f9e72) -> v2.3.2 (D8a..D14d) Differential Soundness
 

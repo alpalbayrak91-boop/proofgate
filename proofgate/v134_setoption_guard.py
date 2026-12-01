@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """
 ProofGate v13.4.2: Hardened Fail-Closed Lean 4.35+ `set_option` CLI-Override Guard,
 6-Ring Supermodular Certification Gate & OEIS A077408 Misformalization Verifier.

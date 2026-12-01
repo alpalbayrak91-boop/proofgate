@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate KONU-4 Test-Loader Guard, Anti-Vacuous-Skip & AST Vendi Gate (v1.0.0).
 
 Operator ID: OP-K4-PG-LOADER-VACUOUS-SKIP-VENDI-V1

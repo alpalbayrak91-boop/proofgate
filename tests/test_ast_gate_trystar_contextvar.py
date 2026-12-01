@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Tests for PG-OCEMI-TRYSTAR-CTX-01 (PEP 654 ast.TryStar ContextVar isolation) in proofgate.ast_gate."""
 from __future__ import annotations
 

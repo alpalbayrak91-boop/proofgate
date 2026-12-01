@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate G82: Formal Soundness of SPECTRUM AST-Richness Retention,
 Gacha Sybil-Clone Resistance, and Scale-Invariant Order-2 Vendi Score.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """
 AlpLab KONU-3-LEAN4-META-DENETIM — IS-GUNDEM-01
 Dual-method exact small-value generator & verifier for Erdos #1134, #1136, and #1161.

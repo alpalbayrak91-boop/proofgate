@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G77 v2.0.0 Hardened Gate + KONU-4 CreativeDC/IaI Quality-Weighted Vendi (qVS_2) Showcase.
 
 Closes PG-G77-V2-D1..D6 (12 legacy v0.77.0 bypasses) and KONU-4 PG-G77-D7a..D7c:

@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-
   ProofGateLiveG77HrdV21CloudRunSyncSoundness.lean
   Pure-Init Lean 4.36.0 formal soundness certificates (20 universal theorems, 10000 bps substance) for:

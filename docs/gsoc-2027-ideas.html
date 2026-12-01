@@ -15,7 +15,7 @@
     h2{margin:0 0 10px;font-size:1.2rem;color:var(--acc);border-bottom:1px solid var(--line);padding-bottom:6px}
     h3{margin:14px 0 6px;font-size:1.03rem}
     p,li{font-size:.94rem}
-    a{color:var(--acc);text-decoration:none}
+    a{color:var(--acc);text-decoration:underline;text-underline-offset:2px}
     a:hover{text-decoration:underline}
     code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.84rem}
     pre{background:#070b16;border:1px solid var(--line);border-radius:8px;padding:12px;overflow-x:auto}
@@ -29,10 +29,15 @@
     .idea{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
     .idea:first-of-type{border-top:none;padding-top:0;margin-top:0}
     footer{color:var(--muted);font-size:.82rem;text-align:center;margin-top:18px}
+
+    .skip-link{position:absolute;left:-9999px;top:auto;width:1px;height:1px;overflow:hidden}
+    .skip-link:focus{position:static;width:auto;height:auto;display:inline-block;padding:8px 12px;margin:0 0 12px;background:var(--acc);color:#061224;font-weight:700;border-radius:8px;text-decoration:none}
+    a:focus-visible,button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
   </style>
 </head>
 <body>
-<main>
+<a class="skip-link" href="#main-content">Skip to main content</a>
+<main id="main-content">
   <header>
     <h1>ProofGate — Google Summer of Code 2027 Project Ideas</h1>
     <p>Open-access static Ideas Page aligned with the <a href="https://python-gsoc.org/mentors.html">Python Software Foundation (PSF) Sub-Org Template</a>. Canonical Markdown source: <a href="https://github.com/alpalbayrak91-boop/proofgate/blob/main/docs/GSOC_2027_PROJECT_IDEAS.md">docs/GSOC_2027_PROJECT_IDEAS.md</a> · Interactive Verification Studio: <a href="index.html">docs/index.html</a>.</p>
@@ -139,7 +144,7 @@ python3 -W error::DeprecationWarning -m proofgate.gsoc2027_psf_ideas_gate --self
     <p>PSF requires at least 3 distinct people (<code>1 sub-org admin + &gt;= 2 mentors</code>) before the early-February 2027 1st sub-org cutoff. External candidates below are listed transparently as <code>UNCONFIRMED_CANDIDATE</code> pending contribution-first public outreach (zero cold emails):</p>
     <table>
       <thead>
-        <tr><th>Candidate</th><th>Open-Source Project</th><th>Track Fit</th><th>Public Channel</th><th>Status</th></tr>
+        <tr><th scope="col">Candidate</th><th scope="col">Open-Source Project</th><th scope="col">Track Fit</th><th scope="col">Public Channel</th><th scope="col">Status</th></tr>
       </thead>
       <tbody>
         <tr><td><a href="https://github.com/pitmonticone">Pietro Monticone (@pitmonticone)</a></td><td><a href="https://github.com/PatrickMassot/leanblueprint">leanblueprint</a> &amp; LeanProject</td><td>Track A (Ideas 4, 5, 6)</td><td>Lean Zulip &amp; upstream PRs</td><td>UNCONFIRMED_CANDIDATE</td></tr>

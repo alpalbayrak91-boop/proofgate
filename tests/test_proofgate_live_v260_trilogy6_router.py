@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Hermetic pytest suite for ProofGate-Live v2.6.0 Trilogy-6 Unified Router.
 
 Package: FLEX-202611291416-EEA09B | Topic: KONU-4-ONCU-ARGE-VITRIN

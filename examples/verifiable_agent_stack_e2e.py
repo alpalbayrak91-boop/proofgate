@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """5-Layer Verifiable Autonomous Agent Stack — End-to-End Executable Showcase.
 
 Executes a deterministic 10-step autonomous AI R&D / coding agent episode across

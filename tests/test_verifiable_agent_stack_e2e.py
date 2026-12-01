@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """End-to-end unit and integration tests for the 5-Layer Verifiable Agent Stack Showcase."""
 from __future__ import annotations
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unittest and pytest verification suite for ProofGate G93 (zero chr(36)).
 
 Guards optional G93 imports with try/except ModuleNotFoundError + unittest.skipIf

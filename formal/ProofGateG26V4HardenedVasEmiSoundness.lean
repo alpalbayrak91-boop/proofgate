@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate Gate 2.6+ Hardened v4 (IS-AKEREMP-17B2AD & EYLEM-7989 / KONU-4-ONCU-ARGE-VITRIN):
 Formal Soundness of:

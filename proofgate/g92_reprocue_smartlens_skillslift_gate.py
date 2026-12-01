@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G92: ReproCue FSM + SkillsBench Permutation-Null Lift + SmartLens/SWE-ABS + Schur-PSD Vendi.
 
 Literature grounding (verified live via export.arxiv.org API, 2026-11-29):

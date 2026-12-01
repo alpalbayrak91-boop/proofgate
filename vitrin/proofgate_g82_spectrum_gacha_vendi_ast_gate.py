@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G82: SPECTRUM Looped Self-Distillation AST-Richness Retention
 + Gacha Instruction-Following Mode-Diversity (VS_2 / VAS_2) AST Gate.
 

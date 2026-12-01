@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate-Live /v2/decl-axiom-parity ASGI 3.0 + FastAPI SARIF Router (v4.0.0).
 
 IS-AMAHOKA-94CC33 deliverable for KONU-4-ONCU-ARGE-VITRIN.

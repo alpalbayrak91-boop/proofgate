@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit and adversarial tests for strengthened Lean 4 gate, vacuity detector, and PR diff gate."""
 from __future__ import annotations
 
