@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; img-src 'self' data:; style-src 'unsafe-inline'">
+  <title>ProofGate — GSoC 2027 Project Ideas (Python Software Foundation Sub-Org Template)</title>
+  <style>
+    :root{--bg:#0b1020;--card:#121a2f;--line:#263659;--ink:#eef4ff;--muted:#a2b2cf;--acc:#38bdf8;--easy:#22c55e;--med:#f59e0b;--hard:#f43f5e}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.6;padding:28px 16px}
+    main{max-width:980px;margin:0 auto}
+    header,section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px 22px;margin-bottom:16px}
+    h1{margin:0 0 8px;font-size:1.6rem}
+    h2{margin:0 0 10px;font-size:1.2rem;color:var(--acc);border-bottom:1px solid var(--line);padding-bottom:6px}
+    h3{margin:14px 0 6px;font-size:1.03rem}
+    p,li{font-size:.94rem}
+    a{color:var(--acc);text-decoration:none}
+    a:hover{text-decoration:underline}
+    code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.84rem}
+    pre{background:#070b16;border:1px solid var(--line);border-radius:8px;padding:12px;overflow-x:auto}
+    .pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:.76rem;font-weight:700;margin-right:6px}
+    .easy{background:#092c1b;color:var(--easy);border:1px solid #1b6d42}
+    .inter{background:#2d1f07;color:var(--med);border:1px solid #8c5d0e}
+    .hard{background:#310d18;color:var(--hard);border:1px solid #962140}
+    table{width:100%;border-collapse:collapse;font-size:.86rem;margin-top:10px}
+    th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+    th{background:#0c1326;color:var(--muted)}
+    .idea{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+    .idea:first-of-type{border-top:none;padding-top:0;margin-top:0}
+    footer{color:var(--muted);font-size:.82rem;text-align:center;margin-top:18px}
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>ProofGate — Google Summer of Code 2027 Project Ideas</h1>
+    <p>Open-access static Ideas Page aligned with the <a href="https://python-gsoc.org/mentors.html">Python Software Foundation (PSF) Sub-Org Template</a>. Canonical Markdown source: <a href="https://github.com/alpalbayrak91-boop/proofgate/blob/main/docs/GSOC_2027_PROJECT_IDEAS.md">docs/GSOC_2027_PROJECT_IDEAS.md</a> · Interactive Verification Studio: <a href="index.html">docs/index.html</a>.</p>
+    <p><span class="pill easy">2 Easy / Beginner (175h)</span><span class="pill inter">2 Intermediate (175h)</span><span class="pill hard">2 Hard (350h)</span></p>
+  </header>
+
+  <section id="about">
+    <h2>About ProofGate</h2>
+    <p><a href="https://github.com/alpalbayrak91-boop/proofgate">ProofGate</a> (<code>v2.1.0</code>, OSI-approved MIT License) is an offline, zero-dependency Python 3.10+ standard-library toolkit for Lean 4 specification-faithfulness auditing, deterministic Python AST sandboxing, OASIS SARIF v2.1.0 diagnostics, IETF RFC 8785 / RFC 6962 Merkle transparency proofs, in-toto SLSA v1.0 DSSEv1 attestations, and stateful Decentralized Information Flow Control (DIFC) + HMAC-SHA256 Macaroon security for multi-step tool-using agents (<a href="https://github.com/alpalbayrak91-boop/proofgate/tree/main/formal">Pure-Init Lean 4 soundness proofs</a> under <code>--trust=0</code>, <code>0.00 USD</code> runtime cost).</p>
+    <p>Under <a href="https://python-gsoc.org/mentors.html">PSF GSoC umbrella rules</a>, contributor stipends (<code>1500.00 USD</code>–<code>3300.00 USD</code> for 175h Medium; <code>3000.00 USD</code>–<code>6600.00 USD</code> for 350h Large, PPP-adjusted by Google) go directly to contributors, while mentor stipends (<code>500.00 USD</code> per contributor) go to the PSF Grants Program (<code>0.00 USD</code> sub-org cash inflow). All participants follow the <a href="https://policies.python.org/python.org/code-of-conduct/">Python Community Code of Conduct</a>.</p>
+  </section>
+
+  <section id="contact">
+    <h2>Contacting ProofGate</h2>
+    <ul>
+      <li><strong>Public Issues &amp; GSoC Discussions:</strong> <a href="https://github.com/alpalbayrak91-boop/proofgate/issues">https://github.com/alpalbayrak91-boop/proofgate/issues</a> (labels <code>gsoc-2027</code> and <code>good-first-issue</code>).</li>
+      <li><strong>Pull Requests:</strong> <a href="https://github.com/alpalbayrak91-boop/proofgate/pulls">https://github.com/alpalbayrak91-boop/proofgate/pulls</a>.</li>
+      <li><strong>PSF Umbrella Status Updates &amp; Admin Contact:</strong> <a href="https://social.python-gsoc.org/">social.python-gsoc.org</a> and <code>gsoc-admins@python.org</code>.</li>
+      <li><strong>Time Zones &amp; SLA:</strong> Primary sub-org admin in <code>UTC+3</code> (Europe/Istanbul) with target co-mentors in <code>UTC+1</code>, <code>UTC-5</code>, and <code>UTC-8</code>; public replies within <code>48 hours</code>. Please ask questions in public issues rather than private DMs or cold emails.</li>
+    </ul>
+  </section>
+
+  <section id="getting-started">
+    <h2>Getting Started &amp; First Pull Request Guide</h2>
+    <pre>git clone https://github.com/alpalbayrak91-boop/proofgate.git
+cd proofgate
+python3 -m proofgate.cli --self-test
+python3 examples/verifiable_agent_stack_e2e.py --selftest
+python3 -W error::DeprecationWarning -m unittest discover -s tests -v
+python3 -W error::DeprecationWarning -m proofgate.gsoc2027_psf_ideas_gate --self-test</pre>
+    <p>Sign off commits with DCO 1.1 (<code>git commit -s</code>), keep tests as stdlib <code>unittest.TestCase</code> subclasses, pick a <code>good-first-issue</code> or starter task from <a href="https://github.com/alpalbayrak91-boop/proofgate/blob/main/docs/GSOC_2027_PROJECT_IDEAS.md">GSOC_2027_PROJECT_IDEAS.md</a>, and include a link to your public PR in your GSoC application.</p>
+  </section>
+
+  <section id="application">
+    <h2>Writing Your GSoC Application</h2>
+    <p>Follow the <a href="https://python-gsoc.org/index.html">Python GSoC Application Checklist</a> and <a href="https://python-gsoc.org/contributors.html">Contributors Guide</a>. <strong>Crucial:</strong> Prefix your application title in Google's portal with <code>ProofGate:</code> (for example, <code>ProofGate: Interactive SARIF v2.1.0 Counterexample Explorer</code>) or PSF admins may reject it. Include contact info, your ProofGate PR link, a week-by-week 175h or 350h schedule, and full disclosure of exams/jobs/conflicts of interest.</p>
+  </section>
+
+  <section id="ideas">
+    <h2>Project Ideas (Ordered Easiest to Hardest)</h2>
+
+    <div class="idea">
+      <h3>1. Interactive SARIF v2.1.0 Counterexample Explorer &amp; Static HTML Diagnostics Studio</h3>
+      <p><span class="pill easy">Difficulty: Easy (Beginner)</span><span class="pill easy">Project Length: Medium (175 hours)</span></p>
+      <p><strong>Project description:</strong> Build <code>proofgate explain-sarif</code> and a searchable rule catalog rendering side-by-side source snippets, exact UTF-16 column spans, remediation hints, and strict-CSP3 HTML/Markdown summaries across <code>proofgate/sarif_export.py</code>, <code>proofgate/action_runner.py</code>, and <code>docs/index.html</code>.</p>
+      <p><strong>Skills:</strong> Python 3.10+ stdlib (<code>json</code>, <code>argparse</code>, <code>html</code>, <code>unittest</code>), UTF-16 indexing, HTML/CSS, GitHub Actions.<br>
+      <strong>Related Readings/Links:</strong> <a href="https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html">OASIS SARIF v2.1.0</a>, <code>proofgate/sarif_export.py</code>, <code>docs/index.html</code>.<br>
+      <strong>Potential mentors:</strong> Mehmet Alp Albayrak (<code>@alpalbayrak91-boop</code>) + External Co-Mentor Track B (contact via public GitHub Issues).</p>
+    </div>
+
+    <div class="idea">
+      <h3>2. Deterministic Grammar-Guided Corpus &amp; Differential Test Harness for Python AST Gate</h3>
+      <p><span class="pill easy">Difficulty: Easy (Beginner)</span><span class="pill easy">Project Length: Medium (175 hours)</span></p>
+      <p><strong>Project description:</strong> Implement a seeded pure-stdlib AST fuzzer and test-case shrinker (<code>proofgate/ast_corpus_fuzzer.py</code>) synthesizing 1,000+ benign programs and 1,000+ grammar-valid sandbox escapes across Python 3.10–3.13 constructs (<code>try*</code> PEP 654, <code>match/case</code>, PEP 701 f-strings) for <code>proofgate/ast_gate.py</code>.</p>
+      <p><strong>Skills:</strong> Python 3.10+ (<code>ast</code>, <code>unittest</code>, <code>random</code>), Python grammar &amp; static analysis.<br>
+      <strong>Related Readings/Links:</strong> <a href="https://docs.python.org/3/library/ast.html">Python ast docs</a>, <a href="https://peps.python.org/pep-0654/">PEP 654</a>, <a href="https://peps.python.org/pep-0701/">PEP 701</a>, <code>proofgate/ast_gate.py</code>.<br>
+      <strong>Potential mentors:</strong> Mehmet Alp Albayrak (<code>@alpalbayrak91-boop</code>) + External Co-Mentor Track B (contact via public GitHub Issues).</p>
+    </div>
+
+    <div class="idea">
+      <h3>3. Incremental RFC 6962 Merkle Log, SLSA v1.0 DSSEv1 Attestation CLI &amp; Wheel Provenance Auditor</h3>
+      <p><span class="pill inter">Difficulty: Intermediate</span><span class="pill inter">Project Length: Medium (175 hours)</span></p>
+      <p><strong>Project description:</strong> Extend <code>proofgate/muhur_rfc6962.py</code> and <code>proofgate/slsa_provenance.py</code> with O(log N)-space streaming RFC 6962 signed tree head checkpoints, cross-run <code>consistency(m, n)</code> verification, and a <code>proofgate verify-release</code> wheel/sdist provenance auditor.</p>
+      <p><strong>Skills:</strong> Python 3.10+ (<code>hashlib</code>, <code>hmac</code>, <code>zipfile</code>), RFC 6962 Merkle trees, RFC 8785 JCS, in-toto SLSA v1.0.<br>
+      <strong>Related Readings/Links:</strong> <a href="https://datatracker.ietf.org/doc/html/rfc6962">RFC 6962</a>, <a href="https://datatracker.ietf.org/doc/html/rfc8785">RFC 8785</a>, <a href="https://slsa.dev/spec/v1.0/provenance">SLSA v1.0</a>, <code>proofgate/muhur_rfc6962.py</code>.<br>
+      <strong>Potential mentors:</strong> Mehmet Alp Albayrak (<code>@alpalbayrak91-boop</code>) + External Co-Mentor Track B (contact via public GitHub Issues).</p>
+    </div>
+
+    <div class="idea">
+      <h3>4. Lean 4 Specification-Diff (PG-DIFF) &amp; Dead-End Scanner Adapter for Blueprint Formalization Projects</h3>
+      <p><span class="pill inter">Difficulty: Intermediate</span><span class="pill inter">Project Length: Medium (175 hours)</span></p>
+      <p><strong>Project description:</strong> Build a multi-file Lake workspace import-DAG scanner (<code>proofgate scan-lake-project</code>) extending <code>proofgate/diff_gate.py</code> and <code>proofgate/lean_deadend_scanner.py</code> to propagate transitive <code>sorryAx</code>/<code>native_decide</code> taint and verify theorem signatures against blueprint pins.</p>
+      <p><strong>Skills:</strong> Python 3.10+ (<code>concurrent.futures</code>, lexing, DAG traversal), Lean 4 declaration syntax.<br>
+      <strong>Related Readings/Links:</strong> <a href="https://lean-lang.org/doc/reference/latest/">Lean 4 Manual</a>, <a href="https://github.com/PatrickMassot/leanblueprint">leanblueprint</a>, <code>proofgate/diff_gate.py</code>, <code>proofgate/lean_deadend_scanner.py</code>.<br>
+      <strong>Potential mentors:</strong> Mehmet Alp Albayrak (<code>@alpalbayrak91-boop</code>) + External Co-Mentor Track A (contact via public GitHub Issues).</p>
+    </div>
+
+    <div class="idea">
+      <h3>5. Stateful Multi-Agent Trajectory DIFC Firewall, Macaroon Delegation &amp; MCP Policy Server</h3>
+      <p><span class="pill hard">Difficulty: Hard</span><span class="pill hard">Project Length: Large (350 hours)</span></p>
+      <p><strong>Project description:</strong> Build a zero-dependency Python <code>asyncio</code> JSON-RPC 2.0 MCP intercepting firewall (<code>proofgate mcp-firewall</code>) enforcing stateful Denning/Myers–Liskov DIFC, Biba integrity meets, and HMAC-SHA256 Macaroons, expand <code>AgentTrajectoryBench</code> to 300 trajectories, and prove multi-server delegation theorems in <code>formal/ProofGateTrajectoryDIFC.lean</code> (<code>--trust=0</code>).</p>
+      <p><strong>Skills:</strong> Advanced Python 3.10+ (<code>asyncio</code>, JSON-RPC 2.0, <code>hmac</code>), information-flow security, intermediate Pure-Init Lean 4.<br>
+      <strong>Related Readings/Links:</strong> <a href="https://arxiv.org/abs/2503.18813">CaMeL (arXiv:2503.18813)</a>, <code>proofgate/trajectory_difc_gate.py</code>, <code>formal/ProofGateTrajectoryDIFC.lean</code>.<br>
+      <strong>Potential mentors:</strong> Mehmet Alp Albayrak (<code>@alpalbayrak91-boop</code>) + External Co-Mentor Track A &amp; Track B (contact via public GitHub Issues).</p>
+    </div>
+
+    <div class="idea">
+      <h3>6. Content-Addressed .olean Kernel Replay Daemon &amp; Python Countermodel Bridge (SpecGaming-Lean v1)</h3>
+      <p><span class="pill hard">Difficulty: Hard</span><span class="pill hard">Project Length: Large (350 hours)</span></p>
+      <p><strong>Project description:</strong> Combine a content-addressed incremental <code>.olean</code> + C++ <code>leanchecker</code> replay daemon in Python with a bounded Python counterexample pre-filter that emits refutation witnesses for false Lean 4 goals, and publish the 240+ task <code>SpecGaming-Lean v1</code> benchmark.</p>
+      <p><strong>Skills:</strong> Advanced Python 3.10+ (Merkle DAG caching, bounded evaluators), Lean 4 (<code>v4.36.0</code>, <code>--trust=0</code>, <code>leanchecker</code>).<br>
+      <strong>Related Readings/Links:</strong> <a href="https://arxiv.org/abs/2109.00110">miniF2F (arXiv:2109.00110)</a>, <code>proofgate/leanchecker_bridge.py</code>, <code>bench/specgaming_lean_v0/SPEC_GAMING_BENCH_REPORT.md</code>.<br>
+      <strong>Potential mentors:</strong> Mehmet Alp Albayrak (<code>@alpalbayrak91-boop</code>) + External Co-Mentor Track A (contact via public GitHub Issues).</p>
+    </div>
+  </section>
+
+  <section id="custom-ideas">
+    <h2>Proposing Your Own Project Idea</h2>
+    <p>Contributors may propose custom 175h or 350h ideas aligned with ProofGate by opening a public issue titled <code>[GSoC 2027 Custom Idea] ...</code> at <a href="https://github.com/alpalbayrak91-boop/proofgate/issues">github.com/alpalbayrak91-boop/proofgate/issues</a> at least 14 days before the Google deadline and obtaining public scope endorsement from at least two mentors.</p>
+  </section>
+
+  <section id="co-mentors">
+    <h2>Pre-February 2027 PSF Sub-Org Cutoff &amp; External Co-Mentor Candidate Roster</h2>
+    <p>PSF requires at least 3 distinct people (<code>1 sub-org admin + &gt;= 2 mentors</code>) before the early-February 2027 1st sub-org cutoff. External candidates below are listed transparently as <code>UNCONFIRMED_CANDIDATE</code> pending contribution-first public outreach (zero cold emails):</p>
+    <table>
+      <thead>
+        <tr><th>Candidate</th><th>Open-Source Project</th><th>Track Fit</th><th>Public Channel</th><th>Status</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><a href="https://github.com/pitmonticone">Pietro Monticone (@pitmonticone)</a></td><td><a href="https://github.com/PatrickMassot/leanblueprint">leanblueprint</a> &amp; LeanProject</td><td>Track A (Ideas 4, 5, 6)</td><td>Lean Zulip &amp; upstream PRs</td><td>UNCONFIRMED_CANDIDATE</td></tr>
+        <tr><td><a href="https://github.com/lenianiva">Leni Aniva (@lenianiva)</a></td><td><a href="https://github.com/stanford-centaur/PyPantograph">PyPantograph</a> (Stanford Centaur)</td><td>Track A (Ideas 4, 6)</td><td>PyPantograph GitHub &amp; Lean Zulip</td><td>UNCONFIRMED_CANDIDATE</td></tr>
+        <tr><td><a href="https://github.com/pschanely">Phillip Schanely (@pschanely)</a></td><td><a href="https://github.com/pschanely/CrossHair">CrossHair</a> (Python SMT/Symbolic)</td><td>Track B (Ideas 1, 2, 6)</td><td>CrossHair GitHub Discussions</td><td>UNCONFIRMED_CANDIDATE</td></tr>
+        <tr><td><a href="https://github.com/orsinium">Gram (@orsinium)</a></td><td><a href="https://github.com/orsinium/deal">deal</a> (Python DbC &amp; AST)</td><td>Track B (Ideas 1, 2, 3)</td><td>deal GitHub Issues/PRs</td><td>UNCONFIRMED_CANDIDATE</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <footer>ProofGate v2.1.0 · MIT License · Repository: <a href="https://github.com/alpalbayrak91-boop/proofgate">alpalbayrak91-boop/proofgate</a> · Local Verification Cost: 0.00 USD</footer>
+</main>
+</body>
+</html>
