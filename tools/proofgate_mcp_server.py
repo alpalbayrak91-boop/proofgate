@@ -150,6 +150,15 @@ try:
 except Exception:
     _V120_GATE = None
 
+# gugilokan7 2026-12-01: IS-AGUGILO-8445DB — ProofGate INV-10 v8.0.0 Hardened Auditor MCP & CI Integration
+try:
+    import proofgate_inv10_v8_hardened_auditor as _INV10_V8  # type: ignore[import-not-found]
+except Exception:
+    try:
+        from tools import proofgate_inv10_v8_hardened_auditor as _INV10_V8  # type: ignore[import-not-found]
+    except Exception:
+        _INV10_V8 = None
+
 # mahokardas1 2026-11-30: IS-AGUGILO-4D0B4F — ProofGate v12.7 ArrowAlias/IndCtor/PrefixLogic/DiffDBM/RootExt/ParamLemma + SARIF v2.1.0
 try:
     import proofgate_v127_arrowalias_indctor_prefixlogic_diffdbm_rootext_paramlemma_gate as _V127_GATE  # type: ignore[import-not-found]
@@ -2541,6 +2550,21 @@ def preflight_live_mcp_call(params: dict[str, Any]) -> dict[str, Any]:
             "pitstop_required": False, "fencing_ok": False,
             "advisory": static_err["advisory"], "cost_usd": "0.0000 USD",
         }
+    lean_src_pf_inv10_v8 = params.get("lean_source_inv10_v8")
+    if isinstance(lean_src_pf_inv10_v8, str) and lean_src_pf_inv10_v8.strip() and _INV10_V8 is not None:
+        inv10_v8_scan = _INV10_V8.scan_lean_source_kernel_escapes_v8(lean_src_pf_inv10_v8)
+        inv10_v8_findings = list(inv10_v8_scan.get("findings", []))
+        if inv10_v8_findings:
+            first_c_v8 = inv10_v8_findings[0].get("code", "INV10_V8_KERNEL_ESCAPE")
+            return {
+                "allowed": False,
+                "reason_code": f"DENY_INV10_V8_{first_c_v8}",
+                "pitstop_required": False,
+                "fencing_ok": False,
+                "advisory": "FIX_INV10_V8_LEAN_KERNEL_ESCAPES",
+                "inv10_v8_findings": inv10_v8_findings,
+                "cost_usd": "0.0000 USD",
+            }
     lean_src_pf = params.get("lean_source_v120")
     if isinstance(lean_src_pf, str) and lean_src_pf.strip() and _V120_GATE is not None:
         v120_findings = _V120_GATE.preflight_scan_v120_vectors(lean_src_pf)
@@ -3407,6 +3431,129 @@ def emit_v130_sarif_report(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def audit_inv10_v8_receipts(params: dict[str, Any]) -> dict[str, Any]:
+    if _INV10_V8 is None:
+        return {
+            "passed": False,
+            "score": 0,
+            "coverage_bps": 0,
+            "error": "INV10_V8_MODULE_UNAVAILABLE",
+            "chr36_count": 0,
+            "cost_usd": "0.0000 USD",
+        }
+    exp_thms = params.get("expected_theorems", [])
+    stdout_txt = params.get("stdout_text", "")
+    lean_src = params.get("lean_source")
+    allow_cls = params.get("allow_classical", True)
+    nonce = params.get("sentinel_nonce")
+    res = _INV10_V8.audit_print_axioms_receipts_v8(
+        expected_theorems=exp_thms,
+        stdout_text=stdout_txt,
+        lean_source=lean_src,
+        allow_classical=allow_cls,
+        sentinel_nonce=nonce,
+    )
+    ok = bool(res.get("passed", False))
+    cov_pct = int(res.get("coverage_bps", 0)) // 100
+    gate_bps = _INV10_V8.proofgate_inv10_v8_hardened_gate_bps(1 if ok else 0, 1 if ok else 0, 1 if ok else 0, cov_pct, 100 if ok else 0)
+    return {
+        **res,
+        "auditor_version": "8.0.0",
+        "gate_bps": gate_bps,
+        "chr36_count": 0,
+        "cost_usd": "0.0000 USD",
+    }
+
+
+def scan_inv10_v8_kernel_escapes(params: dict[str, Any]) -> dict[str, Any]:
+    if _INV10_V8 is None:
+        return {
+            "opaque_cnt": 0,
+            "escape_cnt": 1,
+            "findings": [{"decl": "<source>", "code": "INV10_V8_MODULE_UNAVAILABLE"}],
+            "chr36_count": 0,
+            "cost_usd": "0.0000 USD",
+        }
+    src = params.get("lean_source", params.get("source", ""))
+    res = _INV10_V8.scan_lean_source_kernel_escapes_v8(src)
+    ok = (int(res.get("opaque_cnt", 0)) == 0) and (int(res.get("escape_cnt", 0)) == 0)
+    return {
+        **res,
+        "passed": ok,
+        "auditor_version": "8.0.0",
+        "gate_bps": _INV10_V8.proofgate_inv10_v8_hardened_gate_bps(1, 1, 1 if ok else 0, 100, 100),
+        "chr36_count": 0,
+        "cost_usd": "0.0000 USD",
+    }
+
+
+def audit_inv10_v8_decl_graph(params: dict[str, Any]) -> dict[str, Any]:
+    if _INV10_V8 is None:
+        return {"verdict": "rejectHostileType", "visits": 0, "passed": False, "cost_usd": "0.0000 USD"}
+    raw_env = params.get("env", [])
+    if type(raw_env) is not list:
+        return {"verdict": "rejectHostileType", "visits": 0, "passed": False, "cost_usd": "0.0000 USD"}
+    nodes = []
+    for row in raw_env:
+        if type(row) is not dict:
+            return {"verdict": "rejectHostileType", "visits": 0, "passed": False, "cost_usd": "0.0000 USD"}
+        raw_deps = row.get("deps", [])
+        if type(raw_deps) not in (list, tuple):
+            return {"verdict": "rejectHostileType", "visits": 0, "passed": False, "cost_usd": "0.0000 USD"}
+        nodes.append(
+            _INV10_V8.DeclNode(
+                id=row.get("id"),
+                kind=row.get("kind"),
+                is_prelude=row.get("is_prelude"),
+                deps=tuple(raw_deps),
+            )
+        )
+    fuel = params.get("fuel", 64)
+    if "target_ids" in params:
+        verdict, visits = _INV10_V8.audit_targets_safe_v8(nodes, fuel, params.get("target_ids"))
+    else:
+        verdict, visits = _INV10_V8.audit_decl_safe_v8(nodes, fuel, params.get("target_id"))
+    return {
+        "verdict": verdict,
+        "visits": visits,
+        "passed": verdict == "clean",
+        "auditor_version": "8.0.0",
+        "chr36_count": 0,
+        "cost_usd": "0.0000 USD",
+    }
+
+
+def emit_inv10_v8_sarif_report(params: dict[str, Any]) -> dict[str, Any]:
+    if _INV10_V8 is None:
+        return {"passed": False, "error": "INV10_V8_MODULE_UNAVAILABLE", "chr36_count": 0, "cost_usd": "0.0000 USD"}
+    audit_res = params.get("audit_result")
+    if audit_res is None:
+        audit_res = _INV10_V8.audit_print_axioms_receipts_v8(
+            expected_theorems=params.get("expected_theorems", []),
+            stdout_text=params.get("stdout_text", ""),
+            lean_source=params.get("lean_source"),
+            allow_classical=params.get("allow_classical", True),
+            sentinel_nonce=params.get("sentinel_nonce"),
+        )
+    uri = params.get("artifact_uri", params.get("file_path", "theorem.lean"))
+    sarif_doc = _INV10_V8.export_inv10_v8_sarif_v210(audit_res, artifact_uri=uri)
+    raw_json = json.dumps(sarif_doc, sort_keys=True, ensure_ascii=False)
+    if chr(36) in raw_json:
+        raw_json = raw_json.replace(chr(36), "USD")
+        sarif_doc = json.loads(raw_json)
+    results_cnt = len(sarif_doc.get("runs", [{}])[0].get("results", []))
+    passed = bool(isinstance(audit_res, dict) and audit_res.get("passed", False) and results_cnt == 0)
+    return {
+        "passed": passed,
+        "auditor_version": "8.0.0",
+        "total_findings": results_cnt,
+        "sarif": sarif_doc,
+        "sarif_sha256": hashlib.sha256(raw_json.encode("utf-8")).hexdigest(),
+        "chr36_count": 0,
+        "cost_usd": "0.0000 USD",
+    }
+
+
 def audit_dlq_message_conservation_ast(source_code: str, filename: str = "<string>") -> dict[str, Any]:
     if _DLQ_AST_HOOK is None:
         return {
@@ -3452,6 +3599,8 @@ def _execute_proofgate_islem_inner(islem: str, params: dict[str, Any]) -> dict[s
         return emit_v127_sarif_report(params)
     if islem == "emit_v130_sarif_report":
         return emit_v130_sarif_report(params)
+    if islem == "emit_inv10_v8_sarif_report":
+        return emit_inv10_v8_sarif_report(params)
     if islem == "build_audit_receipt":
         return build_audit_receipt(str(params.get("label", "proofgate-audit")), dict(params.get("payload", {})))
     if islem == "build_merkle_receipt":
@@ -3482,7 +3631,7 @@ MCP_TOOLS_SPEC: list[dict[str, Any]] = [
                         "verify_g26_ast_junk", "check_g3_quorum", "plan_reality_batches",
                         "verify_bundle", "audit_batch", "verify_merkle_inclusion",
                         "evaluate_pitstop_handoff", "preflight_live_mcp_call",
-                        "evaluate_semantic_topic_drift", "evaluate_sakaguchi_drift_guard", "verify_v120_lean_gate", "verify_v127_lean_gate", "verify_v130_lean_gate",
+                        "evaluate_semantic_topic_drift", "evaluate_sakaguchi_drift_guard", "verify_v120_lean_gate", "verify_v127_lean_gate", "verify_v130_lean_gate", "audit_inv10_v8_receipts", "scan_inv10_v8_kernel_escapes", "audit_inv10_v8_decl_graph",
                         "replay_live_audit_distribution", "v29_parity_score",
                         "verify_mcp_tool_descriptor", "verify_tier0_host_receipt",
                         "preflight_lean_tier0", "parse_lean_axioms_strict",
@@ -3503,7 +3652,7 @@ MCP_TOOLS_SPEC: list[dict[str, Any]] = [
             "properties": {
                 "islem": {
                     "type": "string",
-                    "enum": ["emit_ci_annotations", "emit_sarif_report", "emit_v120_sarif_report", "emit_v127_sarif_report", "emit_v130_sarif_report", "build_audit_receipt", "build_merkle_receipt"],
+                    "enum": ["emit_ci_annotations", "emit_sarif_report", "emit_v120_sarif_report", "emit_v127_sarif_report", "emit_v130_sarif_report", "emit_inv10_v8_sarif_report", "build_audit_receipt", "build_merkle_receipt"],
                 },
                 "parametreler_json": {"type": "string", "default": "{}"},
             },
@@ -3587,6 +3736,12 @@ def dispatch_proofgate_oku(
         return evaluate_sakaguchi_drift_guard(params)
     if islem == "verify_v120_lean_gate":
         return verify_v120_lean_gate(params)
+    if islem == "audit_inv10_v8_receipts":
+        return audit_inv10_v8_receipts(params)
+    if islem == "scan_inv10_v8_kernel_escapes":
+        return scan_inv10_v8_kernel_escapes(params)
+    if islem == "audit_inv10_v8_decl_graph":
+        return audit_inv10_v8_decl_graph(params)
     if islem == "verify_v127_lean_gate":
         return verify_v127_lean_gate(params)
     if islem == "verify_v130_lean_gate":
@@ -3716,6 +3871,7 @@ def dispatch_proofgate_oku(
             "v120_interpcomment_negbool_gate_parity": _V120_GATE is not None,
             "v127_arrowalias_indctor_gate_parity": _V127_GATE is not None,
             "v130_localinst_recvoid_gate_parity": _V130_GATE is not None,
+            "inv10_v8_hardened_auditor_parity": _INV10_V8 is not None,
             "dlq_conservation_ast_hook_parity": _DLQ_AST_HOOK is not None,
             "rfc8259_strict_json_guard": True,
             "single_source_delegated_engines": {
@@ -3731,6 +3887,7 @@ def dispatch_proofgate_oku(
                 "proofgate_v120_gate": _V120_GATE is not None,
                 "proofgate_v127_gate": _V127_GATE is not None,
                 "proofgate_v130_gate": _V130_GATE is not None,
+                "proofgate_inv10_v8_hardened_auditor": _INV10_V8 is not None,
                 "proofgate_dlq_conservation_ast_hook": _DLQ_AST_HOOK is not None,
             },
             "gates": [
