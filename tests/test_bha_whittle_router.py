@@ -225,5 +225,68 @@ class TestBHAWhittleRouter(unittest.TestCase):
             self.assertEqual(proc_chk.returncode, 0, msg=proc_chk.stderr or proc_chk.stdout)
 
 
+    def test_cross_module_parity_and_live_sarif_cli_wrapper(self) -> None:
+        import contextlib
+        import io
+        import json
+        from tools import bha_whittle_router as router
+        from proofgate import bha_whittle_sarif_gate as sarif_gate
+
+        # Exact integer parity between tools/bha_whittle_router.py and proofgate/bha_whittle_sarif_gate.py
+        self.assertEqual(router.min2(7, 3), sarif_gate.min2(7, 3))
+        self.assertEqual(
+            router.multi_window_headroom(9000, 8500, 7200),
+            sarif_gate.multi_window_headroom(9000, 8500, 7200),
+        )
+        self.assertEqual(router.cap80(1_000_000), sarif_gate.cap80(1_000_000))
+        self.assertEqual(
+            router.lock80_admit(1_000_000, 500_000, 300_000),
+            sarif_gate.lock80_admit(1_000_000, 500_000, 300_000),
+        )
+        self.assertEqual(
+            router.bha_whittle_ucb_index(1080, 450, 1200, 9000, 9500, 8500, 100, 50, 0),
+            sarif_gate.bha_whittle_ucb_index(1080, 450, 1200, 9000, 9500, 8500, 100, 50, 0),
+        )
+
+        # Live router snapshot -> OASIS SARIF v2.1.0 audit
+        audit_res, sarif_doc = router.run_router_snapshot_audit()
+        self.assertEqual(audit_res["verdict"], "ACCEPT")
+        self.assertEqual(audit_res["selected_lane_id"], "cerebras-qwen")
+        self.assertEqual(audit_res["etag_304_saved_tokens"], 1200)
+        self.assertEqual(sarif_doc["version"], "2.1.0")
+        self.assertEqual(sarif_doc["runs"][0]["properties"]["verdict"], "ACCEPT")
+
+        # Lightweight CLI wrapper: --router-snapshot --sarif-out, --adversarial-demo --format sarif, --audit-bundle
+        with tempfile.TemporaryDirectory() as td:
+            sarif_p = pathlib.Path(td) / "router_snapshot.sarif"
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = router.main(["--router-snapshot", "--sarif-out", str(sarif_p)])
+            self.assertEqual(rc, 0)
+            out_txt = buf.getvalue()
+            self.assertNotIn(chr(36), out_txt)
+            self.assertEqual(json.loads(out_txt)["verdict"], "ACCEPT")
+            raw_sarif = sarif_p.read_text(encoding="utf-8")
+            self.assertNotIn(chr(36), raw_sarif)
+            self.assertEqual(json.loads(raw_sarif)["version"], "2.1.0")
+
+            buf_adv = io.StringIO()
+            with contextlib.redirect_stdout(buf_adv):
+                rc_adv = router.main(["--adversarial-demo", "--format", "sarif"])
+            self.assertEqual(rc_adv, 1)
+            adv_sarif = json.loads(buf_adv.getvalue())
+            rule_ids = {r["ruleId"] for r in adv_sarif["runs"][0]["results"]}
+            self.assertEqual(rule_ids, {"PG-BHAW-001", "PG-BHAW-002", "PG-BHAW-003", "PG-BHAW-004"})
+
+            bundle_p = pathlib.Path(td) / "live_bundle.json"
+            ln = router.MultiWindowBHALane("lane-a", "cerebras", 60, 14400, 1_000_000, 1080, 450, 0, 0.05)
+            bundle_p.write_text(json.dumps(router.export_audit_bundle([ln], now_s=1_700_000_100)), encoding="utf-8")
+            buf_b = io.StringIO()
+            with contextlib.redirect_stdout(buf_b):
+                rc_b = router.main(["--audit-bundle", str(bundle_p), "--format", "json"])
+            self.assertEqual(rc_b, 0)
+            self.assertEqual(json.loads(buf_b.getvalue())["verdict"], "ACCEPT")
+
+
 if __name__ == "__main__":
     unittest.main()
