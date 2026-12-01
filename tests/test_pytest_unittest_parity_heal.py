@@ -238,8 +238,9 @@ class TestPytestUnittestParityHeal(unittest.TestCase):
         else:
             rk = replay_lean_kernel(lean_path, fresh=False, require_toolchain=True)
             self.assertEqual(rk.verdict, "ACCEPT", rk.stderr_excerpt)
-            self.assertNotIn("Classical.choice", rk.stdout_excerpt)
-            self.assertNotIn("sorryAx", rk.stdout_excerpt)
+            rk_out = rk.stdout_full or rk.stdout_excerpt
+            self.assertNotIn("Classical.choice", rk_out)
+            self.assertNotIn("sorryAx", rk_out)
 
     def test_11_globals_subscript_bridge_accepted_and_missing_arg_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as td:

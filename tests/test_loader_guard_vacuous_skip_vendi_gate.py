@@ -337,8 +337,9 @@ class TestLoaderGuardVacuousSkipVendiGate(unittest.TestCase):
             ax_lns = [ln for ln in r_full.stdout.splitlines() if ln.strip()]
             self.assertEqual(len(ax_lns), 21)
             self.assertTrue(all("does not depend on any axioms" in ln for ln in ax_lns))
+            rk_out = rk.stdout_full or rk.stdout_excerpt
             for forbidden in ("Classical.choice", "propext", "Quot.sound", "sorryAx"):
-                self.assertNotIn(forbidden, rk.stdout_excerpt)
+                self.assertNotIn(forbidden, rk_out)
 
 
 if __name__ == "__main__":

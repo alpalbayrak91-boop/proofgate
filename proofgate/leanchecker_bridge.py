@@ -36,6 +36,7 @@ class KernelReplayResult:
     findings: List[Dict[str, Any]] = field(default_factory=list)
     stdout_excerpt: str = ""
     stderr_excerpt: str = ""
+    stdout_full: str = ""
     static_gate: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
@@ -205,6 +206,7 @@ def replay_lean_kernel(
                 findings=[{"code": "REJECT_LEAN_COMPILE", "line": line_num, "col": col_num, "message": err_msg[:500]}],
                 stdout_excerpt=(c_proc.stdout or "")[:800],
                 stderr_excerpt=err_msg[:800],
+                stdout_full=(c_proc.stdout or ""),
             )
 
         chk_cmd = [tc.leanchecker_bin]
@@ -249,6 +251,7 @@ def replay_lean_kernel(
                 findings=[{"code": "REJECT_LEANCHECKER_REPLAY", "line": 1, "col": 1, "message": err_msg[:500]}],
                 stdout_excerpt=(k_proc.stdout or "")[:800],
                 stderr_excerpt=err_msg[:800],
+                stdout_full=((c_proc.stdout or "") + ((chr(10) + k_proc.stdout) if k_proc.stdout else "")),
             )
 
     return KernelReplayResult(
@@ -262,4 +265,5 @@ def replay_lean_kernel(
         findings=[],
         stdout_excerpt=(c_proc.stdout or "")[:800],
         stderr_excerpt="",
+        stdout_full=(c_proc.stdout or ""),
     )
