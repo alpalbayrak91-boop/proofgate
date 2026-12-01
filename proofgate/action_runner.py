@@ -23,6 +23,9 @@ ALLOWED_ACTION_MODES = frozenset({
     "spec-diff",
     "merkle-root",
     "slsa-attest",
+    "check-slsa-merkle-v2",
+    "slsa-merkle-v2",
+    "check-slsa-v2",
     "eval-agents",
     "check-kernel",
     "check-substance",
@@ -56,6 +59,9 @@ ALLOWED_ACTION_MODES = frozenset({
     "check-lean-deadend",
     "scan-lean-deadend",
     "lean-deadend",
+    "check-g26-v16",
+    "g26-v16",
+    "check-octagonal-g2616",
 })
 
 ALLOWED_ACTION_FORMATS = frozenset({"json", "sarif", "junit", "promptfoo"})
@@ -70,6 +76,9 @@ SARIF_OUT_MODES = frozenset({
     "check-sfdr-v210",
     "check-pg34-ci-v2",
     "diff-lean",
+    "check-slsa-merkle-v2",
+    "slsa-merkle-v2",
+    "check-slsa-v2",
     "check-harness-rpc-durable",
     "check-g46-guardaware",
     "check-v270-bartleby",
@@ -98,6 +107,9 @@ SARIF_OUT_MODES = frozenset({
     "check-lean-deadend",
     "scan-lean-deadend",
     "lean-deadend",
+    "check-g26-v16",
+    "g26-v16",
+    "check-octagonal-g2616",
 })
 
 
@@ -208,7 +220,7 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         if sarif_out:
             repor_st_args.extend(["--sarif-out", sarif_out])
         return _invoke_cli_safe(repor_st_args)
-    if mode in ("check-g46-guardaware", "check-lean-v3", "check-v270-bartleby", "tvg-audit", "heat-vendi-audit", "check-g72", "check-g96", "g96", "check-decl-axiom-parity", "check-ast-ffsm", "ast-ffsm", "check-lsvas", "lsvas", "check-compass-g31", "compass-g31", "g31", "check-rover-tw4", "rover-tw4", "tw4-dp", "check-loader-vacuous-skip", "loader-vacuous-skip", "lgv-audit", "check-meta-v2", "meta-v2", "check-dr47", "check-lean-deadend", "scan-lean-deadend", "lean-deadend") and target == "--self-test":
+    if mode in ("check-g46-guardaware", "check-lean-v3", "check-v270-bartleby", "tvg-audit", "heat-vendi-audit", "check-g72", "check-g96", "g96", "check-decl-axiom-parity", "check-ast-ffsm", "ast-ffsm", "check-lsvas", "lsvas", "check-compass-g31", "compass-g31", "g31", "check-rover-tw4", "rover-tw4", "tw4-dp", "check-loader-vacuous-skip", "loader-vacuous-skip", "lgv-audit", "check-meta-v2", "meta-v2", "check-dr47", "check-lean-deadend", "scan-lean-deadend", "lean-deadend", "check-g26-v16", "g26-v16", "check-octagonal-g2616", "check-slsa-merkle-v2", "slsa-merkle-v2", "check-slsa-v2") and target == "--self-test":
         st_args: List[str] = [mode, "--self-test", "--format", fmt]
         if sarif_out:
             st_args.extend(["--sarif-out", sarif_out])
@@ -264,6 +276,9 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
             args.append("--fresh")
         if strict and base_path:
             args.extend(["--base-lean", base_path])
+    pregate_nl = os.environ.get("INPUT_PREGATE_NL", "").strip()
+    if mode in ("check-g26-v16", "g26-v16", "check-octagonal-g2616") and pregate_nl:
+        args.extend(["--pregate-nl", pregate_nl])
     if sarif_out and mode in SARIF_OUT_MODES:
         args.extend(["--sarif-out", sarif_out])
     args.extend(["--format", fmt])

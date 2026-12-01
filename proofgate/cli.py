@@ -314,6 +314,35 @@ def _selftest_bha_whittle_gate() -> bool:
     )
 
 
+def _selftest_g26_v16_gate() -> bool:
+    from .g26_v16_octagonal_scope_and_hasnz_guard import (
+        g26_v16_5ring_gate_bps,
+        run_self_test as run_g2616_self_test,
+    )
+    st = run_g2616_self_test()
+    return (
+        st.get("status") == "PASS"
+        and st.get("verdict") == "ACCEPT"
+        and bool(st.get("adversarial_demo_rejected"))
+        and g26_v16_5ring_gate_bps.__code__.co_names == ()
+    )
+
+
+def _selftest_slsa_merkle_v2_gate() -> bool:
+    from .slsa_merkle_v2_hardened_gate import (
+        run_slsa_merkle_v2_self_test,
+        slsa_merkle_v2_hardened_gate_bps,
+    )
+    st = run_slsa_merkle_v2_self_test()
+    return (
+        st.get("status") == "PASS"
+        and st.get("verdict") == "ACCEPT"
+        and bool(st.get("adversarial_demo_rejected"))
+        and slsa_merkle_v2_hardened_gate_bps.__code__.co_names == ()
+        and slsa_merkle_v2_hardened_gate_bps(1, 1, 100, 100, 100) == 36160
+    )
+
+
 def run_cli_self_test() -> Dict[str, Any]:
     """Deterministic offline self-test exercising all ProofGate verification layers including AST v3.1 and v13.4.2 SetOption Guard."""
     lean_ok = check_lean_source(
@@ -486,6 +515,8 @@ def run_cli_self_test() -> Dict[str, Any]:
         "lean_deadend_scanner_v21": _selftest_lean_deadend_scanner(),
         "proxyshift_slot_gate": _selftest_proxyshift_slot_gate(),
         "bha_whittle_sarif_gate": _selftest_bha_whittle_gate(),
+        "g26_v16_octagonal_hasnz_gate": _selftest_g26_v16_gate(),
+        "slsa_merkle_v2_gate": _selftest_slsa_merkle_v2_gate(),
     }
     return {
         "version": "2.1.0",
@@ -601,6 +632,20 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_slsa.add_argument("--merkle", action="store_true", help="Include RFC 6962 Merkle root in externalParameters")
     p_slsa.add_argument("--verify", action="store_true", help="Self-verify generated DSSE envelope")
     p_slsa.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_slsa_v2 = sub.add_parser(
+        "check-slsa-merkle-v2",
+        aliases=["slsa-merkle-v2", "check-slsa-v2"],
+        help="Audit SLSA v1.0 + DSSEv1 + RFC 6962 Muhur Hardened v2.1.0 Transparency Receipts (PG-SLSA-V2-D1..D6 + CE-1..CE-4)",
+    )
+    p_slsa_v2.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional receipt or audit request JSON path")
+    p_slsa_v2.add_argument("--self-test", dest="slsa_v2_self_test", action="store_true", help="Run canonical PG-SLSA-V2-D1..D6 + CE-1..CE-4 self-test")
+    p_slsa_v2.add_argument("--adversarial-demo", dest="slsa_v2_adv_demo", action="store_true", help="Run adversarial forged-sibling + tampered inclusion path demo returning exit code 1")
+    p_slsa_v2.add_argument("--slsa-key", default=None, help="Optional UTF-8 SLSA builder HMAC secret override")
+    p_slsa_v2.add_argument("--log-key", default=None, help="Optional UTF-8 transparency log STH HMAC secret override")
+    p_slsa_v2.add_argument("--require-consistency", action="store_true", help="Require verified RFC 6962 append-only consistency checkpoint")
+    p_slsa_v2.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output file path")
+    p_slsa_v2.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     p_eval = sub.add_parser("eval-agents", help="Evaluate multi-agent trajectory ledger JSON")
     p_eval.add_argument("input_json", type=pathlib.Path)
@@ -1016,6 +1061,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_bhaw.add_argument("--adversarial-demo", dest="bhaw_adv_demo", action="store_true", help="Run adversarial Lock-80/RFC9110/ETag demo (returns exit code 1)")
     p_bhaw.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
     p_bhaw.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_g2616 = sub.add_parser(
+        "check-g26-v16",
+        aliases=["g26-v16", "check-octagonal-g2616"],
+        help="Audit Lean 4 obligations with Gate 2.6.16 Mine (2006) 2N+1 Octagonal Scope DBM & has_nonzero_guard_v2111 (SARIF v2.1.0)",
+    )
+    p_g2616.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional .lean file or .jsonl benchmark path")
+    p_g2616.add_argument("--pregate-nl", default="", help="Optional informal NL specification for has_nonzero_guard_v2111 pre-gate")
+    p_g2616.add_argument("--self-test", dest="g2616_self_test", action="store_true", help="Run D1..D8 + has_nz 8/8 + G2.9 + Vendi VS_2 self-test")
+    p_g2616.add_argument("--adversarial-demo", dest="g2616_adv_demo", action="store_true", help="Run adversarial octagonal/junk/has_nz exploit demo (returns exit code 1)")
+    p_g2616.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+    p_g2616.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     return parser
 
@@ -1578,6 +1635,77 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(json.dumps(out_obj, indent=2, ensure_ascii=False))
         return rc
+
+    if args.cmd in ("check-slsa-merkle-v2", "slsa-merkle-v2", "check-slsa-v2"):
+        from .slsa_merkle_v2_hardened_gate import (
+            DEFAULT_SELFTEST_LOG_KEY,
+            DEFAULT_SELFTEST_SLSA_KEY,
+            TransparencyReceiptResult,
+            audit_slsa_merkle_v2_payload,
+            run_slsa_merkle_v2_self_test,
+            slsa_merkle_v2_to_sarif,
+        )
+
+        slsa_v2_uri = str(args.path) if args.path is not None else "provenance/receipt.json"
+        if args.slsa_v2_adv_demo:
+            res_sv2, out_sv2 = audit_slsa_merkle_v2_payload({"preset": "adversarial_demo"})
+            sarif_sv2 = slsa_merkle_v2_to_sarif(res_sv2, artifact_uri=out_sv2["artifact_uri"])
+        elif args.slsa_v2_self_test or args.path is None:
+            out_sv2 = run_slsa_merkle_v2_self_test()
+            res_sv2 = TransparencyReceiptResult(
+                verdict=out_sv2["verdict"],
+                primary_code=out_sv2["primary_code"],
+                violations=out_sv2["violations"],
+                statement_sha256=out_sv2["clean_receipt"]["statement_sha256"],
+                leaf_index=out_sv2["clean_receipt"]["leaf_index"],
+                tree_size=out_sv2["clean_receipt"]["tree_size"],
+                root_sha256=out_sv2["clean_receipt"]["root_sha256"],
+                consistency_verified=out_sv2["clean_receipt"]["consistency_verified"],
+            )
+            sarif_sv2 = slsa_merkle_v2_to_sarif(res_sv2, artifact_uri=slsa_v2_uri)
+        else:
+            try:
+                raw_sv2 = args.path.read_text(encoding="utf-8")
+                if chr(36) in raw_sv2:
+                    raise ValueError("Forbidden ASCII-36 byte in SLSA-Merkle v2 JSON input")
+                obj_sv2 = _strict_json_loads_cli(raw_sv2)
+                if not isinstance(obj_sv2, dict):
+                    raise ValueError("SLSA-Merkle v2 JSON root must be an object")
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                return _emit_cli_error(
+                    "REJECT_SLSA_MERKLE_V2_INVALID_INPUT",
+                    str(exc),
+                    fmt=args.format,
+                    artifact_uri=slsa_v2_uri,
+                    suite_name="ProofGate.SlsaMerkleV2HardenedGate",
+                    sarif_out=args.sarif_out,
+                )
+            req_sv2 = dict(obj_sv2)
+            req_sv2.setdefault("artifact_uri", slsa_v2_uri)
+            if args.slsa_key is not None:
+                req_sv2["slsa_key"] = args.slsa_key
+            if args.log_key is not None:
+                req_sv2["log_key"] = args.log_key
+            if args.require_consistency:
+                req_sv2["require_consistency"] = True
+            res_sv2, out_sv2 = audit_slsa_merkle_v2_payload(
+                req_sv2,
+                default_slsa_key=DEFAULT_SELFTEST_SLSA_KEY,
+                default_log_key=DEFAULT_SELFTEST_LOG_KEY,
+            )
+            sarif_sv2 = slsa_merkle_v2_to_sarif(res_sv2, artifact_uri=out_sv2["artifact_uri"])
+
+        sarif_sv2_txt = _strip_chr36(json.dumps(sarif_sv2, indent=2, ensure_ascii=False, allow_nan=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_sv2_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_sv2_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(out_sv2, suite_name="ProofGate.SlsaMerkleV2HardenedGate")))
+        else:
+            print(_strip_chr36(json.dumps(out_sv2, indent=2, ensure_ascii=False, allow_nan=False)))
+        return 0 if out_sv2.get("verdict") == "ACCEPT" else 1
 
     if args.cmd == "eval-agents":
         loaded = json.loads(args.input_json.read_text(encoding="utf-8"))
@@ -3635,6 +3763,60 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(bh_res, indent=2, ensure_ascii=False, allow_nan=False)))
         return 0 if bh_res.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-g26-v16", "g26-v16", "check-octagonal-g2616"):
+        from .g26_v16_octagonal_scope_and_hasnz_guard import (
+            audit_hard30_jsonl_v16,
+            audit_lean_with_pregate_v16,
+            build_g26_v16_adversarial_demo_lean,
+            export_g26_v16_sarif_v210,
+            run_self_test as run_g2616_self_test,
+        )
+
+        g26_uri = str(args.path) if args.path is not None else "proofgate/g26_v16_octagonal_scope_and_hasnz_guard.py"
+        if args.g2616_adv_demo:
+            g26_res = audit_lean_with_pregate_v16(
+                build_g26_v16_adversarial_demo_lean(),
+                "There exists a nonzero real v.",
+                artifact_uri=g26_uri,
+            )
+        elif args.g2616_self_test or args.path is None:
+            g26_res = run_g2616_self_test()
+        else:
+            try:
+                raw_g26 = args.path.read_text(encoding="utf-8")
+                if chr(36) in raw_g26:
+                    raise ValueError("Forbidden ASCII-36 byte in Gate 2.6.16 input")
+                if args.path.suffix.lower() == ".jsonl":
+                    g26_res = audit_hard30_jsonl_v16(raw_g26, artifact_uri=g26_uri)
+                else:
+                    g26_res = audit_lean_with_pregate_v16(
+                        raw_g26,
+                        str(args.pregate_nl or ""),
+                        artifact_uri=g26_uri,
+                    )
+            except (OSError, UnicodeDecodeError, ValueError, TypeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_G26_V16_INVALID_INPUT",
+                    str(exc),
+                    fmt=args.format,
+                    artifact_uri=g26_uri,
+                    suite_name="ProofGate.G26V16OctagonalHasnzGuard",
+                    sarif_out=args.sarif_out,
+                )
+
+        g26_sarif = export_g26_v16_sarif_v210(g26_res, artifact_uri=g26_uri)
+        g26_sarif_txt = _strip_chr36(json.dumps(g26_sarif, indent=2, ensure_ascii=False, allow_nan=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(g26_sarif_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(g26_sarif_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(g26_res, suite_name="ProofGate.G26V16OctagonalHasnzGuard")))
+        else:
+            print(_strip_chr36(json.dumps(g26_res, indent=2, ensure_ascii=False, allow_nan=False)))
+        return 0 if g26_res.get("verdict") == "ACCEPT" else 1
 
     return 2
 

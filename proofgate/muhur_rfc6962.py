@@ -103,6 +103,18 @@ def hash_node(left: bytes, right: bytes) -> bytes:
     return hashlib.sha256(b"\x01" + left + right).digest()
 
 
+def hash_node_strict_32(left: bytes, right: bytes) -> bytes:
+    """RFC 6962 Section 2.1 strict 32-byte interior node hash (closes PG-SLSA-V2-D4 boundary-shift collision)."""
+    if (
+        not isinstance(left, (bytes, bytearray))
+        or not isinstance(right, (bytes, bytearray))
+        or len(left) != 32
+        or len(right) != 32
+    ):
+        raise ValueError("RFC 6962 interior node hashes must be exactly 32 bytes each")
+    return hash_node(bytes(left), bytes(right))
+
+
 def _largest_power_of_two_less_than(n: int) -> int:
     k = 1
     while (k << 1) < n:

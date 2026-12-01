@@ -29,6 +29,7 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "diff-lean",
     "merkle-root",
     "slsa-attest",
+    "check-slsa-merkle-v2",
     "eval-agents",
     "check-kernel",
     "check-pg34-ci-v2",
@@ -78,6 +79,7 @@ class TestCliSubcommandRegistry(unittest.TestCase):
         self.assertTrue(top_obj["all_pass"])
         self.assertTrue(top_obj["checks"]["ast_v3_gate"])
         self.assertTrue(top_obj["checks"]["decl_axiom_parity_v4"])
+        self.assertTrue(top_obj["checks"]["slsa_merkle_v2_gate"])
 
         sub_buf = io.StringIO()
         with contextlib.redirect_stdout(sub_buf):
@@ -158,6 +160,7 @@ class TestCliSubcommandRegistry(unittest.TestCase):
             "spec-diff",
             "merkle-root",
             "slsa-attest",
+            "check-slsa-merkle-v2",
             "eval-agents",
             "check-kernel",
             "check-pg34-ci-v2",
@@ -211,7 +214,6 @@ class TestCliSubcommandRegistry(unittest.TestCase):
             self.assertEqual(res["verdict"], "REJECT", bad)
             self.assertNotIn(chr(36), json.dumps(res))
 
-
     def test_check_loader_vacuous_skip_cli_and_action_runner_self_test(self) -> None:
         for subcmd in ("check-loader-vacuous-skip", "loader-vacuous-skip", "lgv-audit"):
             buf = io.StringIO()
@@ -235,7 +237,6 @@ class TestCliSubcommandRegistry(unittest.TestCase):
         self.assertEqual(rc_act, 0)
         self.assertEqual(json.loads(act_buf.getvalue())["verdict"], "ACCEPT")
 
-
     def test_check_lean_deadend_cli_and_action_runner_self_test(self) -> None:
         for subcmd in ("check-lean-deadend", "scan-lean-deadend", "lean-deadend"):
             buf = io.StringIO()
@@ -255,6 +256,40 @@ class TestCliSubcommandRegistry(unittest.TestCase):
         self.assertIn("check-lean-deadend", action_yml)
         act_buf = io.StringIO()
         with mock.patch.dict(os.environ, {"INPUT_MODE": "check-lean-deadend", "INPUT_TARGET": "--self-test", "INPUT_FORMAT": "json", "INPUT_STRICT": "true", "INPUT_SARIF_OUT": ""}, clear=False):
+            with contextlib.redirect_stdout(act_buf):
+                rc_act = run_from_env()
+        self.assertEqual(rc_act, 0)
+        self.assertEqual(json.loads(act_buf.getvalue())["verdict"], "ACCEPT")
+
+    def test_check_slsa_merkle_v2_cli_and_action_runner_self_test(self) -> None:
+        for subcmd in ("check-slsa-merkle-v2", "slsa-merkle-v2", "check-slsa-v2"):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli_main([subcmd, "--self-test", "--format", "json"])
+            self.assertEqual(rc, 0)
+            raw = buf.getvalue()
+            self.assertNotIn(chr(36), raw)
+            payload = json.loads(raw)
+            self.assertEqual(payload["verdict"], "ACCEPT")
+            self.assertEqual(payload["status"], "PASS")
+            self.assertTrue(payload["co_names_empty"])
+            self.assertEqual(payload["gate_score_bps"], 36160)
+        self.assertIn("check-slsa-merkle-v2", ALLOWED_ACTION_MODES)
+        self.assertIn("check-slsa-merkle-v2", SARIF_OUT_MODES)
+        action_yml = (REPO_ROOT / "action.yml").read_text(encoding="utf-8")
+        self.assertIn("check-slsa-merkle-v2", action_yml)
+        act_buf = io.StringIO()
+        with mock.patch.dict(
+            os.environ,
+            {
+                "INPUT_MODE": "check-slsa-merkle-v2",
+                "INPUT_TARGET": "--self-test",
+                "INPUT_FORMAT": "json",
+                "INPUT_STRICT": "true",
+                "INPUT_SARIF_OUT": "",
+            },
+            clear=False,
+        ):
             with contextlib.redirect_stdout(act_buf):
                 rc_act = run_from_env()
         self.assertEqual(rc_act, 0)

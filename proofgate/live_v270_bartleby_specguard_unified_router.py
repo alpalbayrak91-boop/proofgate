@@ -22,9 +22,9 @@ Primary Literature & Cross-Finding Foundations:
      BLG-BF595DAC (Alpess 50->51 km continuous pricing witness).
 
 Unifies diverged ProofGate-Live branches (v2.5.0 2a6820c + v2.4.1 SpecGuard v1.2 6534665 +
-  v2.6.0 Trilogy-6 c8d32e8) into a single 49-route zero-dependency HTTP / ASGI 3.0 / FastAPI /
+  v2.6.0 Trilogy-6 c8d32e8) into a single zero-dependency HTTP / ASGI 3.0 / FastAPI /
   Cloud Run ThreadedHTTPServer surface and closes 14 empirically reproduced live defects
-  (PGLIVE-V27-D01..D14).
+  (PGLIVE-V27-D01..D14), plus SLSA-Merkle v2.1.0 Transparency Receipt routes (IS-AGUGILO-D64E10).
 """
 from __future__ import annotations
 
@@ -120,12 +120,12 @@ DECL_AXIOM_PARITY_GET_PATHS_V270: Tuple[str, ...] = (
 )
 
 from . import meta_auditor_v22_asgi_router as _META_V22_MOD
-from . import g83_v20_reporeuse_v23_live_router as _G83_REPOR_MOD
-G83_REPOR_GET_PATHS_V270: Tuple[str, ...] = tuple(p for p in _G83_REPOR_MOD.G83_REPOR_GET_PATHS if p != "/healthz")
-G83_REPOR_POST_PATHS_V270: Tuple[str, ...] = _G83_REPOR_MOD.G83_REPOR_POST_PATHS
+from . import slsa_merkle_v2_hardened_gate as _SLSA_V2_MOD
 
 META_V2_GET_PATHS_V270: Tuple[str, ...] = _META_V22_MOD.META_V2_GET_PATHS
 META_V2_POST_PATHS_V270: Tuple[str, ...] = _META_V22_MOD.META_V2_POST_PATHS
+SLSA_MERKLE_V2_GET_PATHS_V270: Tuple[str, ...] = _SLSA_V2_MOD.SLSA_MERKLE_V2_GET_PATHS
+SLSA_MERKLE_V2_POST_PATHS_V270: Tuple[str, ...] = _SLSA_V2_MOD.SLSA_MERKLE_V2_POST_PATHS
 DECL_AXIOM_PARITY_POST_PATHS_V270: Tuple[str, ...] = (
     "/v2/decl-axiom-parity",
 )
@@ -293,7 +293,10 @@ class _FlowEnvV270:
         self.none_taint: Set[str] = set(none_taint) if none_taint else set()
         self.aliases: Dict[str, str] = dict(aliases) if aliases else {}
 
-    def clone(self) -> "_FlowEnvV270":
+    def clone() -> "_FlowEnvV270":  # type: ignore[misc]
+        raise NotImplementedError
+
+    def clone(self) -> "_FlowEnvV270":  # noqa: F811
         return _FlowEnvV270(self.int_hi, self.none_taint, self.aliases)
 
     def join_inplace(self, other: "_FlowEnvV270") -> None:
@@ -1156,7 +1159,7 @@ def evaluate_trilogy6_v270_bundle(req_obj: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Unified 49-Route HTTP / ASGI 3.0 / FastAPI / Cloud Run Stdlib Surface
+# Unified HTTP / ASGI 3.0 / FastAPI / Cloud Run Stdlib Surface
 # ---------------------------------------------------------------------------
 def _wrap_sarif_v270(rule_id: str, level: str, msg: str, safe_uri: str, findings: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     results: List[Dict[str, Any]] = []
@@ -1227,13 +1230,8 @@ def build_v270_unified_health(endpoint: str = "/v2/audit/health") -> Dict[str, A
             "bartleby_routes": list(BARTLEBY_GET_PATHS_V270 + BARTLEBY_POST_PATHS_V270),
             "specguard_v12_routes": list(SPECGUARD_GET_PATHS_V270 + SPECGUARD_POST_PATHS_V270),
             "decl_axiom_parity_routes": list(DECL_AXIOM_PARITY_GET_PATHS_V270 + DECL_AXIOM_PARITY_POST_PATHS_V270),
-            "meta_v2_routes": list(META_V2_GET_PATHS_V270 + META_V2_POST_PATHS_V270
-        + ("/healthz", "/health")
-        + G83_REPOR_GET_PATHS_V270
-        + G83_REPOR_POST_PATHS_V270),
-            "g83_v20_routes": list(_G83_REPOR_MOD.G83_POST_PATHS),
-            "reporeuse_v23_routes": list(_G83_REPOR_MOD.REPOREUSE_POST_PATHS),
-            "reporeuse_v23_bps": _G83_REPOR_MOD.REPOREUSE_LIVE_WITNESS_BPS,
+            "meta_v2_routes": list(META_V2_GET_PATHS_V270 + META_V2_POST_PATHS_V270),
+            "slsa_merkle_v2_routes": list(SLSA_MERKLE_V2_GET_PATHS_V270 + SLSA_MERKLE_V2_POST_PATHS_V270),
             "currency": "USD",
             "kural3_chr36_bytes": 0,
         }
@@ -1302,8 +1300,9 @@ def handle_unified_v270_http(
             method_up, path, query_str, lower_hdrs, body_bytes, STRICT_HTTP_HEADERS_V270
         )
 
-    if path in (G83_REPOR_GET_PATHS_V270 + G83_REPOR_POST_PATHS_V270):
-        return _G83_REPOR_MOD.handle_g83_reporeuse_http(
+    # 1a-bis. SLSA-Merkle v2.1.0 Hardened Transparency Receipt routes (/v1/audit/slsa-merkle-v2*, /v2/audit/slsa-merkle-v2*)
+    if path in (SLSA_MERKLE_V2_GET_PATHS_V270 + SLSA_MERKLE_V2_POST_PATHS_V270):
+        return _SLSA_V2_MOD.handle_slsa_merkle_v2_http(
             method_up, path, query_str, lower_hdrs, body_bytes, STRICT_HTTP_HEADERS_V270
         )
 
@@ -1605,7 +1604,7 @@ def handle_unified_v270_http(
 
 
 class ProofGateLiveV270UnifiedASGIApp:
-    """Zero-dependency ASGI 3.0 callable exposing all 49 ProofGate-Live v2.7.0 routes."""
+    """Zero-dependency ASGI 3.0 callable exposing all ProofGate-Live v2.7.0 routes."""
 
     async def __call__(
         self,
@@ -1669,6 +1668,8 @@ def build_v270_fastapi_router() -> Any:
         + DECL_AXIOM_PARITY_POST_PATHS_V270
         + META_V2_GET_PATHS_V270
         + META_V2_POST_PATHS_V270
+        + SLSA_MERKLE_V2_GET_PATHS_V270
+        + SLSA_MERKLE_V2_POST_PATHS_V270
         + (_V260_MOD.TRILOGY6_GET_HEALTH_PATHS_V260 if _V260_MOD else ())
         + (_V260_MOD.TRILOGY6_GET_RULES_PATHS_V260 if _V260_MOD else ())
         + (_V260_MOD.V260_OWNED_POST_PATHS if _V260_MOD else ())
