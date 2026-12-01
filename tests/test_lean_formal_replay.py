@@ -293,6 +293,9 @@ def verify_formal_lean_file_trust0(
             lc_rc = lc.returncode
             if lc_rc != 0:
                 reasons.append(f"LEANCHECKER_EXIT_{lc_rc}")
+                tail = ((lc.stdout or "") + (lc.stderr or "")).strip()[-400:]
+                if tail:
+                    reasons.append("LEANCHECKER_OUTPUT:" + tail)
 
     return {
         "path": str(path),
