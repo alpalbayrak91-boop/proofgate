@@ -282,6 +282,8 @@ def verify_formal_lean_file_trust0(
             reasons.append("CUSTOM_AXIOM:" + ",".join(sorted(set(custom_axioms_found))))
         if lean_rc == 0 and leanchecker_bin:
             env = dict(os.environ, LEAN_PATH=str(tmp_dir))
+            # leanchecker spawns `lean` through PATH; make sure the toolchain bin dir is on it.
+            env["PATH"] = str(Path(lean_bin).parent) + os.pathsep + env.get("PATH", "")
             lc = subprocess.run(
                 [leanchecker_bin, mod_name],
                 cwd=str(tmp_dir),
@@ -293,6 +295,9 @@ def verify_formal_lean_file_trust0(
             lc_rc = lc.returncode
             if lc_rc != 0:
                 reasons.append(f"LEANCHECKER_EXIT_{lc_rc}")
+                tail = ((lc.stdout or "") + (lc.stderr or "")).strip()[-400:]
+                if tail:
+                    reasons.append("LEANCHECKER_OUTPUT:" + tail)
 
     return {
         "path": str(path),
