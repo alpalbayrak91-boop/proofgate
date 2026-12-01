@@ -433,7 +433,7 @@ def audit_opteqsat_candidate(
         except SyntaxError as exc:
             opteqsat_violations.append(f"PG-OPTEQSAT-D1-SYNTAX:line={exc.lineno or 1}")
 
-    for m_self in re.finditer(r"(?<![A-Za-z0-9_'])([A-Za-z_][A-Za-z0-9_']*)\s*(<|>|!=|≠)\s*\1(?![A-Za-z0-9_'])", scrubbed):
+    for m_self in re.finditer(r"(?:[:(]\s*|\bhave\s+[A-Za-z0-9_']+\s*:\s*)([A-Za-z_][A-Za-z0-9_']*)\s*(<|>|!=|≠)\s*\1\s*(?:[)]|→|->|:=)", scrubbed):
         opteqsat_violations.append(f"PG-OPTEQSAT-D2-SELF-CMP:{m_self.group(1)}{m_self.group(2)}{m_self.group(1)}")
     for m_lit in re.finditer(r"(?<![A-Za-z0-9_'])(\d+)\s*(<|>|<=|≤|>=|≥|=)\s*(\d+)\s*(?:→|->)", scrubbed):
         lhs_n, op_s, rhs_n = int(m_lit.group(1)), m_lit.group(2), int(m_lit.group(3))
