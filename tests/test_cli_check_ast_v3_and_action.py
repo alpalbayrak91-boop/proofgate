@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Comprehensive Tests for CloakFEM AST v3.1 (D7..D10), CLI --ast-v3, GitHub Action, and CreativeDC/IaI Vendi."""
 from __future__ import annotations
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit and adversarial tests for SARIF v2.1.0 export (BMP/SMP UTF-16) and Python AST gate."""
 from __future__ import annotations
 

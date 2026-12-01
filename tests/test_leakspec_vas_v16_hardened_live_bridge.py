@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 AlpLab Research
 # SPDX-License-Identifier: Apache-2.0
 """20-Method unittest.TestCase & pytest Suite for ProofGate LeakSpec-VAS-eLOND v1.7.0 Hardened Live Bridge.

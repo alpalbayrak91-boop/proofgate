@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G93: GhostAPI-V Bidirectional Migration Contracts + CrossCheck Tropical Cost Certificates + AX/CAFE(S) Context Health + Modulo-Binder-Permutation Theorem Hashing + Schur-PSD Vendi Gate.
 
 Grounded in four November 2026 arXiv papers and Vendi Score:

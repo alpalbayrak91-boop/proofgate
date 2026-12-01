@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Red-Team Counterexample & Regression Suite for ProofGate G95 v1.0.0 -> v2.0.0 Hardening (eylem #18318).
 
 Covers all 3 red-team attack surfaces with unittest.TestCase (compatible with both

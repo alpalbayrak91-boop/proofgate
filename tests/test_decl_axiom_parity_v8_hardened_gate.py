@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Zero-dependency unittest regression, adversarial closure, and Lean 4.36.0 replay tests for DeclAxiomParity v8.0.0 (D35..D40)."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Tests for CloakFEM AST v3.2 (PG-AST-V3-D11..D16), GapScore, VAS_1/VAS_2, and Exact Closed e-BH."""
 from __future__ import annotations
 

@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate INV-10 v8.0.0 Hardened Soundness (Pure-Init Lean 4.36.0, 0 sorry, 0 warnings).
 Closes INV10-V7-D1..D5:

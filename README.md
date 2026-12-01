@@ -163,6 +163,15 @@ python3 bench/trajectory_difc_v0/run_benchmark.py
 
 ---
 
+## Generative AI Transparency & Formal Verification Scope (NLnet Policy v2.0)
+
+In alignment with the [NLnet Foundation Generative AI Policy v2.0](https://nlnet.nl/foundation/policies/generativeAI/) (effective October 20, 2026), ProofGate discloses its historical and ongoing use of Generative AI (GenAI) and clearly separates probabilistic AI assistance from deterministic and machine-checked verification:
+
+- **Historical AI-Assisted Contributions (Pre-Audit Codebase):** Portions of the existing codebase, unit/property tests, and documentation in this repository were drafted or refactored with LLM assistance under human architectural direction, code review, and integration by Alp Albayrak (ORCID `0009-0008-9737-4477`).
+- **Ongoing Contributor Stance (Read-Only GenAI & Provenance):** New artefacts (source code, specifications, proofs, and documentation) are authored and maintained under human responsibility for correctness, clarity, and reproducibility. Where GenAI tools are used in a read-only capacity (such as static review, flaw discovery, or security triage), fixes and code changes are written and verified by human contributors and disclosed via per-commit trailers (`GenAI-Use`, `GenAI-Model`, `GenAI-Scope`) as documented in [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Deterministic Automation & Formal Proof Scope:** As explicitly distinguished in the NLnet GenAI Policy v2.0 ("Scope of this policy"), ProofGate's core verification engines are **deterministic, offline, and reproducible** — combining zero-dependency Python 3.10+ AST/SARIF v2.1.0/RFC 6962/RFC 8785 checkers with machine-checked Pure-Init Lean 4 (`--trust=0`, `set_option autoImplicit false`, `set_option warningAsError true`) soundness proofs in `formal/`.
+- **OSI License & Accessibility Hygiene:** All source files carry `SPDX-License-Identifier: MIT` matching the root [LICENSE](LICENSE), and static HTML documentation (`docs/index.html`, `docs/gsoc-2027-ideas.html`) is regression-tested for WCAG 2.1 AA structure, contrast, landmarks, keyboard focus visibility, and hash-pinned Strict-CSP3 in `tests/test_nlnet_genai20_license_wcag_audit.py`.
+
 ## Citation & License
 
 Released under the **MIT License** (Copyright 2026 Alp Albayrak, ORCID `0009-0008-9737-4477`). See `CITATION.cff`, `.zenodo.json`, and `docs/PROOFGATE_PAPER.md` for archival metadata and live forensic telemetry analysis.

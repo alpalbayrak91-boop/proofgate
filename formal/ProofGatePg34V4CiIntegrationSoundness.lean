@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 -- SPDX-FileCopyrightText: 2026 AlpLab Research
 -- SPDX-License-Identifier: Apache-2.0
 -- ProofGate PG-34 v4.0 CI Integration & Dual-Coupled Supermodular Gate Soundness (Lean 4.36.0)

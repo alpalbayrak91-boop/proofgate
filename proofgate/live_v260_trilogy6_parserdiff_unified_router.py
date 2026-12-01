@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """ProofGate-Live v2.6.0 Unified ASGI/FastAPI Router — Trilogy-6 Parser-Differential & Dyadic-Sybil Hardening.
 
 Package: FLEX-202611291416-EEA09B

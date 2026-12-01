@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """End-to-end regression suite for ProofGate-Live G77 v2.0.0 & HRD v2.1.1 Cloud Run Sync
 and 20-theorem Lean 4.36.0 soundness certificate (`SAAT-fsporkulubu9-202611290335`)."""
 from __future__ import annotations

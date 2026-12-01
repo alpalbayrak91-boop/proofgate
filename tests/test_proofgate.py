@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit tests for ProofGate Lean 4 gate, Python AST gate, and RFC 6962 Merkle proofs."""
 from __future__ import annotations
 

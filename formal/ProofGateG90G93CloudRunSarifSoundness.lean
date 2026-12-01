@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate G90-G93 Cloud Run & GitHub Action SARIF 2.1.0 Bridge Soundness (Lean 4.36.0, Pure Init).
 Work Item : IS-K4-PROOFGATE-G90-G93-CLOUDRUN-SARIF-BRIDGE-20261129

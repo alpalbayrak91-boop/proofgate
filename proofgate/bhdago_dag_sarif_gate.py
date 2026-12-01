@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate Unified Cloud Run (/v1/synth/bhdago-dag, /v1/synth/dagcost-kbc-sql3vl,
 /v1/synth/bmc-ackbc-twdag, /v1/synth/ibmc-ackbc-twdag-sql3vl, /v1/audit/g45-autoip,
 /v1/audit/g46-guardaware, /v1/audit/specguard-v2, /v1/audit/v114-strict-receipt, /v1/audit/harness-rpc-durable,

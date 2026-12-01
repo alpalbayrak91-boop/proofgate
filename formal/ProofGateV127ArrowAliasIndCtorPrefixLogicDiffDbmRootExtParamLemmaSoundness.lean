@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate v12.7 Pure-Init Soundness Specification (Lean 4.36.0, 0 sorry, 0 warnings).
 Closes V126-D1..D6 (V383..V388) + preserves K3 step-4 zero-dunder supermodular gate.

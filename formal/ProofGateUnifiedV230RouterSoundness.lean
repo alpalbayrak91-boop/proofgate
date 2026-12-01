@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate-Live Unified v2.3.0 ASGI Router Soundness (Pure-Init Lean 4.36.0, 0 sorry, 0 Classical.choice, 0 axioms).
 Certifies the unified 4-family router (BRIAR G84, OHSF-eBH Lim-6, RN-HT Field v3.1, G85 Exposure-Repair):

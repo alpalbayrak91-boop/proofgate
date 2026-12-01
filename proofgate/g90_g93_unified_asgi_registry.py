@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G90-G93 Unified ASGI 3.0 /v1/audit/* Registry & PR Quorum Router.
 
 Unifies ProofGate G90, G91, G92, and G93 under a single zero-dependency ASGI 3.0

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Zero-dependency unittest + PBT + Lean 4.36.0 replay suite for ProofGate v2.1.0 sFDR & Bose-Bartroff Omni-Gate."""
 from __future__ import annotations
 

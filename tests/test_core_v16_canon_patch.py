@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Canonical ProofGate Core v1.6 Trilogy (PG-CORE-D1..D6) regression suite.
 
 Verifies that canonical proofgate.{lean_gate, ast_gate, slsa_provenance} closes

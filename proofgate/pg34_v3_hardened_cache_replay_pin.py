@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 AlpLab Research
 # SPDX-License-Identifier: Apache-2.0
 """ProofGate PG-34 v3 / v3.1 — Hardened Certified .olean Cache, CLI Invocation,

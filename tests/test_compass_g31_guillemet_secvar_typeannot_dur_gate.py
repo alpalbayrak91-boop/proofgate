@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 AlpLab Research
 # SPDX-License-Identifier: Apache-2.0
 """Comprehensive 32-function pytest regression suite for ProofGate Gate v3.2 (Compass G31).

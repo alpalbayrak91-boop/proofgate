@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit & subprocess CLI tests for `proofgate check-g96` (G96 v1.1.0 ProofVMM + Recursor + BW-Vendi + SARIF + RFC 6962)."""
 from __future__ import annotations
 

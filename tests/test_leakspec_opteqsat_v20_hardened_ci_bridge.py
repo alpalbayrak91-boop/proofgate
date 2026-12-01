@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 import dis
 import json
 import random

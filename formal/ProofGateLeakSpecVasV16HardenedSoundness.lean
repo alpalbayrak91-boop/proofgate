@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 # ProofGate LeakSpec-VAS-eLOND v1.7.0 Hardened Live Bridge & CLI Soundness (Lean 4.36.0 Pure-Init)
 

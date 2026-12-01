@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G92 ASGI 3.0 + FastAPI-Compatible Router (/v1/audit/g92 & /v1/health/g92).
 
 Provides a zero-dependency ASGI 3.0 application and an optional FastAPI APIRouter

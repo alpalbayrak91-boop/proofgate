@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit tests for ProofGate GSoC 2027 PSF Sub-Org Project Ideas validator."""
 from __future__ import annotations
 

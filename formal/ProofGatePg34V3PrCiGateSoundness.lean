@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-
   ProofGate PG-34 v3.1 — Mandatory PR Workflow CLI-Flag & Certified .olean Cache Gate Soundness
   Pure Init Lean 4.36.0, 0 sorry, 0 warnings, 0 axioms (no propext, no Classical.choice, no Quot.sound).

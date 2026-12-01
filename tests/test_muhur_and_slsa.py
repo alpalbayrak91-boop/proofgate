@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit, exhaustive, PBT, and adversarial tests for RFC 8785 JCS, RFC 6962 proofs, and SLSA/DSSE."""
 from __future__ import annotations
 

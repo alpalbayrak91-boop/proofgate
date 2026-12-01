@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate Sakaguchi-Kuramoto Frustrated Phase-Drift & Round-0 Anchored Guard (v2.0.0).
 
 Bit-exact Python mirror of formal/ProofGateSakaguchiDriftGuardSoundness.lean (18 theorems,

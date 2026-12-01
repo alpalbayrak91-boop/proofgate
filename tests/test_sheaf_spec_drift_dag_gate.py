@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit tests for ProofGate Cellular Sheaf H^1 Spec-Drift DAG Gate & Lean 4.36.0 Bridge."""
 from __future__ import annotations
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """CLI, SARIF v2.1.0, Pure-AST & Workflow CI tests for check-proxyshift-slot."""
 from __future__ import annotations
 

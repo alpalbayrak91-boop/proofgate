@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G97 v1.0.0: LeanSafeHRC Executable Runtime Safety Monitor,
 Bowerbird Step-Level Regression & Playbook Evolution Gate,
 Exp-Eval Evidence-Grounded Active Ensembling + AST Edge-Bigram Vendi Diversity,

@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate G76 (v0.76.2) Formal Soundness Specification (Core Lean 4, zero sorry, zero native_decide).
 Covers:

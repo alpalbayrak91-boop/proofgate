@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 import Mathlib.Analysis.SpecialFunctions.Log.Base
 
 namespace MiniF2FValidThreeBugAudit

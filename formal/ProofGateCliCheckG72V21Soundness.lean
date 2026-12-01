@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-
 ProofGate CLI `check-g72` v2.1.0 Soundness Theorems (Lean 4.36.0 Pure Core)
 Covers G72-CLI-D1..D5 (CE1..CE4) closures:

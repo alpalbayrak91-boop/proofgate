@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate Cellular Sheaf H^1 & Multi-Agent Lean 4 Spec-Drift DAG Gate (v1.0.0).
 
 Zero-dependency Python 3.10+ stdlib formal bridge uniting:

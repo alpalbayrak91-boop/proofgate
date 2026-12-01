@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unittest suite for ProofGate Sakaguchi-Kuramoto Drift & Anchored Guard (v2.0.0).
 
 Verifies bit-exact parity with formal/ProofGateSakaguchiDriftGuardSoundness.lean

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 AlpLab Research
 # SPDX-License-Identifier: Apache-2.0
 r"""ProofGate Gate 3.2 Hardened Compass G31 Module (backward-compatible V31/V32 API).

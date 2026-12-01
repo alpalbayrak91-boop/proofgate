@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Live reproduction (PG-EVAL-V3-D1..D6) on legacy agent_eval.py + v3.0.0 closure & 10k PBT."""
 from __future__ import annotations
 

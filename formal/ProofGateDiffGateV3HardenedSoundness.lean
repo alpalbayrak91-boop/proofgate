@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate DiffGate v3.0.0 Hardened Soundness (PG-DG-V3-D1..D6)
 Zero-sorry Lean 4.36.0 formalization (`--trust=0 -DwarningAsError=true`).

@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 # ProofGate v2.1.0 Omni-Gate: Stable FDR (Ramdas 2026), Bose-Bartroff Certified E-Values (2026),
 # and 6-Ring Immortal-Singleton Supermodular Certification Gate Soundness

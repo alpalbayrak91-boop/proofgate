@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Standalone unittest.TestCase regression and PBT suite for KONU-4 Kol-4 Red-Team Vendi Auditor.
 
 Guarantees zero PG-CI-LOADER-BLINDNESS (no bare top-level test_* defs, zero pytest dependency),

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit tests for ProofGate G97 v1.0.0 (LeanSafeHRC + Bowerbird + Exp-Eval + AST Vendi)."""
 
 from __future__ import annotations

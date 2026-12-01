@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G85: Exposure-Guided Counterfactual Online-Repair & GapScore-Vendi AST Gate.
 
 Synthesizes five verified Oct-Nov 2026 arXiv methods into a zero-dependency Python

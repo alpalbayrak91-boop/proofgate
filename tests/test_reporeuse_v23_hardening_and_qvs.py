@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Tests for ProofGate RepoReuse AST v2.3.0 D8..D13 closures, qVS_alpha & Lean 4.36.0 10000 bps proofs."""
 from __future__ import annotations
 

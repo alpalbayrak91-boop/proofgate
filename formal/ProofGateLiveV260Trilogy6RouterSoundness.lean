@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 # ProofGate-Live v2.6.0 Trilogy-6 Router Soundness (Pure-Init Lean 4.36.0)
 

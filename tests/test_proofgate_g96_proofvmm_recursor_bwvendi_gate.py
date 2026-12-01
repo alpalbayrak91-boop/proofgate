@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit test suite for ProofGate G96 (ProofVMM + Recursor-Elimination + BW-Vendi)."""
 
 from __future__ import annotations

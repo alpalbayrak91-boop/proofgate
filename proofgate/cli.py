@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """CLI entrypoint for ProofGate v2.1.0 Omni-Gate (with CloakFEM AST v3.1, v13.4.2 SetOption Guard & TRT-EF93A815 Gate)."""
 from __future__ import annotations
 

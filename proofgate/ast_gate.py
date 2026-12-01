@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Static Python AST safety, constant-oracle, CloakFEM v2.1 cost-envelope, and PEP 654 TryStar ContextVar isolation gate (Core v1.9 Trilogy-4 + PG-OCEMI-TRYSTAR-CTX-01)."""
 from __future__ import annotations
 

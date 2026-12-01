@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate-Live G85 Router Soundness (Pure-Init Lean 4.36.0, 0 sorry, 0 Classical.choice).
 Verifies fail-closed HTTP admission, optimism-gap counterfactual hack detection,

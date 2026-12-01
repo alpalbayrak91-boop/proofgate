@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Docker GitHub Action entrypoint for ProofGate (zero chr(36) environment interface, AST v3.2 hardened, D14 no-downgrade)."""
 from __future__ import annotations
 

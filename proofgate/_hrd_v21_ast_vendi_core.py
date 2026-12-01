@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Core AST, Interval, Vendi/Rank-1 LOO VAS_2 & Fleet Engine for ProofGate Harness-RPC-Durable v2.1."""
 from __future__ import annotations
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unittest & Pytest suite for ProofGate DiffGate v3.0.0 Hardened Gate (PG-DG-V3-D1..D6).
 
 Reproduces all 6 live structural soundness defects on legacy `proofgate/diff_gate.py` (v2.3),

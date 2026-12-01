@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Repository-wide hygiene, KURAL-3 chr(36)==0, Strict-CSP3 docs/index.html, and formal Lean hygiene tests."""
 from __future__ import annotations
 

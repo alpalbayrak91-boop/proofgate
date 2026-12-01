@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit and protocol tests for proofgate.goose_mcp_stdio."""
 from __future__ import annotations
 

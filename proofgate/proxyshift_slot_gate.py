@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProxyShift-SLOT v1.0: Sparse Lifted Optimal Transport (SinkSLOT) Transfer-Rank & Monitor-Evasion Auditor.
 
 Interdisciplinary synthesis for KONU-12-NE-YAPABILIRIZ & KONU-4-ONCU-ARGE-VITRIN (IS-AMULAYI-B8B21D):

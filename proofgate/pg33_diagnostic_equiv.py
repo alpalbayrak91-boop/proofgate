@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate PG-33 (Hardened v2): Cross-Version Lean 4 Diagnostic Equivalence, Stable SARIF Fingerprinting & Anti-Masking Gate."""
 from __future__ import annotations
 

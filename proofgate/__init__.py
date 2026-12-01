@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate v2.1.0 Omni-Gate: 6-layer formal verification & multi-step agent trajectory security suite."""
 from __future__ import annotations
 

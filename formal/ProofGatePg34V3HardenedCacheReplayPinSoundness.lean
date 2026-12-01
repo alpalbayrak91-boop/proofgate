@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /- 
   ProofGate PG-34 v3 — Hardened Certified .olean Cache, CLI Invocation,
   Transitive Extracted-Change Replay Closure, Cycle/Digest Fail-Closed,

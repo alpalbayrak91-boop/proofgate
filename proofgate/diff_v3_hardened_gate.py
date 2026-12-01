@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 r"""ProofGate DiffGate v3.0.0: Hardened Lean 4 PR Specification Diff Gate.
 
 Reproduces and closes 6 live structural soundness defects (PG-DG-V3-D1..D6) on

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """ProofGate SpecGuard v1.2.0 + WL-(1,2) Schur-Hadamard DivAlgo Vendi Gate & Zero-Dep ASGI/HTTP Router.
 
 KONU-4-ONCU-ARGE-VITRIN (paket: KOMUTAN-DALGA-20261130-00-fsporkulubu9, BLG-F39F8E6B kapanisi).

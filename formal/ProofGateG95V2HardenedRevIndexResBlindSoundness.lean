@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate G95 v2.0.0 Hardened Formal Soundness Kernel (Pure Init, zero external imports).
 Formally proves closure of G95-V1-D1..D6 plus eylem #18318 cycle, multi-root & float-boundary guards.

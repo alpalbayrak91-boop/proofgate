@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """
 tests/test_meta_auditor_v21_gate.py
 Unit, red-team, Vendi diversity, DR-KONU-PG-47 receipt, CLI/Action, and Lean 4.36.0 hygiene tests

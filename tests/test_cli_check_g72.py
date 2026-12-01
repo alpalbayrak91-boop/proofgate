@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit tests for `proofgate check-g72` CLI subcommand (G72 v2.1.0 SpecGuard + SARIF 2.1.0 + RFC 6962 receipt)."""
 from __future__ import annotations
 

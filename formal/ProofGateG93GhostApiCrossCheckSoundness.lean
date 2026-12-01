@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate G93 Formal Soundness Kernel (Lean 4.36.0, --trust=0, -DwarningAsError=true)
 Covers: 6-ring cyclic supermodular gate, CrossCheck tropical/Farkas potential bound,

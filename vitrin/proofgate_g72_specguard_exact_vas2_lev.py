@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G72 v2.1.0: SpecGuard Pre-Execution Conflict + Exact O(n) LOO VAS_2 & Ridge Leverage Gate.
 
 Synthesizes four verified 2026 arXiv methods into a zero-dependency Python AST & spectral gate,

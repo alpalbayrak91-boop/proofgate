@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate Gate 4.6 -> v4.7.0 Hardened (rev 4.7.1-cm6) Guard-Aware, Per-Declaration Scope,
 Schur-Safe Vendi VS_2, Zero-Dunder Singleton Gate, Cloud Run HTTP & SARIF v2.1.0 Module.
 

@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate SpecGuard v1.2 Pre-Execution Conflict Certification & DivAlgo Gate Soundness
 Module: formal/ProofGateSpecGuardPreExecV12Soundness.lean

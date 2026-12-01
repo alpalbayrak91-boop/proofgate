@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate-Live Cloud Run /v1/audit/v62/tvg-sarif Standalone Gate (TVG Policy v6.2.1).
 
 Package : FLEX-202611281252-EF3BE4 | Topic : KONU-4-ONCU-ARGE-VITRIN

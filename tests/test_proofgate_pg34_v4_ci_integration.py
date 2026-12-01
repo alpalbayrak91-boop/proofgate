@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 AlpLab Research
 # SPDX-License-Identifier: Apache-2.0
 """Integration and adversarial tests for ProofGate PG-34 v4.0 (IS-AGUGILO-0AC3ED):

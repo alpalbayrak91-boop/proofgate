@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit, adversarial D1-D7, CLI check-lean / check-lean-v3 / check-setoption-v134, SARIF v2.1.0, and 10k-PBT tests for ProofGate v13.4.2 SetOption CLI-Override Guard (FLEX-202611292235-06120E)."""
 from __future__ import annotations
 

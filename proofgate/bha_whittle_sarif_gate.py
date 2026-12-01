@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate BHA-Whittle v1.2.0 SARIF 2.1.0 & Lock-80 SpendGuard Gate.
 
 Provides deterministic SARIF v2.1.0 + RFC 6962 SHA-256 Merkle receipt auditing

@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-
   Radar20261201EpistemicEValueSoundness.lean
   Work Items: AGY-CMD-3730F2BDFF, SABAH-AILE3-20261201-KESIF-EPISTEMIC-EVALUE-FDR & AGY-CMD-C6B9BE0115

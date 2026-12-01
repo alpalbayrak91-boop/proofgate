@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Differential & Property-Based Test Suite for ProofGate G95 v2.0.0 Hardened.
 
 Proves all 6 structural defect families (G95-V1-D1..D6, 14 live counterexamples)

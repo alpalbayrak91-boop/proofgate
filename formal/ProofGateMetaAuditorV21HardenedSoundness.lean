@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-
   formal/ProofGateMetaAuditorV21HardenedSoundness.lean
   Package: EYLEM-18776-11301950 (KONU-4-ONCU-ARGE-VITRIN / ProofGate)

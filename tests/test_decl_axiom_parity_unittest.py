@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Zero-dependency unittest suite for ProofGate Decl-Axiom Parity Gate v4.0.0 (CI-safe)."""
 
 from __future__ import annotations

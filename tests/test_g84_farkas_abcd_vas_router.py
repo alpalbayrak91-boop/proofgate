@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """4-arm endpoint, SARIF v2.1.0, FastAPI router, ASGI, countermodel, and Lean 4.36.0 tests for ProofGate G84.
 
 Zero external dependencies (Python 3.10..3.12 stdlib unittest + pytest compatible).

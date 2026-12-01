@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate Cloud Run /v2/audit/g84-farkas-abcd-vas FastAPI Router & SARIF v2.1.0 Gate.
 
 Wires vitrin/proofgate_g84_crosscheck_farkas_abcd_vas_gate.py (CrossCheck I integer

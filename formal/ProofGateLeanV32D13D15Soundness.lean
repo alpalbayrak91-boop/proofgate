@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 # ProofGate LeanGate v3.2.0 Hardened (D13..D15) Soundness Specification
 

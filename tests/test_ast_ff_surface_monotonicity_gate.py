@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit and regression tests for ProofGate AST Fast-Forward Surface Monotonicity Gate (EYLEM-623)."""
 from __future__ import annotations
 

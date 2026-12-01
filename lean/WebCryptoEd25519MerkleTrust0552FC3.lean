@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 # WebCrypto Ed25519 + SHA-256 Merkle Tree + Trust=0 Verification Soundness
 Paket: HIBRIT-KESIF-202612010435-552FC3 | Konu: KONU-4-ONCU-ARGE-VITRIN | Hesap: keremp309

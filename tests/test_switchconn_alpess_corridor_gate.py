@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit & hygiene tests for proofgate.switchconn_alpess_corridor_gate (zero-dependency PR suite)."""
 
 from __future__ import annotations

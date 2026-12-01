@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 # Dosya: github/proofgate/formal/ProofGateInventaJevrsiAutoqsV2Soundness.lean
 # Paket: SAAT-fsporkulubu9-202611272150 | Konu: KONU-4-ONCU-ARGE-VITRIN

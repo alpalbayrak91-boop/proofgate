@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Zero-dependency stdlib unittest suite for LeanGate v3.2.0 Hardened D13-D15 closures."""
 from __future__ import annotations
 

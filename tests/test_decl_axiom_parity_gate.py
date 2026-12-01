@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unittest & pytest suite for ProofGate Declaration-Count & Axiom-Safety Parity Gate v4.0.0 CLI."""
 
 from __future__ import annotations

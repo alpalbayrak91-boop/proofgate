@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit, Red-Team (MV22-D7..D11), ASGI/CloudRun `/v1/audit/meta-v2`, and IS-APARSKA-DB5089 Benchmark Tests."""
 
 from __future__ import annotations

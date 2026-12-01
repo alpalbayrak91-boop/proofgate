@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFC 6962 domain-separated SHA-256 Merkle tree and strict RFC 8785 JSON canonicalizer."""
 from __future__ import annotations
 

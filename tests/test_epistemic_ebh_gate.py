@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit tests for proofgate.epistemic_ebh_gate (2-point convex mixture + 3-valued epistemic e-BH)."""
 
 from __future__ import annotations

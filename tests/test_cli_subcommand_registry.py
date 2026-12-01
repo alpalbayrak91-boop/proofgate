@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """CLI Subcommand Registry & TRT-EF93A815 Branch-Slug Regression Gate."""
 from __future__ import annotations
 
