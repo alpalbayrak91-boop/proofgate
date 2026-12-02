@@ -645,27 +645,33 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_slsa.add_argument("--verify", action="store_true", help="Self-verify generated DSSE envelope")
     p_slsa.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
-    def _configure_eval_v3_parser(p_ev: argparse.ArgumentParser) -> None:
-        p_ev.add_argument("input_json", nargs="?", default=None, type=pathlib.Path)
-        p_ev.add_argument("--pass-threshold-bps", type=int, default=7500)
-        p_ev.add_argument("--min-wilson-lcb-bps", type=int, default=7000)
-        p_ev.add_argument("--cusum-target", default="1/20")
-        p_ev.add_argument("--cusum-slack", default="1/20")
-        p_ev.add_argument("--cusum-threshold", default="3/2")
-        p_ev.add_argument("--self-test", action="store_true", help="Run 12-defect AgentEval v3.1 deterministic self-test")
-        p_ev.add_argument("--adversarial-demo", action="store_true", help="Run 6-vector adversarial fleet returning exit code 1")
-        p_ev.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
-        p_ev.add_argument("--format", choices=("json", "sarif", "junit", "promptfoo"), default="json")
-
     p_eval = sub.add_parser("eval-agents", help="Evaluate multi-agent trajectory ledger JSON via hardened AgentEval v3.1")
-    _configure_eval_v3_parser(p_eval)
+    p_eval.add_argument("input_json", nargs="?", default=None, type=pathlib.Path)
+    p_eval.add_argument("--pass-threshold-bps", type=int, default=7500)
+    p_eval.add_argument("--min-wilson-lcb-bps", type=int, default=7000)
+    p_eval.add_argument("--cusum-target", default="1/20")
+    p_eval.add_argument("--cusum-slack", default="1/20")
+    p_eval.add_argument("--cusum-threshold", default="3/2")
+    p_eval.add_argument("--self-test", action="store_true", help="Run 12-defect AgentEval v3.1 deterministic self-test")
+    p_eval.add_argument("--adversarial-demo", action="store_true", help="Run 6-vector adversarial fleet returning exit code 1")
+    p_eval.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+    p_eval.add_argument("--format", choices=("json", "sarif", "junit", "promptfoo"), default="json")
 
     p_eval_v3 = sub.add_parser(
         "check-agent-eval-v3",
         aliases=["agent-eval-v3"],
         help="Hardened AgentEval v3.1 non-compensatory fleet, exact Wilson/CUSUM, NFKC Sybil & SARIF v2.1.0 gate",
     )
-    _configure_eval_v3_parser(p_eval_v3)
+    p_eval_v3.add_argument("input_json", nargs="?", default=None, type=pathlib.Path)
+    p_eval_v3.add_argument("--pass-threshold-bps", type=int, default=7500)
+    p_eval_v3.add_argument("--min-wilson-lcb-bps", type=int, default=7000)
+    p_eval_v3.add_argument("--cusum-target", default="1/20")
+    p_eval_v3.add_argument("--cusum-slack", default="1/20")
+    p_eval_v3.add_argument("--cusum-threshold", default="3/2")
+    p_eval_v3.add_argument("--self-test", action="store_true", help="Run 12-defect AgentEval v3.1 deterministic self-test")
+    p_eval_v3.add_argument("--adversarial-demo", action="store_true", help="Run 6-vector adversarial fleet returning exit code 1")
+    p_eval_v3.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+    p_eval_v3.add_argument("--format", choices=("json", "sarif", "junit", "promptfoo"), default="json")
 
     p_kern = sub.add_parser("check-kernel", help="Compile Lean 4 with --trust=0 and replay via C++ leanchecker")
     p_kern.add_argument("path", type=pathlib.Path)
