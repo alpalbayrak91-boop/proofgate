@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Alp Albayrak
+# SPDX-License-Identifier: MIT
 """
 proofgate/meta_auditor_v22_asgi_router.py
 Package: FLEX-202611301904-2B8AD7 / EYLEM-18776-11301950 (KONU-4-ONCU-ARGE-VITRIN / ProofGate)

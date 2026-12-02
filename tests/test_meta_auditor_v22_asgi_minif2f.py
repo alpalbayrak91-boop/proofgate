@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Alp Albayrak
+# SPDX-License-Identifier: MIT
 """Unit, Red-Team (MV22-D7..D11 & MV23-D13..D16), ASGI/CloudRun `/v1/audit/meta-v2`, and IS-APARSKA-DB5089 miniF2F-64 Benchmark Tests."""
 
 from __future__ import annotations
