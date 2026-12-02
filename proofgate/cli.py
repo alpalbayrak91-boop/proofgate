@@ -11,7 +11,17 @@ import re
 import math
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from .agent_eval import evaluate_fleet_runs, export_junit_xml, export_promptfoo_json
+from .agent_eval import export_junit_xml
+from .agent_eval_v3_hardened_gate import (
+    build_agent_eval_v3_adversarial_demo_runs,
+    evaluate_fleet_runs_v3,
+    export_agent_eval_v3_sarif_v210,
+    export_junit_xml_v3,
+    export_promptfoo_json_v3,
+    proofgate_agent_eval_v31_cli_gate_bps,
+    proofgate_agent_eval_v3_gate_bps,
+    run_agent_eval_v3_self_test,
+)
 from .ast_gate import check_python_source
 from .ast_v3_hardened_gate import check_python_source_v3
 try:
@@ -333,6 +343,18 @@ def _selftest_g67_packhallu_gate() -> bool:
     )
 
 
+def _selftest_agent_eval_v3_gate() -> bool:
+    st = run_agent_eval_v3_self_test()
+    return (
+        st.get("status") == "PASS"
+        and st.get("verdict") == "ACCEPT"
+        and st.get("d1_d12_closed") == 12
+        and bool(st.get("co_names_empty"))
+        and proofgate_agent_eval_v3_gate_bps.__code__.co_names == ()
+        and proofgate_agent_eval_v31_cli_gate_bps.__code__.co_names == ()
+    )
+
+
 def run_cli_self_test() -> Dict[str, Any]:
     """Deterministic offline self-test exercising all ProofGate verification layers including AST v3.1 and v13.4.2 SetOption Guard."""
     lean_ok = check_lean_source(
@@ -506,6 +528,7 @@ def run_cli_self_test() -> Dict[str, Any]:
         "proxyshift_slot_gate": _selftest_proxyshift_slot_gate(),
         "bha_whittle_sarif_gate": _selftest_bha_whittle_gate(),
         "g67_packhallu_gate": _selftest_g67_packhallu_gate(),
+        "agent_eval_v31_gate": _selftest_agent_eval_v3_gate(),
     }
     return {
         "version": "2.1.0",
@@ -622,11 +645,27 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_slsa.add_argument("--verify", action="store_true", help="Self-verify generated DSSE envelope")
     p_slsa.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
-    p_eval = sub.add_parser("eval-agents", help="Evaluate multi-agent trajectory ledger JSON")
-    p_eval.add_argument("input_json", type=pathlib.Path)
-    p_eval.add_argument("--min-wilson-lcb-bps", type=int, default=7000)
-    p_eval.add_argument("--cusum-threshold", type=float, default=1.5)
-    p_eval.add_argument("--format", choices=("json", "sarif", "junit", "promptfoo"), default="json")
+    def _configure_eval_v3_parser(p_ev: argparse.ArgumentParser) -> None:
+        p_ev.add_argument("input_json", nargs="?", default=None, type=pathlib.Path)
+        p_ev.add_argument("--pass-threshold-bps", type=int, default=7500)
+        p_ev.add_argument("--min-wilson-lcb-bps", type=int, default=7000)
+        p_ev.add_argument("--cusum-target", default="1/20")
+        p_ev.add_argument("--cusum-slack", default="1/20")
+        p_ev.add_argument("--cusum-threshold", default="3/2")
+        p_ev.add_argument("--self-test", action="store_true", help="Run 12-defect AgentEval v3.1 deterministic self-test")
+        p_ev.add_argument("--adversarial-demo", action="store_true", help="Run 6-vector adversarial fleet returning exit code 1")
+        p_ev.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+        p_ev.add_argument("--format", choices=("json", "sarif", "junit", "promptfoo"), default="json")
+
+    p_eval = sub.add_parser("eval-agents", help="Evaluate multi-agent trajectory ledger JSON via hardened AgentEval v3.1")
+    _configure_eval_v3_parser(p_eval)
+
+    p_eval_v3 = sub.add_parser(
+        "check-agent-eval-v3",
+        aliases=["agent-eval-v3"],
+        help="Hardened AgentEval v3.1 non-compensatory fleet, exact Wilson/CUSUM, NFKC Sybil & SARIF v2.1.0 gate",
+    )
+    _configure_eval_v3_parser(p_eval_v3)
 
     p_kern = sub.add_parser("check-kernel", help="Compile Lean 4 with --trust=0 and replay via C++ leanchecker")
     p_kern.add_argument("path", type=pathlib.Path)
@@ -1612,21 +1651,76 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(out_obj, indent=2, ensure_ascii=False))
         return rc
 
-    if args.cmd == "eval-agents":
-        loaded = json.loads(args.input_json.read_text(encoding="utf-8"))
-        runs_list = loaded["runs"] if isinstance(loaded, dict) and "runs" in loaded else loaded
-        if not isinstance(runs_list, list):
-            raise ValueError("eval-agents input must be a JSON array or an object with a 'runs' list")
-        res = evaluate_fleet_runs(
-            runs_list,
-            min_wilson_lcb_bps=args.min_wilson_lcb_bps,
-            cusum_threshold=args.cusum_threshold,
-        )
-        if args.format == "promptfoo":
-            print(json.dumps(export_promptfoo_json(res), indent=2, ensure_ascii=False))
-        else:
-            _emit_gate_output(res, fmt=args.format, artifact_uri=str(args.input_json), suite_name="ProofGate.AgentEval")
-        return 0 if res["verdict"] == "ACCEPT" else 1
+    if args.cmd in ("eval-agents", "check-agent-eval-v3", "agent-eval-v3"):
+        def _emit_eval_v3(payload: Dict[str, Any], uri_str: str) -> int:
+            if args.format == "sarif" or args.sarif_out is not None:
+                sarif_doc = export_agent_eval_v3_sarif_v210(payload, artifact_uri=uri_str)
+                sarif_txt = _strip_chr36(json.dumps(sarif_doc, indent=2, ensure_ascii=False))
+                if args.sarif_out is not None:
+                    args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+                    args.sarif_out.write_text(sarif_txt + chr(10), encoding="utf-8")
+                if args.format == "sarif":
+                    print(sarif_txt)
+                    return 0 if payload.get("verdict") == "ACCEPT" else 1
+            if args.format == "junit":
+                print(_strip_chr36(export_junit_xml_v3(payload, suite_name="ProofGate.AgentEvalV3")))
+            elif args.format == "promptfoo":
+                print(_strip_chr36(json.dumps(export_promptfoo_json_v3(payload), indent=2, ensure_ascii=False)))
+            else:
+                print(_strip_chr36(json.dumps(payload, indent=2, ensure_ascii=False)))
+            return 0 if payload.get("verdict") == "ACCEPT" else 1
+
+        if args.adversarial_demo:
+            adv_res = evaluate_fleet_runs_v3(
+                build_agent_eval_v3_adversarial_demo_runs(),
+                pass_threshold_bps=args.pass_threshold_bps,
+                min_wilson_lcb_bps=args.min_wilson_lcb_bps,
+                cusum_target=args.cusum_target,
+                cusum_slack=args.cusum_slack,
+                cusum_threshold=args.cusum_threshold,
+            )
+            return _emit_eval_v3(adv_res, "adversarial-fleet.json")
+
+        if args.self_test:
+            st_res = run_agent_eval_v3_self_test()
+            return _emit_eval_v3(st_res, "agent-eval-v3-selftest")
+
+        if args.input_json is None:
+            err_rep = {
+                "verdict": "REJECT",
+                "primary_code": "REJECT_EVAL_MISSING_INPUT",
+                "violations": ["REJECT_EVAL_MISSING_INPUT"],
+                "runs": [],
+                "findings": [{"code": "REJECT_EVAL_MISSING_INPUT", "message": "Missing input_json path", "line": 1, "column": 1}],
+            }
+            return _emit_eval_v3(err_rep, "runs.json")
+
+        uri_s = str(args.input_json)
+        try:
+            raw_txt = args.input_json.read_text(encoding="utf-8")
+            loaded = _strict_json_loads_cli(raw_txt)
+            runs_list = loaded["runs"] if isinstance(loaded, dict) and "runs" in loaded else loaded
+            if not isinstance(runs_list, list):
+                raise ValueError("eval-agents input must be a JSON array or an object with a 'runs' list")
+            res = evaluate_fleet_runs_v3(
+                runs_list,
+                pass_threshold_bps=args.pass_threshold_bps,
+                min_wilson_lcb_bps=args.min_wilson_lcb_bps,
+                cusum_target=args.cusum_target,
+                cusum_slack=args.cusum_slack,
+                cusum_threshold=args.cusum_threshold,
+            )
+        except (OSError, UnicodeDecodeError, ValueError, TypeError) as exc:
+            clean_msg = _strip_chr36(str(exc))
+            err_rep = {
+                "verdict": "REJECT",
+                "primary_code": "REJECT_EVAL_INVALID_JSON_INPUT",
+                "violations": ["REJECT_EVAL_INVALID_JSON_INPUT"],
+                "runs": [],
+                "findings": [{"code": "REJECT_EVAL_INVALID_JSON_INPUT", "message": clean_msg, "line": 1, "column": 1}],
+            }
+            return _emit_eval_v3(err_rep, uri_s)
+        return _emit_eval_v3(res, uri_s)
 
     if args.cmd == "check-kernel":
         res_obj = replay_lean_kernel(

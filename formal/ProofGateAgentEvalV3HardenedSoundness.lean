@@ -4,7 +4,7 @@ set_option warningAsError true
 
 namespace ProofGateAgentEvalV3Hardened
 
-/-! # ProofGate AgentEval v3.0.0 Hardened Soundness (Lean 4.36.0 Pure-Init, 0 sorry)
+/-! # ProofGate AgentEval v3.0.0 Hardened Soundness (Lean 4.36.0 Pure-Init, zero custom axioms)
 
 Formally proves closure of PG-EVAL-V3-D1..D6 in
 `github/proofgate/proofgate/agent_eval_v3_hardened_gate.py`.
@@ -333,6 +333,187 @@ theorem thm18_eval_v3_gate_witnesses :
     evalV3GateBps 100 100 100 100 100 100 = 65400 := by
   decide
 
+/-- PG-EVAL-V31-D4+: Inductive all-step closed form for constant-observation Page-CUSUM.
+    Generalizes finite witness checks to arbitrary step counts whenever v >= k. -/
+theorem thm19_cusum_const_closed_form (steps : Nat) (v k : Int) (hvk : v >= k) :
+    cusumRunConst steps v k = (steps : Int) * (v - k) := by
+  induction steps with
+  | zero =>
+    simp [cusumRunConst]
+  | succ n ih =>
+    simp only [cusumRunConst, ih]
+    unfold cusumStep
+    have hnonneg : 0 <= (n : Int) * (v - k) := Int.mul_nonneg (Int.natCast_nonneg n) (by omega)
+    split
+    · have hsucc : ((n + 1 : Nat) : Int) = (n : Int) + 1 := Int.natCast_add n 1
+      rw [hsucc, Int.add_mul, Int.one_mul]
+      omega
+    · have hzero : v - k = 0 := by omega
+      rw [hzero, Int.mul_zero]
+
+/-- PG-EVAL-V31-D9: Dual-key alias consistency predicate (run_id/id and agent/provider). -/
+def aliasKeysConsistent (hasPrimary : Bool) (primaryVal : Nat)
+    (hasAlias : Bool) (aliasVal : Nat) : Bool :=
+  if hasPrimary && hasAlias then
+    decide (primaryVal == aliasVal)
+  else
+    hasPrimary || hasAlias
+
+theorem thm20_alias_shadow_conflict_veto (primaryVal aliasVal : Nat)
+    (hneq : primaryVal ≠ aliasVal) :
+    aliasKeysConsistent true primaryVal true aliasVal = false := by
+  unfold aliasKeysConsistent
+  have hne : (primaryVal == aliasVal) = false := beq_false_of_ne hneq
+  simp [hne]
+
+/-- PG-EVAL-V31-D8: NFKC canonical deduplication catches invisible Cf / homoglyph Sybil clones
+    whenever canonical distinct count is strictly below total runs, even if raw distinct == total. -/
+theorem thm21_nfkc_canonical_sybil_veto
+    (totalRuns rawDistinct nfkcDistinct failedRuns lcbBps lcbFloor : Nat) (cusumQuar : Bool)
+    (_hraw : rawDistinct = totalRuns) (hnfkc : nfkcDistinct < totalRuns) :
+    fleetAcceptV3 totalRuns failedRuns (totalRuns - nfkcDistinct) lcbBps lcbFloor cusumQuar = false := by
+  apply thm13_sybil_dup_veto
+  omega
+
+/-- PG-EVAL-V31-D11: Upstream explicit failure / verdict / violations no-elevation guard. -/
+def evaluateRunV31Passed (s : RunV3State) (upPassed upVerdictOk : Bool)
+    (upViols threshold : Nat) : Bool :=
+  s.domainOk && upPassed && upVerdictOk && decide (upViols == 0) &&
+  decide (lex4GateV3Bps s >= Int.ofNat threshold) && decide (lex4GateV3Bps s >= 0)
+
+theorem thm22_upstream_fail_never_elevated (s : RunV3State) (upPassed upVerdictOk : Bool)
+    (upViols threshold : Nat)
+    (hbad : upPassed = false ∨ upVerdictOk = false ∨ upViols > 0) :
+    evaluateRunV31Passed s upPassed upVerdictOk upViols threshold = false := by
+  unfold evaluateRunV31Passed
+  rcases hbad with hp | hv | hcnt
+  · simp [hp]
+  · simp [hv]
+  · have hne : (upViols == 0) = false := by
+      cases upViols with
+      | zero => omega
+      | succ m => rfl
+    simp [hne]
+
+/-- PG-EVAL-V31-D10: Exporter cross-field run coherence guard closing spoofed passed=True bypass. -/
+def coherentExportRunPass (passedFlag verdictPass : Bool) (s4 s6 : Int) (viols : Nat) : Bool :=
+  passedFlag && verdictPass && decide (0 <= s4) && decide (s4 <= 10000) &&
+  decide (s6 >= 4) && decide (viols == 0)
+
+theorem thm23_exporter_spoof_pass_iff (passedFlag verdictPass : Bool) (s4 s6 : Int) (viols : Nat) :
+    coherentExportRunPass passedFlag verdictPass s4 s6 viols = true ↔
+    (passedFlag = true ∧ verdictPass = true ∧ 0 <= s4 ∧ s4 <= 10000 ∧ s6 >= 4 ∧ viols = 0) := by
+  unfold coherentExportRunPass
+  cases passedFlag <;> cases verdictPass <;> cases viols <;> simp <;> omega
+
+/-- PG-EVAL-V31-D7..D12: Pure-AST 6-ring v3.1 CLI/Action/SARIF certification gate (bps). -/
+def evalV31CliGateBps (r0 r1 r2 r3 r4 r5 : Int) : Int :=
+  if r0 < 0 || r0 > 100 || r1 < 0 || r1 > 100 || r2 < 0 || r2 > 100 ||
+     r3 < 0 || r3 > 100 || r4 < 0 || r4 > 100 || r5 < 0 || r5 > 100 then
+    -31200
+  else if r0 < 60 || r1 < 60 || r2 < 60 || r3 < 60 || r4 < 60 || r5 < 60 then
+    -27200
+  else
+    let d0 := r0 - 60
+    let d1 := r1 - 60
+    let d2 := r2 - 60
+    let d3 := r3 - 60
+    let d4 := r4 - 60
+    let d5 := r5 - 60
+    5600 + 180 * (d0 + d1 + d2 + d3 + d4 + d5)
+      + 2 * (d0 * d1 + d1 * d2 + d2 * d3 + d3 * d4 + d4 * d5 + d5 * d0)
+
+theorem thm24_eval_v31_cli_gate_ood_and_floor (r0 r1 r2 r3 r4 r5 : Int) :
+    ((r0 < 0 ∨ r0 > 100 ∨ r1 < 0 ∨ r1 > 100 ∨ r2 < 0 ∨ r2 > 100 ∨
+      r3 < 0 ∨ r3 > 100 ∨ r4 < 0 ∨ r4 > 100 ∨ r5 < 0 ∨ r5 > 100) →
+      evalV31CliGateBps r0 r1 r2 r3 r4 r5 = -31200) ∧
+    ((0 <= r0 ∧ r0 <= 100 ∧ 0 <= r1 ∧ r1 <= 100 ∧ 0 <= r2 ∧ r2 <= 100 ∧
+      0 <= r3 ∧ r3 <= 100 ∧ 0 <= r4 ∧ r4 <= 100 ∧ 0 <= r5 ∧ r5 <= 100) →
+     (r0 < 60 ∨ r1 < 60 ∨ r2 < 60 ∨ r3 < 60 ∨ r4 < 60 ∨ r5 < 60) →
+      evalV31CliGateBps r0 r1 r2 r3 r4 r5 = -27200) := by
+  constructor
+  · intro h
+    unfold evalV31CliGateBps
+    have hcond : (r0 < 0 || r0 > 100 || r1 < 0 || r1 > 100 || r2 < 0 || r2 > 100 ||
+                  r3 < 0 || r3 > 100 || r4 < 0 || r4 > 100 || r5 < 0 || r5 > 100) = true := by
+      rcases h with h | h | h | h | h | h | h | h | h | h | h | h <;> simp [h]
+    simp [hcond]
+  · intro hdom hfail
+    unfold evalV31CliGateBps
+    have h1 : (r0 < 0 || r0 > 100 || r1 < 0 || r1 > 100 || r2 < 0 || r2 > 100 ||
+               r3 < 0 || r3 > 100 || r4 < 0 || r4 > 100 || r5 < 0 || r5 > 100) = false := by
+      simp [show ¬(r0 < 0) by omega, show ¬(r0 > 100) by omega,
+            show ¬(r1 < 0) by omega, show ¬(r1 > 100) by omega,
+            show ¬(r2 < 0) by omega, show ¬(r2 > 100) by omega,
+            show ¬(r3 < 0) by omega, show ¬(r3 > 100) by omega,
+            show ¬(r4 < 0) by omega, show ¬(r4 > 100) by omega,
+            show ¬(r5 < 0) by omega, show ¬(r5 > 100) by omega]
+    have h2 : (r0 < 60 || r1 < 60 || r2 < 60 || r3 < 60 || r4 < 60 || r5 < 60) = true := by
+      rcases hfail with h | h | h | h | h | h <;> simp [h]
+    simp [h1, h2]
+
+theorem evalV31CliGateBps_pass_eval (r0 r1 r2 r3 r4 r5 : Int)
+    (h0 : 60 <= r0 ∧ r0 <= 100) (h1 : 60 <= r1 ∧ r1 <= 100) (h2 : 60 <= r2 ∧ r2 <= 100)
+    (h3 : 60 <= r3 ∧ r3 <= 100) (h4 : 60 <= r4 ∧ r4 <= 100) (h5 : 60 <= r5 ∧ r5 <= 100) :
+    evalV31CliGateBps r0 r1 r2 r3 r4 r5 =
+      5600 + 180 * ((r0 - 60) + (r1 - 60) + (r2 - 60) + (r3 - 60) + (r4 - 60) + (r5 - 60))
+      + 2 * ((r0 - 60) * (r1 - 60) + (r1 - 60) * (r2 - 60) + (r2 - 60) * (r3 - 60)
+           + (r3 - 60) * (r4 - 60) + (r4 - 60) * (r5 - 60) + (r5 - 60) * (r0 - 60)) := by
+  unfold evalV31CliGateBps
+  have ha : (r0 < 0 || r0 > 100 || r1 < 0 || r1 > 100 || r2 < 0 || r2 > 100 ||
+             r3 < 0 || r3 > 100 || r4 < 0 || r4 > 100 || r5 < 0 || r5 > 100) = false := by
+    simp [show ¬(r0 < 0) by omega, show ¬(r0 > 100) by omega,
+          show ¬(r1 < 0) by omega, show ¬(r1 > 100) by omega,
+          show ¬(r2 < 0) by omega, show ¬(r2 > 100) by omega,
+          show ¬(r3 < 0) by omega, show ¬(r3 > 100) by omega,
+          show ¬(r4 < 0) by omega, show ¬(r4 > 100) by omega,
+          show ¬(r5 < 0) by omega, show ¬(r5 > 100) by omega]
+  have hb : (r0 < 60 || r1 < 60 || r2 < 60 || r3 < 60 || r4 < 60 || r5 < 60) = false := by
+    simp [show ¬(r0 < 60) by omega, show ¬(r1 < 60) by omega, show ¬(r2 < 60) by omega,
+          show ¬(r3 < 60) by omega, show ¬(r4 < 60) by omega, show ¬(r5 < 60) by omega]
+  simp only [ha, hb, Bool.false_eq_true, ↓reduceIte]
+
+theorem thm25_eval_v31_cli_gate_pass_range_and_gap (r0 r1 r2 r3 r4 r5 : Int)
+    (h0 : 60 <= r0 ∧ r0 <= 100) (h1 : 60 <= r1 ∧ r1 <= 100) (h2 : 60 <= r2 ∧ r2 <= 100)
+    (h3 : 60 <= r3 ∧ r3 <= 100) (h4 : 60 <= r4 ∧ r4 <= 100) (h5 : 60 <= r5 ∧ r5 <= 100) :
+    5600 <= evalV31CliGateBps r0 r1 r2 r3 r4 r5 ∧
+    evalV31CliGateBps r0 r1 r2 r3 r4 r5 <= 68000 ∧
+    evalV31CliGateBps r0 r1 r2 r3 r4 r5 - (-27200) >= 32800 := by
+  rw [evalV31CliGateBps_pass_eval r0 r1 r2 r3 r4 r5 h0 h1 h2 h3 h4 h5]
+  have m01 := mul_bound_40 (r0 - 60) (r1 - 60) (by omega) (by omega)
+  have m12 := mul_bound_40 (r1 - 60) (r2 - 60) (by omega) (by omega)
+  have m23 := mul_bound_40 (r2 - 60) (r3 - 60) (by omega) (by omega)
+  have m34 := mul_bound_40 (r3 - 60) (r4 - 60) (by omega) (by omega)
+  have m45 := mul_bound_40 (r4 - 60) (r5 - 60) (by omega) (by omega)
+  have m50 := mul_bound_40 (r5 - 60) (r0 - 60) (by omega) (by omega)
+  omega
+
+theorem thm26_eval_v31_cli_gate_mixed_hessian_r0_r1 (r0 r1 r2 r3 r4 r5 : Int)
+    (h0 : 60 <= r0 ∧ r0 <= 99) (h1 : 60 <= r1 ∧ r1 <= 99) (h2 : 60 <= r2 ∧ r2 <= 100)
+    (h3 : 60 <= r3 ∧ r3 <= 100) (h4 : 60 <= r4 ∧ r4 <= 100) (h5 : 60 <= r5 ∧ r5 <= 100) :
+    evalV31CliGateBps (r0 + 1) (r1 + 1) r2 r3 r4 r5
+    - evalV31CliGateBps (r0 + 1) r1 r2 r3 r4 r5
+    - evalV31CliGateBps r0 (r1 + 1) r2 r3 r4 r5
+    + evalV31CliGateBps r0 r1 r2 r3 r4 r5 = 2 := by
+  rw [evalV31CliGateBps_pass_eval (r0 + 1) (r1 + 1) r2 r3 r4 r5 (by omega) (by omega) h2 h3 h4 h5,
+      evalV31CliGateBps_pass_eval (r0 + 1) r1 r2 r3 r4 r5 (by omega) (by omega) h2 h3 h4 h5,
+      evalV31CliGateBps_pass_eval r0 (r1 + 1) r2 r3 r4 r5 (by omega) (by omega) h2 h3 h4 h5,
+      evalV31CliGateBps_pass_eval r0 r1 r2 r3 r4 r5 (by omega) (by omega) h2 h3 h4 h5]
+  have e0 : r0 + 1 - 60 = (r0 - 60) + 1 := by omega
+  have e1 : r1 + 1 - 60 = (r1 - 60) + 1 := by omega
+  rw [e0, e1]
+  have d01 : ((r0 - 60) + 1) * ((r1 - 60) + 1) = (r0 - 60) * (r1 - 60) + (r0 - 60) + (r1 - 60) + 1 := by
+    rw [Int.add_mul, Int.mul_add, Int.mul_add]; omega
+  have d0a : ((r0 - 60) + 1) * (r1 - 60) = (r0 - 60) * (r1 - 60) + (r1 - 60) := by
+    rw [Int.add_mul]; omega
+  have d1a : (r0 - 60) * ((r1 - 60) + 1) = (r0 - 60) * (r1 - 60) + (r0 - 60) := by
+    rw [Int.mul_add]; omega
+  have d12 : ((r1 - 60) + 1) * (r2 - 60) = (r1 - 60) * (r2 - 60) + (r2 - 60) := by
+    rw [Int.add_mul]; omega
+  have d50 : (r5 - 60) * ((r0 - 60) + 1) = (r5 - 60) * (r0 - 60) + (r5 - 60) := by
+    rw [Int.mul_add]; omega
+  omega
+
 #print axioms thm01_junit_fleet_reject_forces_failure
 #print axioms thm02_junit_zero_failures_iff
 #print axioms thm03_unified_4gate_hard_veto_negative
@@ -351,5 +532,16 @@ theorem thm18_eval_v3_gate_witnesses :
 #print axioms thm16_eval_v3_gate_pass_range_and_gap
 #print axioms thm17_eval_v3_gate_mixed_hessian_r0_r1
 #print axioms thm18_eval_v3_gate_witnesses
+
+#print axioms evalV3GateBps_pass_eval
+#print axioms thm19_cusum_const_closed_form
+#print axioms thm20_alias_shadow_conflict_veto
+#print axioms thm21_nfkc_canonical_sybil_veto
+#print axioms thm22_upstream_fail_never_elevated
+#print axioms thm23_exporter_spoof_pass_iff
+#print axioms thm24_eval_v31_cli_gate_ood_and_floor
+#print axioms evalV31CliGateBps_pass_eval
+#print axioms thm25_eval_v31_cli_gate_pass_range_and_gap
+#print axioms thm26_eval_v31_cli_gate_mixed_hessian_r0_r1
 
 end ProofGateAgentEvalV3Hardened
