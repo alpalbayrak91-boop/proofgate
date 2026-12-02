@@ -31,6 +31,7 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "merkle-root",
     "slsa-attest",
     "eval-agents",
+    "check-agent-eval-v3",
     "check-kernel",
     "check-pg34-ci-v2",
     "pg34-v4",
@@ -175,6 +176,7 @@ class TestCliSubcommandRegistry(unittest.TestCase):
             "check-loader-vacuous-skip",
             "check-meta-v2",
             "check-lean-deadend",
+            "check-agent-eval-v3",
         ):
             self.assertIn(mode, ALLOWED_ACTION_MODES)
 
@@ -257,6 +259,32 @@ class TestCliSubcommandRegistry(unittest.TestCase):
         self.assertIn("check-lean-deadend", action_yml)
         act_buf = io.StringIO()
         with mock.patch.dict(os.environ, {"INPUT_MODE": "check-lean-deadend", "INPUT_TARGET": "--self-test", "INPUT_FORMAT": "json", "INPUT_STRICT": "true", "INPUT_SARIF_OUT": ""}, clear=False):
+            with contextlib.redirect_stdout(act_buf):
+                rc_act = run_from_env()
+        self.assertEqual(rc_act, 0)
+        self.assertEqual(json.loads(act_buf.getvalue())["verdict"], "ACCEPT")
+
+
+    def test_check_agent_eval_v3_cli_and_action_runner_self_test(self) -> None:
+        for subcmd in ("check-agent-eval-v3", "agent-eval-v3", "eval-agents"):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli_main([subcmd, "--self-test", "--format", "json"])
+            self.assertEqual(rc, 0)
+            raw = buf.getvalue()
+            self.assertNotIn(chr(36), raw)
+            payload = json.loads(raw)
+            self.assertEqual(payload["verdict"], "ACCEPT")
+            self.assertEqual(payload["status"], "PASS")
+            self.assertEqual(payload["d1_d12_closed"], 12)
+            self.assertTrue(payload["co_names_empty"])
+        self.assertIn("check-agent-eval-v3", ALLOWED_ACTION_MODES)
+        self.assertIn("check-agent-eval-v3", SARIF_OUT_MODES)
+        self.assertIn("eval-agents", SARIF_OUT_MODES)
+        action_yml = (REPO_ROOT / "action.yml").read_text(encoding="utf-8")
+        self.assertIn("check-agent-eval-v3", action_yml)
+        act_buf = io.StringIO()
+        with mock.patch.dict(os.environ, {"INPUT_MODE": "check-agent-eval-v3", "INPUT_TARGET": "--self-test", "INPUT_FORMAT": "json", "INPUT_STRICT": "true", "INPUT_SARIF_OUT": ""}, clear=False):
             with contextlib.redirect_stdout(act_buf):
                 rc_act = run_from_env()
         self.assertEqual(rc_act, 0)

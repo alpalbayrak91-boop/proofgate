@@ -13,6 +13,24 @@ from .agent_eval import (
     wilson_ci_bps,
     wilson_lcb_bps,
 )
+from .agent_eval_v3_hardened_gate import (
+    AGENT_EVAL_V3_VERSION,
+    ExactPageCusumDetector,
+    build_agent_eval_v3_adversarial_demo_runs,
+    evaluate_agent_run_v3,
+    evaluate_fleet_runs_v3,
+    export_agent_eval_v3_sarif_v210,
+    export_junit_xml_v3,
+    export_promptfoo_json_v3,
+    lexicographic_4gate_v3_bps,
+    lexicographic_6tier_v3_score,
+    proofgate_agent_eval_v31_cli_gate_bps,
+    proofgate_agent_eval_v3_gate_bps,
+    run_agent_eval_v3_self_test,
+    sanitize_sarif_artifact_uri_v3,
+    wilson_ci_bps_exact,
+    wilson_lcb_bps_exact,
+)
 from .ast_gate import ASTGateResult, check_python_source
 from .ast_v3_hardened_gate import (
     ASTGateV3Result,
@@ -323,6 +341,22 @@ __all__ = [
     "verify_slsa_provenance",
     "wilson_ci_bps",
     "wilson_lcb_bps",
+    "AGENT_EVAL_V3_VERSION",
+    "ExactPageCusumDetector",
+    "build_agent_eval_v3_adversarial_demo_runs",
+    "evaluate_agent_run_v3",
+    "evaluate_fleet_runs_v3",
+    "export_agent_eval_v3_sarif_v210",
+    "export_junit_xml_v3",
+    "export_promptfoo_json_v3",
+    "lexicographic_4gate_v3_bps",
+    "lexicographic_6tier_v3_score",
+    "proofgate_agent_eval_v3_gate_bps",
+    "proofgate_agent_eval_v31_cli_gate_bps",
+    "run_agent_eval_v3_self_test",
+    "sanitize_sarif_artifact_uri_v3",
+    "wilson_ci_bps_exact",
+    "wilson_lcb_bps_exact",
 ]
 def __getattr__(name: str):
     """PEP 562 lazy re-export to prevent eager proofgate.cli import under `python -W error -m proofgate.cli`."""

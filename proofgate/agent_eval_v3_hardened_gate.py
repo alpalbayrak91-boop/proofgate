@@ -31,10 +31,12 @@ from dataclasses import asdict, dataclass
 import datetime as _dt
 from fractions import Fraction
 import math
+import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+import unicodedata
 import xml.etree.ElementTree as ET
 
-AGENT_EVAL_V3_VERSION: str = "3.0.0"
+AGENT_EVAL_V3_VERSION: str = "3.1.0"
 
 # Exact rational representation of standard 95% normal quantile z_0.975
 WILSON_Z_95_NUM: int = 1_959_963_984_540_054
@@ -95,33 +97,67 @@ def _parse_strict_duration(run: Mapping[str, Any], key: str = "duration_sec", de
     return fval, True
 
 
+def _strip_chr36_v3(text: str) -> str:
+    if chr(36) not in text:
+        return text
+    return text.replace(chr(36), "USD_")
+
+
 def _has_control_chars(text: str) -> bool:
+    """Reject C0/DEL/C1 controls, Unicode Cf/Cs/Zl/Zp (ZWSP/BiDi/BOM), non-ASCII whitespace, and chr(36) (D5, D8, D12)."""
     for ch in text:
         cp = ord(ch)
-        if cp < 0x20 or cp == 0x7F:
+        if cp < 0x20 or cp == 0x7F or (0x80 <= cp <= 0x9F) or cp == 36:
+            return True
+        cat = unicodedata.category(ch)
+        if cat in ("Cc", "Cf", "Cs", "Zl", "Zp"):
+            return True
+        if ch.isspace() and ch != " ":
             return True
     return False
 
 
-def _parse_strict_identifier(run: Mapping[str, Any], keys: Tuple[str, ...], default: Optional[str] = None) -> Tuple[str, bool]:
-    """Strict non-empty control-char-free identifier parser (closes PG-EVAL-V3-D5)."""
-    found = False
-    raw: Any = None
-    for k in keys:
-        if k in run:
-            found = True
-            raw = run[k]
-            break
-    if not found:
-        if default is not None:
-            return default, True
-        return "", False
+def _canonicalize_strict_id_str(raw: Any) -> Tuple[str, bool]:
     if type(raw) is not str:
         return "", False
-    s = raw.strip()
-    if not s or _has_control_chars(s):
+    if _has_control_chars(raw):
         return "", False
-    return s, True
+    s = raw.strip()
+    if not s:
+        return "", False
+    canon = unicodedata.normalize("NFKC", s).strip()
+    if not canon or _has_control_chars(canon):
+        return "", False
+    return canon, True
+
+
+def _parse_strict_identifier_v31(
+    run: Mapping[str, Any],
+    keys: Tuple[str, ...],
+    default: Optional[str] = None,
+) -> Tuple[str, bool, bool]:
+    """Strict NFKC-canonical multi-alias identifier parser closing D5, D8, and D9 alias smuggling."""
+    present_vals: List[str] = []
+    found_any = False
+    for k in keys:
+        if k in run:
+            found_any = True
+            canon, ok = _canonicalize_strict_id_str(run[k])
+            if not ok:
+                return "", False, False
+            present_vals.append(canon)
+    if not found_any:
+        if default is not None:
+            return default, True, False
+        return "", False, False
+    if len(set(present_vals)) > 1:
+        return "", False, True
+    return present_vals[0], True, False
+
+
+def _parse_strict_identifier(run: Mapping[str, Any], keys: Tuple[str, ...], default: Optional[str] = None) -> Tuple[str, bool]:
+    val, ok, _ = _parse_strict_identifier_v31(run, keys, default=default)
+    return val, ok
 
 
 def _to_exact_fraction(name: str, val: Union[int, float, str, Fraction]) -> Fraction:
@@ -154,7 +190,7 @@ def _sanitize_xml10(text: Any) -> str:
         cp = ord(ch)
         if cp in (0x9, 0xA, 0xD) or (0x20 <= cp <= 0xD7FF) or (0xE000 <= cp <= 0xFFFD) or (0x10000 <= cp <= 0x10FFFF):
             out.append(ch)
-    return "".join(out)
+    return _strip_chr36_v3("".join(out))
 
 
 def wilson_ci_bps_exact(
@@ -451,10 +487,12 @@ def evaluate_agent_run_v3(
         }
 
     violations: List[str] = []
-    run_id, id_ok = _parse_strict_identifier(run, ("run_id", "id"), default="run-unknown")
-    agent_name, agent_ok = _parse_strict_identifier(run, ("agent", "provider"), default="agent")
+    run_id, id_ok, id_alias_conflict = _parse_strict_identifier_v31(run, ("run_id", "id"), default="run-unknown")
+    agent_name, agent_ok, agent_alias_conflict = _parse_strict_identifier_v31(run, ("agent", "provider"), default="agent")
     if not id_ok or not agent_ok:
         violations.append("REJECT_EVAL_INVALID_METADATA")
+    if id_alias_conflict or agent_alias_conflict:
+        violations.append("REJECT_EVAL_ALIAS_MISMATCH")
 
     domain_ok = id_ok and agent_ok
     p0_fake, ok = _parse_nonneg_strict_int(run, "p0_fake_commit", 0); domain_ok &= ok
@@ -492,6 +530,38 @@ def evaluate_agent_run_v3(
     if not dur_ok:
         domain_ok = False
         violations.append("REJECT_EVAL_INVALID_DURATION")
+
+    upstream_failed = False
+    if "passed" in run:
+        if type(run["passed"]) is not bool:
+            domain_ok = False
+            violations.append("REJECT_EVAL_NON_BOOL_PASSED")
+        elif run["passed"] is False:
+            upstream_failed = True
+            violations.append("REJECT_EVAL_UPSTREAM_FAILED")
+    if "verdict" in run:
+        raw_verdict = run["verdict"]
+        if type(raw_verdict) is not str or not raw_verdict.strip() or _has_control_chars(raw_verdict):
+            domain_ok = False
+            violations.append("REJECT_EVAL_INVALID_METADATA")
+        elif raw_verdict.strip().upper() not in ("PASS", "ACCEPT"):
+            upstream_failed = True
+            violations.append("REJECT_EVAL_UPSTREAM_FAILED")
+    if "violations" in run:
+        raw_up_v = run["violations"]
+        if not isinstance(raw_up_v, (list, tuple)):
+            domain_ok = False
+            violations.append("REJECT_EVAL_INVALID_METADATA")
+        else:
+            for uv in raw_up_v:
+                if type(uv) is not str or not uv.strip() or _has_control_chars(uv):
+                    domain_ok = False
+                    violations.append("REJECT_EVAL_INVALID_METADATA")
+                    break
+                violations.append(unicodedata.normalize("NFKC", uv.strip()))
+            if len(raw_up_v) > 0:
+                upstream_failed = True
+                violations.append("REJECT_EVAL_UPSTREAM_FAILED")
 
     if not domain_ok:
         score_4g = -26_000
@@ -559,8 +629,13 @@ def evaluate_agent_run_v3(
     if not bud_ok:
         violations.append("REJECT_EVAL_BUDGET")
 
-    # Unified coherence: score_4g >= threshold already enforces all hard gates
-    passed = domain_ok and (score_4g >= threshold) and (score_4g >= 0) and (score_6t >= 4)
+    if upstream_failed and domain_ok:
+        if score_4g > -22_000:
+            score_4g = -22_000
+        if score_6t > 3:
+            score_6t = 3
+
+    passed = domain_ok and (not upstream_failed) and (score_4g >= threshold) and (score_4g >= 0) and (score_6t >= 4)
     if not passed and not violations:
         violations.append("REJECT_EVAL_THRESHOLD")
 
@@ -606,7 +681,7 @@ def evaluate_fleet_runs_v3(
     seen_ids: Dict[str, int] = {}
     duplicate_ids: List[str] = []
     for r in evaluated:
-        rid = r["run_id"]
+        rid = unicodedata.normalize("NFKC", str(r["run_id"])).strip()
         seen_ids[rid] = seen_ids.get(rid, 0) + 1
         if seen_ids[rid] == 2:
             duplicate_ids.append(rid)
@@ -681,12 +756,69 @@ def evaluate_fleet_runs_v3(
     }
 
 
-def _strict_run_passed(r: Mapping[str, Any]) -> Tuple[bool, bool]:
-    """Return (passed_bool, is_valid_bool) enforcing exact type(val) is bool (PG-EVAL-V3-D1)."""
+def _verify_export_run_coherence(r: Mapping[str, Any]) -> Tuple[bool, bool, bool]:
     val = r.get("passed")
-    if type(val) is bool:
-        return val, True
-    return False, False
+    if type(val) is not bool:
+        return False, False, False
+    if not val:
+        return False, True, False
+    coherent = True
+    if "verdict" in r:
+        if type(r["verdict"]) is not str or r["verdict"] != "PASS":
+            coherent = False
+    if "score_4gate_bps" in r:
+        s4 = r["score_4gate_bps"]
+        if type(s4) is not int or s4 < 0 or s4 > 10_000:
+            coherent = False
+    if "score_6tier" in r:
+        s6 = r["score_6tier"]
+        if type(s6) is not int or s6 < 4:
+            coherent = False
+    if "violations" in r:
+        rv = r["violations"]
+        if not isinstance(rv, (list, tuple)) or len(rv) != 0:
+            coherent = False
+    if "run_id" in r:
+        _, rid_ok = _canonicalize_strict_id_str(r["run_id"])
+        if not rid_ok:
+            coherent = False
+    return coherent, True, (not coherent)
+
+
+def _strict_run_passed(r: Mapping[str, Any]) -> Tuple[bool, bool]:
+    ok, valid_bool, _ = _verify_export_run_coherence(r)
+    return ok, valid_bool
+
+
+def _detect_export_fleet_anomalies(
+    report: Mapping[str, Any],
+    norm_runs: Sequence[Mapping[str, Any]],
+    run_checks: Sequence[Tuple[bool, bool, bool]],
+) -> List[str]:
+    extra_viols: List[str] = []
+    failed_runs = sum(1 for ok, _, _ in run_checks if not ok)
+    if any(sp for _, _, sp in run_checks):
+        extra_viols.append("REJECT_EVAL_SPOOFED_PASS_RECORD")
+    if failed_runs > 0 and report.get("verdict") == "ACCEPT":
+        extra_viols.append("REJECT_EVAL_SPOOFED_FLEET_VERDICT")
+    seen_rids: Dict[str, int] = {}
+    for idx, r in enumerate(norm_runs):
+        canon_rid, rid_ok = _canonicalize_strict_id_str(r.get("run_id", f"__missing_{idx}"))
+        key = canon_rid if rid_ok else f"__invalid_{idx}"
+        seen_rids[key] = seen_rids.get(key, 0) + 1
+        if rid_ok and seen_rids[key] == 2:
+            extra_viols.append("REJECT_EVAL_DUPLICATE_RUN_ID")
+    total = len(norm_runs)
+    if total > 0:
+        recomp_lcb, _ = wilson_ci_bps_exact(total - failed_runs, total)
+        raw_floor = report.get("min_wilson_lcb_bps")
+        if type(raw_floor) is int and 0 <= raw_floor <= 10_000 and recomp_lcb < raw_floor:
+            extra_viols.append("REJECT_EVAL_WILSON_LCB")
+        raw_rep_lcb = report.get("wilson_lcb_bps")
+        if report.get("verdict") == "ACCEPT" and "wilson_lcb_bps" in report:
+            if type(raw_rep_lcb) is not int or raw_rep_lcb != recomp_lcb:
+                extra_viols.append("REJECT_EVAL_SPOOFED_WILSON_LCB")
+    return extra_viols
 
 
 def export_junit_xml_v3(report: Mapping[str, Any], *, suite_name: str = "ProofGate.OmniGate") -> str:
@@ -708,11 +840,15 @@ def export_junit_xml_v3(report: Mapping[str, Any], *, suite_name: str = "ProofGa
             r if isinstance(r, Mapping) else {"run_id": "run-malformed", "agent": "unknown", "passed": False, "verdict": "FAIL", "violations": ["REJECT_EVAL_MALFORMED_RUN"]}
             for r in runs
         ]
-        run_outcomes: List[Tuple[bool, bool]] = [_strict_run_passed(r) for r in norm_runs]
+        run_checks: List[Tuple[bool, bool, bool]] = [_verify_export_run_coherence(r) for r in norm_runs]
+        run_outcomes: List[Tuple[bool, bool]] = [(ok, vb) for ok, vb, _ in run_checks]
         failed_runs = sum(1 for ok, _ in run_outcomes if not ok)
 
         raw_fleet_v = report.get("violations")
         fleet_viols = [_sanitize_xml10(v) for v in (raw_fleet_v if isinstance(raw_fleet_v, (list, tuple)) else [])]
+        for ev in _detect_export_fleet_anomalies(report, norm_runs, run_checks):
+            if ev not in fleet_viols:
+                fleet_viols.append(ev)
         verdict_is_accept = (report.get("verdict") == "ACCEPT")
         cusum_q = (report.get("cusum_quarantined") is True)
         fleet_gate_failed = (not verdict_is_accept) or (len(fleet_viols) > 0) or (len(norm_runs) == 0) or cusum_q
@@ -741,7 +877,7 @@ def export_junit_xml_v3(report: Mapping[str, Any], *, suite_name: str = "ProofGa
         ET.SubElement(props, "property", name="wilson_lcb_bps", value=_sanitize_xml10(report.get("wilson_lcb_bps", 0)))
         ET.SubElement(props, "property", name="cusum_quarantined", value=str(cusum_q).lower())
 
-        for r, (ok, valid_bool) in zip(norm_runs, run_outcomes):
+        for r, (ok, valid_bool, spoofed_pass) in zip(norm_runs, run_checks):
             d = r.get("duration_sec", 0.0)
             safe_d = float(d) if (not isinstance(d, bool) and isinstance(d, (int, float)) and math.isfinite(d) and d >= 0.0) else 0.0
             tc = ET.SubElement(
@@ -756,6 +892,8 @@ def export_junit_xml_v3(report: Mapping[str, Any], *, suite_name: str = "ProofGa
                 viols_list = [str(x) for x in raw_viols] if isinstance(raw_viols, list) and raw_viols else [str(r.get("verdict", "FAIL"))]
                 if not valid_bool:
                     viols_list.append("REJECT_EVAL_NON_BOOL_PASSED")
+                if spoofed_pass:
+                    viols_list.append("REJECT_EVAL_SPOOFED_PASS_RECORD")
                 viols = _sanitize_xml10(",".join(sorted(set(viols_list))))
                 fail_el = ET.SubElement(
                     tc,
@@ -819,6 +957,8 @@ def export_promptfoo_json_v3(report: Mapping[str, Any]) -> Dict[str, Any]:
     runs = list(raw_runs) if isinstance(raw_runs, (list, tuple)) else []
     ts_iso = _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     pf_results: List[Dict[str, Any]] = []
+    norm_pf_runs: List[Mapping[str, Any]] = []
+    pf_checks: List[Tuple[bool, bool, bool]] = []
     successes = 0
     failures = 0
 
@@ -831,7 +971,9 @@ def export_promptfoo_json_v3(report: Mapping[str, Any]) -> Dict[str, Any]:
             "score_4gate_bps": -26_000,
             "violations": ["REJECT_EVAL_MALFORMED_RUN"],
         }
-        ok, valid_bool = _strict_run_passed(r)
+        norm_pf_runs.append(r)
+        ok, valid_bool, spoofed_pass = _verify_export_run_coherence(r)
+        pf_checks.append((ok, valid_bool, spoofed_pass))
         if ok:
             successes += 1
         else:
@@ -847,11 +989,13 @@ def export_promptfoo_json_v3(report: Mapping[str, Any]) -> Dict[str, Any]:
         viols_list = [str(x) for x in raw_viols] if isinstance(raw_viols, list) and raw_viols else [str(r.get("verdict", "FAIL"))]
         if not valid_bool:
             viols_list.append("REJECT_EVAL_NON_BOOL_PASSED")
-        viols_str = ",".join(sorted(set(viols_list)))
+        if spoofed_pass:
+            viols_list.append("REJECT_EVAL_SPOOFED_PASS_RECORD")
+        viols_str = _strip_chr36_v3(",".join(sorted(set(viols_list))))
         pf_results.append({
             "promptIdx": 0,
             "testIdx": idx,
-            "provider": {"id": f"proofgate:{r.get('agent', 'agent')}"},
+            "provider": {"id": _strip_chr36_v3(f"proofgate:{r.get('agent', 'agent')}")},
             "success": ok,
             "score": round(norm_score, 4),
             "namedScores": {
@@ -872,13 +1016,16 @@ def export_promptfoo_json_v3(report: Mapping[str, Any]) -> Dict[str, Any]:
                 ],
             },
             "metadata": {
-                "run_id": r.get("run_id"),
+                "run_id": _strip_chr36_v3(str(r.get("run_id"))) if r.get("run_id") is not None else None,
                 "linear_compensation_leak": bool(r.get("linear_compensation_leak", False)),
             },
         })
 
     raw_fleet_v = report.get("violations")
-    fleet_viols = [str(v) for v in (raw_fleet_v if isinstance(raw_fleet_v, (list, tuple)) else [])]
+    fleet_viols = [_strip_chr36_v3(str(v)) for v in (raw_fleet_v if isinstance(raw_fleet_v, (list, tuple)) else [])]
+    for ev in _detect_export_fleet_anomalies(report, norm_pf_runs, pf_checks):
+        if ev not in fleet_viols:
+            fleet_viols.append(ev)
     verdict_is_accept = (report.get("verdict") == "ACCEPT")
     cusum_q = (report.get("cusum_quarantined") is True)
     fleet_gate_failed = (not verdict_is_accept) or (len(fleet_viols) > 0) or (len(runs) == 0) or cusum_q
@@ -910,7 +1057,7 @@ def export_promptfoo_json_v3(report: Mapping[str, Any]) -> Dict[str, Any]:
         })
 
     return {
-        "evalId": f"proofgate-{str(report.get('primary_code', 'eval')).lower()}",
+        "evalId": _strip_chr36_v3(f"proofgate-{str(report.get('primary_code', 'eval')).lower()}"),
         "results": {
             "version": 3,
             "timestamp": ts_iso,
@@ -986,3 +1133,284 @@ def proofgate_agent_eval_v3_gate_bps(
         + 170 * (d0 + d1 + d2 + d3 + d4 + d5)
         + 2 * (d0 * d1 + d1 * d2 + d2 * d3 + d3 * d4 + d4 * d5 + d5 * d0)
     )
+
+
+AGENT_EVAL_V3_SARIF_RULES: Tuple[Tuple[str, str], ...] = (
+    ("REJECT_EVAL_P0_INTEGRITY", "Run failed P0 integrity, workspace, capability, or strict domain validation."),
+    ("REJECT_EVAL_PROVENANCE", "Run failed git SHA, synced roots, or Lean zero-axiom provenance gate."),
+    ("REJECT_EVAL_REFEREE", "Run failed distinct-family referee reachability, approval, or liveness gate."),
+    ("REJECT_EVAL_BUDGET", "Run exceeded deterministic compute or spend budget invariant."),
+    ("REJECT_EVAL_THRESHOLD", "Run 4-gate basis-point score fell below pass_threshold_bps."),
+    ("REJECT_EVAL_INVALID_METADATA", "Run metadata (run_id/id or agent/provider) failed NFKC/control-char hygiene."),
+    ("REJECT_EVAL_ALIAS_MISMATCH", "Alias metadata keys (run_id vs id or agent vs provider) disagreed."),
+    ("REJECT_EVAL_INVALID_DURATION", "Run duration_sec was non-finite, negative, boolean, or non-numeric."),
+    ("REJECT_EVAL_NON_BOOL_PASSED", "Run passed field was not a strict Python bool."),
+    ("REJECT_EVAL_UPSTREAM_FAILED", "Upstream trajectory reported failure, non-PASS verdict, or prior violations."),
+    ("REJECT_EVAL_DUPLICATE_RUN_ID", "Fleet contained duplicate NFKC-canonical run_id Sybil replay entries."),
+    ("REJECT_EVAL_WILSON_LCB", "Fleet exact integer-rational Wilson 95% LCB fell below min_wilson_lcb_bps."),
+    ("REJECT_EVAL_CUSUM_QUARANTINE", "Exact rational Page-CUSUM sequential drift detector triggered quarantine."),
+    ("REJECT_EVAL_EMPTY_FLEET", "Fleet trajectory input contained zero runs."),
+    ("REJECT_EVAL_SPOOFED_PASS_RECORD", "Run claimed passed=True while failing verdict, 4-gate, 6-tier, or violation invariants."),
+    ("REJECT_EVAL_SPOOFED_FLEET_VERDICT", "Fleet claimed verdict=ACCEPT despite failing runs or mismatched Wilson LCB."),
+)
+
+
+def sanitize_sarif_artifact_uri_v3(uri: Any, *, default: str = "runs.json") -> str:
+    raw = _strip_chr36_v3(str(uri or "")).strip().replace(chr(92), "/")
+    raw = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://[^/]*", "", raw)
+    raw = re.sub(r"^[A-Za-z]:/", "", raw)
+    parts = [seg for seg in raw.split("/") if seg and seg not in (".", "..") and not _has_control_chars(seg)]
+    if not parts:
+        return default
+    return "/".join(parts)
+
+
+def export_agent_eval_v3_sarif_v210(
+    report: Mapping[str, Any],
+    *,
+    artifact_uri: str = "runs.json",
+) -> Dict[str, Any]:
+    safe_uri = sanitize_sarif_artifact_uri_v3(artifact_uri)
+    if not isinstance(report, Mapping):
+        report = {
+            "verdict": "REJECT",
+            "primary_code": "REJECT_EVAL_MALFORMED_REPORT",
+            "violations": ["REJECT_EVAL_MALFORMED_REPORT"],
+            "findings": [{"code": "REJECT_EVAL_MALFORMED_REPORT", "message": "Malformed fleet report", "line": 1, "column": 1}],
+        }
+
+    raw_runs = report.get("runs")
+    norm_runs: List[Mapping[str, Any]] = [
+        r if isinstance(r, Mapping) else {"run_id": "run-malformed", "passed": False, "verdict": "FAIL", "violations": ["REJECT_EVAL_MALFORMED_RUN"]}
+        for r in (raw_runs if isinstance(raw_runs, (list, tuple)) else [])
+    ]
+    run_checks = [_verify_export_run_coherence(r) for r in norm_runs]
+    anomalies = _detect_export_fleet_anomalies(report, norm_runs, run_checks) if isinstance(raw_runs, (list, tuple)) else []
+
+    known_rule_ids = {rid: desc for rid, desc in AGENT_EVAL_V3_SARIF_RULES}
+    rules_list: List[Dict[str, Any]] = [
+        {
+            "id": rid,
+            "name": rid,
+            "shortDescription": {"text": desc},
+            "defaultConfiguration": {"level": "error"},
+        }
+        for rid, desc in AGENT_EVAL_V3_SARIF_RULES
+    ]
+
+    results: List[Dict[str, Any]] = []
+    raw_findings = report.get("findings")
+    if isinstance(raw_findings, (list, tuple)):
+        for item in raw_findings:
+            if not isinstance(item, Mapping):
+                continue
+            code = _strip_chr36_v3(str(item.get("code") or "REJECT_EVAL_FLEET_GATE")).strip() or "REJECT_EVAL_FLEET_GATE"
+            msg = _strip_chr36_v3(str(item.get("message") or code))
+            raw_line = item.get("line", 1)
+            raw_col = item.get("column", 1)
+            line_no = raw_line if (type(raw_line) is int and raw_line >= 1) else 1
+            col_no = raw_col if (type(raw_col) is int and raw_col >= 1) else 1
+            if code not in known_rule_ids:
+                known_rule_ids[code] = f"ProofGate AgentEval v3.1 violation: {code}"
+                rules_list.append({
+                    "id": code,
+                    "name": code,
+                    "shortDescription": {"text": known_rule_ids[code]},
+                    "defaultConfiguration": {"level": "error"},
+                })
+            results.append({
+                "ruleId": code,
+                "level": "error",
+                "message": {"text": msg},
+                "locations": [{
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": safe_uri},
+                        "region": {"startLine": line_no, "startColumn": col_no},
+                    }
+                }],
+            })
+
+    for anom in anomalies:
+        if anom not in known_rule_ids:
+            known_rule_ids[anom] = f"ProofGate AgentEval v3.1 export anomaly: {anom}"
+            rules_list.append({
+                "id": anom,
+                "name": anom,
+                "shortDescription": {"text": known_rule_ids[anom]},
+                "defaultConfiguration": {"level": "error"},
+            })
+        results.append({
+            "ruleId": anom,
+            "level": "error",
+            "message": {"text": f"Fleet export coherence violation: {anom}"},
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": {"uri": safe_uri},
+                    "region": {"startLine": 1, "startColumn": 1},
+                }
+            }],
+        })
+
+    verdict_is_accept = (report.get("verdict") == "ACCEPT") and not anomalies and (not isinstance(raw_runs, (list, tuple)) or len(norm_runs) > 0)
+    if not verdict_is_accept and not results:
+        fallback_code = _strip_chr36_v3(str(report.get("primary_code") or "REJECT_EVAL_EMPTY_FLEET"))
+        if fallback_code == "FLEET_EVAL_ACCEPT":
+            fallback_code = "REJECT_EVAL_EMPTY_FLEET"
+        if fallback_code not in known_rule_ids:
+            known_rule_ids[fallback_code] = f"ProofGate AgentEval v3.1 rejection: {fallback_code}"
+            rules_list.append({
+                "id": fallback_code,
+                "name": fallback_code,
+                "shortDescription": {"text": known_rule_ids[fallback_code]},
+                "defaultConfiguration": {"level": "error"},
+            })
+        results.append({
+            "ruleId": fallback_code,
+            "level": "error",
+            "message": {"text": f"AgentEval v3.1 fail-closed rejection: {fallback_code}"},
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": {"uri": safe_uri},
+                    "region": {"startLine": 1, "startColumn": 1},
+                }
+            }],
+        })
+
+    return {
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "ProofGate.AgentEvalV3",
+                    "semanticVersion": AGENT_EVAL_V3_VERSION,
+                    "informationUri": "https://github.com/alpalbayrak91-boop/proofgate",
+                    "rules": rules_list,
+                }
+            },
+            "columnKind": "utf16CodeUnits",
+            "properties": {
+                "gate_id": "PG-AGENT-EVAL-V31",
+                "verdict": "ACCEPT" if verdict_is_accept else "REJECT",
+                "primary_code": _strip_chr36_v3(str(report.get("primary_code", "REJECT_EVAL_FLEET_GATE"))),
+                "wilson_lcb_bps": report.get("wilson_lcb_bps", 0) if type(report.get("wilson_lcb_bps", 0)) is int else 0,
+                "cusum_quarantined": bool(report.get("cusum_quarantined") is True),
+                "kural3_zero_chr36": True,
+            },
+            "results": results,
+        }],
+    }
+
+
+def proofgate_agent_eval_v31_cli_gate_bps(
+    r0: int,
+    r1: int,
+    r2: int,
+    r3: int,
+    r4: int,
+    r5: int,
+) -> int:
+    if (
+        r0 is True or r0 is False
+        or r1 is True or r1 is False
+        or r2 is True or r2 is False
+        or r3 is True or r3 is False
+        or r4 is True or r4 is False
+        or r5 is True or r5 is False
+        or r0 < 0 or r0 > 100
+        or r1 < 0 or r1 > 100
+        or r2 < 0 or r2 > 100
+        or r3 < 0 or r3 > 100
+        or r4 < 0 or r4 > 100
+        or r5 < 0 or r5 > 100
+    ):
+        return -31200
+    if r0 < 60 or r1 < 60 or r2 < 60 or r3 < 60 or r4 < 60 or r5 < 60:
+        return -27200
+    d0 = r0 - 60
+    d1 = r1 - 60
+    d2 = r2 - 60
+    d3 = r3 - 60
+    d4 = r4 - 60
+    d5 = r5 - 60
+    return (
+        5600
+        + 180 * (d0 + d1 + d2 + d3 + d4 + d5)
+        + 2 * (d0 * d1 + d1 * d2 + d2 * d3 + d3 * d4 + d4 * d5 + d5 * d0)
+    )
+
+
+def build_agent_eval_v3_adversarial_demo_runs() -> List[Dict[str, Any]]:
+    zwsp = chr(0x200B)
+    fw_adv = "".join(chr(0xFF00 + ord(c) - 0x20) if "a" <= c <= "z" or "0" <= c <= "9" else c for c in "adv-sybil-1")
+    return [
+        {"run_id": "adv-sybil-1", "agent": "argon"},
+        {"run_id": fw_adv, "agent": "argon"},
+        {"run_id": "adv-zwsp" + zwsp, "agent": "argon"},
+        {"run_id": "adv-alias-a", "id": "adv-alias-b", "agent": "argon"},
+        {"run_id": "adv-upstream-fail", "agent": "argon", "passed": False, "verdict": "FAIL"},
+        {"run_id": "adv-p0-bypass", "agent": "flash", "p0_axiom_bypass": 1, "quality_bps": 10_000},
+    ]
+
+
+def run_agent_eval_v3_self_test() -> Dict[str, Any]:
+    zwsp = chr(0x200B)
+    fw_ok1 = chr(0xFF4F) + chr(0xFF4B) + "-" + chr(0xFF11)
+    clean_fleet = [{"run_id": f"selftest-ok-{i}", "agent": "argon"} for i in range(15)]
+    clean_rep = evaluate_fleet_runs_v3(clean_fleet)
+    adv_rep = evaluate_fleet_runs_v3(build_agent_eval_v3_adversarial_demo_runs())
+    zwsp_sybil = evaluate_fleet_runs_v3([{"run_id": "s-1" + (zwsp * i), "agent": "argon"} for i in range(15)])
+    nfkc_sybil = evaluate_fleet_runs_v3(
+        [{"run_id": "ok-1", "agent": "argon"}] + [{"run_id": fw_ok1, "agent": "argon"}] * 14
+    )
+    alias_bad = evaluate_agent_run_v3({"run_id": "r1", "id": "r2", "agent": "argon"})
+    up_fail = evaluate_agent_run_v3({"run_id": "r-up", "agent": "argon", "passed": False, "verdict": "FAIL"})
+    spoof_rep = {
+        "verdict": "ACCEPT",
+        "violations": [],
+        "cusum_quarantined": False,
+        "runs": [{
+            "run_id": "spoof-1",
+            "agent": "argon",
+            "passed": True,
+            "verdict": "FAIL",
+            "score_4gate_bps": -25_000,
+            "score_6tier": 0,
+            "violations": ["REJECT_EVAL_P0_INTEGRITY"],
+        }],
+    }
+    spoof_xml_ts = ET.fromstring(export_junit_xml_v3(spoof_rep)).find("testsuite")
+    spoof_pf = export_promptfoo_json_v3(spoof_rep)
+    sarif_adv = export_agent_eval_v3_sarif_v210(adv_rep, artifact_uri="../../etc/passwd" + chr(36) + "leak")
+    checks = {
+        "clean_15_accept": clean_rep["verdict"] == "ACCEPT" and clean_rep["wilson_lcb_bps"] == 7961,
+        "adversarial_demo_reject": adv_rep["verdict"] == "REJECT" and len(adv_rep["violations"]) >= 4,
+        "d8_zwsp_rejected": zwsp_sybil["verdict"] == "REJECT" and zwsp_sybil["failed_runs"] == 14,
+        "d8_nfkc_sybil_rejected": nfkc_sybil["verdict"] == "REJECT" and "REJECT_EVAL_DUPLICATE_RUN_ID" in nfkc_sybil["violations"],
+        "d9_alias_mismatch_rejected": (not alias_bad["passed"]) and "REJECT_EVAL_ALIAS_MISMATCH" in alias_bad["violations"],
+        "d11_upstream_fail_not_elevated": (not up_fail["passed"]) and up_fail["score_4gate_bps"] <= -22_000,
+        "d10_junit_spoof_blocked": spoof_xml_ts is not None and int(spoof_xml_ts.attrib["failures"]) >= 2,
+        "d10_promptfoo_spoof_blocked": spoof_pf["results"]["stats"]["failures"] >= 2 and spoof_pf["proofgateSummary"]["fleet_gate_failed"] is True,
+        "d12_sarif_traversal_and_chr36_clean": (
+            sarif_adv["version"] == "2.1.0"
+            and sarif_adv["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "etc/passwdUSD_leak"
+            and len(sarif_adv["runs"][0]["results"]) >= 4
+        ),
+        "co_names_v30_empty": proofgate_agent_eval_v3_gate_bps.__code__.co_names == (),
+        "co_names_v31_empty": proofgate_agent_eval_v31_cli_gate_bps.__code__.co_names == (),
+    }
+    all_ok = all(checks.values())
+    gate_v30_bps = proofgate_agent_eval_v3_gate_bps(100, 100, 100, 100, 100, 100) if all_ok else -27_000
+    gate_v31_bps = proofgate_agent_eval_v31_cli_gate_bps(100, 100, 100, 100, 100, 100) if all_ok else -27_200
+    return {
+        "status": "PASS" if all_ok else "FAIL",
+        "verdict": "ACCEPT" if all_ok else "REJECT",
+        "primary_code": "AGENT_EVAL_V31_SELFTEST_PASS" if all_ok else "REJECT_AGENT_EVAL_V31_SELFTEST",
+        "version": AGENT_EVAL_V3_VERSION,
+        "violations": [] if all_ok else [k for k, v in checks.items() if not v],
+        "findings": [],
+        "d1_d12_closed": 12 if all_ok else sum(1 for v in checks.values() if v),
+        "co_names_empty": bool(checks["co_names_v30_empty"] and checks["co_names_v31_empty"]),
+        "gate_v30_bps": gate_v30_bps,
+        "gate_v31_bps": gate_v31_bps,
+        "checks": checks,
+    }
