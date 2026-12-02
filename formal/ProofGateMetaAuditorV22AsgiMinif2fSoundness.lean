@@ -1,21 +1,22 @@
+-- SPDX-FileCopyrightText: 2026 Alp Albayrak
 -- SPDX-License-Identifier: MIT
 set_option autoImplicit false
 set_option warningAsError true
 
 /-
   formal/ProofGateMetaAuditorV22AsgiMinif2fSoundness.lean
-  Package: EYLEM-18776-11301950 (KONU-4-ONCU-ARGE-VITRIN / ProofGate)
-  Title: ProofGate Meta-Auditor v2.2 Hardened Lexer/Scope/MCP Gate, Cloud Run ASGI
-         POST /v1/audit/meta-v2 HTTP Contract & IS-APARSKA-DB5089 Benchmark Soundness
+  Package: FLEX-202611301904-2B8AD7 / EYLEM-18776-11301950 (KONU-4-ONCU-ARGE-VITRIN / ProofGate)
+  Title: ProofGate Meta-Auditor v2.2/v2.3 Hardened Lexer/Scope/MCP/Version Gate, Cloud Run ASGI
+         POST /v1/audit/meta-v2 HTTP Contract & IS-APARSKA-DB5089 miniF2F Benchmark Soundness
   Pure Lean 4.36.0 Init (0 imports, 0 sorry, 0 admit, 0 custom axioms, 0 propext,
   0 Classical.choice, 0 Quot.sound, 0 decide, 0 warnings, 0 chr(36)).
   Honesty note: Concrete integer base case n=59 (cp_base_59) uses kernel reduction (rfl);
-  all 18 public theorems and all helper lemmas report 'does not depend on any axioms'.
+  all 22 public theorems and 10 helper lemmas (32 total) report 'does not depend on any axioms'.
 -/
 
 namespace AlpLab.ProofGate.MetaAuditorV22Asgi
 
-/-- Extended scan state modeling v2.1 (PR #45) vs v2.2 (closing MV22-D7..D11). -/
+/-- Extended scan state modeling v2.1 (PR #45) vs v2.2/v2.3 (closing MV22-D7..D11 & MV23-D13..D16). -/
 structure ScanStateV22 where
   baseSorry : Bool
   primeCharQuoteDesyncSorry : Bool
@@ -126,7 +127,7 @@ def violationBitmaskV22 (s : ScanStateV22) : Nat :=
     s.hasNativeDecideOrFfi s.trueNatOrFalseVacuous (v22McpViolation s)
     (clopperPearsonN59Gate s.sampleSizeN s.observedFailuresK)
 
-/-- Witness 1 (MV22-D7): `(x','"')` + `-- "` comment quote hiding active `sorry`. -/
+/-- Witness 1 (MV22-D7): `(x','\"')` + `-- \"` comment quote hiding active `sorry`. -/
 def witnessD7PrimeQuoteSorry : ScanStateV22 :=
   { baseSorry := false, primeCharQuoteDesyncSorry := true,
     publicPrintCovered := true, nestedSectionScopeLeak := false,
@@ -176,7 +177,7 @@ def witnessD10NatLtZeroVacuous : ScanStateV22 :=
     baseMcpViolation := false, tekKapiOrUngatedV15Bypass := false,
     sampleSizeN := 64, observedFailuresK := 0, qualityBps := 9000 }
 
-/-- Theorem 01: MV22-D7 strict separation - v2.2 closes `(x','"')` sorry bypass. -/
+/-- Theorem 01: MV22-D7 strict separation - v2.2 closes `(x','\"')` sorry bypass. -/
 theorem t01_mv22_d7_prime_char_quote_sorry_separation :
     metaAuditPassV21 witnessD7PrimeQuoteSorry = true ∧
     metaAuditScoreBpsV21 witnessD7PrimeQuoteSorry = 19000 ∧
@@ -547,6 +548,58 @@ theorem t18_rfc6962_domain_separation (leafPayload nodePayload : List Nat) :
     rfc6962LeafPreimage leafPayload = rfc6962NodePreimage nodePayload → False :=
   fun h => Nat.noConfusion (congrArg firstDomainByte h)
 
+/-- MV23-D14: Two-stage ASCII Lean version guard (>= 4.35.0). -/
+inductive VersionGateVerdict where
+  | ok
+  | invalidSyntax
+  | belowMinVersion
+  deriving Repr
+
+def checkLeanVersionGate (isAsciiSemver : Bool) (major minor : Nat) : VersionGateVerdict :=
+  match isAsciiSemver with
+  | false => VersionGateVerdict.invalidSyntax
+  | true =>
+    match Nat.blt 4 major with
+    | true => VersionGateVerdict.ok
+    | false =>
+      match Nat.blt major 4 with
+      | true => VersionGateVerdict.belowMinVersion
+      | false =>
+        match Nat.ble 35 minor with
+        | true => VersionGateVerdict.ok
+        | false => VersionGateVerdict.belowMinVersion
+
+/-- Theorem 19: MV23-D14 stage-1 rejects non-ASCII Unicode digits (e.g. Devanagari/Arabic-Indic). -/
+theorem t19_mv23_d14_non_ascii_digit_rejected_stage1 (maj min : Nat) :
+    checkLeanVersionGate false maj min = VersionGateVerdict.invalidSyntax :=
+  rfl
+
+/-- Theorem 20: MV23-D14 stage-2 rejects Lean 4.34.x below minimum 4.35.0 and accepts 4.35.0 / 4.36.0. -/
+theorem t20_mv23_d14_min_lean_4_35_0_threshold :
+    checkLeanVersionGate true 4 34 = VersionGateVerdict.belowMinVersion ∧
+    checkLeanVersionGate true 4 35 = VersionGateVerdict.ok ∧
+    checkLeanVersionGate true 4 36 = VersionGateVerdict.ok :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Theorem 21: MV23-D16 strict RFC 8259 JSON parser (rejecting duplicate keys / NaN) yields HTTP 400. -/
+theorem t21_mv23_d16_strict_json_dup_key_or_nan_400 (req : AsgiMetaV2Request)
+    (hUri : req.uriHasChr36 = false)
+    (hHdr : req.hasDuplicateHeader = false)
+    (hMeth : req.isPostMethod = true)
+    (hCt : req.isJsonContentType = true)
+    (hCap : req.bodyWithin256KiB = true)
+    (hJson : req.isValidJsonSyntax = false) :
+    httpStatusMetaV2 req = 400 := by
+  unfold httpStatusMetaV2
+  rw [hUri, hHdr, hMeth, hCt, hCap, hJson]
+
+/-- Theorem 22: IS-APARSKA-DB5089 miniF2F 64-case balanced corpus (32 faithful + 32 sabotaged)
+    satisfies Clopper-Pearson 95% zero-failure bound (64 = 59 + 5). -/
+theorem t22_minif2f_64_corpus_clopper_pearson_certified :
+    clopperPearsonN59Gate 64 0 = true ∧
+    20 * (19 ^ 64) ≤ 20 ^ 64 :=
+  ⟨rfl, t16_clopper_pearson_all_ge_59 5⟩
+
 #print axioms soundness_non_fp_flags
 #print axioms reject_flags_score_le_neg24000
 #print axioms pass_flags_score_exact
@@ -575,5 +628,9 @@ theorem t18_rfc6962_domain_separation (leafPayload nodePayload : List Nat) :
 #print axioms t16_clopper_pearson_all_ge_59
 #print axioms t17_supermodular_adjacent_hessian_exact
 #print axioms t18_rfc6962_domain_separation
+#print axioms t19_mv23_d14_non_ascii_digit_rejected_stage1
+#print axioms t20_mv23_d14_min_lean_4_35_0_threshold
+#print axioms t21_mv23_d16_strict_json_dup_key_or_nan_400
+#print axioms t22_minif2f_64_corpus_clopper_pearson_certified
 
 end AlpLab.ProofGate.MetaAuditorV22Asgi

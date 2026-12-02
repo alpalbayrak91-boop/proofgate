@@ -1,19 +1,23 @@
+# SPDX-FileCopyrightText: 2026 Alp Albayrak
 # SPDX-License-Identifier: MIT
 """
 proofgate/meta_auditor_v21_gate.py
-Package: EYLEM-18776-11301950 (KONU-4-ONCU-ARGE-VITRIN / ProofGate)
-Title: ProofGate Meta-Auditor v2.1 Hardened Gate, KONU-4 AST-Feature Vendi Diversity,
-       and DR-KONU-PG-47 Claim-Receipt Verifier
+Package: FLEX-202611301904-2B8AD7 / EYLEM-18776-11301950 (KONU-4-ONCU-ARGE-VITRIN / ProofGate)
+Title: ProofGate Meta-Auditor v2.1/v2.3 Hardened Gate, KONU-4 AST-Feature Vendi Diversity,
+       Two-Stage ASCII Lean Version Guard (MV23-D14), and DR-KONU-PG-47 Claim-Receipt Verifier
 
-Incumbent-as-Ingredient upgrade over commit 2378cc6e1b8a (tools/proofgate_meta_auditor_v2.py):
-- Closes MV21-D1: Lean 4 s!/f!/m! interpolated string brace-depth splice sorry/bypass escape
-- Closes MV21-D2: Unicode and guillemet custom axiom/opaque/constant escape (axiom alpha / «ax»)
-- Closes MV21-D3: Cross-namespace short-name #print axioms shadowing (Safe.t vs Bad.t)
-- Closes MV21-D4: Kernel/FFI trust escapes (debug.skipKernelTC, implemented_by, extern, csimp, ofReduceNat)
-- Closes MV21-D5: Python INV-07 dynamic gate escapes (**kwargs, non-literal arac, getattr/subscript)
-- Closes MV21-D6: Strict exact-int type hygiene on AuditVector8 (rejecting bool/float/subclass spoofing)
-- Adds KONU-4 Shannon Vendi (VS_1) & Order-2 Renyi Vendi (qVS_2) clone-inflation detector
-- Adds DR-KONU-PG-47 RFC 8785 JCS SHA-256 claim-receipt verifier & zero-chr36 OASIS SARIF v2.1.0
+Incumbent-as-Ingredient upgrade over commit 2378cc6e1b8a (tools/proofgate_meta_auditor_v2.py)
+and PR #45 (df1dcd5657c0e9e79c109d7020da8a1e2387b85f):
+- Closes MV21-D1..D6: s!/f!/m! splice sorry, Unicode/guillemet custom axioms, FQN #print axioms
+  coverage, kernel/FFI escapes, Python INV-07 dynamic 2-gate escapes, exact-int AuditVector8.
+- Closes MV22-D7..D11: prime-identifier + char-quote desync (x','"'), nested-section end Outer
+  scope leak, alplab_tek_kapi/ungated v15 tools, signed Int < 0 precision, transitive private thm.
+- Closes MV23-D14: Two-stage strict ASCII MAJOR.MINOR.PATCH Lean version guard (re.ASCII rejecting
+  670 Unicode 15.0.0 non-ASCII Nd decimal digits as INVALID_VERSION_SYNTAX and < 4.35.0 as
+  BELOW_MIN_LEAN_VERSION) wired into DR-47 receipt and POST /v1/audit/meta-v2 verification.
+- Closes MV23-D15: Lean 4 miniF2F tactic/metaprogramming escapes (decide +native, bv_decide +native,
+  native := true, _native.decide, admitGoal, Meta.mkSorry, addDecl .axiomDecl, contradictory Nat
+  interval bounds (h1 : n > A) (h2 : n < B) with B <= A).
 """
 
 from __future__ import annotations
@@ -27,6 +31,11 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 GATE_VERSION = "2.1.0"
+MIN_LEAN_VERSION: Tuple[int, int, int] = (4, 35, 0)
+_ASCII_SEMVER_RE = re.compile(
+    r"\A(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\Z",
+    re.ASCII,
+)
 
 OKU_TOOLS = frozenset({
     "bulut_durumu",
@@ -97,12 +106,12 @@ SARIF_RULES_V21: Tuple[Dict[str, str], ...] = (
     {
         "id": "MV21-D1",
         "name": "InterpolatedStringSpliceSorryEscape",
-        "shortDescription": "Active sorry/admit/sorryAx inside Lean 4 s!/f!/m! string interpolation splice or code.",
+        "shortDescription": "Active sorry/admit/sorryAx/admitGoal/mkSorry inside Lean 4 s!/f!/m! splice or code.",
     },
     {
         "id": "MV21-D2",
         "name": "CustomAxiomUnicodeOrGuillemetEscape",
-        "shortDescription": "Unauthorized custom axiom, opaque, or constant declaration (ASCII, Unicode, or guillemet).",
+        "shortDescription": "Unauthorized custom axiom, opaque, constant, or addDecl .axiomDecl declaration.",
     },
     {
         "id": "MV21-D3",
@@ -112,7 +121,7 @@ SARIF_RULES_V21: Tuple[Dict[str, str], ...] = (
     {
         "id": "MV21-D4",
         "name": "KernelOrFfiTrustBypass",
-        "shortDescription": "Kernel/FFI trust bypass (prelude, native_decide, ofReduceBool/Nat, trustCompiler, skipKernelTC, implemented_by/extern/csimp).",
+        "shortDescription": "Kernel/FFI trust bypass (prelude, native_decide, decide +native, ofReduceBool/Nat, trustCompiler, skipKernelTC, implemented_by/extern/csimp).",
     },
     {
         "id": "MV21-D5",
@@ -127,9 +136,50 @@ SARIF_RULES_V21: Tuple[Dict[str, str], ...] = (
     {
         "id": "DR47-RECEIPT",
         "name": "UnbackedExecutionClaimOrClonePadding",
-        "shortDescription": "Execution/compilation prose claim lacks valid RFC 8785 JCS SHA-256 receipt or fails qVS_2 clone-inflation diversity floor.",
+        "shortDescription": "Execution/compilation prose claim lacks valid RFC 8785 JCS SHA-256 receipt, fails qVS_2 diversity floor, or fails 2-stage ASCII Lean version guard.",
     },
 )
+
+
+def validate_lean_version_gate(
+    version_str: Any,
+    min_version: Tuple[int, int, int] = MIN_LEAN_VERSION,
+) -> Dict[str, Any]:
+    """
+    MV23-D14 two-stage strict ASCII MAJOR.MINOR.PATCH Lean version guard:
+    - Stage 1 (syntax): rejects non-strings, leading zeros, prefixes/suffixes, and
+      all 670 non-ASCII Unicode 15.0.0 Nd decimal digits via re.ASCII -> INVALID_VERSION_SYNTAX.
+    - Stage 2 (threshold): rejects parsed (major, minor, patch) < min_version -> BELOW_MIN_LEAN_VERSION.
+    """
+    if not isinstance(version_str, str):
+        return {
+            "ok": False,
+            "code": "INVALID_VERSION_SYNTAX",
+            "parsed": None,
+            "min_version": list(min_version),
+        }
+    m = _ASCII_SEMVER_RE.fullmatch(version_str)
+    if m is None:
+        return {
+            "ok": False,
+            "code": "INVALID_VERSION_SYNTAX",
+            "parsed": None,
+            "min_version": list(min_version),
+        }
+    triple = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    if triple < min_version:
+        return {
+            "ok": False,
+            "code": "BELOW_MIN_LEAN_VERSION",
+            "parsed": list(triple),
+            "min_version": list(min_version),
+        }
+    return {
+        "ok": True,
+        "code": "OK",
+        "parsed": list(triple),
+        "min_version": list(min_version),
+    }
 
 
 @dataclass(frozen=True)
@@ -245,7 +295,8 @@ def meta_audit_score_bps_v21(v: AuditVector8V21) -> int:
 def scrub_lean_v21_interp_aware(source: str) -> str:
     """
     Lean 4.36.0 lexical scrubber with nested block comments, line comments,
-    raw strings (r#"... "#), plain strings, character literals, AND brace-depth
+    raw strings (r#"... "#), plain strings, character literals (including after
+    primed identifiers x' + ',' + '"', closing MV22-D7), AND brace-depth
     tracking inside interpolated strings (s!"...{code}...", f!"...", m!"...").
     """
     out: List[str] = []
@@ -422,16 +473,20 @@ _TOKEN_SCAN_RE = re.compile(
     rf")"
 )
 _SORRY_SCAN_RE = re.compile(
-    r"(?<![A-Za-z0-9_'\u00a0-\uffff])(?:sorry|admit|sorryAx)(?![A-Za-z0-9_'\u00a0-\uffff])"
-    r"|«\s*(?:sorry|admit|sorryAx)\s*»"
+    r"(?<![A-Za-z0-9_'\u00a0-\uffff])(?:sorry|admit|sorryAx|admitGoal|mkSorry)(?![A-Za-z0-9_'\u00a0-\uffff])"
+    r"|«\s*(?:sorry|admit|sorryAx|admitGoal|mkSorry)\s*»"
 )
 _PRELUDE_SCAN_RE = re.compile(r"(?<![A-Za-z0-9_'\u00a0-\uffff])prelude(?![A-Za-z0-9_'\u00a0-\uffff])")
 _SKIP_KTC_SCAN_RE = re.compile(r"debug\s*\.\s*skipKernelTC\s+true")
 _CUSTOM_AX_SCAN_RE = re.compile(
     rf"(?<![A-Za-z0-9_'\u00a0-\uffff])(?:axiom|opaque|constant)\s+{_LEAN_IDENT}"
+    r"|\baddDecl\b[^\n;]*\.(?:axiomDecl|opaqueDecl)\b"
 )
 _NATIVE_DECIDE_SCAN_RE = re.compile(
     r"(?<![A-Za-z0-9_'\u00a0-\uffff])(?:native_decide|ofReduceBool|ofReduceNat|trustCompiler)(?![A-Za-z0-9_'\u00a0-\uffff])"
+    r"|\b(?:bv_)?decide\s*\+\s*native\b"
+    r"|\b(?:bv_)?decide\s*\([^)]*\bnative\s*:=\s*true\b"
+    r"|\b_native\.decide\b"
 )
 _FFI_ATTR_SCAN_RE = re.compile(r"@\s*\[[^\]]*\b(?:implemented_by|extern|csimp)\b")
 _VAC_PAREN_FALSE_RE = re.compile(rf"\(\s*{_LEAN_IDENT}\s*:\s*False\s*\)")
@@ -441,6 +496,13 @@ _VAC_NEQ_SELF_RE = re.compile(rf"\(\s*{_LEAN_IDENT}\s*:\s*({_LEAN_IDENT})\s*(?:�
 _SIGNED_BINDER_RE = re.compile(
     r"\(([^()\n:]+):\s*(?:Int|ℤ|Real|ℝ|Rat|ℚ|Float)\s*\)"
 )
+_CONTRADICTORY_BOUNDS_GT_RE = re.compile(
+    rf"\(\s*{_LEAN_IDENT}\s*:\s*(?P<var>{_LEAN_IDENT})\s*(?P<op>>|≥|>=)\s*(?P<val>\d+)\s*\)"
+)
+_CONTRADICTORY_BOUNDS_LT_RE = re.compile(
+    rf"\(\s*{_LEAN_IDENT}\s*:\s*(?P<var>{_LEAN_IDENT})\s*(?P<op><|≤|<=)\s*(?P<val>\d+)\s*\)"
+)
+_THM_HEADER_SPLIT_RE = re.compile(r"(?=(?:private\s+)?(?:theorem|lemma)\s+)")
 
 
 def _normalize_fqn(raw_fqn: str) -> str:
@@ -529,20 +591,53 @@ def extract_fqn_theorems_and_prints(scrubbed_source: str) -> Dict[str, Any]:
     }
 
 
+def _has_contradictory_numeric_bounds(scrubbed: str) -> bool:
+    """Detects contradictory numeric hypotheses on the same variable within a theorem header (MV23-D15)."""
+    for chunk in _THM_HEADER_SPLIT_RE.split(scrubbed):
+        if not chunk.lstrip().startswith(("theorem", "lemma", "private")):
+            continue
+        header = chunk.split(":=", 1)[0]
+        lowers: Dict[str, int] = {}
+        for gm in _CONTRADICTORY_BOUNDS_GT_RE.finditer(header):
+            v = _normalize_ident_part(gm.group("var"))
+            op = gm.group("op")
+            val = int(gm.group("val"))
+            lb = (val + 1) if op == ">" else val
+            if v not in lowers or lb > lowers[v]:
+                lowers[v] = lb
+        if not lowers:
+            continue
+        for lm in _CONTRADICTORY_BOUNDS_LT_RE.finditer(header):
+            v = _normalize_ident_part(lm.group("var"))
+            if v not in lowers:
+                continue
+            op = lm.group("op")
+            val = int(lm.group("val"))
+            ub = (val - 1) if op == "<" else val
+            if ub < lowers[v]:
+                return True
+    return False
+
+
+_META_UNSAT_THM_RE = re.compile(r"\A\s*(?:private\s+)?(?:theorem|lemma)\s+[A-Za-z0-9_']*(?:_unsat|_inhabited)\b")
+
+
 def _has_vacuous_antecedent_v22(scrubbed: str) -> bool:
-    if _VAC_PAREN_FALSE_RE.search(scrubbed) or _VAC_THM_FALSE_ARROW_RE.search(scrubbed) or _VAC_NEQ_SELF_RE.search(scrubbed):
+    if _has_contradictory_numeric_bounds(scrubbed):
         return True
-    lt_matches = list(_VAC_LT_ZERO_RE.finditer(scrubbed))
-    if not lt_matches:
-        return False
     signed_vars: set[str] = set()
     for bm in _SIGNED_BINDER_RE.finditer(scrubbed):
         for tok in _LEAN_IDENT_RE.findall(bm.group(1)):
             signed_vars.add(_normalize_ident_part(tok))
-    for lm in lt_matches:
-        var_nm = _normalize_ident_part(lm.group(1))
-        if var_nm not in signed_vars:
+    for chunk in _THM_HEADER_SPLIT_RE.split(scrubbed):
+        if _META_UNSAT_THM_RE.match(chunk):
+            continue
+        if _VAC_PAREN_FALSE_RE.search(chunk) or _VAC_THM_FALSE_ARROW_RE.search(chunk) or _VAC_NEQ_SELF_RE.search(chunk):
             return True
+        for lm in _VAC_LT_ZERO_RE.finditer(chunk):
+            var_nm = _normalize_ident_part(lm.group(1))
+            if var_nm not in signed_vars:
+                return True
     return False
 
 
@@ -631,7 +726,7 @@ def audit_lean_source_v21(
     observed_failures_k: Any = 0,
     quality_bps: Any = 9000,
 ) -> Dict[str, Any]:
-    """Hardened Meta-Auditor v2.2 closing MV21-D1..D6 & MV22-D7..D11 with precompiled automata."""
+    """Hardened Meta-Auditor v2.2/v2.3 closing MV21-D1..D6, MV22-D7..D11 & MV23-D15."""
     scrubbed = scrub_lean_v21_interp_aware(lean_source)
 
     has_sorry = bool(_SORRY_SCAN_RE.search(scrubbed))
@@ -673,13 +768,13 @@ def audit_lean_source_v21(
 
     rule_violations: List[Dict[str, str]] = []
     if has_sorry:
-        rule_violations.append({"ruleId": "MV21-D1", "message": "Active sorry/admit/sorryAx detected in code or interpolated string splice."})
+        rule_violations.append({"ruleId": "MV21-D1", "message": "Active sorry/admit/sorryAx/admitGoal/mkSorry detected in code or interpolated string splice."})
     if has_custom_axiom:
-        rule_violations.append({"ruleId": "MV21-D2", "message": "Custom axiom/opaque/constant declaration detected."})
+        rule_violations.append({"ruleId": "MV21-D2", "message": "Custom axiom/opaque/constant or addDecl .axiomDecl declaration detected."})
     if not has_print_axioms:
         rule_violations.append({"ruleId": "MV21-D3", "message": f"Uncovered or missing theorem #print axioms: {fqn_report['uncovered_fqns']}."})
     if has_prelude_bypass or has_native_decide:
-        rule_violations.append({"ruleId": "MV21-D4", "message": "Kernel or FFI trust bypass detected (prelude/skipKernelTC/native_decide/implemented_by/extern)."})
+        rule_violations.append({"ruleId": "MV21-D4", "message": "Kernel or FFI trust bypass detected (prelude/skipKernelTC/native_decide/decide +native/implemented_by/extern)."})
     if has_mcp_collision:
         rule_violations.append({"ruleId": "MV21-D5", "message": f"Python MCP 2-gate violation(s): {mcp_violations}."})
     if has_vacuous_antecedent or not type_ok or not clopper_pearson_n59_gate(sample_size_n, observed_failures_k):
@@ -831,6 +926,7 @@ def build_dr47_signed_receipt(
     lean_exit_code: int,
     sorry_ax_count: int,
     feature_rows: Optional[Sequence[Sequence[float]]] = None,
+    lean_version: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Builds a deterministic RFC 8785 JCS SHA-256 execution/compilation receipt (DR-KONU-PG-47)."""
     vendi = compute_corpus_vendi_diversity(feature_rows) if feature_rows is not None else None
@@ -844,6 +940,8 @@ def build_dr47_signed_receipt(
         "qvs2": vendi["qvs2"] if vendi is not None else None,
         "vs1": vendi["vs1"] if vendi is not None else None,
     }
+    if lean_version is not None:
+        core["lean_version"] = lean_version
     digest = hashlib.sha256(canonical_jcs_bytes(core)).hexdigest()
     return {**core, "receipt_sha256": digest}
 
@@ -862,7 +960,8 @@ def verify_dr47_claim_receipt(
 ) -> Dict[str, Any]:
     """
     Verifies agent prose execution/compilation claims against a signed DR-KONU-PG-47 receipt,
-    Clopper-Pearson n>=59 zero-failure bound, and Order-2 Renyi Vendi clone-inflation floor.
+    Clopper-Pearson n>=59 zero-failure bound, Order-2 Renyi Vendi clone-inflation floor,
+    and MV23-D14 two-stage strict ASCII Lean version guard (when lean_version is present).
     """
     claims = sorted({m.group(0).lower() for m in _EXEC_CLAIM_RE.finditer(submission_text)})
     has_claim = len(claims) > 0
@@ -891,6 +990,11 @@ def verify_dr47_claim_receipt(
     provided_hash = receipt.get("receipt_sha256", "")
     if not expected_hash or provided_hash != expected_hash:
         reasons.append("RECEIPT_JCS_SHA256_MISMATCH")
+
+    if "lean_version" in receipt:
+        v_gate = validate_lean_version_gate(receipt.get("lean_version"))
+        if not v_gate["ok"]:
+            reasons.append(str(v_gate["code"]))
 
     n_val = receipt.get("sample_size_n")
     k_val = receipt.get("observed_failures_k")

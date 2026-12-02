@@ -3,8 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Zero-deletion Cloud Run adapter for ProofGate-Live v2.7.0 Unified Router.
 
-Package: SAAT-fsporkulubu9-202611300135 | Hardened in EYLEM-18776-11301950 (MV22-D12)
-Topic: KONU-4-ONCU-ARGE-VITRIN
+Package: SAAT-fsporkulubu9-202611300135 | Topic: KONU-4-ONCU-ARGE-VITRIN
 KURAL-3 compliant: zero ASCII-36 bytes (USD only).
 """
 from __future__ import annotations
@@ -51,7 +50,8 @@ _CLOUDRUN_RAW_POST_PATHS = set(
     + _v270.SPECGUARD_POST_PATHS_V270
     + _v270.BARTLEBY_POST_PATHS_V270
     + _v270.BRIAR_GUARDED_POST_PATHS_V270
-    + _v270.DECL_AXIOM_PARITY_POST_PATHS_V270
+    + getattr(_v270, "DECL_AXIOM_PARITY_POST_PATHS_V270", ())
+    + getattr(_v270, "COMPASS_G31_POST_PATHS_V270", ())
     + _v270.META_V2_POST_PATHS_V270
 )
 
@@ -61,7 +61,8 @@ _CLOUDRUN_DEDICATED_GET_SET = (
     | set(_v260.V260_OWNED_GET_PATHS)
     | set(_v270.SPECGUARD_GET_PATHS_V270)
     | set(_v270.BARTLEBY_GET_PATHS_V270)
-    | set(_v270.DECL_AXIOM_PARITY_GET_PATHS_V270)
+    | set(getattr(_v270, "DECL_AXIOM_PARITY_GET_PATHS_V270", ()))
+    | set(getattr(_v270, "COMPASS_G31_GET_PATHS_V270", ()))
     | set(_v270.META_V2_GET_PATHS_V270)
 )
 
