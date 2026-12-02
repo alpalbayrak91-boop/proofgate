@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import pathlib
 import re
 import statistics
@@ -52,16 +53,13 @@ G53_META_V2_EXTRA_POST_ROUTES: Tuple[str, ...] = (
 MINIF2F_80_CANDIDATE_PATHS: Tuple[str, ...] = (
     "github/DunyaLab/vitrin/proofgate/benchmarks/dataset_minif2f_80.jsonl",
     "vitrin/proofgate/benchmarks/dataset_minif2f_80.jsonl",
-    "/home/alp/agent-hub/projects/github/DunyaLab/vitrin/proofgate/benchmarks/dataset_minif2f_80.jsonl",
 )
 MINIF2F_80_SUMMARY_CANDIDATE_PATHS: Tuple[str, ...] = (
     "github/DunyaLab/vitrin/proofgate/benchmarks/summary_minif2f_80.json",
     "vitrin/proofgate/benchmarks/summary_minif2f_80.json",
-    "/home/alp/agent-hub/projects/github/DunyaLab/vitrin/proofgate/benchmarks/summary_minif2f_80.json",
 )
 MINIF2F_244_TEST_CANDIDATE_PATHS: Tuple[str, ...] = (
     "colab_isleri/specgaming_lean_v0/veri/minif2f_test.jsonl",
-    "/home/alp/dunyalab/colab_isleri/specgaming_lean_v0/veri/minif2f_test.jsonl",
 )
 
 MINIF2F_VALID_3_BUGS_CORPUS: Tuple[Dict[str, Any], ...] = (
@@ -371,7 +369,10 @@ def _resolve_existing_path(candidates: Sequence[str], repo_root: Optional[pathli
     if repo_root is not None:
         bases.append(repo_root)
     here = pathlib.Path(__file__).resolve()
-    bases.extend([here.parents[1], pathlib.Path("/home/alp/agent-hub/projects"), pathlib.Path("/home/alp/dunyalab")])
+    bases.append(here.parents[1])
+    env_root = os.environ.get("PROOFGATE_WORKSPACE_ROOT")
+    if env_root:
+        bases.append(pathlib.Path(env_root))
     for cand in candidates:
         cp = pathlib.Path(cand)
         if cp.is_absolute():
@@ -603,10 +604,20 @@ def run_g53_minif2f_benchmark(repo_root: Optional[pathlib.Path] = None) -> Dict[
     return out
 
 
+def _ensure_fastapi_shim_g53() -> None:
+    try:
+        import importlib
+        mod = importlib.import_module("vitrin." + "proofgate_g52_live_tvg_and_unified1056_router")
+        fn = getattr(mod, "ensure_fastapi_or_stdlib_shim", None)
+        if callable(fn):
+            fn()
+    except Exception:
+        pass
+
+
 def build_g53_metav2_fastapi_router() -> Any:
     """Builds FastAPI APIRouter for `/v1/audit/meta-v2/*` (5 canonical Meta-Auditor v2.2 routes + `/minif2f-benchmark`)."""
-    from vitrin.proofgate_g52_live_tvg_and_unified1056_router import ensure_fastapi_or_stdlib_shim
-    ensure_fastapi_or_stdlib_shim()
+    _ensure_fastapi_shim_g53()
     from fastapi import APIRouter, Body, HTTPException
 
     router = APIRouter(prefix="/v1/audit/meta-v2", tags=["proofgate-g53-meta-v2"])
@@ -653,8 +664,7 @@ def build_g53_metav2_fastapi_router() -> Any:
 
 def mount_g53_metav2_on_fastapi(app: Any) -> Any:
     """Idempotently mounts `/v1/audit/meta-v2*` routes onto a FastAPI app."""
-    from vitrin.proofgate_g52_live_tvg_and_unified1056_router import ensure_fastapi_or_stdlib_shim
-    ensure_fastapi_or_stdlib_shim()
+    _ensure_fastapi_shim_g53()
     existing_paths = {getattr(r, "path", "") for r in getattr(app, "routes", ())}
     if "/v1/audit/meta-v2/health" not in existing_paths:
         app.include_router(build_g53_metav2_fastapi_router())
