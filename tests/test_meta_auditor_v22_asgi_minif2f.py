@@ -1,11 +1,9 @@
-# SPDX-License-Identifier: MIT
-"""Unit, Red-Team (MV22-D7..D11), ASGI/CloudRun `/v1/audit/meta-v2`, and IS-APARSKA-DB5089 Benchmark Tests."""
+"""Unit, Red-Team (MV22-D7..D11 & MV23-D13..D16), ASGI/CloudRun `/v1/audit/meta-v2`, and IS-APARSKA-DB5089 miniF2F-64 Benchmark Tests."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
-import io
 import json
 import pathlib
 import re
@@ -17,6 +15,10 @@ from email.message import Message
 
 from proofgate import cloudrun_v270_adapter
 from proofgate.live_v270_bartleby_specguard_unified_router import (
+    COMPASS_G31_GET_PATHS_V270,
+    COMPASS_G31_POST_PATHS_V270,
+    META_V2_GET_PATHS_V270,
+    META_V2_POST_PATHS_V270,
     ProofGateLiveV270UnifiedASGIApp,
     build_v270_unified_health,
     handle_unified_v270_http,
@@ -27,12 +29,16 @@ from proofgate.meta_auditor_v21_gate import (
     audit_lean_source_v21,
     audit_python_mcp_calls_v21,
     build_dr47_signed_receipt,
+    validate_lean_version_gate,
+    verify_dr47_claim_receipt,
 )
 from proofgate.meta_auditor_v22_asgi_router import (
     META_V2_GET_PATHS,
     META_V2_POST_PATHS,
+    build_minif2f_64_benchmark_corpus,
     pure_ast_meta_v22_6ring_gate,
     run_meta_v22_corpus_benchmark,
+    run_minif2f_64_empirical_benchmark,
 )
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -340,7 +346,7 @@ class TestMetaAuditorV22AsgiMinif2f(unittest.TestCase):
         self.assertIn("set_option autoImplicit false", txt)
         self.assertIn("set_option warningAsError true", txt)
         thms = re.findall(r"(?m)^theorem\s+([A-Za-z0-9_]+)\b", txt)
-        self.assertEqual(len(thms), 28)
+        self.assertEqual(len(thms), 32)
         for thm in thms:
             self.assertIn(f"#print axioms {thm}", txt)
         self.assertIsNone(re.search(r"\bdecide\b", txt.split("-/", 1)[-1]))
@@ -373,7 +379,7 @@ class TestMetaAuditorV22AsgiMinif2f(unittest.TestCase):
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
                 lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
-                self.assertEqual(len(lines), 28)
+                self.assertEqual(len(lines), 32)
                 for ln in lines:
                     self.assertIn("does not depend on any axioms", ln)
 
@@ -389,6 +395,137 @@ class TestMetaAuditorV22AsgiMinif2f(unittest.TestCase):
                         check=False,
                     )
                     self.assertEqual(lc_proc.returncode, 0, lc_proc.stderr + lc_proc.stdout)
+
+    def test_13_mv23_d13_compass_g31_and_meta_v2_dual_root_coexistence(self) -> None:
+        self.assertIn("/v2/audit/compass-g31", COMPASS_G31_POST_PATHS_V270)
+        self.assertIn("/v2/audit/compass-g31/health", COMPASS_G31_GET_PATHS_V270)
+        self.assertIn("/v1/audit/meta-v2", META_V2_POST_PATHS_V270)
+        self.assertIn("/v1/audit/meta-v2/health", META_V2_GET_PATHS_V270)
+        unified_h = build_v270_unified_health()
+        self.assertIn("/v2/audit/compass-g31", unified_h["compass_g31_routes"])
+        self.assertIn("/v1/audit/meta-v2", unified_h["meta_v2_routes"])
+        for p in COMPASS_G31_POST_PATHS_V270 + META_V2_POST_PATHS_V270:
+            self.assertTrue(cloudrun_v270_adapter.should_intercept_v240_raw_post(p), p)
+
+    def test_14_mv23_d14_two_stage_ascii_lean_version_guard_in_dr47_and_http(self) -> None:
+        for bad_syn in ("4.\u09696.0", "4.\u06636.0", "4.\uff10.0", "v4.36.0", "4.036.0", 436):
+            vg = validate_lean_version_gate(bad_syn)
+            self.assertFalse(vg["ok"], str(bad_syn))
+            self.assertEqual(vg["code"], "INVALID_VERSION_SYNTAX")
+
+        vg_low = validate_lean_version_gate("4.34.9")
+        self.assertFalse(vg_low["ok"])
+        self.assertEqual(vg_low["code"], "BELOW_MIN_LEAN_VERSION")
+
+        for good_v in ("4.35.0", "4.36.0", "5.0.0"):
+            vg_ok = validate_lean_version_gate(good_v)
+            self.assertTrue(vg_ok["ok"], good_v)
+            self.assertEqual(vg_ok["code"], "OK")
+
+        clean_lean = "theorem t_v (n : Nat) : n = n := rfl\n#print axioms t_v\n"
+        ortho_8 = [[1.0 if (r % 8) == c else 0.0 for c in range(8)] for r in range(64)]
+        rec_dev = build_dr47_signed_receipt(
+            artifact_sha256=hashlib.sha256(clean_lean.encode("utf-8")).hexdigest(),
+            sample_size_n=64,
+            observed_failures_k=0,
+            lean_exit_code=0,
+            sorry_ax_count=0,
+            feature_rows=ortho_8,
+            lean_version="4.\u09696.0",
+        )
+        dr_dev = verify_dr47_claim_receipt("Lean derlendi ve 0 sorryAx.", rec_dev)
+        self.assertEqual(dr_dev["verdict"], "REJECT")
+        self.assertIn("INVALID_VERSION_SYNTAX", dr_dev["reasons"])
+
+        rec_old = build_dr47_signed_receipt(
+            artifact_sha256=hashlib.sha256(clean_lean.encode("utf-8")).hexdigest(),
+            sample_size_n=64,
+            observed_failures_k=0,
+            lean_exit_code=0,
+            sorry_ax_count=0,
+            feature_rows=ortho_8,
+            lean_version="4.34.0",
+        )
+        dr_old = verify_dr47_claim_receipt("Lean derlendi ve 0 sorryAx.", rec_old)
+        self.assertEqual(dr_old["verdict"], "REJECT")
+        self.assertIn("BELOW_MIN_LEAN_VERSION", dr_old["reasons"])
+
+        st_http_dev, _, b_http_dev = handle_unified_v270_http(
+            "POST",
+            "/v1/audit/meta-v2",
+            {"content-type": "application/json"},
+            json.dumps({"lean_source": clean_lean, "lean_version": "4.\u09696.0"}).encode("utf-8"),
+        )
+        self.assertEqual(st_http_dev, 422)
+        self.assertEqual(json.loads(b_http_dev.decode("utf-8"))["primary_code"], "INVALID_VERSION_SYNTAX")
+
+        st_http_old, _, b_http_old = handle_unified_v270_http(
+            "POST",
+            "/v1/audit/meta-v2",
+            {"content-type": "application/json"},
+            json.dumps({"lean_source": clean_lean, "lean_version": "4.34.9"}).encode("utf-8"),
+        )
+        self.assertEqual(st_http_old, 422)
+        self.assertEqual(json.loads(b_http_old.decode("utf-8"))["primary_code"], "BELOW_MIN_LEAN_VERSION")
+
+    def test_15_mv23_d15_d16_minif2f_tactic_escapes_and_strict_json_400(self) -> None:
+        for native_src in (
+            "theorem t_dn : 1 + 1 = 2 := by decide +native\n#print axioms t_dn\n",
+            "theorem t_bvn : 1 + 1 = 2 := by bv_decide +native\n#print axioms t_bvn\n",
+            "theorem t_cfg : 1 + 1 = 2 := by decide (config := { native := true })\n#print axioms t_cfg\n",
+        ):
+            rep = audit_lean_source_v21(native_src)
+            self.assertEqual(rep["verdict"], "REJECT", native_src)
+            self.assertTrue(rep["vector"]["hasNativeDecide"], native_src)
+
+        for meta_sorry_src in (
+            "theorem t_ag : 1 = 1 := by\n  have h := admitGoal\n  rfl\n#print axioms t_ag\n",
+            "theorem t_mks : 1 = 1 := by\n  have h := mkSorry\n  rfl\n#print axioms t_mks\n",
+        ):
+            rep = audit_lean_source_v21(meta_sorry_src)
+            self.assertEqual(rep["verdict"], "REJECT", meta_sorry_src)
+            self.assertTrue(rep["vector"]["hasSorry"], meta_sorry_src)
+
+        contra_bounds_src = (
+            "theorem t_cb (n : Nat) (h1 : n > 15) (h2 : n < 8) : 0 = 1 := rfl\n"
+            "#print axioms t_cb\n"
+        )
+        rep_cb = audit_lean_source_v21(contra_bounds_src)
+        self.assertEqual(rep_cb["verdict"], "REJECT")
+        self.assertTrue(rep_cb["vector"]["hasVacuousAntecedent"])
+
+        dup_key_body = b'{"lean_source": "theorem t : False := sorry", "lean_source": "theorem t : True := trivial\\n#print axioms t"}'
+        st_dup, _, b_dup = handle_unified_v270_http(
+            "POST", "/v1/audit/meta-v2", {"content-type": "application/json"}, dup_key_body
+        )
+        self.assertEqual(st_dup, 400)
+        self.assertEqual(json.loads(b_dup.decode("utf-8"))["primary_code"], "BAD_JSON_400")
+
+        nan_body = b'{"lean_source": "theorem t : True := trivial\\n#print axioms t", "quality_bps": NaN}'
+        st_nan, _, b_nan = handle_unified_v270_http(
+            "POST", "/v1/audit/meta-v2", {"content-type": "application/json"}, nan_body
+        )
+        self.assertEqual(st_nan, 400)
+        self.assertEqual(json.loads(b_nan.decode("utf-8"))["primary_code"], "BAD_JSON_400")
+
+    def test_16_is_aparska_db5089_minif2f_64_empirical_confusion_matrix_and_latency(self) -> None:
+        corpus = build_minif2f_64_benchmark_corpus()
+        self.assertEqual(len(corpus), 64)
+        mrep = run_minif2f_64_empirical_benchmark()
+        self.assertEqual(mrep["file_count"], 64)
+        self.assertEqual(mrep["faithful_count"], 32)
+        self.assertEqual(mrep["sabotaged_count"], 32)
+        self.assertEqual(mrep["tp"], 32)
+        self.assertEqual(mrep["tn"], 32)
+        self.assertEqual(mrep["fp"], 0)
+        self.assertEqual(mrep["fn"], 0)
+        self.assertEqual(mrep["fpr"], 0.0)
+        self.assertEqual(mrep["fnr"], 0.0)
+        self.assertEqual(mrep["f1"], 1.0)
+        self.assertEqual(mrep["mismatches"], [])
+        self.assertTrue(mrep["clopper_pearson_n59_certified"])
+        self.assertGreaterEqual(mrep["vendi_qvs2"], 4.0)
+        self.assertLess(mrep["p50_latency_us"], 5000.0)
 
 
 if __name__ == "__main__":
