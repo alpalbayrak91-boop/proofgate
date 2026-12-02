@@ -47,6 +47,7 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "check-loader-vacuous-skip",
     "check-meta-v2",
     "check-lean-deadend",
+    "check-g67",
 )
 
 

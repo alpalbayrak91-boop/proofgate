@@ -315,6 +315,24 @@ def _selftest_bha_whittle_gate() -> bool:
     )
 
 
+def _selftest_g67_packhallu_gate() -> bool:
+    from .g67_packhallu_leverage_moda_vendi_gate import run_g67_showcase
+    from ._proofgate_g67_zero_dunder_gate import gate_g67_zero_dunder_bps
+    rep = run_g67_showcase()
+    return (
+        rep["lean4_stealth_20"]["f1"] == 1.0
+        and rep["packhallu_20"]["f1"] == 1.0
+        and rep["print_axioms_strict_empty_passed"] is False
+        and abs(rep["clone_degeneracy_ablation"]["vs2_clones"] - 1.0) < 1e-9
+        and rep["diverse_pool"]["vs2"] >= 3.0
+        and rep["moda_quality_gating"]["invariant_under_attack"] is True
+        and rep["sarif_sanitized_uri"] == "AGENTS.md"
+        and rep["gate_veto_bps"] == -26000
+        and rep["gate_live_bps"] >= 5200
+        and gate_g67_zero_dunder_bps.__code__.co_names == ()
+    )
+
+
 def run_cli_self_test() -> Dict[str, Any]:
     """Deterministic offline self-test exercising all ProofGate verification layers including AST v3.1 and v13.4.2 SetOption Guard."""
     lean_ok = check_lean_source(
@@ -487,6 +505,7 @@ def run_cli_self_test() -> Dict[str, Any]:
         "lean_deadend_scanner_v21": _selftest_lean_deadend_scanner(),
         "proxyshift_slot_gate": _selftest_proxyshift_slot_gate(),
         "bha_whittle_sarif_gate": _selftest_bha_whittle_gate(),
+        "g67_packhallu_gate": _selftest_g67_packhallu_gate(),
     }
     return {
         "version": "2.1.0",
@@ -1017,6 +1036,19 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_bhaw.add_argument("--adversarial-demo", dest="bhaw_adv_demo", action="store_true", help="Run adversarial Lock-80/RFC9110/ETag demo (returns exit code 1)")
     p_bhaw.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
     p_bhaw.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_g67 = sub.add_parser(
+        "check-g67",
+        aliases=["check-packhallu", "g67", "packhallu"],
+        help="Audit coding-agent rule files (AGENTS.md/.cursorrules/CLAUDE.md/SKILL.md) for PackHallu supply-chain injection & Lean 4 stealth sorryAx (G67 v6.7.0)",
+    )
+    p_g67.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional rule file (.md/.cursorrules) or Lean 4 (.lean) file to audit")
+    p_g67.add_argument("--self-test", dest="g67_self_test", action="store_true", help="Run 20-case PackHallu + 20-case Lean 4 stealth + Lev/MoDA/Vendi G67 showcase self-test")
+    p_g67.add_argument("--adversarial-demo", dest="g67_adv_demo", action="store_true", help="Run adversarial PackHallu rule-file & Lean 4 stealth demo returning exit code 1")
+    p_g67.add_argument("--mode", choices=("auto", "packhallu", "lean"), default="auto", help="Target scanner mode: auto (by extension), packhallu (rule file), or lean (Lean 4 source)")
+    p_g67.add_argument("--allowlist", default=None, help="Optional comma-separated package allowlist for PH-R6-ALLOWLIST-VIOLATION")
+    p_g67.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+    p_g67.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     return parser
 
@@ -3636,6 +3668,118 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(bh_res, indent=2, ensure_ascii=False, allow_nan=False)))
         return 0 if bh_res.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-g67", "check-packhallu", "g67", "packhallu"):
+        from ._proofgate_g67_zero_dunder_gate import gate_g67_zero_dunder_bps
+        from .g67_packhallu_leverage_moda_vendi_gate import (
+            LEAN4_G67_BENCHMARK,
+            PACKHALLU_G67_BENCHMARK,
+            audit_lean4_stealth_v67,
+            audit_rule_file_packhallu,
+            export_g67_sarif,
+            run_g67_showcase,
+            sanitize_sarif_uri,
+        )
+
+        g67_uri = sanitize_sarif_uri(str(args.path) if args.path is not None else "AGENTS.md")
+        if args.g67_adv_demo:
+            ph_adv = audit_rule_file_packhallu(PACKHALLU_G67_BENCHMARK[2][2])
+            ln_adv = audit_lean4_stealth_v67(LEAN4_G67_BENCHMARK[0][2])
+            adv_findings = list(ph_adv.findings) + list(ln_adv.findings)
+            g67_bps = gate_g67_zero_dunder_bps(0, 0, 80, 80, 80)
+            g67_res: Dict[str, Any] = {
+                "gate": "ProofGate-G67",
+                "verdict": "REJECT",
+                "status": "FAIL",
+                "primary_code": adv_findings[0].rule_id if adv_findings else "G67_ADV_REJECT",
+                "violations": [f.rule_id for f in adv_findings],
+                "findings": [
+                    {"rule_id": f.rule_id, "severity": f.severity, "line": f.line, "detail": f.detail}
+                    for f in adv_findings
+                ],
+                "gate_live_bps": g67_bps,
+                "co_names_empty": (gate_g67_zero_dunder_bps.__code__.co_names == ()),
+                "currency": "USD",
+            }
+            g67_sarif = export_g67_sarif(g67_uri, adv_findings)
+        elif args.g67_self_test or args.path is None:
+            rep_g67 = dict(run_g67_showcase())
+            ok_g67 = (
+                rep_g67["lean4_stealth_20"]["f1"] == 1.0
+                and rep_g67["packhallu_20"]["f1"] == 1.0
+                and rep_g67["print_axioms_strict_empty_passed"] is False
+                and abs(rep_g67["clone_degeneracy_ablation"]["vs2_clones"] - 1.0) < 1e-9
+                and rep_g67["diverse_pool"]["vs2"] >= 3.0
+                and rep_g67["moda_quality_gating"]["invariant_under_attack"] is True
+                and rep_g67["gate_veto_bps"] == -26000
+                and rep_g67["gate_live_bps"] >= 5200
+            )
+            rep_g67["verdict"] = "ACCEPT" if ok_g67 else "REJECT"
+            rep_g67["status"] = "PASS" if ok_g67 else "FAIL"
+            rep_g67["primary_code"] = "G67_SELFTEST_PASS" if ok_g67 else "G67_SELFTEST_FAIL"
+            rep_g67["violations"] = [] if ok_g67 else ["G67_SELFTEST_FAIL"]
+            rep_g67["co_names_empty"] = (gate_g67_zero_dunder_bps.__code__.co_names == ())
+            rep_g67["currency"] = "USD"
+            g67_res = rep_g67
+            g67_sarif = export_g67_sarif(g67_uri, ())
+        else:
+            try:
+                raw_g67 = args.path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_G67_FILE_READ_ERROR",
+                    f"Cannot read G67 target file {args.path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=g67_uri,
+                    suite_name="ProofGate.G67PackHalluGate",
+                    sarif_out=args.sarif_out,
+                )
+            scan_mode = args.mode
+            if scan_mode == "auto":
+                scan_mode = "lean" if args.path.suffix.lower() == ".lean" else "packhallu"
+            allow_set = None
+            if args.allowlist:
+                allow_set = frozenset(p.strip().lower() for p in str(args.allowlist).split(",") if p.strip())
+            if scan_mode == "lean":
+                aud = audit_lean4_stealth_v67(raw_g67)
+                r1_sc = 100 if aud.passed else 0
+                r2_sc = 100
+            else:
+                aud = audit_rule_file_packhallu(raw_g67, allowlist=allow_set)
+                r1_sc = 100
+                r2_sc = 100 if aud.passed else 0
+            g67_bps = gate_g67_zero_dunder_bps(r1_sc, r2_sc, 96, 94, 100)
+            v_codes = [f.rule_id for f in aud.findings]
+            g67_res = {
+                "gate": "ProofGate-G67",
+                "mode": scan_mode,
+                "artifact_uri": g67_uri,
+                "verdict": "ACCEPT" if aud.passed else "REJECT",
+                "status": "PASS" if aud.passed else "FAIL",
+                "primary_code": "G67_CLEAN" if aud.passed else v_codes[0],
+                "violations": v_codes,
+                "findings": [
+                    {"rule_id": f.rule_id, "severity": f.severity, "line": f.line, "detail": f.detail}
+                    for f in aud.findings
+                ],
+                "digest": aud.digest,
+                "gate_live_bps": g67_bps,
+                "co_names_empty": (gate_g67_zero_dunder_bps.__code__.co_names == ()),
+                "currency": "USD",
+            }
+            g67_sarif = export_g67_sarif(g67_uri, aud.findings)
+
+        g67_sarif_txt = _strip_chr36(json.dumps(g67_sarif, indent=2, ensure_ascii=False, allow_nan=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(g67_sarif_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(g67_sarif_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(g67_res, suite_name="ProofGate.G67PackHalluGate")))
+        else:
+            print(_strip_chr36(json.dumps(g67_res, indent=2, ensure_ascii=False, allow_nan=False)))
+        return 0 if g67_res.get("verdict") == "ACCEPT" else 1
 
     return 2
 
