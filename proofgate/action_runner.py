@@ -1,4 +1,3 @@
-# SPDX-License-Identifier: MIT
 """Docker GitHub Action entrypoint for ProofGate (zero chr(36) environment interface, AST v3.2 hardened, D14 no-downgrade)."""
 from __future__ import annotations
 
@@ -52,13 +51,16 @@ ALLOWED_ACTION_MODES = frozenset({
     "loader-vacuous-skip",
     "lgv-audit",
     "check-meta-v2",
+    "check-unified1056-sarif",
+    "unified1056-sarif",
+    "junk-value-linter",
+    "check-g53-meta-minif2f",
+    "g53-meta-minif2f",
     "meta-v2",
     "check-dr47",
     "check-lean-deadend",
     "scan-lean-deadend",
     "lean-deadend",
-    "check-bha-whittle",
-    "bha-whittle",
 })
 
 ALLOWED_ACTION_FORMATS = frozenset({"json", "sarif", "junit", "promptfoo"})
@@ -96,13 +98,16 @@ SARIF_OUT_MODES = frozenset({
     "loader-vacuous-skip",
     "lgv-audit",
     "check-meta-v2",
+    "check-unified1056-sarif",
+    "unified1056-sarif",
+    "junk-value-linter",
+    "check-g53-meta-minif2f",
+    "g53-meta-minif2f",
     "meta-v2",
     "check-dr47",
     "check-lean-deadend",
     "scan-lean-deadend",
     "lean-deadend",
-    "check-bha-whittle",
-    "bha-whittle",
 })
 
 
@@ -213,7 +218,7 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         if sarif_out:
             repor_st_args.extend(["--sarif-out", sarif_out])
         return _invoke_cli_safe(repor_st_args)
-    if mode in ("check-g46-guardaware", "check-lean-v3", "check-v270-bartleby", "tvg-audit", "heat-vendi-audit", "check-g72", "check-g96", "g96", "check-decl-axiom-parity", "check-ast-ffsm", "ast-ffsm", "check-lsvas", "lsvas", "check-compass-g31", "compass-g31", "g31", "check-rover-tw4", "rover-tw4", "tw4-dp", "check-loader-vacuous-skip", "loader-vacuous-skip", "lgv-audit", "check-meta-v2", "meta-v2", "check-dr47", "check-lean-deadend", "scan-lean-deadend", "lean-deadend", "check-bha-whittle", "bha-whittle") and target == "--self-test":
+    if mode in ("check-g46-guardaware", "check-lean-v3", "check-v270-bartleby", "tvg-audit", "heat-vendi-audit", "check-g72", "check-g96", "g96", "check-decl-axiom-parity", "check-ast-ffsm", "ast-ffsm", "check-lsvas", "lsvas", "check-compass-g31", "compass-g31", "g31", "check-rover-tw4", "rover-tw4", "tw4-dp", "check-loader-vacuous-skip", "loader-vacuous-skip", "lgv-audit", "check-meta-v2", "meta-v2", "check-dr47", "check-unified1056-sarif", "unified1056-sarif", "junk-value-linter", "check-g53-meta-minif2f", "g53-meta-minif2f", "check-lean-deadend", "scan-lean-deadend", "lean-deadend") and target == "--self-test":
         st_args: List[str] = [mode, "--self-test", "--format", fmt]
         if sarif_out:
             st_args.extend(["--sarif-out", sarif_out])
