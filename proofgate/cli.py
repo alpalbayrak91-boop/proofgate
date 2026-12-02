@@ -1040,7 +1040,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_g67 = sub.add_parser(
         "check-g67",
         aliases=["check-packhallu", "g67", "packhallu"],
-        help="Audit coding-agent rule files (AGENTS.md/.cursorrules/CLAUDE.md/SKILL.md) for PackHallu supply-chain injection & Lean 4 stealth sorryAx (G67 v6.7.0)",
+        help="Audit coding-agent rule files (AGENTS.md/.cursorrules/SKILL.md) for PackHallu supply-chain injection & Lean 4 stealth sorryAx (G67 v6.7.0)",
     )
     p_g67.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional rule file (.md/.cursorrules) or Lean 4 (.lean) file to audit")
     p_g67.add_argument("--self-test", dest="g67_self_test", action="store_true", help="Run 20-case PackHallu + 20-case Lean 4 stealth + Lev/MoDA/Vendi G67 showcase self-test")

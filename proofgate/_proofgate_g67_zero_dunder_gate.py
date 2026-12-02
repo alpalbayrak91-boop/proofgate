@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Mehmet Alp Albayrak & AlpLab Bulut v15 Research
+# SPDX-FileCopyrightText: 2026 Alp Albayrak (Independent researcher, Istanbul, Türkiye; ORCID 0009-0008-9737-4477)
 # SPDX-License-Identifier: MIT
 """Pure-AST Zero-Dunder Zero-Subscript Zero-FloorDiv 111-Singleton 5-Ring Supermodular Gate for ProofGate G67."""
 from __future__ import annotations
@@ -586,7 +586,7 @@ def gate_g67_zero_dunder_bps(r1: Any, r2: Any, r3: Any, r4: Any, r5: Any) -> int
 
 def verify_pure_ast_zero_dunder_g67(pbt_trials: int = 10000, seed: int = 20261128) -> Dict[str, Any]:
     src = inspect.getsource(gate_g67_zero_dunder_bps)
-    assert not any(ord(ch) == 36 for ch in src), "KURAL-3 chr(36) violation"
+    assert not any(ord(ch) == 36 for ch in src), "zero-chr36 violation"
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         compile(src, "<gate_g67>", "exec")

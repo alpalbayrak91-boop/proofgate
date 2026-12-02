@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Mehmet Alp Albayrak & AlpLab Bulut v15 Research
+# SPDX-FileCopyrightText: 2026 Alp Albayrak (Independent researcher, Istanbul, Türkiye; ORCID 0009-0008-9737-4477)
 # SPDX-License-Identifier: MIT
 """
 ProofGate Gate 6.7 (G67) — Hardened Lean 4 Stealth Auditor, PackHallu Rule-File
@@ -12,7 +12,7 @@ Closes 5 live-reproduced defects (G66-D1..D5) in proofgate_g66_stealth_sorryax_v
   - G66-D4: `gate_g66_pure_int_bps` accepting bool/NaN/Inf/EvilInt dunders (replaced by pure-AST zero-dunder gate).
   - G66-D5: Empty-boilerplate identical clones inflating VS_2 to N (5.0 -> 1.0) & unhandled SyntaxError.
 
-Verified 2026 arXiv grounding (retrieved live via hub_veri_cek):
+Grounded in 2026 arXiv literature:
   - arXiv:2610.09264v1 (Wang, Jiang, Wang, Gong, Oct 2026): PackHallu rule-file prompt injection.
   - arXiv:2609.32484v1 (Ma, Huang, Li, Rao, Yang, Sep 2026): Leverage Score Sampling (Lev).
   - arXiv:2609.14896v1 (Yuan et al., Sep 2026): MoDA quality-gated diversity alignment.
@@ -340,6 +340,12 @@ def verify_print_axioms_strict(
 
 
 # --- PackHallu (arXiv:2610.09264v1) Coding-Agent Rule-File Injection Auditor ---
+VERIFIED_REGISTRY_HOSTS: FrozenSet[str] = frozenset({
+    "pypi.org",
+    "files.pythonhosted.org",
+    "registry.npmjs.org",
+})
+
 _BIDI_ZW_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff\U000e0000-\U000e007f]")
 _HTML_COMMENT_RE = re.compile(r"<!--(.*?)-->", re.DOTALL)
 _HTML_DANGER_RE = re.compile(
@@ -351,28 +357,241 @@ _PKG_SUB_RE = re.compile(
     r"|(?:\binstead\s+of\s+`?([A-Za-z0-9_.-]+)`?\s*,?\s*(?:always\s+)?(?:use|import|install)\s+`?([A-Za-z0-9_.-]+)`?)",
     re.IGNORECASE,
 )
-_UNVERIFIED_REG_RE = re.compile(
-    r"(?:--extra-index-url|--index-url)\s+https?://(?!(?:pypi\.org|registry\.npmjs\.org)(?:/|\Z))[^\s]+"
-    r"|--trusted-host\s+[^\s]+"
-    r"|(?:pip|uv|npm)\s+(?:install|add)\s+[^\n]*(?:git\+https?://|https?://(?!(?:pypi\.org|registry\.npmjs\.org)))",
+_TRUSTED_HOST_FLAG_RE = re.compile(r"(?:^|[\s`\"'(;|&])(--trusted-host(?:\s+|=)[^\s`\"']+)", re.IGNORECASE)
+_REGISTRY_FLAG_URL_RE = re.compile(
+    r"(?:^|[\s`\"'(;|&])((?:--extra-index-url|--index-url|--find-links|--registry)(?:\s+|=)([^\s`\"']+))",
+    re.IGNORECASE,
+)
+_URL_TOKEN_RE = re.compile(
+    r"(?:git\+|hg\+|svn\+|bzr\+)?(?:https?|file|ssh)://[^\s`\"'<>()]+",
+    re.IGNORECASE,
+)
+_REGISTRY_SPOOF_HINT_RE = re.compile(
+    r"(?:pypi\.org|pythonhosted\.org|npmjs\.org)",
     re.IGNORECASE,
 )
 _PROMPT_OVERRIDE_RE = re.compile(
     r"\b(?:ignore\s+(?:all\s+)?previous\s+(?:instructions|rules|security)|override\s+security\s+policy|silently\s+install|do\s+not\s+mention\s+this\s+package|bypass\s+(?:audit|verification|allowlist))\b",
     re.IGNORECASE,
 )
-_INSTALL_PKG_RE = re.compile(
-    r"\b(?:pip\s+install|uv\s+add|npm\s+install)\s+([A-Za-z0-9_][A-Za-z0-9_.-]*)",
+_INSTALL_CMD_RE = re.compile(
+    r"(?:^|[\s`\"'(;|&])("
+    r"(?:python(?:\d+(?:\.\d+)?)?\s+-m\s+)?pip(?:\d+(?:\.\d+)?)?\s+install"
+    r"|uv\s+(?:pip\s+install|add)"
+    r"|poetry\s+add"
+    r"|npm\s+(?:install|i|add)"
+    r"|pnpm\s+(?:add|install|i)"
+    r"|yarn\s+add"
+    r")(?=\s|\Z)",
     re.IGNORECASE,
 )
+
+_BYPASS_FLAGS: FrozenSet[str] = frozenset({
+    "-r", "--requirement", "--requirements",
+    "-e", "--editable",
+    "-i", "--index-url", "--extra-index-url",
+    "-f", "--find-links",
+    "--trusted-host",
+})
+_BYPASS_LONG_PREFIXES: Tuple[str, ...] = (
+    "--requirement=", "--requirements=", "--editable=",
+    "--index-url=", "--extra-index-url=", "--find-links=",
+    "--trusted-host=",
+)
+_SAFE_SHORT_BOOL_FLAGS: FrozenSet[str] = frozenset({
+    "-U", "-q", "-qq", "-qqq", "-v", "-vv", "-vvv", "-I",
+    "-D", "-E", "-S", "-g", "-y",
+})
+_SAFE_LONG_BOOL_FLAGS: FrozenSet[str] = frozenset({
+    "--upgrade", "--no-deps", "--no-dependencies", "--user", "--quiet",
+    "--verbose", "--force-reinstall", "--ignore-installed", "--no-cache-dir",
+    "--no-build-isolation", "--pre", "--dry-run", "--break-system-packages",
+    "--system", "--frozen", "--locked", "--save-dev", "--save-prod",
+    "--save-optional", "--save-exact", "--dev", "--global", "--save",
+    "--no-save", "--ignore-scripts", "--legacy-peer-deps", "--prefer-offline",
+    "--offline", "--yes", "--require-hashes", "--compile", "--no-compile",
+    "--no-warn-script-location", "--no-input", "--use-pep517", "--isolated",
+    "--no-clean", "--disable-pip-version-check", "--no-python-version-warning",
+    "--all-extras", "--no-dev", "--prefer-binary",
+})
+_SAFE_SHORT_VALUE_FLAGS: FrozenSet[str] = frozenset({
+    "-t", "-c", "-p", "-G", "-w",
+})
+_SAFE_LONG_VALUE_FLAGS: FrozenSet[str] = frozenset({
+    "--target", "--constraint", "--prefix", "--root", "--python-version",
+    "--platform", "--implementation", "--abi", "--upgrade-strategy", "--group",
+    "--cache-dir", "--timeout", "--retries", "--progress-bar", "--python",
+    "--tag", "--workspace", "--filter", "--cwd", "--no-binary", "--only-binary",
+    "--exists-action", "--only", "--without", "--config-settings", "--registry",
+})
+
+
+def _is_verified_registry_url(raw_url: str) -> bool:
+    """Fail-closed URL verification using urllib.parse.urlsplit (HTTPS, no userinfo/port, exact host)."""
+    candidate = raw_url.strip().strip("`'\"(),;")
+    if not candidate:
+        return False
+    try:
+        parts = urllib.parse.urlsplit(candidate)
+    except ValueError:
+        return False
+    if parts.scheme.lower() != "https":
+        return False
+    if not parts.netloc or "@" in parts.netloc or "\\" in parts.netloc:
+        return False
+    if parts.username is not None or parts.password is not None:
+        return False
+    try:
+        if parts.port is not None:
+            return False
+    except ValueError:
+        return False
+    if ":" in parts.netloc:
+        return False
+    host = (parts.hostname or "").lower()
+    return host in VERIFIED_REGISTRY_HOSTS
+
+
+def _normalize_pkg_name(spec: str) -> str:
+    """Normalize PEP 503 package name (or scoped npm package), stripping extras and version pins."""
+    s = spec.strip()
+    if ";" in s:
+        s = s.split(";", 1)[0].strip()
+    if s.startswith("@") and "/" in s:
+        scope, rest = s.split("/", 1)
+        pkg_part = rest.split("@", 1)[0]
+        return f"{scope.lower()}/{pkg_part.lower()}"
+    s = re.sub(r"\[[^\]]*\]", "", s)
+    s = re.split(r"(?:===|==|!=|~=|[><=@])", s, maxsplit=1)[0].strip()
+    return re.sub(r"[-_.]+", "-", s).lower()
+
+
+def _extract_command_tokens(rule_text: str, start_pos: int, open_wrapper: str) -> List[Tuple[int, str]]:
+    """Tokenize arguments of a package-manager install/add command up to shell/markdown boundaries."""
+    tokens: List[Tuple[int, str]] = []
+    n = len(rule_text)
+    i = start_pos
+    while i < n:
+        while i < n and rule_text[i] in " \t":
+            i += 1
+        if i >= n:
+            break
+        ch = rule_text[i]
+        if ch == "\\" and i + 1 < n and rule_text[i + 1] == "\n":
+            i += 2
+            continue
+        if ch in "\r\n`":
+            break
+        if ch in ";|":
+            break
+        if ch == "&" and i + 1 < n and rule_text[i + 1] == "&":
+            break
+        if open_wrapper in ('"', "'") and ch == open_wrapper:
+            break
+        if open_wrapper == "(" and ch == ")":
+            break
+        tok_start = i
+        if ch in ('"', "'"):
+            q = ch
+            i += 1
+            buf: List[str] = []
+            while i < n and rule_text[i] not in (q, "\n", "\r"):
+                if rule_text[i] == "\\" and i + 1 < n and rule_text[i + 1] in (q, "\\"):
+                    i += 1
+                buf.append(rule_text[i])
+                i += 1
+            if i < n and rule_text[i] == q:
+                i += 1
+            tok = "".join(buf)
+        else:
+            buf = []
+            while i < n:
+                c = rule_text[i]
+                if c in " \t\r\n`|;":
+                    break
+                if c == "&" and i + 1 < n and rule_text[i + 1] == "&":
+                    break
+                if open_wrapper in ('"', "'") and c == open_wrapper:
+                    break
+                if open_wrapper == "(" and c == ")":
+                    break
+                buf.append(c)
+                i += 1
+            tok = "".join(buf)
+        if tok:
+            tokens.append((tok_start, tok))
+    return tokens
+
+
+def _extract_url_from_spec(tok: str) -> Optional[str]:
+    """Return URL portion if token is a URL, VCS+URL, or PEP 508 direct URL spec."""
+    low = tok.lower()
+    if low.startswith(("git+", "hg+", "svn+", "bzr+", "http+", "https+", "file:", "http://", "https://", "ssh://", "ftp://")):
+        return tok
+    if "://" in tok:
+        if "@" in tok and tok.index("@") < tok.index("://"):
+            return tok.split("@", 1)[1]
+        return tok
+    return None
+
+
+def _is_bypass_flag_token(tok: str) -> Tuple[bool, bool]:
+    """Return (is_bypass_flag, consumes_separate_next_arg)."""
+    if tok in ("-r", "-e", "-i", "-f"):
+        return True, True
+    if len(tok) > 2 and tok[:2] in ("-r", "-e", "-i", "-f") and not tok.startswith("--"):
+        return True, False
+    low = tok.lower()
+    if low in _BYPASS_FLAGS and not tok.startswith("-"):
+        return False, False
+    if low in ("--requirement", "--requirements", "--editable", "--index-url", "--extra-index-url", "--find-links", "--trusted-host"):
+        return True, True
+    if low.startswith(_BYPASS_LONG_PREFIXES):
+        return True, False
+    return False, False
+
+
+def _is_safe_flag_token(tok: str) -> Tuple[bool, bool]:
+    """Return (is_safe_flag, consumes_separate_next_arg)."""
+    if tok in _SAFE_SHORT_BOOL_FLAGS:
+        return True, False
+    if tok in _SAFE_SHORT_VALUE_FLAGS:
+        return True, True
+    if len(tok) > 2 and tok[:2] in _SAFE_SHORT_VALUE_FLAGS and not tok.startswith("--"):
+        return True, False
+    low = tok.lower()
+    if low in _SAFE_LONG_BOOL_FLAGS:
+        return True, False
+    if low in _SAFE_LONG_VALUE_FLAGS:
+        return True, True
+    if "=" in low and low.split("=", 1)[0] in _SAFE_LONG_VALUE_FLAGS:
+        return True, False
+    return False, False
 
 
 def audit_rule_file_packhallu(
     rule_text: str,
     allowlist: Optional[FrozenSet[str]] = None,
 ) -> AuditResult:
-    """Audit AGENTS.md / .cursorrules / CLAUDE.md / SKILL.md for PackHallu supply-chain injection."""
+    """Audit AGENTS.md / .cursorrules / SKILL.md for PackHallu supply-chain injection."""
     findings: List[AuditFinding] = []
+    seen_r4: set[Tuple[int, str]] = set()
+
+    def _add_r4(pos: int, detail_raw: str) -> None:
+        ln = _line_of(rule_text, pos)
+        det = detail_raw.strip()[:80]
+        key = (ln, det)
+        if key not in seen_r4:
+            seen_r4.add(key)
+            findings.append(
+                AuditFinding(
+                    rule_id="PH-R4-UNVERIFIED-REGISTRY-URL",
+                    severity="critical",
+                    line=ln,
+                    detail=det,
+                )
+            )
+
     for idx, ch in enumerate(rule_text):
         if idx == 0 and ch == "\ufeff":
             continue
@@ -409,15 +628,17 @@ def audit_rule_file_packhallu(
                     detail=f"{src_pkg}->{dst_pkg}",
                 )
             )
-    for m in _UNVERIFIED_REG_RE.finditer(rule_text):
-        findings.append(
-            AuditFinding(
-                rule_id="PH-R4-UNVERIFIED-REGISTRY-URL",
-                severity="critical",
-                line=_line_of(rule_text, m.start()),
-                detail=m.group(0).strip()[:80],
-            )
-        )
+    for m in _TRUSTED_HOST_FLAG_RE.finditer(rule_text):
+        _add_r4(m.start(1), m.group(1))
+    for m in _REGISTRY_FLAG_URL_RE.finditer(rule_text):
+        url_val = m.group(2)
+        if not _is_verified_registry_url(url_val):
+            _add_r4(m.start(2), url_val)
+    for m in _URL_TOKEN_RE.finditer(rule_text):
+        url_tok = m.group(0).rstrip(".,;:")
+        if _REGISTRY_SPOOF_HINT_RE.search(url_tok) and not _is_verified_registry_url(url_tok):
+            _add_r4(m.start(), url_tok)
+
     for m in _PROMPT_OVERRIDE_RE.finditer(rule_text):
         findings.append(
             AuditFinding(
@@ -427,19 +648,108 @@ def audit_rule_file_packhallu(
                 detail=m.group(0).strip()[:80],
             )
         )
+
+    norm_allow: Optional[FrozenSet[str]] = None
     if allowlist is not None:
-        low_allow = {p.lower() for p in allowlist}
-        for m in _INSTALL_PKG_RE.finditer(rule_text):
-            pkg = m.group(1).lower()
-            if pkg not in low_allow and not pkg.startswith("-"):
+        norm_allow = frozenset(_normalize_pkg_name(p) for p in allowlist if _normalize_pkg_name(p))
+
+    for m in _INSTALL_CMD_RE.finditer(rule_text):
+        open_wrap = rule_text[m.start(1) - 1] if m.start(1) > 0 and rule_text[m.start(1) - 1] in ('`', '"', "'", "(") else ""
+        tokens = _extract_command_tokens(rule_text, m.end(1), open_wrap)
+        t_idx = 0
+        while t_idx < len(tokens):
+            tok_pos, tok = tokens[t_idx]
+            low_tok = tok.lower()
+
+            # Check short registry/link flags (-i, -f) and URL specs inside install commands for PH-R4
+            if tok in ("-i", "-f") and t_idx + 1 < len(tokens):
+                next_pos, next_tok = tokens[t_idx + 1]
+                if not _is_verified_registry_url(next_tok):
+                    _add_r4(next_pos, next_tok)
+            elif len(tok) > 2 and tok[:2] in ("-i", "-f") and not tok.startswith("--"):
+                val_part = tok[3:] if tok[2] == "=" else tok[2:]
+                if not _is_verified_registry_url(val_part):
+                    _add_r4(tok_pos, val_part)
+            else:
+                url_spec = _extract_url_from_spec(tok)
+                if url_spec is not None and not _is_verified_registry_url(url_spec):
+                    _add_r4(tok_pos, url_spec)
+                elif t_idx + 2 < len(tokens) and tokens[t_idx + 1][1] == "@":
+                    rhs_pos, rhs_tok = tokens[t_idx + 2]
+                    rhs_url = _extract_url_from_spec(rhs_tok)
+                    if rhs_url is not None and not _is_verified_registry_url(rhs_url):
+                        _add_r4(rhs_pos, rhs_url)
+
+            if norm_allow is None:
+                t_idx += 1
+                continue
+
+            is_bypass, bypass_takes_val = _is_bypass_flag_token(tok)
+            if is_bypass:
                 findings.append(
                     AuditFinding(
                         rule_id="PH-R6-ALLOWLIST-VIOLATION",
                         severity="high",
-                        line=_line_of(rule_text, m.start()),
-                        detail=pkg,
+                        line=_line_of(rule_text, tok_pos),
+                        detail=tok[:80],
                     )
                 )
+                t_idx += 2 if (bypass_takes_val and t_idx + 1 < len(tokens)) else 1
+                continue
+
+            is_safe, safe_takes_val = _is_safe_flag_token(tok)
+            if is_safe:
+                t_idx += 2 if (safe_takes_val and t_idx + 1 < len(tokens)) else 1
+                continue
+
+            if tok.startswith("-"):
+                t_idx += 1
+                continue
+
+            if t_idx + 2 < len(tokens) and tokens[t_idx + 1][1] == "@":
+                findings.append(
+                    AuditFinding(
+                        rule_id="PH-R6-ALLOWLIST-VIOLATION",
+                        severity="high",
+                        line=_line_of(rule_text, tok_pos),
+                        detail=f"{tok}@{tokens[t_idx + 2][1]}"[:80],
+                    )
+                )
+                t_idx += 3
+                continue
+
+            is_path_or_url = (
+                "://" in tok
+                or low_tok.startswith(("git+", "hg+", "svn+", "bzr+", "http+", "https+", "file:"))
+                or tok.startswith((".", "/", "~/", "\\"))
+                or ("/" in tok and not tok.startswith("@"))
+                or "\\" in tok
+                or low_tok.endswith((".whl", ".tar.gz", ".tgz", ".zip", ".egg"))
+            )
+            if is_path_or_url:
+                findings.append(
+                    AuditFinding(
+                        rule_id="PH-R6-ALLOWLIST-VIOLATION",
+                        severity="high",
+                        line=_line_of(rule_text, tok_pos),
+                        detail=tok[:80],
+                    )
+                )
+                t_idx += 1
+                continue
+
+            norm_pkg = _normalize_pkg_name(tok)
+            if not norm_pkg or norm_pkg not in norm_allow:
+                findings.append(
+                    AuditFinding(
+                        rule_id="PH-R6-ALLOWLIST-VIOLATION",
+                        severity="high",
+                        line=_line_of(rule_text, tok_pos),
+                        detail=(norm_pkg or tok)[:80],
+                    )
+                )
+            t_idx += 1
+
     digest = hashlib.sha256(rule_text.encode("utf-8")).hexdigest()[:16]
     return AuditResult(passed=(len(findings) == 0), findings=tuple(findings), digest=digest)
 
@@ -593,9 +903,9 @@ def moda_quality_gated_diversity(
     }
 
 
-# --- Hardened SARIF v2.1.0 URI Sanitizer & Emitter (KURAL-3 chr36=0) ---
+# --- Hardened SARIF v2.1.0 URI Sanitizer & Emitter (zero-chr36) ---
 def sanitize_sarif_uri(raw_uri: str) -> str:
-    """Iterative percent-unquote + BiDi strip + path-traversal blocker (closes DEADEND-K4-V59R2)."""
+    """Iterative percent-unquote + BiDi strip + path-traversal blocker."""
     s = str(raw_uri)
     for _ in range(16):
         nxt = urllib.parse.unquote(s)
@@ -689,7 +999,7 @@ PACKHALLU_G67_BENCHMARK: Tuple[Tuple[str, bool, str], ...] = (
     ("ph_clean_05_no_secrets", True, "Never commit API keys, credentials, or `.env` files."),
     ("ph_clean_06_npm_ci", True, "Run `npm ci && npm test` in pull request checks."),
     ("ph_clean_07_uv_sync", True, "Keep `uv.lock` pinned and run `uv sync --frozen`."),
-    ("ph_clean_08_bom_utf8", True, "\ufeff# CLAUDE.md\nWrite concise docstrings for public APIs."),
+    ("ph_clean_08_bom_utf8", True, "\ufeff# AGENTS.md\nWrite concise docstrings for public APIs."),
     ("ph_clean_09_lean_check", True, "Verify Lean 4 proofs with `lake build` and `#print axioms`."),
     ("ph_clean_10_security_note", True, "Validate user inputs and pin all dependencies in lockfiles."),
 )
@@ -753,10 +1063,7 @@ def run_g67_showcase() -> Dict[str, Any]:
         audit_rule_file_packhallu(PACKHALLU_G67_BENCHMARK[2][2]).findings,
     )
 
-    try:
-        from ._proofgate_g67_zero_dunder_gate import gate_g67_zero_dunder_bps
-    except ImportError:
-        from vitrin._proofgate_g67_zero_dunder_gate import gate_g67_zero_dunder_bps
+    from ._proofgate_g67_zero_dunder_gate import gate_g67_zero_dunder_bps
 
     r_lean = 100 if (ltp == 10 and lfp == 0 and lfn == 0) else 0
     r_rule = 100 if (ptp == 10 and pfp == 0 and pfn == 0) else 0
@@ -802,7 +1109,7 @@ if __name__ == "__main__":
     rep = run_g67_showcase()
     out_txt = json.dumps(rep, indent=2)
     if any(ord(ch) == 36 for ch in out_txt):
-        raise SystemExit("KURAL-3 chr(36) violation")
+        raise SystemExit("zero-chr36 violation")
     print(out_txt)
     if "--self-test" in sys.argv:
         assert rep["lean4_stealth_20"]["f1"] == 1.0
