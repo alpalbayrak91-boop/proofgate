@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Alp Albayrak
+# SPDX-License-Identifier: MIT
 """Verification test suite for ProofGate RFC 6962 .olean Merkle Tree, Ed25519, and CHRONO-HYPERMEM."""
 
 from __future__ import annotations
