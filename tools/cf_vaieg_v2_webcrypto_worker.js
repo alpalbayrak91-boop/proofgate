@@ -579,6 +579,40 @@ async function ed25519VerifyStrict(pubkey32, message, sig64) {
   }
 }
 
+async function computeBatchTranscriptDigest(items) {
+  if (!Array.isArray(items)) {
+    return null;
+  }
+  const parts = [TEXT_ENCODER.encode("OP-K4-ODD-BATCH-TRANSCRIPT-V72:" + String(items.length) + ":")];
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (!item || !item.pub32 || item.pub32.length !== 32 || !item.sig64 || item.sig64.length !== 64 || !item.msg) {
+      return null;
+    }
+    const lenBuf = new Uint8Array(8);
+    let mLen = BigInt(item.msg.length);
+    for (let b = 0; b < 8; b += 1) {
+      lenBuf[b] = Number(mLen & 0xffn);
+      mLen >>= 8n;
+    }
+    parts.push(item.pub32, item.sig64, lenBuf, item.msg);
+  }
+  return sha256Bytes(concatBytes(parts));
+}
+
+async function deriveFiatShamirOddWeight(transcriptDigest, idx, rBytes, sBytes, pub32, msg, enforceOddWeights) {
+  const zPrefix = TEXT_ENCODER.encode("ODD-BATCH-V71-" + String(idx));
+  const msgDigest = await sha256Bytes(msg);
+  const zSeed = await sha256Bytes(concatBytes([zPrefix, transcriptDigest, rBytes, sBytes, pub32, msgDigest]));
+  let z = decodeLittleEndianBigInt(zSeed.subarray(0, 16));
+  if (enforceOddWeights !== false) {
+    z = z | 1n;
+  } else if (z === 0n) {
+    z = 1n;
+  }
+  return z;
+}
+
 async function verifySubgroupOddScalarBatch(items, options) {
   if (!Array.isArray(items)) {
     return false;
@@ -592,6 +626,11 @@ async function verifySubgroupOddScalarBatch(items, options) {
   const useCofactor8 = opts.useCofactor8 === true;
   const customWeights = Array.isArray(opts.customWeights) ? opts.customWeights : null;
 
+  const transcriptDigest = await computeBatchTranscriptDigest(items);
+  if (!transcriptDigest) {
+    return false;
+  }
+
   let lhsScalar = 0n;
   const rPts = [];
   const zList = [];
@@ -599,11 +638,9 @@ async function verifySubgroupOddScalarBatch(items, options) {
 
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
-    if (!item || !item.pub32 || item.pub32.length !== 32 || !item.sig64 || item.sig64.length !== 64 || !item.msg) {
-      return false;
-    }
     const rBytes = item.sig64.subarray(0, 32);
-    const sVal = decodeLittleEndianBigInt(item.sig64.subarray(32, 64));
+    const sBytes = item.sig64.subarray(32, 64);
+    const sVal = decodeLittleEndianBigInt(sBytes);
     if (sVal >= ED25519_L) {
       return false;
     }
@@ -629,15 +666,13 @@ async function verifySubgroupOddScalarBatch(items, options) {
     let z;
     if (customWeights !== null && i < customWeights.length) {
       z = BigInt(customWeights[i]);
+      if (enforceOddWeights) {
+        z = z | 1n;
+      } else if (z === 0n) {
+        z = 1n;
+      }
     } else {
-      const zPrefix = TEXT_ENCODER.encode("ODD-BATCH-V71-" + String(i));
-      const zSeed = await sha256Bytes(concatBytes([zPrefix, rBytes, item.pub32]));
-      z = decodeLittleEndianBigInt(zSeed.subarray(0, 16));
-    }
-    if (enforceOddWeights) {
-      z = z | 1n;
-    } else if (z === 0n) {
-      z = 1n;
+      z = await deriveFiatShamirOddWeight(transcriptDigest, i, rBytes, sBytes, item.pub32, item.msg, enforceOddWeights);
     }
     lhsScalar = (lhsScalar + z * sVal) % ED25519_L;
     rPts.push(rPt);
@@ -961,8 +996,11 @@ const workerApi = {
   edIsIdentity: edIsIdentity,
   edPointsEqual: edPointsEqual,
   pippengerMsm128: pippengerMsm128,
+  isZeroOrIdentityPubkey: isZeroOrIdentityPubkey,
   verifyPrimeSubgroupKey: verifyPrimeSubgroupKey,
   ed25519VerifyStrict: ed25519VerifyStrict,
+  computeBatchTranscriptDigest: computeBatchTranscriptDigest,
+  deriveFiatShamirOddWeight: deriveFiatShamirOddWeight,
   verifySubgroupOddScalarBatch: verifySubgroupOddScalarBatch,
   sthV2CanonicalBytes: sthV2CanonicalBytes,
   dualTimeSthCanonicalBytes: dualTimeSthCanonicalBytes,

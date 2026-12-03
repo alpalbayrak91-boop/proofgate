@@ -418,5 +418,93 @@ class TestProofGateChronoAndWorkerHttpRoutes(unittest.TestCase):
         self.assertEqual(res["streamOk"]["body"]["root_hex"], expected_root)
 
 
+    def test_fiat_shamir_transcript_binding_and_s_swap_rejection_py_and_js(self) -> None:
+        seed0 = hashlib.sha256(b"fs-transcript-seed-0").digest()
+        seed1 = hashlib.sha256(b"fs-transcript-seed-1").digest()
+        pub0 = _PG.ed25519_public_key(seed0)
+        pub1 = _PG.ed25519_public_key(seed1)
+        msg0 = b"fs-transcript-msg-0"
+        msg1 = b"fs-transcript-msg-1"
+        sig0 = _PG.ed25519_sign(seed0, msg0)
+        sig1 = _PG.ed25519_sign(seed1, msg1)
+
+        items_tuple = [(pub0, msg0, sig0), (pub1, msg1, sig1)]
+        items_dict = [
+            {"pub32": pub0, "msg": msg0, "sig64": sig0},
+            {"pub32": pub1, "msg": msg1, "sig64": sig1},
+        ]
+        self.assertTrue(_PG.verify_subgroup_odd_scalar_batch(items_tuple))
+        self.assertTrue(_PG.verify_subgroup_odd_scalar_batch(items_dict))
+
+        td_orig = _PG.compute_batch_transcript_digest(items_tuple)
+        z0_orig = _PG.derive_fiat_shamir_odd_weight(td_orig, 0, sig0[:32], sig0[32:], pub0, msg0)
+        z1_orig = _PG.derive_fiat_shamir_odd_weight(td_orig, 1, sig1[:32], sig1[32:], pub1, msg1)
+        self.assertEqual(z0_orig & 1, 1)
+        self.assertEqual(z1_orig & 1, 1)
+
+        # Mutating msg1 or s1 while keeping (R_0, A_0, R_1, A_1) fixed must change BOTH transcript and weights
+        items_msg_mut = [(pub0, msg0, sig0), (pub1, b"fs-transcript-msg-1-mut", sig1)]
+        td_msg_mut = _PG.compute_batch_transcript_digest(items_msg_mut)
+        self.assertNotEqual(td_orig, td_msg_mut)
+        z0_msg_mut = _PG.derive_fiat_shamir_odd_weight(td_msg_mut, 0, sig0[:32], sig0[32:], pub0, msg0)
+        self.assertNotEqual(z0_orig, z0_msg_mut)
+
+        # Cross-item s-swap attack: keep (R_0, A_0) and (R_1, A_1) intact, swap s_0 and s_1
+        swapped_sig0 = sig0[:32] + sig1[32:]
+        swapped_sig1 = sig1[:32] + sig0[32:]
+        items_s_swap = [(pub0, msg0, swapped_sig0), (pub1, msg1, swapped_sig1)]
+        td_s_swap = _PG.compute_batch_transcript_digest(items_s_swap)
+        self.assertNotEqual(td_orig, td_s_swap)
+        z0_s_swap = _PG.derive_fiat_shamir_odd_weight(td_s_swap, 0, swapped_sig0[:32], swapped_sig0[32:], pub0, msg0)
+        self.assertNotEqual(z0_orig, z0_s_swap)
+        self.assertFalse(_PG.verify_subgroup_odd_scalar_batch(items_s_swap))
+
+        # Verify bit-exact transcript digest & weight parity with Node.js WebCrypto worker
+        script = (
+            "const w = require(" + json.dumps(str(_WORKER_JS_PATH)) + ");"
+            "(async () => {"
+            "  const items = ["
+            "    { pub32: w.hexToBytes(" + json.dumps(pub0.hex()) + "), msg: w.hexToBytes(" + json.dumps(msg0.hex()) + "), sig64: w.hexToBytes(" + json.dumps(sig0.hex()) + ") },"
+            "    { pub32: w.hexToBytes(" + json.dumps(pub1.hex()) + "), msg: w.hexToBytes(" + json.dumps(msg1.hex()) + "), sig64: w.hexToBytes(" + json.dumps(sig1.hex()) + ") }"
+            "  ];"
+            "  const swapItems = ["
+            "    { pub32: w.hexToBytes(" + json.dumps(pub0.hex()) + "), msg: w.hexToBytes(" + json.dumps(msg0.hex()) + "), sig64: w.hexToBytes(" + json.dumps(swapped_sig0.hex()) + ") },"
+            "    { pub32: w.hexToBytes(" + json.dumps(pub1.hex()) + "), msg: w.hexToBytes(" + json.dumps(msg1.hex()) + "), sig64: w.hexToBytes(" + json.dumps(swapped_sig1.hex()) + ") }"
+            "  ];"
+            "  const td = await w.computeBatchTranscriptDigest(items);"
+            "  const z0 = await w.deriveFiatShamirOddWeight(td, 0, items[0].sig64.subarray(0,32), items[0].sig64.subarray(32,64), items[0].pub32, items[0].msg, true);"
+            "  const z1 = await w.deriveFiatShamirOddWeight(td, 1, items[1].sig64.subarray(0,32), items[1].sig64.subarray(32,64), items[1].pub32, items[1].msg, true);"
+            "  const okOrig = await w.verifySubgroupOddScalarBatch(items);"
+            "  const okSwap = await w.verifySubgroupOddScalarBatch(swapItems);"
+            "  process.stdout.write(JSON.stringify({ tdHex: w.bytesToHex(td), z0: z0.toString(), z1: z1.toString(), okOrig, okSwap }));"
+            "})();"
+        )
+        js_res = _run_node_json(script)
+        self.assertEqual(js_res["tdHex"], td_orig.hex())
+        self.assertEqual(int(js_res["z0"]), z0_orig)
+        self.assertEqual(int(js_res["z1"]), z1_orig)
+        self.assertTrue(js_res["okOrig"])
+        self.assertFalse(js_res["okSwap"])
+
+    def test_strict_symbol_aliases_parity(self) -> None:
+        zero_key = bytes(32)
+        id_key = bytes([1]) + bytes(31)
+        self.assertTrue(_PG.is_zero_or_identity_pubkey(zero_key))
+        self.assertTrue(_PG.is_zero_or_identity_pubkey(id_key))
+        seed = hashlib.sha256(b"strict-alias-seed").digest()
+        pub = _PG.ed25519_public_key(seed)
+        msg = b"strict-alias-msg"
+        sig = _PG.ed25519_sign(seed, msg)
+        self.assertFalse(_PG.is_zero_or_identity_pubkey(pub))
+        self.assertIsNotNone(_PG._decode_point_strict(pub))
+        self.assertTrue(_PG.ed25519_verify_strict(pub, msg, sig))
+        self.assertTrue(
+            _PG.verify_subgroup_odd_scalar_batch(
+                [{"pub32": pub, "msg": msg, "sig64": sig}],
+                use_cofactor8=False,
+            )
+        )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
