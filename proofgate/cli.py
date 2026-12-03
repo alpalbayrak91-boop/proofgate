@@ -394,6 +394,17 @@ def run_cli_self_test() -> Dict[str, Any]:
         "'ST.t_ok' does not depend on any axioms\n",
         1,
     )
+    from .decl_axiom_parity_v6_hardened_gate import verify_proof_decl_axiom_parity_v6 as _verify_parity_v6
+    parity_v6_ok = _verify_parity_v6(
+        "namespace D23.D27\ntheorem «a b» : True := trivial\nend D23.D27\n",
+        "'D23.D27.«a b»' does not depend on any axioms\n",
+        1,
+    )
+    parity_v6_bad = _verify_parity_v6(
+        "namespace D25\nset_option maxHeartbeats 0\ntheorem t_ok : True := trivial\nend D25\n",
+        "'D25.t_ok' does not depend on any axioms\n",
+        1,
+    )
     parity_v8_ok = verify_proof_decl_axiom_parity_v8(
         "namespace ST\ntheorem t_ok : True := trivial\nend ST\n",
         "'ST.t_ok' does not depend on any axioms\n",
@@ -522,6 +533,12 @@ def run_cli_self_test() -> Dict[str, Any]:
             and parity_v4_ok.score_bps == 20000
             and (not parity_v4_bad.passed)
             and parity_v4_bad.score_bps == 4
+        ),
+        "decl_axiom_parity_v6": (
+            parity_v6_ok.passed
+            and parity_v6_ok.score_bps == 20000
+            and (not parity_v6_bad.passed)
+            and parity_v6_bad.score_bps == 4
         ),
         "g96_proofvmm_recursor_bwvendi_gate": _selftest_g96_gate(),
         "loader_guard_vacuous_skip_vendi_gate": _selftest_loader_vacuous_skip_gate(),
@@ -1191,6 +1208,65 @@ def build_cli_parser() -> argparse.ArgumentParser:
         help="Optional OASIS SARIF v2.1.0 output file path",
     )
     p_par4.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_par6 = sub.add_parser(
+        "check-parity-v6",
+        aliases=["check-decl-axiom-parity-v6", "decl-axiom-parity-v6"],
+        help="Audit Lean 4 declaration-to-#print-axioms parity via DeclAxiomParity v6.0.0 (D1-D28)",
+    )
+    p_par6.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Path to Lean 4 source file")
+    p_par6.add_argument(
+        "--axioms-file",
+        "--axioms-stdout",
+        dest="axioms_file",
+        type=pathlib.Path,
+        default=None,
+        help="Path to captured Lean #print axioms stdout",
+    )
+    p_par6.add_argument(
+        "--expected",
+        "--expected-count",
+        dest="expected",
+        type=int,
+        default=None,
+        help="Expected number of declared theorems/lemmas",
+    )
+    p_par6.add_argument(
+        "--no-classical",
+        "--disallow-classical",
+        dest="no_classical",
+        action="store_true",
+        help="Reject Classical.choice / propext / Quot.sound",
+    )
+    p_par6.add_argument(
+        "--allow-phantom-receipts",
+        "--lenient-phantom-receipts",
+        dest="allow_phantom_receipts",
+        action="store_true",
+        help="Allow phantom #print axioms receipts",
+    )
+    p_par6.add_argument(
+        "--allow-duplicate-receipts",
+        "--lenient-duplicate-receipts",
+        dest="allow_duplicate_receipts",
+        action="store_true",
+        help="Allow duplicate #print axioms receipts",
+    )
+    p_par6.add_argument(
+        "--self-test",
+        dest="parity_v6_self_test",
+        action="store_true",
+        help="Run deterministic DeclAxiomParity v6.0.0 self-test and 10k PBT (D1-D28)",
+    )
+    p_par6.add_argument(
+        "--sarif",
+        "--sarif-out",
+        dest="sarif_out",
+        type=pathlib.Path,
+        default=None,
+        help="Optional OASIS SARIF v2.1.0 output file path",
+    )
+    p_par6.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     p_g96 = sub.add_parser(
         "check-g96",
@@ -3405,6 +3481,88 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(raw_json_v4)
         return 0 if ok_v4 else 1
+
+    if args.cmd in ("check-parity-v6", "check-decl-axiom-parity-v6", "decl-axiom-parity-v6"):
+        from .decl_axiom_parity_v6_hardened_gate import (
+            export_decl_axiom_parity_sarif_v210 as export_v6_sarif,
+            run_self_test as run_v6_self_test,
+            verify_proof_decl_axiom_parity_v6 as verify_v6,
+        )
+
+        if args.parity_v6_self_test:
+            st_v6 = run_v6_self_test()
+            ok_v6 = bool(st_v6.get("status") == "PASS" and st_v6.get("verdict") == "ACCEPT")
+            out_dict_v6 = dict(st_v6)
+            out_dict_v6["passed"] = ok_v6
+            out_dict_v6.setdefault("score_bps", 20000 if ok_v6 else 0)
+            out_dict_v6.setdefault("coverage_bps", 10000 if ok_v6 else 0)
+            out_dict_v6.setdefault("findings", [])
+            out_dict_v6.setdefault("primary_code", "PARITY_V6_SELFTEST_PASS" if ok_v6 else "PARITY_V6_SELFTEST_FAIL")
+            out_dict_v6.setdefault("violations", [] if ok_v6 else ["PARITY_V6_SELFTEST_FAIL"])
+            sarif_v6 = export_v6_sarif(out_dict_v6, artifact_uri="formal/ProofGateDeclAxiomParityV6Soundness.lean")
+        else:
+            if args.path is None:
+                return _emit_cli_error(
+                    "REJECT_PARITY_V6_MISSING_INPUT",
+                    "check-parity-v6 requires <lean_path> (or --self-test)",
+                    fmt=args.format,
+                    artifact_uri="unknown",
+                    suite_name="ProofGate.DeclAxiomParityV6",
+                    sarif_out=args.sarif_out,
+                )
+            try:
+                lean_src_v6 = args.path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_PARITY_V6_LEAN_READ_ERROR",
+                    f"Cannot read Lean source file {args.path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.DeclAxiomParityV6",
+                    sarif_out=args.sarif_out,
+                )
+            if args.axioms_file is not None:
+                try:
+                    ax_src_v6 = args.axioms_file.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    return _emit_cli_error(
+                        "REJECT_PARITY_V6_AXIOMS_READ_ERROR",
+                        f"Cannot read --axioms-file {args.axioms_file}: {exc}",
+                        fmt=args.format,
+                        artifact_uri=str(args.path),
+                        suite_name="ProofGate.DeclAxiomParityV6",
+                        sarif_out=args.sarif_out,
+                    )
+            else:
+                ax_src_v6 = ""
+
+            res_v6 = verify_v6(
+                lean_src_v6,
+                ax_src_v6,
+                expected_theorem_count=args.expected if args.expected is not None else 0,
+                allow_classical=not args.no_classical,
+                strict_phantom_receipts=not args.allow_phantom_receipts,
+                strict_duplicate_receipts=not args.allow_duplicate_receipts,
+            )
+            out_dict_v6 = res_v6.to_dict()
+            v6_codes = [f["code"] for f in res_v6.findings]
+            out_dict_v6.setdefault("primary_code", v6_codes[0] if v6_codes else "PARITY_V6_CLEAN")
+            out_dict_v6.setdefault("violations", v6_codes)
+            ok_v6 = bool(res_v6.verdict == "ACCEPT" and res_v6.passed is True)
+            sarif_v6 = export_v6_sarif(res_v6, artifact_uri=str(args.path))
+
+        raw_json_v6 = _strip_chr36(json.dumps(out_dict_v6, indent=2, ensure_ascii=False))
+        raw_sarif_v6 = _strip_chr36(json.dumps(sarif_v6, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(raw_sarif_v6 + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(raw_sarif_v6)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(out_dict_v6, suite_name="ProofGate.DeclAxiomParityV6")))
+        else:
+            print(raw_json_v6)
+        return 0 if ok_v6 else 1
 
     if args.cmd in ("check-g96", "g96"):
         from .g96_proofvmm_recursor_bwvendi_gate import (
