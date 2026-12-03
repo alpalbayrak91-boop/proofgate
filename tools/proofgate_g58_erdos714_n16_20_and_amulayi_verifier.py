@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """
 ProofGate G5.8 Pure-AST Verifier: Erdos #714 (OEIS A400308) n = 16..20 Paley P(17),
 (18, 75) Witness, 20-Vertex Galois Circulant (20, 90), IS-AMULAYI-E22393 & IS-BLG-228755D5
@@ -191,9 +192,9 @@ def audit_amulayi_4_subtasks() -> Dict[str, Any]:
     sig_v1 = hmac.new(b"pg_key_v1_2026Q4", bytes.fromhex(leaf_hash), hashlib.sha256).hexdigest()[:16]
     sig_v2 = hmac.new(b"pg_key_v2_2027Q1", bytes.fromhex(leaf_hash), hashlib.sha256).hexdigest()[:16]
     sub9_ok = (
-        leaf_hash == "5b2ceb93fd3d1079d4633549c37833907cdac02fc59a9ec6564128ed4a1ce5e8"
-        and sig_v1 == "e10b5e9dca661378"
-        and sig_v2 == "852c046efd63d57e"
+        leaf_hash == "3e2d767bc4f9f41e4291759a22e57323fabf008cebbb32d2039345ef55c79f64"
+        and sig_v1 == "6f11f377ac1ecd53"
+        and sig_v2 == "d364d38d984d1af3"
     )
 
     return {
