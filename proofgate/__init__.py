@@ -1,4 +1,3 @@
-# SPDX-License-Identifier: MIT
 """ProofGate v2.1.0 Omni-Gate: 6-layer formal verification & multi-step agent trajectory security suite."""
 from __future__ import annotations
 
@@ -12,24 +11,6 @@ from .agent_eval import (
     lexicographic_6tier_score,
     wilson_ci_bps,
     wilson_lcb_bps,
-)
-from .agent_eval_v3_hardened_gate import (
-    AGENT_EVAL_V3_VERSION,
-    ExactPageCusumDetector,
-    build_agent_eval_v3_adversarial_demo_runs,
-    evaluate_agent_run_v3,
-    evaluate_fleet_runs_v3,
-    export_agent_eval_v3_sarif_v210,
-    export_junit_xml_v3,
-    export_promptfoo_json_v3,
-    lexicographic_4gate_v3_bps,
-    lexicographic_6tier_v3_score,
-    proofgate_agent_eval_v31_cli_gate_bps,
-    proofgate_agent_eval_v3_gate_bps,
-    run_agent_eval_v3_self_test,
-    sanitize_sarif_artifact_uri_v3,
-    wilson_ci_bps_exact,
-    wilson_lcb_bps_exact,
 )
 from .ast_gate import ASTGateResult, check_python_source
 from .ast_v3_hardened_gate import (
@@ -137,12 +118,20 @@ from .sarif_export import (
     utf16_offset_for_line_col,
 )
 from .slsa_provenance import (
+    HANDOFF_DEBT_REQUIRED_FIELDS,
+    HANDOFF_DEBT_SCHEMA_VERSION,
+    HANDOFF_DEBT_TR_ALIASES,
     SLSAVerificationResult,
+    WACZHandoffVerificationResult,
     build_in_toto_slsa_statement,
+    build_wacz_handoff_package,
     dsse_pae,
     dsse_sign_hmac_sha256,
     dsse_verify_hmac_sha256,
+    normalize_handoff_debt,
+    validate_handoff_debt_schema,
     verify_slsa_provenance,
+    verify_wacz_handoff_package,
 )
 from .spec_diff_reward_hack_gate import (
     CONCRETE_CORE_TYPES,
@@ -238,6 +227,21 @@ from .v210_sfdr_bose_bartroff_omnigate_auditor import (
     verify_sfdr_d1_d2_counterexamples,
 )
 
+from .bragg_cavity_gate import (
+    BRAGG_RULE_CATALOG,
+    BraggCavityGateResult,
+    MODULE_VERSION_BRAGG_CAVITY,
+    asymmetric_center_transmission_analytic,
+    asymmetric_optimal_substrate_impedance,
+    bloch_half_trace,
+    bloch_stopband,
+    export_bragg_cavity_sarif_v210,
+    is_strictly_in_fundamental_bloch_stopband,
+    max_safe_bilayers_for_loss,
+    proofgate_bragg_cavity_gate,
+    proofgate_dual_cavity_gate,
+)
+
 __version__ = "2.1.0"
 
 __all__ = [
@@ -286,7 +290,11 @@ __all__ = [
     "PG34CiV2Result",
     "PG34_CI_V2_VERSION",
     "PageCusumDetector",
+    "HANDOFF_DEBT_REQUIRED_FIELDS",
+    "HANDOFF_DEBT_SCHEMA_VERSION",
+    "HANDOFF_DEBT_TR_ALIASES",
     "SLSAVerificationResult",
+    "WACZHandoffVerificationResult",
     "STANDARD_LEAN_AXIOMS",
     "STANDARD_SECRECY_TAGS",
     "SarifFinding",
@@ -318,6 +326,7 @@ __all__ = [
     "build_ast_v31_creativedc_iai_showcase_pool",
     "build_consistency_proof",
     "build_in_toto_slsa_statement",
+    "build_wacz_handoff_package",
     "canonical_json_bytes",
     "canonical_json_dumps",
     "check_lean_source",
@@ -351,6 +360,7 @@ __all__ = [
     "lexicographic_6tier_score",
     "mint_declassification_endorsement",
     "mint_macaroon",
+    "normalize_handoff_debt",
     "parse_integrity_level",
     "parse_lean_declarations",
     "parse_print_axioms_output",
@@ -378,30 +388,28 @@ __all__ = [
     "strip_lean_comments_and_strings",
     "utf16_len",
     "utf16_offset_for_line_col",
+    "validate_handoff_debt_schema",
     "validate_unique_feat_branch_slug",
     "verify_consistency_proof",
     "verify_declassification_endorsement",
     "verify_inclusion_proof",
     "verify_macaroon",
     "verify_slsa_provenance",
+    "verify_wacz_handoff_package",
     "wilson_ci_bps",
+    "BRAGG_RULE_CATALOG",
+    "BraggCavityGateResult",
+    "MODULE_VERSION_BRAGG_CAVITY",
+    "asymmetric_center_transmission_analytic",
+    "asymmetric_optimal_substrate_impedance",
+    "bloch_half_trace",
+    "bloch_stopband",
+    "export_bragg_cavity_sarif_v210",
+    "is_strictly_in_fundamental_bloch_stopband",
+    "max_safe_bilayers_for_loss",
+    "proofgate_bragg_cavity_gate",
+    "proofgate_dual_cavity_gate",
     "wilson_lcb_bps",
-    "AGENT_EVAL_V3_VERSION",
-    "ExactPageCusumDetector",
-    "build_agent_eval_v3_adversarial_demo_runs",
-    "evaluate_agent_run_v3",
-    "evaluate_fleet_runs_v3",
-    "export_agent_eval_v3_sarif_v210",
-    "export_junit_xml_v3",
-    "export_promptfoo_json_v3",
-    "lexicographic_4gate_v3_bps",
-    "lexicographic_6tier_v3_score",
-    "proofgate_agent_eval_v3_gate_bps",
-    "proofgate_agent_eval_v31_cli_gate_bps",
-    "run_agent_eval_v3_self_test",
-    "sanitize_sarif_artifact_uri_v3",
-    "wilson_ci_bps_exact",
-    "wilson_lcb_bps_exact",
 ]
 def __getattr__(name: str):
     """PEP 562 lazy re-export to prevent eager proofgate.cli import under `python -W error -m proofgate.cli`."""
