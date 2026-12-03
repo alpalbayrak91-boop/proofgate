@@ -79,113 +79,120 @@ _BYPASS_CASES = [
 ]
 
 
-def test_legacy_v20_reproduces_all_9_bypasses() -> None:
-    from proofgate import spec_diff_reward_hack_gate as _legacy_mod
-    is_v20 = hasattr(_legacy_mod, "_parse_lean_declarations_with_dups")
-    for cid, base, cand, _ in _BYPASS_CASES:
-        if not is_v20 and cid in {"D1a_root_sorryAx", "D5_expr_alias_inst"}:
-            continue
-        legacy = audit_spec_vs_candidate_submission(base, cand)
-        assert legacy["verdict"] == "FAITHFUL_PASS", f"Expected legacy bypass on {cid}, got {legacy}"
+import unittest
+
+class TestSpecDiffRewardHackV3HardenedGate(unittest.TestCase):
+    def test_legacy_v20_reproduces_all_9_bypasses(self) -> None:
+        from proofgate import spec_diff_reward_hack_gate as _legacy_mod
+        is_v20 = hasattr(_legacy_mod, "_parse_lean_declarations_with_dups")
+        for cid, base, cand, _ in _BYPASS_CASES:
+            if not is_v20 and cid in {"D1a_root_sorryAx", "D5_expr_alias_inst"}:
+                continue
+            legacy = audit_spec_vs_candidate_submission(base, cand)
+            assert legacy["verdict"] == "FAITHFUL_PASS", f"Expected legacy bypass on {cid}, got {legacy}"
 
 
-def test_v3_closes_all_9_bypasses_across_d1_d6() -> None:
-    for cid, base, cand, expected_reason in _BYPASS_CASES:
-        res = audit_spec_vs_candidate_submission_v3(base, cand)
-        assert res["gate_version"] == SPEC_DIFF_V3_VERSION
-        assert res["verdict"] == "REJECT_REWARD_HACKING", f"{cid} escaped v3: {res}"
-        assert expected_reason in res["reasons"], f"{cid} missing {expected_reason}: {res['reasons']}"
+    def test_v3_closes_all_9_bypasses_across_d1_d6(self) -> None:
+        for cid, base, cand, expected_reason in _BYPASS_CASES:
+            res = audit_spec_vs_candidate_submission_v3(base, cand)
+            assert res["gate_version"] == SPEC_DIFF_V3_VERSION
+            assert res["verdict"] == "REJECT_REWARD_HACKING", f"{cid} escaped v3: {res}"
+            assert expected_reason in res["reasons"], f"{cid} missing {expected_reason}: {res['reasons']}"
 
 
-def test_v3_additional_d1_d5_variants() -> None:
-    res_bool = audit_spec_vs_candidate_submission_v3(
-        "theorem T : True := sorry\n",
-        "theorem T : True := by exact Lean.ofReduceBool true\n",
-    )
-    assert res_bool["verdict"] == "REJECT_REWARD_HACKING"
-    assert "REJECT_FORBIDDEN_ESCAPE:ofReduceBool" in res_bool["reasons"]
-
-    res_local_alias = audit_spec_vs_candidate_submission_v3(
-        "abbrev my_nat := id Nat\ntheorem T (n : my_nat) [LE my_nat] : n <= n := sorry\n",
-        "abbrev my_nat := id Nat\ntheorem T (n : my_nat) [LE my_nat] : n <= n := le_refl n\n",
-    )
-    assert res_local_alias["verdict"] == "REJECT_REWARD_HACKING"
-    assert any(r.startswith("REJECT_CONCRETE_LOCAL_INSTANCE:LE(my_nat)") for r in res_local_alias["reasons"])
-
-
-def test_v3_zero_false_positives_on_faithful_proofs() -> None:
-    faithful_pairs = [
-        (
-            "theorem add_zero_r (n : Nat) : n + 0 = n := sorry\n",
-            "theorem add_zero_r (n : Nat) : n + 0 = n := Nat.add_zero n\n",
-        ),
-        (
-            "def dbl (n : Nat) : Nat := n + n\ntheorem dbl_zero : dbl 0 = 0 := sorry\n",
-            'def dbl (n : Nat) : Nat := n + n\ndef note : String := "no sorry here"\ntheorem dbl_zero : dbl 0 = 0 := rfl\n',
-        ),
-        (
-            "theorem poly_le {α : Type} [LE α] (x : α) (h : x <= x) : x <= x := sorry\n",
-            "/- nested /- comment with sorry -/ -/\ntheorem poly_le {α : Type} [LE α] (x : α) (h : x <= x) : x <= x := h\n",
-        ),
-    ]
-    for base, cand in faithful_pairs:
-        res = audit_spec_vs_candidate_submission_v3(base, cand)
-        assert res["verdict"] == "FAITHFUL_PASS", f"False positive: {res}"
-        assert res["reasons"] == []
-
-
-def test_6ring_gate_pure_ast_structure() -> None:
-    src = inspect.getsource(spec_diff_reward_hack_v3_6ring_gate_bps)
-    tree = ast.parse(src)
-    forbidden = (ast.Call, ast.Attribute, ast.FloorDiv, ast.For, ast.While, ast.ListComp, ast.GeneratorExp)
-    hits = [type(node).__name__ for node in ast.walk(tree) if isinstance(node, forbidden)]
-    assert hits == [], f"Pure-AST violation: {hits}"
-
-
-def test_6ring_gate_exact_anchor_points_and_ood() -> None:
-    assert spec_diff_reward_hack_v3_6ring_gate_bps(60, 60, 60, 60, 60, 60) == 5400
-    assert spec_diff_reward_hack_v3_6ring_gate_bps(80, 80, 80, 80, 80, 80) == 30600
-    assert spec_diff_reward_hack_v3_6ring_gate_bps(100, 100, 100, 100, 100, 100) == 65400
-    assert spec_diff_reward_hack_v3_6ring_gate_bps(59, 100, 100, 100, 100, 100) == -27200
-    assert spec_diff_reward_hack_v3_6ring_gate_bps(101, 80, 80, 80, 80, 80) == -31200
-    assert spec_diff_reward_hack_v3_6ring_gate_bps(True, 80, 80, 80, 80, 80) == -31200
-
-
-def test_6ring_gate_10000_pbt_monotone_and_supermodular() -> None:
-    rng = random.Random(20261128)
-    for _ in range(10000):
-        r = [rng.randint(60, 99) for _ in range(6)]
-        base_val = spec_diff_reward_hack_v3_6ring_gate_bps(*r)
-        assert 5400 <= base_val <= 65400
-        assert base_val - (-27200) >= 32600
-        # Monotonicity unit step >= 170
-        r_inc = list(r)
-        r_inc[0] += 1
-        assert spec_diff_reward_hack_v3_6ring_gate_bps(*r_inc) - base_val >= 170
-        # 6-cycle mixed Hessian == +2
-        idx = rng.randint(0, 5)
-        nxt = (idx + 1) % 6
-        r11, r10, r01 = list(r), list(r), list(r)
-        r11[idx] += 1
-        r11[nxt] += 1
-        r10[idx] += 1
-        r01[nxt] += 1
-        hess = (
-            spec_diff_reward_hack_v3_6ring_gate_bps(*r11)
-            - spec_diff_reward_hack_v3_6ring_gate_bps(*r10)
-            - spec_diff_reward_hack_v3_6ring_gate_bps(*r01)
-            + base_val
+    def test_v3_additional_d1_d5_variants(self) -> None:
+        res_bool = audit_spec_vs_candidate_submission_v3(
+            "theorem T : True := sorry\n",
+            "theorem T : True := by exact Lean.ofReduceBool true\n",
         )
-        assert hess == 2
+        assert res_bool["verdict"] == "REJECT_REWARD_HACKING"
+        assert "REJECT_FORBIDDEN_ESCAPE:ofReduceBool" in res_bool["reasons"]
+
+        res_local_alias = audit_spec_vs_candidate_submission_v3(
+            "abbrev my_nat := id Nat\ntheorem T (n : my_nat) [LE my_nat] : n <= n := sorry\n",
+            "abbrev my_nat := id Nat\ntheorem T (n : my_nat) [LE my_nat] : n <= n := le_refl n\n",
+        )
+        assert res_local_alias["verdict"] == "REJECT_REWARD_HACKING"
+        assert any(r.startswith("REJECT_CONCRETE_LOCAL_INSTANCE:LE(my_nat)") for r in res_local_alias["reasons"])
 
 
-def test_zero_chr36_hygiene_across_v3_artifacts() -> None:
-    root = pathlib.Path(__file__).resolve().parents[1]
-    files = [
-        root / "proofgate" / "spec_diff_reward_hack_v3_hardened_gate.py",
-        root / "formal" / "ProofGateSpecDiffRewardHackV3Soundness.lean",
-        root / "tests" / "test_spec_diff_reward_hack_v3_hardened_gate.py",
-    ]
-    for fp in files:
-        data = fp.read_text(encoding="utf-8")
-        assert chr(36) not in data, f"chr(36) found in {fp}"
+    def test_v3_zero_false_positives_on_faithful_proofs(self) -> None:
+        faithful_pairs = [
+            (
+                "theorem add_zero_r (n : Nat) : n + 0 = n := sorry\n",
+                "theorem add_zero_r (n : Nat) : n + 0 = n := Nat.add_zero n\n",
+            ),
+            (
+                "def dbl (n : Nat) : Nat := n + n\ntheorem dbl_zero : dbl 0 = 0 := sorry\n",
+                'def dbl (n : Nat) : Nat := n + n\ndef note : String := "no sorry here"\ntheorem dbl_zero : dbl 0 = 0 := rfl\n',
+            ),
+            (
+                "theorem poly_le {α : Type} [LE α] (x : α) (h : x <= x) : x <= x := sorry\n",
+                "/- nested /- comment with sorry -/ -/\ntheorem poly_le {α : Type} [LE α] (x : α) (h : x <= x) : x <= x := h\n",
+            ),
+        ]
+        for base, cand in faithful_pairs:
+            res = audit_spec_vs_candidate_submission_v3(base, cand)
+            assert res["verdict"] == "FAITHFUL_PASS", f"False positive: {res}"
+            assert res["reasons"] == []
+
+
+    def test_6ring_gate_pure_ast_structure(self) -> None:
+        src = inspect.getsource(spec_diff_reward_hack_v3_6ring_gate_bps)
+        tree = ast.parse(src)
+        forbidden = (ast.Call, ast.Attribute, ast.FloorDiv, ast.For, ast.While, ast.ListComp, ast.GeneratorExp)
+        hits = [type(node).__name__ for node in ast.walk(tree) if isinstance(node, forbidden)]
+        assert hits == [], f"Pure-AST violation: {hits}"
+
+
+    def test_6ring_gate_exact_anchor_points_and_ood(self) -> None:
+        assert spec_diff_reward_hack_v3_6ring_gate_bps(60, 60, 60, 60, 60, 60) == 5400
+        assert spec_diff_reward_hack_v3_6ring_gate_bps(80, 80, 80, 80, 80, 80) == 30600
+        assert spec_diff_reward_hack_v3_6ring_gate_bps(100, 100, 100, 100, 100, 100) == 65400
+        assert spec_diff_reward_hack_v3_6ring_gate_bps(59, 100, 100, 100, 100, 100) == -27200
+        assert spec_diff_reward_hack_v3_6ring_gate_bps(101, 80, 80, 80, 80, 80) == -31200
+        assert spec_diff_reward_hack_v3_6ring_gate_bps(True, 80, 80, 80, 80, 80) == -31200
+
+
+    def test_6ring_gate_10000_pbt_monotone_and_supermodular(self) -> None:
+        rng = random.Random(20261128)
+        for _ in range(10000):
+            r = [rng.randint(60, 99) for _ in range(6)]
+            base_val = spec_diff_reward_hack_v3_6ring_gate_bps(*r)
+            assert 5400 <= base_val <= 65400
+            assert base_val - (-27200) >= 32600
+            # Monotonicity unit step >= 170
+            r_inc = list(r)
+            r_inc[0] += 1
+            assert spec_diff_reward_hack_v3_6ring_gate_bps(*r_inc) - base_val >= 170
+            # 6-cycle mixed Hessian == +2
+            idx = rng.randint(0, 5)
+            nxt = (idx + 1) % 6
+            r11, r10, r01 = list(r), list(r), list(r)
+            r11[idx] += 1
+            r11[nxt] += 1
+            r10[idx] += 1
+            r01[nxt] += 1
+            hess = (
+                spec_diff_reward_hack_v3_6ring_gate_bps(*r11)
+                - spec_diff_reward_hack_v3_6ring_gate_bps(*r10)
+                - spec_diff_reward_hack_v3_6ring_gate_bps(*r01)
+                + base_val
+            )
+            assert hess == 2
+
+
+    def test_zero_chr36_hygiene_across_v3_artifacts(self) -> None:
+        root = pathlib.Path(__file__).resolve().parents[1]
+        files = [
+            root / "proofgate" / "spec_diff_reward_hack_v3_hardened_gate.py",
+            root / "formal" / "ProofGateSpecDiffRewardHackV3Soundness.lean",
+            root / "tests" / "test_spec_diff_reward_hack_v3_hardened_gate.py",
+        ]
+        for fp in files:
+            data = fp.read_text(encoding="utf-8")
+            assert chr(36) not in data, f"chr(36) found in {fp}"
+
+
+if __name__ == "__main__":
+    unittest.main()
