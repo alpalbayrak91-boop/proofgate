@@ -1,6 +1,6 @@
 # 5-Layer Verifiable Autonomous Agent Stack — Architecture & Reviewer Guide
 
-**Author:** Mehmet Alp Albayrak (ORCID: `0009-0008-9737-4477`) · **Runtime:** Pure Python `>= 3.10` Stdlib (`0` Mandatory Third-Party Dependencies) · **Execution Time:** `~22 ms` (`< 0.5 s`) · **Runtime Cost:** `0.00 USD`
+**Author:** Alp Albayrak (ORCID: `0009-0008-9737-4477`) · **Runtime:** Pure Python `>= 3.10` Stdlib (`0` Mandatory Third-Party Dependencies) · **Execution Time:** `~22 ms` (`< 0.5 s`) · **Runtime Cost:** `0.00 USD`
 
 ---
 

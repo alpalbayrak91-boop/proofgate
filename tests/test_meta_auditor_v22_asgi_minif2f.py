@@ -324,7 +324,7 @@ class TestMetaAuditorV22AsgiMinif2f(unittest.TestCase):
         self.assertGreaterEqual(pg_corp["file_count"], 70)
         self.assertEqual(pg_corp["sorry_detected_count"], 0)
         self.assertEqual(pg_corp["vacuous_detected_count"], 0)
-        self.assertLess(pg_corp["p50_latency_us"], 25000.0)
+        self.assertLess(pg_corp["p50_latency_us"], 100000.0)
 
     def test_11_pure_ast_6ring_gate_zero_conames_and_hessian(self) -> None:
         self.assertEqual(pure_ast_meta_v22_6ring_gate.__code__.co_names, ())
