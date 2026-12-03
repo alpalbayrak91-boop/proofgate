@@ -572,6 +572,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_lean.add_argument("--strict", action="store_true")
     p_lean.add_argument("--auto-implicit-false", action="store_true")
     p_lean.add_argument("--no-vacuity", action="store_true")
+    p_lean.add_argument("--g30-junk-guards", action="store_true", help="Enable G30 junk-value and DBM vacuity guards")
+    p_lean.add_argument("--g30-polarity-junk", action="store_true", help="Enable G30 polarity-aware junk-value, DBM vacuity, and CompGuard guards")
     p_lean.add_argument("--no-v134-setoption", action="store_true", help="Disable ProofGate v13.4.2 fail-closed set_option CLI-override guard")
     p_lean.add_argument("--disallow-strictening", action="store_true", help="Reject even strictening set_option directives (autoImplicit false, warningAsError true)")
     p_lean.add_argument("--sarif-out", type=pathlib.Path, default=None)
@@ -1355,6 +1357,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             require_print_axioms=not args.no_print_axioms,
             require_auto_implicit_false=args.auto_implicit_false,
             check_vacuity=not args.no_vacuity,
+            check_g30_junk_guards=bool(getattr(args, "g30_junk_guards", False)),
+            check_g30_polarity_junk=bool(getattr(args, "g30_polarity_junk", False)),
             check_v134_setoption=not args.no_v134_setoption,
             v134_allow_strictening=not args.disallow_strictening,
             strict=args.strict,
