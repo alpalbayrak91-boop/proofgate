@@ -1,3 +1,5 @@
+-- SPDX-FileCopyrightText: 2026 AlpLab Research
+-- SPDX-License-Identifier: MIT
 /-!
   ProofGate Konu Sapmasi Pre-Submit Guard v2.0 — 8-Layer Zero-Axiom Soundness (Pure-Init Lean 4.36.0).
   Eliminates the legacy custom `opaque semantic_eval` and `axiom semantic_eval_sound` escape

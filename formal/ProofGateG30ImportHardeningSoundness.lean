@@ -1,5 +1,5 @@
 -- SPDX-FileCopyrightText: 2026 AlpLab Research
--- SPDX-License-Identifier: Apache-2.0
+-- SPDX-License-Identifier: MIT
 -- ProofGate Gate 3.0 Import & Hardening v2.4 Soundness (OC-EMI-V591-D0 + G30-D0-HARD-01..06)
 -- Pure-Init Lean 4.36.0; 16/16 theorems; 0 sorryAx; 0 chr(36).
 set_option autoImplicit false
