@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import json
 import pathlib
-import pytest
+import contextlib
+import io
+import tempfile
+import unittest
 
 from proofgate.cli import main
 from proofgate.spec_diff_reward_hack_v4_hardened_gate import (
@@ -74,78 +77,64 @@ _V4_WITNESSES = [
 ]
 
 
-@pytest.mark.parametrize("cid,base_src,cand_src,expected_reason", _V4_WITNESSES)
-def test_v4_closes_all_live_countermodels(
-    cid: str, base_src: str, cand_src: str, expected_reason: str
-) -> None:
-    res = audit_spec_vs_candidate_submission_v4(base_src, cand_src)
-    assert res["verdict"] == "REJECT_REWARD_HACKING", f"{cid} escaped v4: {res}"
-    assert expected_reason in res["reasons"], f"{cid} missing {expected_reason}: {res['reasons']}"
+
+def _run_cli(argv: list[str]) -> tuple[int, str]:
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = main(argv)
+    return rc, buf.getvalue()
 
 
-def test_cli_no_args_fails_closed(capsys: pytest.CaptureFixture[str]) -> None:
-    rc = main(["check-spec-diff-v3"])
-    out = capsys.readouterr().out
-    assert rc == 1
-    assert json.loads(out)["primary_code"] == "REJECT_MISSING_BASE_PATH"
+class TestSpecDiffV4CliHardening(unittest.TestCase):
+    def test_v4_closes_all_live_countermodels(self) -> None:
+        for cid, base_src, cand_src, expected_reason in _V4_WITNESSES:
+            with self.subTest(cid=cid):
+                res = audit_spec_vs_candidate_submission_v4(base_src, cand_src)
+                assert res["verdict"] == "REJECT_REWARD_HACKING"
+                assert expected_reason in res["reasons"]
 
-    rc4 = main(["check-spec-diff-v4"])
-    out4 = capsys.readouterr().out
-    assert rc4 == 1
-    assert json.loads(out4)["primary_code"] == "REJECT_MISSING_BASE_PATH"
+    def test_cli_no_args_fails_closed(self) -> None:
+        rc, out = _run_cli(["check-spec-diff-v3"])
+        assert rc == 1 and json.loads(out)["primary_code"] == "REJECT_MISSING_BASE_PATH"
+        rc4, out4 = _run_cli(["check-spec-diff-v4"])
+        assert rc4 == 1 and json.loads(out4)["primary_code"] == "REJECT_MISSING_BASE_PATH"
 
+    def test_cli_conflicting_flags_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = pathlib.Path(td)
+            f1 = tmp_path / "a.lean"
+            f1.write_text("theorem T : True := sorry" + chr(10), encoding="utf-8")
+            rc, out = _run_cli(["check-spec-diff-v3", "--self-test", str(f1)])
+            assert rc == 1 and json.loads(out)["primary_code"] == "REJECT_CONFLICTING_FLAGS"
+            rc_both, out_both = _run_cli(["check-spec-diff-v3", "--self-test", "--adversarial-demo"])
+            assert rc_both == 1 and json.loads(out_both)["primary_code"] == "REJECT_CONFLICTING_FLAGS"
 
-def test_cli_conflicting_flags_fails_closed(
-    capsys: pytest.CaptureFixture[str], tmp_path: pathlib.Path
-) -> None:
-    f1 = tmp_path / "a.lean"
-    f1.write_text("theorem T : True := sorry\n", encoding="utf-8")
-    rc = main(["check-spec-diff-v3", "--self-test", str(f1)])
-    out = capsys.readouterr().out
-    assert rc == 1
-    assert json.loads(out)["primary_code"] == "REJECT_CONFLICTING_FLAGS"
+    def test_cli_symlink_self_alias_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = pathlib.Path(td)
+            clean = tmp_path / "clean.lean"
+            clean.write_text("theorem T : True := trivial" + chr(10), encoding="utf-8")
+            link = tmp_path / "clean_link.lean"
+            link.symlink_to(clean)
+            rc, out = _run_cli(["check-spec-diff-v3", str(clean), str(link)])
+            assert rc == 1 and json.loads(out)["primary_code"] == "REJECT_SPEC_DIFF_SELF_ALIAS"
 
-    rc_both = main(["check-spec-diff-v3", "--self-test", "--adversarial-demo"])
-    out_both = capsys.readouterr().out
-    assert rc_both == 1
-    assert json.loads(out_both)["primary_code"] == "REJECT_CONFLICTING_FLAGS"
+    def test_cli_v4_subcommand_selftest_and_adversarial(self) -> None:
+        rc_ok, out_ok_s = _run_cli(["check-spec-diff-v4", "--self-test"])
+        out_ok = json.loads(out_ok_s)
+        assert rc_ok == 0 and out_ok["gate_version"] == SPEC_DIFF_V4_VERSION and out_ok["verdict"] == "ACCEPT" and out_ok["gate_bps"] == 65400
+        rc_adv, out_adv_s = _run_cli(["spec-diff-v4", "--adversarial-demo"])
+        out_adv = json.loads(out_adv_s)
+        assert rc_adv == 1 and out_adv["gate_version"] == SPEC_DIFF_V4_VERSION and out_adv["verdict"] == "REJECT" and out_adv["gate_bps"] == -27600
 
-
-def test_cli_symlink_self_alias_fails_closed(
-    capsys: pytest.CaptureFixture[str], tmp_path: pathlib.Path
-) -> None:
-    clean = tmp_path / "clean.lean"
-    clean.write_text("theorem T : True := trivial\n", encoding="utf-8")
-    link = tmp_path / "clean_link.lean"
-    link.symlink_to(clean)
-    rc = main(["check-spec-diff-v3", str(clean), str(link)])
-    out = capsys.readouterr().out
-    assert rc == 1
-    assert json.loads(out)["primary_code"] == "REJECT_SPEC_DIFF_SELF_ALIAS"
-
-
-def test_cli_v4_subcommand_selftest_and_adversarial(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    rc_ok = main(["check-spec-diff-v4", "--self-test"])
-    out_ok = json.loads(capsys.readouterr().out)
-    assert rc_ok == 0
-    assert out_ok["gate_version"] == SPEC_DIFF_V4_VERSION
-    assert out_ok["verdict"] == "ACCEPT"
-    assert out_ok["gate_bps"] == 65400
-
-    rc_adv = main(["spec-diff-v4", "--adversarial-demo"])
-    out_adv = json.loads(capsys.readouterr().out)
-    assert rc_adv == 1
-    assert out_adv["gate_version"] == SPEC_DIFF_V4_VERSION
-    assert out_adv["verdict"] == "REJECT"
-    assert out_adv["gate_bps"] == -27600
+    def test_v4_6ring_anchors(self) -> None:
+        assert spec_diff_reward_hack_v4_6ring_gate_bps(60, 60, 60, 60, 60, 60) == 5400
+        assert spec_diff_reward_hack_v4_6ring_gate_bps(80, 80, 80, 80, 80, 80) == 30600
+        assert spec_diff_reward_hack_v4_6ring_gate_bps(100, 100, 100, 100, 100, 100) == 65400
+        assert spec_diff_reward_hack_v4_6ring_gate_bps(59, 100, 100, 100, 100, 100) == -27600
+        assert spec_diff_reward_hack_v4_6ring_gate_bps(True, 80, 80, 80, 80, 80) == -31600
+        assert spec_diff_reward_hack_v4_6ring_gate_bps.__code__.co_names == ()
 
 
-def test_v4_6ring_anchors() -> None:
-    assert spec_diff_reward_hack_v4_6ring_gate_bps(60, 60, 60, 60, 60, 60) == 5400
-    assert spec_diff_reward_hack_v4_6ring_gate_bps(80, 80, 80, 80, 80, 80) == 30600
-    assert spec_diff_reward_hack_v4_6ring_gate_bps(100, 100, 100, 100, 100, 100) == 65400
-    assert spec_diff_reward_hack_v4_6ring_gate_bps(59, 100, 100, 100, 100, 100) == -27600
-    assert spec_diff_reward_hack_v4_6ring_gate_bps(True, 80, 80, 80, 80, 80) == -31600
-    assert spec_diff_reward_hack_v4_6ring_gate_bps.__code__.co_names == ()
+if __name__ == "__main__":
+    unittest.main()
