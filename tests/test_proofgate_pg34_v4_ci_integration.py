@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 AlpLab Research
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Integration and adversarial tests for ProofGate PG-34 v4.0 (IS-AGUGILO-0AC3ED):
 - lean_gate.py nativeEqTrue / decide +native / _native axiom / m!/s! interp guard
 - cli.py pg34-v4 --paranoid cache key, CLI invocation, 5-kernel quorum & SARIF v2.1.0

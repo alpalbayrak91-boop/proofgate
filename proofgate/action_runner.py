@@ -8,7 +8,7 @@ import pathlib
 from typing import List, Optional, Sequence, Tuple
 
 from .cli import main as cli_main
-from .spec_diff_reward_hack_gate import audit_spec_vs_candidate_submission
+from .spec_diff_reward_hack_v4_hardened_gate import audit_spec_vs_candidate_submission_v4 as audit_spec_vs_candidate_submission
 
 ALLOWED_ACTION_MODES = frozenset({
     "check-lean",
@@ -21,7 +21,15 @@ ALLOWED_ACTION_MODES = frozenset({
     "check-sfdr-v210",
     "check-pg34-ci-v2",
     "diff-lean",
+    "check-spec-diff-v3",
+    "spec-diff-v3",
+    "check-spec-diff-v4",
+    "spec-diff-v4",
     "spec-diff",
+    "check-spec-diff-v3",
+    "spec-diff-v3",
+    "check-spec-diff-v4",
+    "spec-diff-v4",
     "merkle-root",
     "slsa-attest",
     "eval-agents",
@@ -82,6 +90,10 @@ SARIF_OUT_MODES = frozenset({
     "check-sfdr-v210",
     "check-pg34-ci-v2",
     "diff-lean",
+    "check-spec-diff-v3",
+    "spec-diff-v3",
+    "check-spec-diff-v4",
+    "spec-diff-v4",
     "check-harness-rpc-durable",
     "check-g46-guardaware",
     "check-v270-bartleby",
@@ -226,7 +238,7 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         if sarif_out:
             repor_st_args.extend(["--sarif-out", sarif_out])
         return _invoke_cli_safe(repor_st_args)
-    if mode in ("check-g46-guardaware", "check-lean-v3", "check-v270-bartleby", "tvg-audit", "heat-vendi-audit", "check-g72", "check-g96", "g96", "check-decl-axiom-parity", "check-ast-ffsm", "ast-ffsm", "check-lsvas", "lsvas", "check-compass-g31", "compass-g31", "g31", "check-rover-tw4", "rover-tw4", "tw4-dp", "check-loader-vacuous-skip", "loader-vacuous-skip", "lgv-audit", "check-meta-v2", "meta-v2", "check-dr47", "check-lean-deadend", "scan-lean-deadend", "lean-deadend", "check-bha-whittle", "bha-whittle", "check-g67", "check-packhallu", "g67", "packhallu", "eval-agents", "check-agent-eval-v3", "agent-eval-v3") and target == "--self-test":
+    if mode in ("check-g46-guardaware", "check-lean-v3", "check-v270-bartleby", "tvg-audit", "heat-vendi-audit", "check-g72", "check-g96", "g96", "check-decl-axiom-parity", "check-ast-ffsm", "ast-ffsm", "check-lsvas", "lsvas", "check-compass-g31", "compass-g31", "g31", "check-rover-tw4", "rover-tw4", "tw4-dp", "check-loader-vacuous-skip", "loader-vacuous-skip", "lgv-audit", "check-meta-v2", "meta-v2", "check-dr47", "check-lean-deadend", "scan-lean-deadend", "lean-deadend", "check-spec-diff-v3", "spec-diff-v3", "check-spec-diff-v4", "spec-diff-v4", "check-bha-whittle", "bha-whittle", "check-g67", "check-packhallu", "g67", "packhallu", "eval-agents", "check-agent-eval-v3", "agent-eval-v3") and target == "--self-test":
         st_args: List[str] = [mode, "--self-test", "--format", fmt]
         if sarif_out:
             st_args.extend(["--sarif-out", sarif_out])
@@ -253,7 +265,7 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if res.get("verdict") == "FAITHFUL_PASS" else 1
 
     args: List[str] = ["check-ast" if mode == "check-ast-v3" else mode]
-    if mode == "diff-lean":
+    if mode in ("diff-lean", "check-spec-diff-v3", "spec-diff-v3", "check-spec-diff-v4", "spec-diff-v4"):
         if not base_path:
             return _reject_json("REJECT_MISSING_BASE_PATH", "INPUT_BASE_PATH is required for diff-lean")
         args.extend([base_path, target])

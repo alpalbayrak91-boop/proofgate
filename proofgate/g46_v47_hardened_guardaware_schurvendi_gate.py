@@ -25,7 +25,7 @@ Paired with Pure-Init Lean 4.36.0 soundness suite:
   formal/ProofGateG46V47HardenedSoundness.lean (18/18 #print axioms, 0 sorryAx, --trust=0).
 Wired into CLI (`proofgate check-g46-guardaware`) and Cloud Run HTTP
 (`/v1/audit/g46-guardaware`, `/v1/audit/g46-guardaware/sarif`, `/v1/audit/g46-guardaware/health`).
-SPDX-License-Identifier: Apache-2.0
+SPDX-License-Identifier: MIT
 """
 from __future__ import annotations
 

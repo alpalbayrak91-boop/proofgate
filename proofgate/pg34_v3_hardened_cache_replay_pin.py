@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 AlpLab Research
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """ProofGate PG-34 v3 / v3.1 — Hardened Certified .olean Cache, CLI Invocation,
 Wrapper-Unrolled PR Workflow Flag Guard, Live .olean Replay Manifest,
 Transitive Extracted-Change Replay Closure, Cycle/Digest Fail-Closed,

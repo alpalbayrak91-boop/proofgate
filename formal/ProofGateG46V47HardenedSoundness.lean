@@ -7,7 +7,7 @@ Closes G46-V47-D1..D5 and KONU-3 Counter-Model Defects G46-V471-CM1..CM6:
   D4 / CM5: Zero-dunder CPython [-5..105] singleton 5-slot supermodular gate & biconditional verdict parity
   D5 / CM6: Fixed-point 16-round iterative-decode SARIF URI canonicalizer blocking residual percent-encoding
   CM3: Parenthesized zero division, multiline True target & binder False premise fail-closed rejection
-SPDX-License-Identifier: Apache-2.0
+SPDX-License-Identifier: MIT
 -/
 
 set_option autoImplicit false

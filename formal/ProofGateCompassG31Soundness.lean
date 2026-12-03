@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT
 -- SPDX-FileCopyrightText: 2026 AlpLab Research
--- SPDX-License-Identifier: Apache-2.0
+-- SPDX-License-Identifier: MIT
 -- ProofGate Gate 3.1 (G31) v2 Pure-Init Lean 4.36.0 Zero-Axiom Soundness Proof
 -- Closes G30-D1..D6 + 5-Ring Cyclic Supermodular Readiness Gate (24 theorems, 0 sorry, 0 axioms).
 

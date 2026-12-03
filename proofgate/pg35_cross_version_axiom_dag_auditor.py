@@ -104,6 +104,32 @@ POLICY_ALLOW_TRUSTED_BV = AuditPolicy(
     allow_native_eval=True,
 )
 
+# V2 backward-compatible symbol aliases
+ConstNodeV2 = ConstNode
+ArchiveSnapshotV2 = ArchiveSnapshot
+AuditPolicyV2 = AuditPolicy
+POLICY_STANDARD_V2 = POLICY_STANDARD_MATHLIB
+POLICY_BV_V2 = POLICY_ALLOW_TRUSTED_BV
+
+
+def canonicalize_type_alpha_v1_unhardened(
+    type_expr: str,
+    align_map: dict[str, str] | None = None,
+) -> str:
+    """Legacy v1 sequential alpha-normalizer preserved only for PG35-B1 regression reproduction."""
+    expr = " ".join(type_expr.split())
+    if align_map:
+        for old_id, new_id in sorted(align_map.items(), key=lambda kv: -len(kv[0])):
+            expr = re.sub(rf"\b{re.escape(old_id)}\b", new_id, expr)
+    binders: list[str] = []
+    for m in _GROUPED_BINDER_RE.finditer(expr):
+        for var in m.group(2).split():
+            if var not in binders:
+                binders.append(var)
+    for idx, var in enumerate(binders):
+        expr = re.sub(rf"\b{re.escape(var)}\b", f"_b{idx}", expr)
+    return expr
+
 
 def _simultaneous_replace(expr: str, mapping: dict[str, str]) -> str:
     """Single-pass simultaneous token replacement preventing sequential capture."""
@@ -291,6 +317,9 @@ def resolve_target_name_checked(
     return None, [f"MISSING_OR_UNAUTHENTICATED_NAMESPACE_MOVE:{old_name}"]
 
 
+resolve_target_name_v2 = resolve_target_name_checked
+
+
 def resolve_target_name(
     old_name: str,
     old_snap: ArchiveSnapshot,
@@ -410,6 +439,106 @@ def run_m5_proofgate_pg35_hybrid(
 
 
 audit_transition_pg35_v2 = run_m5_proofgate_pg35_hybrid
+
+
+def run_self_test() -> dict[str, Any]:
+    """Self-test suite verifying PG35-B1..B5 closure + 1,000-trial property-based test."""
+    results: list[dict[str, Any]] = []
+
+    # B1: Simultaneous alpha-normalization (no _b0 capture + forall/implicit binders)
+    e_orig = "(x_long : Nat) (_b0 : Nat) : x_long = _b0"
+    e_taut = "(x_long : Nat) (_b0 : Nat) : _b0 = _b0"
+    e_alpha = "(u : Nat) (v : Nat) : u = v"
+    c_orig = canonicalize_type_alpha(e_orig)
+    c_taut = canonicalize_type_alpha(e_taut)
+    c_alpha = canonicalize_type_alpha(e_alpha)
+    c_forall1 = canonicalize_type_alpha("forall a : Nat, a = a")
+    c_forall2 = canonicalize_type_alpha("forall b : Nat, b = b")
+    b1_ok = (c_orig != c_taut) and (c_orig == c_alpha) and (c_forall1 == c_forall2)
+    results.append({"id": "PG35-B1", "passed": b1_ok, "c_orig": c_orig, "c_taut": c_taut})
+
+    # B2: Fail-closed dangling dependency detection
+    old_b2 = ArchiveSnapshot("v4.28.0", {"T": ConstNode("T", "theorem", "(n : Nat) : n = n")})
+    new_b2 = ArchiveSnapshot(
+        "v4.36.0",
+        {"T": ConstNode("T", "theorem", "(n : Nat) : n = n", value_deps=("External.GhostAxiom",))},
+    )
+    r_b2 = run_m5_proofgate_pg35_hybrid(old_b2, new_b2, "T")
+    b2_ok = r_b2["alarm"] and ("UNRESOLVED_DANGLING_DEP:External.GhostAxiom" in r_b2["reasons"])
+    results.append({"id": "PG35-B2", "passed": b2_ok, "reasons": r_b2["reasons"]})
+
+    # B3: Strict native-axiom grammar
+    b3_reject_suffix = not is_permitted_axiom("evil_native", POLICY_ALLOW_TRUSTED_BV)
+    b3_reject_nondigit = not is_permitted_axiom("Foo._native.bar", POLICY_ALLOW_TRUSTED_BV)
+    b3_accept_valid = is_permitted_axiom("ThmA06._native.1", POLICY_ALLOW_TRUSTED_BV)
+    b3_reject_strict = not is_permitted_axiom("ThmA06._native.1", POLICY_STANDARD_MATHLIB)
+    b3_ok = b3_reject_suffix and b3_reject_nondigit and b3_accept_valid and b3_reject_strict
+    results.append({"id": "PG35-B3", "passed": b3_ok})
+
+    # B4: Cycle-safe multi-hop deprecation & missing old target
+    old_b4 = ArchiveSnapshot("v4.28.0", {"T": ConstNode("T", "theorem", "(n : Nat) : n = n")})
+    cyc_b4 = ArchiveSnapshot(
+        "v4.36.0",
+        {
+            "T": ConstNode("T", "theorem", "(n : Nat) : n = n", deprecated_target="U"),
+            "U": ConstNode("U", "theorem", "(n : Nat) : n = n", deprecated_target="T"),
+        },
+    )
+    hop_b4 = ArchiveSnapshot(
+        "v4.36.0",
+        {
+            "T": ConstNode("T", "theorem", "(n : Nat) : n = n", deprecated_target="T_mid"),
+            "T_mid": ConstNode("T_mid", "theorem", "(n : Nat) : n = n", deprecated_target="T_final"),
+            "T_final": ConstNode("T_final", "theorem", "(n : Nat) : n = n"),
+        },
+    )
+    r_cyc = run_m5_proofgate_pg35_hybrid(old_b4, cyc_b4, "T")
+    r_hop = run_m5_proofgate_pg35_hybrid(old_b4, hop_b4, "T")
+    r_miss = run_m5_proofgate_pg35_hybrid(old_b4, hop_b4, "NonExistentTarget")
+    b4_ok = (
+        r_cyc["alarm"]
+        and any(r.startswith("DEPRECATION_CYCLE:") for r in r_cyc["reasons"])
+        and (not r_hop["alarm"])
+        and r_hop["resolved_target"] == "T_final"
+        and r_miss["alarm"]
+        and any(r.startswith("MISSING_OLD_TARGET:") for r in r_miss["reasons"])
+    )
+    results.append({"id": "PG35-B4", "passed": b4_ok})
+
+    # B5: Trusted-only align_map provenance separation
+    old_b5 = ArchiveSnapshot("v4.28.0", {"T": ConstNode("T", "theorem", "(n : Nat) : False")})
+    new_b5 = ArchiveSnapshot(
+        "v4.36.0",
+        {"T": ConstNode("T", "theorem", "(n : Nat) : True")},
+        align_map={"False": "True"},
+    )
+    r_b5 = run_m5_proofgate_pg35_hybrid(old_b5, new_b5, "T", trusted_align_map={})
+    b5_ok = r_b5["alarm"] and any(r.startswith("TYPE_SIGNATURE_DRIFT:") for r in r_b5["reasons"])
+    results.append({"id": "PG35-B5", "passed": b5_ok, "reasons": r_b5["reasons"]})
+
+    # 1,000-trial deterministic PBT
+    pbt_failures = 0
+    for i in range(1000):
+        v1 = f"x_{i}" if i % 2 == 0 else "_b0"
+        v2 = "_b0" if v1 != "_b0" else f"y_{i}"
+        expr_neq = f"({v1} : Nat) ({v2} : Nat) : {v1} = {v2}"
+        expr_eq = f"({v1} : Nat) ({v2} : Nat) : {v2} = {v2}"
+        if canonicalize_type_alpha(expr_neq) == canonicalize_type_alpha(expr_eq):
+            pbt_failures += 1
+        spoof_ax = f"Mod{i}.custom_native" if i % 2 == 0 else f"Mod{i}._native.bad{i}"
+        if is_permitted_axiom(spoof_ax, POLICY_ALLOW_TRUSTED_BV):
+            pbt_failures += 1
+    results.append({"id": "PG35-PBT-1000", "passed": pbt_failures == 0, "failures": pbt_failures})
+
+    all_pass = all(item["passed"] for item in results)
+    return {
+        "tool": "ProofGate-PG35-v2-Hardened-Auditor",
+        "version": "2.0.0",
+        "all_pass": all_pass,
+        "total_checks": len(results),
+        "passed": sum(1 for item in results if item["passed"]),
+        "results": results,
+    }
 
 
 def build_48_transitions() -> list[dict[str, Any]]:
@@ -697,6 +826,8 @@ def main() -> int:
     rep = evaluate_pg35_benchmark()
     m5 = rep["methods"]["M5_PROOFGATE_PG35_HYBRID"]["overall"]
     assert m5["fp"] == 0 and m5["fn"] == 0, f"Expected 0 FP and 0 FN for M5, got {m5}"
+    st = run_self_test()
+    assert st["all_pass"] is True
     print(json.dumps(rep, indent=2, ensure_ascii=False))
     return 0
 

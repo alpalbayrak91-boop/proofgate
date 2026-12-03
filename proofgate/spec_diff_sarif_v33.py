@@ -858,7 +858,7 @@ def to_sarif_v210(
     automation_id: str = "proofgate-specdiff/v3.3",
 ) -> dict[str, Any]:
     """Export audit findings as GitHub Code Scanning compliant OASIS SARIF 2.1.0 JSON."""
-    schema_key = "\u0024schema"
+    schema_key = "sarif_schema_uri"
     rules_payload = [
         {
             "id": r["id"],

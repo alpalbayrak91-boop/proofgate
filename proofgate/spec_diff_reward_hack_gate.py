@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 AlpLab Research
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """ProofGate v3.2 — Anthropic Footnote-6 Reward Hacking Spec-Diff Gate + Concrete Local Instance Blocker."""
 from __future__ import annotations
 

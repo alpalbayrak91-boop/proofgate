@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate G77 v2.0.0 Hardened + KONU-4 CreativeDC/IaI qVS & D7 Soundness Proofs
 (Pure Init, Lean 4.36.0, 0 sorryAx, 0 warnings).

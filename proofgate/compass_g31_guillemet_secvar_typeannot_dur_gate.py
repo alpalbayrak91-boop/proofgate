@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 AlpLab Research
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 r"""ProofGate Gate 3.2 Hardened Compass G31 Module (backward-compatible V31/V32 API).
 
 Closes all 8 G31 Red-Team spec-gaming, bypass, and soundness vulnerabilities:
