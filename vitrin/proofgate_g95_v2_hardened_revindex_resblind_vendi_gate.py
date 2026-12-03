@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G95 v2.0.0 Hardened (v2.1 Red-Team Patch): Compiled-Index Safe Pruning, Resolution
 Blind-Spot Power Gate, EngineTailor Protected Acceptance Plane, Raw/Interpolated/Char-Safe Lean 4
 Lexer & Hardened Python AST Purity, Adaptive Jacobi Schur-PSD Quality-Gated Vendi Audit,

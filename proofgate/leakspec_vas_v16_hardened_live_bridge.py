@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 AlpLab Research
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """ProofGate v1.7.0 Hardened LeakSpec-VAS_q + Sun-Wang Closed e-BH + Fenwick Online e-LOND Live Bridge & CLI.
 
 Closes all 6 structural soundness defects (LSVAS-V16-D1..D6) from v1.5.0

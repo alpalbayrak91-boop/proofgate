@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 AlpLab Research
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """ProofGate LeakSpec-OptEqSat Joint CI Bridge v2.0.0 (Hardened Closure for LSCI-V2-D1..D6).
 
 Closes all 6 structural soundness defects reproduced on

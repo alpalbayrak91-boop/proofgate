@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Red-Team Counterexample & Regression Suite for ProofGate G95 v2.1 Hardening (FLEX-202611300542-02D872).
 
 Covers 6 new structural bypass families (G95-V2-B1..B6, 16 counterexamples) found against G95 v2.0.0

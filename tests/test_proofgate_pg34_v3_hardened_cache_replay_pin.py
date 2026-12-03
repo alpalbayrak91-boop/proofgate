@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 AlpLab Research
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 import contextlib
 import hashlib
 import io

@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGate G95 v2.1.0 Red-Team Hardening Formal Soundness Kernel (Pure Init, zero external imports).
 Formally proves closure of 6 red-team bypass families (G95-V2-B1..B6) discovered against G95 v2.0.0:
