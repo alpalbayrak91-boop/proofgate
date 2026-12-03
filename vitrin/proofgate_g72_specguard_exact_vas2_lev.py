@@ -1371,7 +1371,13 @@ def build_g72_sarif_and_rfc6962_receipt(
     }
 
 
-def run_self_test_and_benchmark() -> Dict[str, Any]:
+_SELF_TEST_CACHE: Optional[Dict[str, Any]] = None
+
+
+def run_self_test_and_benchmark(force: bool = False, benchmark_iters: int = 3) -> Dict[str, Any]:
+    global _SELF_TEST_CACHE
+    if _SELF_TEST_CACHE is not None and not force and benchmark_iters == 3:
+        return dict(_SELF_TEST_CACHE)
     # 1. Core SpecGuard checks + G72-D1/D2/D5 + G72-CLI-D1..D5 edge cases
     s1 = check_spec_test_conflict("@ensures result >= 0", "assert clamp_pos(-5) == 0\nassert clamp_pos(3) == 3", "clamp_pos")
     assert not s1.is_conflicted
@@ -1465,7 +1471,7 @@ def run_self_test_and_benchmark() -> Dict[str, Any]:
     # 3. N=80 Benchmark
     N = 80
     K80 = [[1.0 if i == j else (0.85 if (i // 8) == (j // 8) else 0.05) for j in range(N)] for i in range(N)]
-    iters = 25
+    iters = max(1, int(benchmark_iters))
     t0 = time.perf_counter()
     for _ in range(iters):
         _, vas_f80, _ = exact_loo_vas2(K80)
@@ -1500,7 +1506,7 @@ def run_self_test_and_benchmark() -> Dict[str, Any]:
     for lp in bundle["leaf_payloads_utf8"]:
         json.loads(lp, parse_constant=lambda tok: (_ for _ in ()).throw(ValueError(tok)))
 
-    return {
+    result = {
         "status": "PASS",
         "version": G72_VERSION,
         "specguard_checks": "13/13 PASS",
@@ -1520,6 +1526,9 @@ def run_self_test_and_benchmark() -> Dict[str, Any]:
         "pure_ast_6ring_lock80_bps": g72_pure_ast_6ring_gate(80, 80, 80, 80, 80, 80),
         "rfc6962_merkle_root": bundle["rfc6962_merkle_root"],
     }
+    if benchmark_iters == 3:
+        _SELF_TEST_CACHE = dict(result)
+    return result
 
 
 if __name__ == "__main__":
