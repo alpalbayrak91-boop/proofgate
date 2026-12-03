@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """
 Unit Tests for ProofGate G5.8 Erdos #714 (n=16..20), IS-AMULAYI-E22393 & IS-BLG-228755D5
 =========================================================================================
