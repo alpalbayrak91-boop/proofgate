@@ -1,5 +1,3 @@
-# SPDX-FileCopyrightText: 2026 Alp Albayrak
-# SPDX-License-Identifier: MIT
 """ProofGate RFC 6962 Lean4 .olean Merkle Tree, RFC 8032 Ed25519, and CHRONO-HYPERMEM Cross-Check.
 
 Zero external dependencies (Python 3.11+ stdlib only).
@@ -8,12 +6,8 @@ Implements:
   2. RFC 6962 Section 2.1.1 Inclusion Proof generation and RFC 9162 Section 2.1.3.2 verification.
   3. RFC 6962 Section 2.1.2 Consistency Proof generation and RFC 9162 Section 2.1.4.2 verification.
   4. RFC 8032 Pure-Python Ed25519 signing/verification (interoperable with WebCrypto API Ed25519).
-  5. OP-K4-ODD-BATCH-SUBGROUP-STREAM-MERKLE-V71 guard:
-     - [L]A == O prime-subgroup key admission (blocks E[8] and A0 + T_k coset-torsion splits).
-     - z_i |= 1 odd-scalar 4-bit windowed Pippenger MSM cofactorless batch verification.
-     - StreamingDyadicFrontier append-only RFC 6962/9162 dyadic peak automaton.
-  6. Lean4 .olean SHA-256 leaf builder and Signed Tree Head (STH) attestation.
-  7. CHRONO-HYPERMEM t=0 (generation) vs t=1 (verification) dual-epoch cross-check gate.
+  5. Lean4 .olean SHA-256 leaf builder and Signed Tree Head (STH) attestation.
+  6. CHRONO-HYPERMEM t=0 (generation) vs t=1 (verification) dual-epoch cross-check gate.
 """
 
 from __future__ import annotations
@@ -56,26 +50,13 @@ def hash_children(left: bytes, right: bytes) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# Pure-Python RFC 8032 Ed25519 + OP-K4-ODD-BATCH-SUBGROUP-STREAM-MERKLE-V71
+# Pure-Python RFC 8032 Ed25519 (WebCrypto API Interoperable)
 # ---------------------------------------------------------------------------
 _P = (1 << 255) - 19
 _L = (1 << 252) + 27742317777372353535851937790883648493
 _D = (-121665 * pow(121666, _P - 2, _P)) % _P
 _SQRT_M1 = pow(2, (_P - 1) // 4, _P)
 _BY = (4 * pow(5, _P - 2, _P)) % _P
-
-ED25519_TORSION8_HEX: Tuple[str, ...] = (
-    "0100000000000000000000000000000000000000000000000000000000000000",
-    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
-    "0000000000000000000000000000000000000000000000000000000000000000",
-    "0000000000000000000000000000000000000000000000000000000000000080",
-    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
-    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
-    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
-    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
-)
-
-_SUBGROUP_KEY_CACHE: Dict[bytes, bool] = {}
 
 
 def _recover_x(y: int, sign: int) -> Optional[int]:
@@ -118,19 +99,6 @@ def _point_add(
     return ((e * f) % _P, (g * h) % _P, (f * g) % _P, (e * h) % _P)
 
 
-def _point_double(pt: Tuple[int, int, int, int]) -> Tuple[int, int, int, int]:
-    x1, y1, z1, _ = pt
-    a = (x1 * x1) % _P
-    b = (y1 * y1) % _P
-    c = (2 * z1 * z1) % _P
-    h = (a + b) % _P
-    xy = (x1 + y1) % _P
-    e = (h - xy * xy) % _P
-    g = (a - b) % _P
-    f = (c + g) % _P
-    return ((e * f) % _P, (g * h) % _P, (f * g) % _P, (e * h) % _P)
-
-
 def _scalar_mult(
     scalar: int, point: Tuple[int, int, int, int]
 ) -> Tuple[int, int, int, int]:
@@ -140,40 +108,9 @@ def _scalar_mult(
     while s > 0:
         if s & 1:
             acc = _point_add(acc, addend)
-        addend = _point_double(addend)
+        addend = _point_add(addend, addend)
         s >>= 1
     return acc
-
-
-def pippenger_msm_128(
-    points: Sequence[Tuple[int, int, int, int]], scalars128: Sequence[int]
-) -> Tuple[int, int, int, int]:
-    """4-bit windowed Pippenger multi-scalar multiplication for 128-bit batch weights."""
-    total = _NEUTRAL_POINT
-    for win in range(31, -1, -1):
-        if win < 31:
-            total = _point_double(_point_double(_point_double(_point_double(total))))
-        shift = win * 4
-        buckets: List[Optional[Tuple[int, int, int, int]]] = [None] * 16
-        for pt, sc in zip(points, scalars128):
-            nib = (sc >> shift) & 0xF
-            if nib:
-                prev = buckets[nib]
-                buckets[nib] = _point_add(prev, pt) if prev is not None else pt
-        running = _NEUTRAL_POINT
-        win_sum = _NEUTRAL_POINT
-        for b in range(15, 0, -1):
-            bpt = buckets[b]
-            if bpt is not None:
-                running = _point_add(running, bpt)
-            win_sum = _point_add(win_sum, running)
-        total = _point_add(total, win_sum)
-    return total
-
-
-def _is_identity(pt: Tuple[int, int, int, int]) -> bool:
-    x, y, z, _ = pt
-    return (x % _P) == 0 and ((y - z) % _P) == 0
 
 
 def _point_equal(
@@ -216,20 +153,6 @@ def _clamp_scalar(first_32: bytes) -> int:
     return int.from_bytes(arr, "little")
 
 
-def verify_prime_subgroup_key(public_key: bytes) -> bool:
-    """Certify A in G_L minus {O} via [L]A == O: blocks E[8] and A0 + T_k coset-torsion keys."""
-    if len(public_key) != 32:
-        return False
-    cached = _SUBGROUP_KEY_CACHE.get(public_key)
-    if cached is not None:
-        return cached
-    pt = _decode_point(public_key)
-    ok = pt is not None and (not _is_identity(pt)) and _is_identity(_scalar_mult(_L, pt))
-    if len(_SUBGROUP_KEY_CACHE) < 1024:
-        _SUBGROUP_KEY_CACHE[public_key] = ok
-    return ok
-
-
 def ed25519_generate_seed() -> bytes:
     """Generate a cryptographically random 32-byte Ed25519 private seed."""
     return secrets.token_bytes(32)
@@ -260,14 +183,12 @@ def ed25519_sign(seed: bytes, message: bytes) -> bytes:
 
 
 def ed25519_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
-    """Verify RFC 8032 Ed25519 signature with [L]A == O prime-subgroup key admission."""
+    """Verify RFC 8032 Ed25519 signature against 32-byte raw public key."""
     if len(public_key) != 32 or len(signature) != 64:
         return False
     r_enc = signature[:32]
     s = int.from_bytes(signature[32:], "little")
     if s >= _L:
-        return False
-    if not verify_prime_subgroup_key(public_key):
         return False
     a_pt = _decode_point(public_key)
     r_pt = _decode_point(r_enc)
@@ -277,123 +198,6 @@ def ed25519_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
     lhs = _scalar_mult(s, _BASE_POINT)
     rhs = _point_add(r_pt, _scalar_mult(k, a_pt))
     return _point_equal(lhs, rhs)
-
-
-def verify_subgroup_odd_scalar_batch(
-    items: Sequence[Tuple[bytes, bytes, bytes]],
-    custom_weights: Optional[Sequence[int]] = None,
-    enforce_odd_weights: bool = True,
-    enforce_subgroup_key: bool = True,
-    use_cofactor_8: bool = False,
-) -> bool:
-    """OP-K4-ODD-BATCH-SUBGROUP-STREAM-MERKLE-V71 subgroup-certified cofactorless batch verifier.
-
-    Enforces [L]A == O prime-subgroup admission on all distinct public keys and
-    odd 128-bit batch weights z_i = 2*u_i + 1 with 4-bit windowed Pippenger MSM.
-    """
-    if not items:
-        return True
-    lhs_scalar = 0
-    r_pts: List[Tuple[int, int, int, int]] = []
-    z_list: List[int] = []
-    key_acc: Dict[bytes, List[Any]] = {}
-
-    for idx, (pub32, msg, sig64) in enumerate(items):
-        if len(pub32) != 32 or len(sig64) != 64:
-            return False
-        r_bytes = sig64[:32]
-        s = int.from_bytes(sig64[32:], "little")
-        if s >= _L:
-            return False
-        r_pt = _decode_point(r_bytes)
-        if r_pt is None:
-            return False
-        entry = key_acc.get(pub32)
-        if entry is None:
-            if enforce_subgroup_key and not verify_prime_subgroup_key(pub32):
-                return False
-            a_pt = _decode_point(pub32)
-            if a_pt is None:
-                return False
-            entry = [a_pt, 0]
-            key_acc[pub32] = entry
-        k = int.from_bytes(hashlib.sha512(r_bytes + pub32 + msg).digest(), "little") % _L
-        if custom_weights is not None:
-            z = int(custom_weights[idx])
-        else:
-            z_seed = hashlib.sha256(
-                ("ODD-BATCH-V71-" + str(idx)).encode("ascii") + r_bytes + pub32
-            ).digest()
-            z = int.from_bytes(z_seed[:16], "little")
-        if enforce_odd_weights:
-            z |= 1
-        elif z == 0:
-            z = 1
-        lhs_scalar = (lhs_scalar + z * s) % _L
-        r_pts.append(r_pt)
-        z_list.append(z)
-        entry[1] = (entry[1] + z * k) % _L
-
-    rhs = _scalar_mult(z_list[0], r_pts[0]) if len(r_pts) == 1 else pippenger_msm_128(r_pts, z_list)
-    for a_pt, sc_sum in key_acc.values():
-        rhs = _point_add(rhs, _scalar_mult(sc_sum, a_pt))
-    lhs = _scalar_mult(lhs_scalar, _BASE_POINT)
-    if use_cofactor_8:
-        lhs = _point_double(_point_double(_point_double(lhs)))
-        rhs = _point_double(_point_double(_point_double(rhs)))
-    return _point_equal(lhs, rhs)
-
-
-# ---------------------------------------------------------------------------
-# Streaming Dyadic-Peak RFC 6962 / RFC 9162 Automaton
-# ---------------------------------------------------------------------------
-class StreamingDyadicFrontier:
-    """Append-only RFC 6962/9162 dyadic peak automaton emitting exact roots in popcount(t-1) hashes."""
-
-    def __init__(self) -> None:
-        self.peaks: List[Tuple[int, bytes]] = []
-        self.size: int = 0
-        self.permanent_hashes: int = 0
-        self.ephemeral_fold_hashes: int = 0
-
-    def append_leaf_hash(self, leaf_hash32: bytes) -> Tuple[bytes, int, int]:
-        if len(leaf_hash32) != 32:
-            raise ValueError("leaf_hash32 must be 32 bytes")
-        carry = leaf_hash32
-        span = 1
-        perm_step = 0
-        while self.peaks and self.peaks[-1][0] == span:
-            _, left_hash = self.peaks.pop()
-            carry = hash_children(left_hash, carry)
-            span <<= 1
-            perm_step += 1
-        self.peaks.append((span, carry))
-        self.size += 1
-        self.permanent_hashes += perm_step
-
-        acc = self.peaks[-1][1]
-        ephem_step = 0
-        for idx in range(len(self.peaks) - 2, -1, -1):
-            acc = hash_children(self.peaks[idx][1], acc)
-            ephem_step += 1
-        self.ephemeral_fold_hashes += ephem_step
-        return acc, perm_step, ephem_step
-
-    def append_leaf_payload(self, leaf_payload: bytes) -> Tuple[bytes, int, int]:
-        return self.append_leaf_hash(hash_leaf(leaf_payload))
-
-    @property
-    def root(self) -> bytes:
-        if not self.peaks:
-            return EMPTY_TREE_HASH
-        acc = self.peaks[-1][1]
-        for idx in range(len(self.peaks) - 2, -1, -1):
-            acc = hash_children(self.peaks[idx][1], acc)
-        return acc
-
-    @property
-    def root_hex(self) -> str:
-        return self.root.hex()
 
 
 # ---------------------------------------------------------------------------
@@ -697,19 +501,6 @@ def sign_tree_head(
     )
 
 
-def verify_sth_batch(sths: Sequence[SignedTreeHead]) -> bool:
-    """Batch-verify a sequence of SignedTreeHead records via OP-K4-ODD-BATCH-SUBGROUP-STREAM-MERKLE-V71."""
-    items: List[Tuple[bytes, bytes, bytes]] = []
-    for sth in sths:
-        try:
-            pub = bytes.fromhex(sth.public_key_hex)
-            sig = bytes.fromhex(sth.signature_hex)
-        except ValueError:
-            return False
-        items.append((pub, sth.message_bytes(), sig))
-    return verify_subgroup_odd_scalar_batch(items)
-
-
 @dataclass(frozen=True)
 class ChronoCrossCheckResult:
     accepted: bool
@@ -727,33 +518,23 @@ def verify_chrono_hypermem_cross_check(
 ) -> ChronoCrossCheckResult:
     """Cross-check CHRONO-HYPERMEM t=0 (generation) and t=1 (verification) Merkle roots.
 
-    Enforces Okafor SoK properties (Transparency, Validity, Separation) and
-    OP-K4-ODD-BATCH-SUBGROUP-STREAM-MERKLE-V71 prime-subgroup admission fail-closed:
+    Enforces Okafor SoK properties (Transparency, Validity, Separation) fail-closed:
       - pinned_t0_root_hex matches sth_t0 (blocks backdating / split-view equivocation)
       - tx_time_ms and tree_size are strictly/weakly monotonic
       - distinct Ed25519 keys for t=0 prover and t=1 verifier (Separation)
-      - both Ed25519 public keys pass [L]A == O prime-subgroup admission
       - both Ed25519 STH signatures are cryptographically valid (Validity)
       - sth_t1 explicitly anchors sth_t0.root_hash_hex
       - RFC 6962 consistency proof proves t=0 is an immutable prefix of t=1 (Transparency)
       - optional per-theorem dual-epoch inclusion proofs verify against BOTH R_0 and R_1
     """
-    try:
-        t0_pub_ok = verify_prime_subgroup_key(bytes.fromhex(sth_t0.public_key_hex))
-        t1_pub_ok = verify_prime_subgroup_key(bytes.fromhex(sth_t1.public_key_hex))
-    except ValueError:
-        t0_pub_ok = False
-        t1_pub_ok = False
-
     checks: Dict[str, bool] = {
         "ledger_anchor_match": sth_t0.root_hash_hex == pinned_t0_root_hex,
         "t1_anchors_t0_root": sth_t1.anchor_t0_root_hex == sth_t0.root_hash_hex,
         "monotonic_tx_time": sth_t1.tx_time_ms > sth_t0.tx_time_ms,
         "monotonic_tree_size": sth_t1.tree_size >= sth_t0.tree_size and sth_t0.tree_size > 0,
         "separation_distinct_keys": sth_t0.public_key_hex != sth_t1.public_key_hex,
-        "subgroup_keys_valid": t0_pub_ok and t1_pub_ok,
-        "sig_t0_valid": sth_t0.verify_signature() if t0_pub_ok else False,
-        "sig_t1_valid": sth_t1.verify_signature() if t1_pub_ok else False,
+        "sig_t0_valid": sth_t0.verify_signature(),
+        "sig_t1_valid": sth_t1.verify_signature(),
         "consistency_proof_valid": False,
         "spot_checks_valid": True,
     }
@@ -777,13 +558,6 @@ def verify_chrono_hypermem_cross_check(
             False,
             "SEPARATION_KEY_COLLISION",
             "Okafor Separation violated: t=0 prover and t=1 verifier share the same Ed25519 key",
-            checks,
-        )
-    if not checks["subgroup_keys_valid"]:
-        return ChronoCrossCheckResult(
-            False,
-            "SUBGROUP_KEY_REJECTED",
-            "Ed25519 public key failed [L]A == O prime-subgroup admission (torsion/coset key)",
             checks,
         )
     if not checks["sig_t0_valid"] or not checks["sig_t1_valid"]:
@@ -847,7 +621,7 @@ def verify_chrono_hypermem_cross_check(
     return ChronoCrossCheckResult(
         True,
         "CHRONO_CROSS_CHECK_PASS",
-        "t=0 and t=1 Merkle roots, Ed25519 STHs, prime-subgroup keys, and RFC 6962 consistency verified",
+        "t=0 and t=1 Merkle roots, Ed25519 STHs, and RFC 6962 consistency verified",
         checks,
     )
 
@@ -859,6 +633,7 @@ def generate_synthetic_olean_artifacts(count: int = 1000) -> List[OleanTheoremAr
     """Generate deterministic Lean4 .olean-framed payloads and their SHA-256 digests."""
     artifacts: List[OleanTheoremArtifact] = []
     for i in range(count):
+        # Mimics Lean4 .olean magic header ('olean') + version + deterministic module body
         body = (
             b"olean\x00\x04\x24\x00"
             + f"ProofGate.Benchmark.Thm_{i:04d}|trust=0|sorry=0|axioms=none".encode("utf-8")
@@ -883,11 +658,6 @@ def run_1000_theorem_benchmark(count: int = 1000) -> Dict[str, Any]:
     tree = RFC6962MerkleTree(payloads)
     build_ms = (time.perf_counter() - t_build_0) * 1000.0
 
-    frontier = StreamingDyadicFrontier()
-    for payload in payloads:
-        frontier.append_leaf_payload(payload)
-    stream_root_matches = frontier.root == tree.root
-
     proofs: List[List[bytes]] = []
     gen_times_us: List[float] = []
     for i in range(count):
@@ -910,6 +680,7 @@ def run_1000_theorem_benchmark(count: int = 1000) -> Dict[str, Any]:
     p95_ver = sorted_ver[int(0.95 * (count - 1))]
     p99_ver = sorted_ver[int(0.99 * (count - 1))]
 
+    # Pure-Python RFC 8032 Ed25519 STH sign & verify timing
     seed = hashlib.sha256(b"proofgate-d0d919-benchmark-seed-t0").digest()
     t_sign_0 = time.perf_counter()
     sth = sign_tree_head(
@@ -928,9 +699,6 @@ def run_1000_theorem_benchmark(count: int = 1000) -> Dict[str, Any]:
     return {
         "theorem_count": count,
         "root_hash_hex": tree.root_hex,
-        "streaming_frontier_root_match": stream_root_matches,
-        "streaming_permanent_hashes": frontier.permanent_hashes,
-        "streaming_ephemeral_fold_hashes": frontier.ephemeral_fold_hashes,
         "all_inclusion_proofs_verified": all_verified,
         "sth_ed25519_verified": sth_ok,
         "tree_build_ms": round(build_ms, 3),
@@ -955,6 +723,146 @@ def run_1000_theorem_benchmark(count: int = 1000) -> Dict[str, Any]:
             "proof_hex": [h.hex() for h in proofs[0]],
         },
     }
+
+
+
+
+# ---------------------------------------------------------------------------
+# Coset / Prime-Subgroup [L]A == O & Odd-Scalar Batch Parity (EYLEM-61419)
+# ---------------------------------------------------------------------------
+
+def _ed_is_identity(pt: Optional[Tuple[int, int, int, int]]) -> bool:
+    if pt is None:
+        return False
+    x, y, z, _ = pt
+    return (x % _P) == 0 and ((y - z) % _P) == 0
+
+
+def _decode_point_strict(raw: bytes) -> Optional[Tuple[int, int, int, int]]:
+    if len(raw) != 32:
+        return None
+    sign = raw[31] >> 7
+    y = int.from_bytes(raw, "little") & ((1 << 255) - 1)
+    if y >= _P:
+        return None
+    x = _recover_x(y, sign)
+    if x is None:
+        return None
+    if x == 0 and sign == 1:
+        return None
+    if ((-x * x + y * y - 1 - _D * x * x * y * y) % _P) != 0:
+        return None
+    return (x, y, 1, (x * y) % _P)
+
+
+def is_zero_or_identity_pubkey(public_key: bytes) -> bool:
+    """Return True if 32-byte key is all-zero or canonical Ed25519 identity point."""
+    if len(public_key) != 32:
+        return False
+    if all(b == 0 for b in public_key):
+        return True
+    return public_key[0] == 0x01 and all(b == 0 for b in public_key[1:])
+
+
+def verify_prime_subgroup_key(public_key: bytes) -> bool:
+    """Return True iff public_key decodes strictly, is non-identity, and satisfies [L]A == O."""
+    if len(public_key) != 32 or is_zero_or_identity_pubkey(public_key):
+        return False
+    pt = _decode_point_strict(public_key)
+    if pt is None or _ed_is_identity(pt):
+        return False
+    return _ed_is_identity(_scalar_mult(_L, pt))
+
+
+def ed25519_verify_strict(public_key: bytes, message: bytes, signature: bytes) -> bool:
+    """Strict Ed25519 verify enforcing canonical decoding and prime-order subgroup [L]A == O."""
+    if not verify_prime_subgroup_key(public_key) or len(signature) != 64:
+        return False
+    r_enc = signature[:32]
+    s = int.from_bytes(signature[32:], "little")
+    if s >= _L:
+        return False
+    a_pt = _decode_point_strict(public_key)
+    r_pt = _decode_point_strict(r_enc)
+    if a_pt is None or r_pt is None:
+        return False
+    k = int.from_bytes(hashlib.sha512(r_enc + public_key + message).digest(), "little") % _L
+    lhs = _scalar_mult(s, _BASE_POINT)
+    rhs = _point_add(r_pt, _scalar_mult(k, a_pt))
+    return _point_equal(lhs, rhs)
+
+
+def verify_subgroup_odd_scalar_batch(
+    items: Sequence[Dict[str, bytes]],
+    *,
+    enforce_odd_weights: bool = True,
+    enforce_subgroup_key: bool = True,
+    use_cofactor8: bool = False,
+    custom_weights: Optional[Sequence[int]] = None,
+) -> bool:
+    """Batch-verify Ed25519 signatures with [L]A == O subgroup check and z_i |= 1 odd-scalar weights."""
+    if len(items) == 0:
+        return True
+    lhs_scalar = 0
+    r_pts: List[Tuple[int, int, int, int]] = []
+    z_list: List[int] = []
+    key_acc: Dict[bytes, List[Any]] = {}
+
+    for i, item in enumerate(items):
+        pub32 = item.get("pub32")
+        sig64 = item.get("sig64")
+        msg = item.get("msg")
+        if not isinstance(pub32, (bytes, bytearray)) or len(pub32) != 32:
+            return False
+        if not isinstance(sig64, (bytes, bytearray)) or len(sig64) != 64:
+            return False
+        if not isinstance(msg, (bytes, bytearray)):
+            return False
+        pub_b = bytes(pub32)
+        sig_b = bytes(sig64)
+        msg_b = bytes(msg)
+        r_enc = sig_b[:32]
+        s_val = int.from_bytes(sig_b[32:], "little")
+        if s_val >= _L:
+            return False
+        r_pt = _decode_point_strict(r_enc)
+        if r_pt is None:
+            return False
+        entry = key_acc.get(pub_b)
+        if entry is None:
+            if enforce_subgroup_key and not verify_prime_subgroup_key(pub_b):
+                return False
+            a_pt = _decode_point_strict(pub_b)
+            if a_pt is None:
+                return False
+            entry = [a_pt, 0]
+            key_acc[pub_b] = entry
+        k = int.from_bytes(hashlib.sha512(r_enc + pub_b + msg_b).digest(), "little") % _L
+        if custom_weights is not None and i < len(custom_weights):
+            z = int(custom_weights[i])
+        else:
+            z_prefix = f"ODD-BATCH-V71-{i}".encode("ascii")
+            z_seed = hashlib.sha256(z_prefix + r_enc + pub_b).digest()[:16]
+            z = int.from_bytes(z_seed, "little")
+        if enforce_odd_weights:
+            z |= 1
+        elif z == 0:
+            z = 1
+        lhs_scalar = (lhs_scalar + z * s_val) % _L
+        r_pts.append(r_pt)
+        z_list.append(z)
+        entry[1] = (entry[1] + z * k) % _L
+
+    rhs = _scalar_mult(z_list[0], r_pts[0])
+    for pt, z in zip(r_pts[1:], z_list[1:]):
+        rhs = _point_add(rhs, _scalar_mult(z, pt))
+    for a_pt, scalar_sum in key_acc.values():
+        rhs = _point_add(rhs, _scalar_mult(scalar_sum, a_pt))
+    lhs = _scalar_mult(lhs_scalar, _BASE_POINT)
+    if use_cofactor8:
+        lhs = _scalar_mult(8, lhs)
+        rhs = _scalar_mult(8, rhs)
+    return _point_equal(lhs, rhs)
 
 
 if __name__ == "__main__":
