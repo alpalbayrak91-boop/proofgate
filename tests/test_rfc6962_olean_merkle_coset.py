@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Coset / prime-subgroup [L]A == O and odd-scalar batch tests for rfc6962_olean_merkle.py."""
 import unittest
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate RFC 6962 Lean4 .olean Merkle Tree, RFC 8032 Ed25519, and CHRONO-HYPERMEM Cross-Check.
 
 Zero external dependencies (Python 3.11+ stdlib only).
