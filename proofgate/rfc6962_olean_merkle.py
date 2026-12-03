@@ -208,6 +208,20 @@ def _decode_point(raw: bytes) -> Optional[Tuple[int, int, int, int]]:
     return (x, y, 1, (x * y) % _P)
 
 
+def _decode_point_strict(raw: bytes) -> Optional[Tuple[int, int, int, int]]:
+    """Strict RFC 8032 point decoding (y < P, x == 0 => sign == 0)."""
+    return _decode_point(raw)
+
+
+def is_zero_or_identity_pubkey(public_key: bytes) -> bool:
+    """Return True if 32-byte key is all-zero or canonical Ed25519 identity point."""
+    if len(public_key) != 32:
+        return False
+    if all(b == 0 for b in public_key):
+        return True
+    return public_key[0] == 0x01 and all(b == 0 for b in public_key[1:])
+
+
 def _clamp_scalar(first_32: bytes) -> int:
     arr = bytearray(first_32)
     arr[0] &= 248
@@ -263,6 +277,8 @@ def ed25519_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
     """Verify RFC 8032 Ed25519 signature with [L]A == O prime-subgroup key admission."""
     if len(public_key) != 32 or len(signature) != 64:
         return False
+    if is_zero_or_identity_pubkey(public_key):
+        return False
     r_enc = signature[:32]
     s = int.from_bytes(signature[32:], "little")
     if s >= _L:
@@ -279,30 +295,108 @@ def ed25519_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
     return _point_equal(lhs, rhs)
 
 
+def ed25519_verify_strict(public_key: bytes, message: bytes, signature: bytes) -> bool:
+    """Strict Ed25519 verify enforcing canonical decoding and prime-order subgroup [L]A == O."""
+    return ed25519_verify(public_key, message, signature)
+
+
+def _normalize_batch_items(
+    items: Sequence[Any],
+) -> Optional[List[Tuple[bytes, bytes, bytes]]]:
+    norm: List[Tuple[bytes, bytes, bytes]] = []
+    for item in items:
+        if isinstance(item, dict):
+            pub32 = item.get("pub32")
+            msg = item.get("msg")
+            sig64 = item.get("sig64")
+        elif isinstance(item, (tuple, list)) and len(item) == 3:
+            pub32, msg, sig64 = item
+        else:
+            return None
+        if not isinstance(pub32, (bytes, bytearray)) or len(pub32) != 32:
+            return None
+        if not isinstance(sig64, (bytes, bytearray)) or len(sig64) != 64:
+            return None
+        if not isinstance(msg, (bytes, bytearray)):
+            return None
+        norm.append((bytes(pub32), bytes(msg), bytes(sig64)))
+    return norm
+
+
+def compute_batch_transcript_digest(items: Sequence[Any]) -> bytes:
+    """Compute full Fiat-Shamir batch transcript digest binding all (pub32, sig64, len(msg), msg)."""
+    norm = _normalize_batch_items(items)
+    if norm is None:
+        raise ValueError("Invalid batch items for Fiat-Shamir transcript")
+    h = hashlib.sha256(b"OP-K4-ODD-BATCH-TRANSCRIPT-V72:" + str(len(norm)).encode("ascii") + b":")
+    for pub32, msg, sig64 in norm:
+        h.update(pub32)
+        h.update(sig64)
+        h.update(len(msg).to_bytes(8, "little"))
+        h.update(msg)
+    return h.digest()
+
+
+def derive_fiat_shamir_odd_weight(
+    transcript_digest: bytes,
+    idx: int,
+    r_bytes: bytes,
+    s_bytes: bytes,
+    pub32: bytes,
+    msg: bytes,
+    enforce_odd_weights: bool = True,
+) -> int:
+    """Derive 128-bit Fiat-Shamir weight binding transcript_digest, index, R_i, s_i, A_i, and msg_i."""
+    msg_digest = hashlib.sha256(msg).digest()
+    z_seed = hashlib.sha256(
+        ("ODD-BATCH-V71-" + str(idx)).encode("ascii")
+        + transcript_digest
+        + r_bytes
+        + s_bytes
+        + pub32
+        + msg_digest
+    ).digest()
+    z = int.from_bytes(z_seed[:16], "little")
+    if enforce_odd_weights:
+        z |= 1
+    elif z == 0:
+        z = 1
+    return z
+
+
 def verify_subgroup_odd_scalar_batch(
-    items: Sequence[Tuple[bytes, bytes, bytes]],
+    items: Sequence[Any],
     custom_weights: Optional[Sequence[int]] = None,
     enforce_odd_weights: bool = True,
     enforce_subgroup_key: bool = True,
     use_cofactor_8: bool = False,
+    *,
+    use_cofactor8: Optional[bool] = None,
 ) -> bool:
     """OP-K4-ODD-BATCH-SUBGROUP-STREAM-MERKLE-V71 subgroup-certified cofactorless batch verifier.
 
-    Enforces [L]A == O prime-subgroup admission on all distinct public keys and
-    odd 128-bit batch weights z_i = 2*u_i + 1 with 4-bit windowed Pippenger MSM.
+    Enforces [L]A == O prime-subgroup admission on all distinct public keys,
+    full Fiat-Shamir transcript binding (transcript_digest || R_i || s_i || A_i || SHA256(msg_i)),
+    and odd 128-bit batch weights z_i = 2*u_i + 1 with 4-bit windowed Pippenger MSM.
+    Accepts items as either (pub32, msg, sig64) tuples or {'pub32', 'msg', 'sig64'} dicts.
     """
+    if use_cofactor8 is not None:
+        use_cofactor_8 = bool(use_cofactor8)
     if not items:
         return True
+    norm = _normalize_batch_items(items)
+    if norm is None:
+        return False
+    transcript_digest = compute_batch_transcript_digest(norm)
     lhs_scalar = 0
     r_pts: List[Tuple[int, int, int, int]] = []
     z_list: List[int] = []
     key_acc: Dict[bytes, List[Any]] = {}
 
-    for idx, (pub32, msg, sig64) in enumerate(items):
-        if len(pub32) != 32 or len(sig64) != 64:
-            return False
+    for idx, (pub32, msg, sig64) in enumerate(norm):
         r_bytes = sig64[:32]
-        s = int.from_bytes(sig64[32:], "little")
+        s_bytes = sig64[32:]
+        s = int.from_bytes(s_bytes, "little")
         if s >= _L:
             return False
         r_pt = _decode_point(r_bytes)
@@ -318,17 +412,22 @@ def verify_subgroup_odd_scalar_batch(
             entry = [a_pt, 0]
             key_acc[pub32] = entry
         k = int.from_bytes(hashlib.sha512(r_bytes + pub32 + msg).digest(), "little") % _L
-        if custom_weights is not None:
+        if custom_weights is not None and idx < len(custom_weights):
             z = int(custom_weights[idx])
+            if enforce_odd_weights:
+                z |= 1
+            elif z == 0:
+                z = 1
         else:
-            z_seed = hashlib.sha256(
-                ("ODD-BATCH-V71-" + str(idx)).encode("ascii") + r_bytes + pub32
-            ).digest()
-            z = int.from_bytes(z_seed[:16], "little")
-        if enforce_odd_weights:
-            z |= 1
-        elif z == 0:
-            z = 1
+            z = derive_fiat_shamir_odd_weight(
+                transcript_digest,
+                idx,
+                r_bytes,
+                s_bytes,
+                pub32,
+                msg,
+                enforce_odd_weights=enforce_odd_weights,
+            )
         lhs_scalar = (lhs_scalar + z * s) % _L
         r_pts.append(r_pt)
         z_list.append(z)
