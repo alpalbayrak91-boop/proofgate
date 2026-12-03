@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 AlpLab Research
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 """Regression and adversarial tests for OC-EMI-V591-D0 G30 import repair and G30-D0-HARD-01..06."""
 from __future__ import annotations
 
