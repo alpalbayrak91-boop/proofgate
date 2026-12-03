@@ -74,6 +74,7 @@ class TestCliCheckG72(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=30,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             out = _strict_rfc8259_loads(proc.stdout)
