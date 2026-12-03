@@ -11,6 +11,10 @@ and ProofGate v13.4.2 SetOption CLI-override guard (PG-V134-D1..D7) wired into c
 Zero chr(36) policy compliant (USD only).
 """
 from __future__ import annotations
+import sys as _sys, types as _types
+if __name__ not in _sys.modules:
+    _m = _types.ModuleType(__name__)
+    _sys.modules[__name__] = _m
 
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
