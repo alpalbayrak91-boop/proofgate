@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 -- formal/ProofGateInv11V2ZaehClosureSoundness.lean
 set_option warningAsError true
 set_option autoImplicit false
