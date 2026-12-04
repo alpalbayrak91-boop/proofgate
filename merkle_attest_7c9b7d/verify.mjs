@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// SPDX-License-Identifier: MIT
 /**
  * ProofGate Merkle + Ed25519 Attestation Verifier (Node 20+ WebCrypto)
  * Recomputes SHA-256 leaf hashes, Merkle paths, Merkle root, and verifies
@@ -28,7 +29,7 @@ export async function evalMerklePath(leafHex, proofSteps) {
     } else if (step.side === "right") {
       acc = await hashNode(acc, sib);
     } else {
-      throw new Error(`Invalid Merkle proof side: ${step.side}`);
+      throw new Error("Invalid Merkle proof side: " + step.side);
     }
   }
   return toHex(acc);
@@ -40,7 +41,7 @@ export async function verifyAttestationObject(attestation) {
     return { ok: false, errors: ["Malformed attestation structure"] };
   }
   if (attestation.manifest.artifacts.length !== 3) {
-    return { ok: false, errors: [`Expected 3 artifacts, found ${attestation.manifest.artifacts.length}`] };
+    return { ok: false, errors: ["Expected 3 artifacts, found " + attestation.manifest.artifacts.length] };
   }
 
   try {
@@ -60,7 +61,7 @@ export async function verifyAttestationObject(attestation) {
       errors.push("Ed25519 signature verification failed");
     }
   } catch (err) {
-    errors.push(`Ed25519 verification error: ${err.message}`);
+    errors.push("Ed25519 verification error: " + err.message);
   }
 
   const recomputedLeaves = [];
@@ -74,24 +75,24 @@ export async function verifyAttestationObject(attestation) {
       recomputedLeaves.push(leafHash);
 
       if (rawHex !== art.sha256) {
-        errors.push(`Artifact SHA-256 mismatch for ${art.role}: expected ${art.sha256}, got ${rawHex}`);
+        errors.push("Artifact SHA-256 mismatch for " + art.role + ": expected " + art.sha256 + ", got " + rawHex);
       }
       if (leafHex !== art.leafHash) {
-        errors.push(`Artifact leafHash mismatch for ${art.role}`);
+        errors.push("Artifact leafHash mismatch for " + art.role);
       }
       const pathRoot = await evalMerklePath(leafHex, art.merkleProof || []);
       if (pathRoot !== attestation.root) {
-        errors.push(`Merkle path root mismatch for ${art.role}: got ${pathRoot}`);
+        errors.push("Merkle path root mismatch for " + art.role + ": got " + pathRoot);
       }
     } catch (err) {
-      errors.push(`Failed reading artifact ${art.role} at ${art.path}: ${err.message}`);
+      errors.push("Failed reading artifact " + art.role + " at " + art.path + ": " + err.message);
     }
   }
 
   if (recomputedLeaves.length === 3) {
     const { rootHex } = await buildThreeLeafMerkle(recomputedLeaves);
     if (rootHex !== attestation.root) {
-      errors.push(`Merkle root mismatch: expected ${attestation.root}, recomputed ${rootHex}`);
+      errors.push("Merkle root mismatch: expected " + attestation.root + ", recomputed " + rootHex);
     }
   }
 
@@ -110,7 +111,7 @@ function parseArgs(argv) {
   return args;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.url === "file://" + process.argv[1]) {
   const args = parseArgs(process.argv);
   const attPath = args.in || args.attestation || resolve("attestation.json");
   const t0 = performance.now();

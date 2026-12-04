@@ -57,8 +57,8 @@ class TestPg35B1V21AlphaHardening(unittest.TestCase):
     def test_b1d_pbt_1000_free_alpha_collisions(self) -> None:
         for k in range(1000):
             free_tok = f"__alpha_{k % 7}"
-            e_free = f"(v_{k} : Nat) (w_{k}' : Nat) : v_{k} = {free_tok} \land w_{k}' = Nat.v_{k}"
-            e_taut = f"(v_{k} : Nat) (w_{k}' : Nat) : v_{k} = v_{k} \land w_{k}' = Nat.v_{k}"
+            e_free = f"(v_{k} : Nat) (w_{k}' : Nat) : v_{k} = {free_tok} \\land w_{k}' = Nat.v_{k}"
+            e_taut = f"(v_{k} : Nat) (w_{k}' : Nat) : v_{k} = v_{k} \\land w_{k}' = Nat.v_{k}"
             c_free = pg35.canonicalize_type_alpha(e_free)
             c_taut = pg35.canonicalize_type_alpha(e_taut)
             self.assertNotEqual(c_free, c_taut)

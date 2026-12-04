@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// SPDX-License-Identifier: MIT
 /**
  * ProofGate Merkle + Ed25519 Attestation Generator (Node 20+ WebCrypto)
  * Computes SHA-256 hashes of 3 artifacts (model_weights, tool_manifest, prompt),
@@ -16,7 +17,7 @@ export function toHex(bytes) {
 }
 
 export function fromHex(hex) {
-  if (typeof hex !== "string" || hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
+  if (typeof hex !== "string" || hex.length % 2 !== 0 || /[^0-9a-fA-F]/.test(hex)) {
     throw new Error("Invalid hex string");
   }
   const out = new Uint8Array(hex.length / 2);
@@ -55,7 +56,7 @@ export async function hashNode(leftBytes, rightBytes) {
 
 export async function buildThreeLeafMerkle(leafBytes) {
   if (leafBytes.length !== 3) {
-    throw new Error(`Expected exactly 3 artifacts, got ${leafBytes.length}`);
+    throw new Error("Expected exactly 3 artifacts, got " + leafBytes.length);
   }
   const [L0, L1, L2] = leafBytes;
   const node01 = await hashNode(L0, L1);
@@ -135,7 +136,7 @@ function parseArgs(argv) {
   return args;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.url === "file://" + process.argv[1]) {
   const args = parseArgs(process.argv);
   const weightsPath = args.weights || resolve("sample_artifacts/model_weights.bin");
   const manifestPath = args.manifest || resolve("sample_artifacts/tool_manifest.json");

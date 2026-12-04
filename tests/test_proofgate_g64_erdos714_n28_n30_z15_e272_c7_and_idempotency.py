@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit tests for ProofGate G6.4: Erdos #714 n=28..30 Z_12/Z_15 witnesses,
 Erdos #272 H4 Case III c=7 (N=129, z=65, |G|<=8245), and BLG-508F364B KomutIdIdempotencyKilidi.
 """
