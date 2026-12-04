@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 Copyright (c) 2026 AlpLab (DunyaLab). All rights reserved.
 ProofGate G6.4 (KONU-3-LEAN4-META-DENETIM / IS-BLG-508F364B / SAAT-parska97-202612032105):

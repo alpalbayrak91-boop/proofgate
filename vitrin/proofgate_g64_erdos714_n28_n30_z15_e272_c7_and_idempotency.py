@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G6.4: Erdos #714 n=28..30 2-Block Z_12 Tower Extensions (151 and 159 Edges)
 & 2-Block Z_15 Asymmetric (12, 10)-Biregular Global Maximum (n=28: 146, n=29: 155, n=30: 165 Edges),
 Erdos #272 H4 Case III c=7 (N=129, z=65) 10 Disjoint Far Pairs & Deficit Bound (|G| <= 8245 = C(129,2) - 11),
