@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Regression tests for PEP 563 FastAPI Request/Response forward-ref resolution across all 8 ProofGate routers."""
 from __future__ import annotations
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Regression tests for ProofGate VAIEG TKG Spin-Glass MADRL gate and Lean 4.36.0 soundness file (FLEX-202612022000-104290)."""
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ class TestProofGateVaiegTkgSpinGlassMadrlGate(unittest.TestCase):
         self.assertNotIn("sorry", txt.split())
         self.assertEqual(
             hashlib.sha256(raw).hexdigest(),
-            "84dd9fcd0e0477b20ef799f79cfd11225a17b5eb093e74e57558e028fac1000e",
+            "7d88e6be28c6db67912b1e139944193c5d6342d0375fb9b80c7d93df143923e4",
         )
 
     def test_02_module_zero_chr36_and_ed25519_torsion8_rejection(self) -> None:

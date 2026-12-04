@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-
   ProofGate / VAIEG Lean 4.36.0 Formal Soundness Specification
   Paket: HIBRIT-KESIF-202612021837-F08D40 | Konu: KONU-12-NE-YAPABILIRIZ
