@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G6.8 — Erdos #714 (n = 34..43 Coupled Multi-Apex 2Z_17 Tower 204..298 Edges,
 2-Block Z_21 252 Edges, Dual G6.7 Bitmask Equivalence) & Erdos #272 H4 Case III c = 11
 (N = 2049, z = 1025, 36 Disjoint Far Pairs, |G| <= 2098139) Constructive Verifier.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit tests for ProofGate G6.8 — Erdos #714 n = 34..43 In-Kernel & Erdos #272 H4 Case III c = 11.
 
 Author: Alp Albayrak, Independent researcher, Istanbul, Turkiye, ORCID 0009-0008-9737-4477

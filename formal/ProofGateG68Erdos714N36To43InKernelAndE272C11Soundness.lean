@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 # ProofGate G6.8 — Erdos #714 (OEIS A400308) n = 34..43 Coupled Multi-Apex 2Z_17 Tower
 # (204..298 Edges, Improving n=42 to 286 and n=43 to 298), 2-Block Z_21 (252 Edges) &
