@@ -98,6 +98,7 @@ from .lean_gate import (
     verify_g30_export_contract,
 )
 from .leanchecker_bridge import KernelReplayResult, LeanToolchain, discover_lean_toolchain, replay_lean_kernel
+from .static_prescan_gate import STATIC_PRESCAN_RULES, run_meta_auditor_precompile_gate, static_prescan_lean_source
 from .pg34_ci_v2_olean_replay_vendi_gate import (
     PG34_CI_V2_VERSION,
     PG34CiV2Result,
@@ -371,7 +372,10 @@ __all__ = [
     "extract_lean_statement_pins",
     "pg34_ci_v2_6ring_gate_bps",
     "render_statement_pin_lean",
+    "STATIC_PRESCAN_RULES",
     "replay_lean_kernel",
+    "run_meta_auditor_precompile_gate",
+    "static_prescan_lean_source",
     "run_live_olean_statement_pin_replay",
     "run_pg34_ci_v2_self_test",
     "run_pg34_ci_v2_suite_28",
