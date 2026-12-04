@@ -138,10 +138,14 @@ from .sarif_export import (
 )
 from .slsa_provenance import (
     SLSAVerificationResult,
+    VandermondePositionCommitmentAuditor,
     build_in_toto_slsa_statement,
+    build_kv_lean_envelope,
     dsse_pae,
     dsse_sign_hmac_sha256,
     dsse_verify_hmac_sha256,
+    strip_lean4_nested_comments,
+    verify_kv_lean_envelope,
     verify_slsa_provenance,
 )
 from .spec_diff_reward_hack_gate import (
@@ -383,6 +387,10 @@ __all__ = [
     "verify_declassification_endorsement",
     "verify_inclusion_proof",
     "verify_macaroon",
+    "VandermondePositionCommitmentAuditor",
+    "build_kv_lean_envelope",
+    "strip_lean4_nested_comments",
+    "verify_kv_lean_envelope",
     "verify_slsa_provenance",
     "wilson_ci_bps",
     "wilson_lcb_bps",
