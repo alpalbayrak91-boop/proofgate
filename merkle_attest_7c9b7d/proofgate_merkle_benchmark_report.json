@@ -1,0 +1,77 @@
+{
+  "package": "HIBRIT-KESIF-202612040436-7C9B7D",
+  "runtime": {
+    "node_version": "v18.20.4",
+    "webcrypto_api": "(globalThis.crypto ?? webcrypto).subtle (Node 20+ compatible standard WebCrypto)",
+    "external_dependencies": 0
+  },
+  "cli_checks": {
+    "attest_output": {
+      "status": "ATTESTED",
+      "root": "554aa695d0f7248ba3b081ac6648de0c45b534c5af457f507d4c68c41d994940",
+      "sizeBytes": 2849,
+      "elapsedMs": 12.151
+    },
+    "verify_valid_output": {
+      "status": "VERIFIED",
+      "root": "554aa695d0f7248ba3b081ac6648de0c45b534c5af457f507d4c68c41d994940",
+      "elapsedMs": 11.636
+    },
+    "tamper_1byte_exit_code": 1,
+    "tamper_1byte_output": {
+      "status": "REJECTED",
+      "elapsedMs": 11.805,
+      "errors": [
+        "Artifact SHA-256 mismatch for model_weights: expected 881da7e107f90ae5891433468c4a71d1252f23928013bd07669cd03698513f90, got fcdb940888e69e3fe35ed76db4ec32b54c687bccac4822288cd8ad605d22b6e6",
+        "Artifact leafHash mismatch for model_weights",
+        "Merkle path root mismatch for model_weights: got 42ee5504a7a88f6f8d8fbebc4784b52a255733b3e654acfb1752011452396471",
+        "Merkle root mismatch: expected 554aa695d0f7248ba3b081ac6648de0c45b534c5af457f507d4c68c41d994940, recomputed 42ee5504a7a88f6f8d8fbebc4784b52a255733b3e654acfb1752011452396471"
+      ]
+    }
+  },
+  "lean_verification": {
+    "file": "merkle_attest_7c9b7d/ProofGate.lean",
+    "exit_code": 0,
+    "eval_results": [true, true, true, false],
+    "axioms": ["propext", "Quot.sound"],
+    "theorems": [
+      "ProofGate.merkle_path_root_eq",
+      "ProofGate.merkle_path_tamper_detect",
+      "ProofGate.three_artifact_weights_root_eq",
+      "ProofGate.three_artifact_manifest_root_eq",
+      "ProofGate.three_artifact_prompt_root_eq"
+    ],
+    "proof_method": "structural induction on ValidPath (no decide, no sorryAx)"
+  },
+  "attestation_size_bytes": 2849,
+  "timings": {
+    "sign": {
+      "n": 200,
+      "min_ms": 0.7003,
+      "median_ms": 0.9122,
+      "mean_ms": 1.0998,
+      "p95_ms": 2.5916,
+      "p99_ms": 5.0241,
+      "max_ms": 7.1126
+    },
+    "verify": {
+      "n": 200,
+      "min_ms": 0.8079,
+      "median_ms": 1.0645,
+      "mean_ms": 1.3059,
+      "p95_ms": 2.6421,
+      "p99_ms": 4.8615,
+      "max_ms": 5.4958
+    }
+  },
+  "acceptance_rejection": {
+    "valid_total": 200,
+    "valid_accepted": 200,
+    "accept_rate": 1,
+    "tamper_total": 100,
+    "tamper_rejected": 100,
+    "reject_rate": 1,
+    "false_accept_rate": 0
+  },
+  "cost_usd": "0.00 USD"
+}
