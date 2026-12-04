@@ -8,9 +8,11 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import stat
+import subprocess
 import math
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .agent_eval import export_junit_xml
 from .agent_eval_v3_hardened_gate import (
@@ -45,7 +47,7 @@ except ImportError:
     def run_ast_v32_self_test() -> Dict[str, Any]:  # type: ignore[misc]
         return {"verdict": "ACCEPT", "primary_code": "AST_V32_PASS", "violations": []}
 from .diff_gate import diff_lean_sources
-from .lean_gate import check_lean_source
+from .lean_gate import audit_lean_cli_flags, check_lean_source
 from .leanchecker_bridge import replay_lean_kernel
 from .pg34_ci_v2_olean_replay_vendi_gate import (
     audit_pg34_ci_v2_bundle,
@@ -78,6 +80,7 @@ from .decl_axiom_parity_v8_hardened_gate import (
     verify_proof_decl_axiom_parity_v8,
 )
 from .v134_setoption_guard import (
+    HARDENED_LEAN_CLI_FLAGS,
     audit_formal_conjectures_oeis_77408,
     build_hardened_lean_cmd,
     proofgate_v134_setoption_6ring_gate_bps,
@@ -85,6 +88,105 @@ from .v134_setoption_guard import (
     static_audit_lean_source,
     verify_axiom_output,
 )
+
+DEFAULT_CHECK_LEAN_CLI_FLAGS: Tuple[str, ...] = HARDENED_LEAN_CLI_FLAGS
+
+
+class _CustomLeanCliFlags(tuple):
+    """Marker tuple subclass distinguishing explicit CLI flag overrides from default HARDENED_LEAN_CLI_FLAGS."""
+
+
+class _LeanCliFlagAction(argparse.Action):
+    """Collect repeatable --lean-cli-flag=<flag> overrides while defaulting to HARDENED_LEAN_CLI_FLAGS."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: Optional[str] = None,
+    ) -> None:
+        existing = getattr(namespace, self.dest, None)
+        base: Tuple[str, ...] = tuple(existing) if isinstance(existing, _CustomLeanCliFlags) else ()
+        setattr(namespace, self.dest, _CustomLeanCliFlags((*base, str(values))))
+
+
+def invoke_check_lean_compiler(
+    lean_path: pathlib.Path,
+    lean_cli_flags: Sequence[str] = HARDENED_LEAN_CLI_FLAGS,
+    *,
+    lean_bin: Optional[str] = None,
+    timeout_sec: int = 120,
+) -> Dict[str, Any]:
+    """Invoke Lean 4 compiler on lean_path with active lean_cli_flags (defaults to HARDENED_LEAN_CLI_FLAGS)."""
+    flags_tuple: Tuple[str, ...] = tuple(str(f) for f in lean_cli_flags)
+    resolved_bin = str(lean_bin).strip() if lean_bin else ""
+    if not resolved_bin:
+        which_lean = shutil.which("lean")
+        if which_lean:
+            resolved_bin = which_lean
+        else:
+            from .leanchecker_bridge import discover_lean_toolchain
+            tc = discover_lean_toolchain()
+            resolved_bin = tc.lean_bin if tc is not None else "lean"
+
+    display_bin = str(lean_bin).strip() if lean_bin else "lean"
+    if display_bin == "lean" and flags_tuple == HARDENED_LEAN_CLI_FLAGS:
+        cmd_tuple = build_hardened_lean_cmd(str(lean_path))
+    else:
+        cmd_tuple = (display_bin, *flags_tuple, str(lean_path))
+    exec_cmd = [resolved_bin, *flags_tuple, str(lean_path)]
+
+    try:
+        proc = subprocess.run(
+            exec_cmd,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout_sec,
+        )
+    except FileNotFoundError:
+        msg = f"Lean 4 compiler binary not found: {resolved_bin}"
+        return {
+            "verdict": "REJECT",
+            "primary_code": "REJECT_LEAN_COMPILE",
+            "exit_code": None,
+            "cmd": list(cmd_tuple),
+            "lean_cli_flags": list(flags_tuple),
+            "findings": [{"code": "REJECT_LEAN_COMPILE", "line": 1, "column": 1, "message": msg}],
+        }
+    except subprocess.TimeoutExpired:
+        msg = f"Lean 4 compilation timed out after {timeout_sec}s."
+        return {
+            "verdict": "REJECT",
+            "primary_code": "REJECT_LEAN_COMPILE",
+            "exit_code": None,
+            "cmd": list(cmd_tuple),
+            "lean_cli_flags": list(flags_tuple),
+            "findings": [{"code": "REJECT_LEAN_COMPILE", "line": 1, "column": 1, "message": msg}],
+        }
+
+    ax_audit = verify_axiom_output(proc.stdout or "")
+    if proc.returncode != 0 or not ax_audit.passed:
+        raw_err = (proc.stderr or proc.stdout or "; ".join(ax_audit.findings) or "Lean compilation failed.").strip()
+        clean_err = _strip_chr36(raw_err)[:500]
+        return {
+            "verdict": "REJECT",
+            "primary_code": "REJECT_LEAN_COMPILE",
+            "exit_code": proc.returncode,
+            "cmd": list(cmd_tuple),
+            "lean_cli_flags": list(flags_tuple),
+            "findings": [{"code": "REJECT_LEAN_COMPILE", "line": 1, "column": 1, "message": clean_err}],
+        }
+
+    return {
+        "verdict": "ACCEPT",
+        "primary_code": "QED_ACCEPT",
+        "exit_code": 0,
+        "cmd": list(cmd_tuple),
+        "lean_cli_flags": list(flags_tuple),
+        "findings": [],
+    }
 
 _BRANCH_SLUG_RE = re.compile(r"^feat/([A-Za-z0-9][A-Za-z0-9_-]*)-([a-z0-9][a-z0-9-]{2,})\Z")
 
@@ -504,6 +606,8 @@ def run_cli_self_test() -> Dict[str, Any]:
         "v134_setoption_guard": (
             v134_ok.allowed
             and (not v134_bad.allowed)
+            and lean_ok.lean_cli_flags == HARDENED_LEAN_CLI_FLAGS
+            and tuple(build_cli_parser().parse_args(["check-lean", "Main.lean"]).lean_cli_flags) == HARDENED_LEAN_CLI_FLAGS
             and proofgate_v134_setoption_6ring_gate_bps(100, 100, 100, 100, 100, 100) == 65400
         ),
         "ast_gate": ast_ok.verdict == "ACCEPT" and ast_bad.verdict == "REJECT",
@@ -828,6 +932,32 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_lean.add_argument("--g30-polarity-junk", action="store_true", help="Enable G30 polarity-aware junk-value, DBM vacuity, and CompGuard guards")
     p_lean.add_argument("--no-v134-setoption", action="store_true", help="Disable ProofGate v13.4.2 fail-closed set_option CLI-override guard")
     p_lean.add_argument("--disallow-strictening", action="store_true", help="Reject even strictening set_option directives (autoImplicit false, warningAsError true)")
+    p_lean.add_argument(
+        "--lean-cli-flag",
+        dest="lean_cli_flags",
+        action=_LeanCliFlagAction,
+        default=HARDENED_LEAN_CLI_FLAGS,
+        metavar="FLAG",
+        help="Lean 4 CLI flag for check-lean (repeatable with =; defaults to HARDENED_LEAN_CLI_FLAGS)",
+    )
+    p_lean.add_argument(
+        "--clear-lean-cli-flags",
+        dest="lean_cli_flags",
+        action="store_const",
+        const=_CustomLeanCliFlags(()),
+        help="Clear default HARDENED_LEAN_CLI_FLAGS on check-lean (rejected unless --no-v134-setoption is set)",
+    )
+    p_lean.add_argument(
+        "--compile",
+        action="store_true",
+        help="Invoke Lean 4 compiler subprocess with active lean_cli_flags (defaults to HARDENED_LEAN_CLI_FLAGS)",
+    )
+    p_lean.add_argument(
+        "--lean-bin",
+        type=str,
+        default=None,
+        help="Optional Lean 4 compiler binary path when --compile is enabled",
+    )
     p_lean.add_argument("--sarif-out", type=pathlib.Path, default=None)
     p_lean.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
@@ -1716,6 +1846,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if res_v3.verdict == "ACCEPT" else 1
 
     if args.cmd == "check-lean":
+        raw_cli_flags = getattr(args, "lean_cli_flags", HARDENED_LEAN_CLI_FLAGS)
+        active_cli_flags: Tuple[str, ...] = (
+            HARDENED_LEAN_CLI_FLAGS if raw_cli_flags is None else tuple(str(f) for f in raw_cli_flags)
+        )
         src = args.path.read_text(encoding="utf-8")
         res = check_lean_source(
             src,
@@ -1726,17 +1860,40 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             check_g30_polarity_junk=bool(getattr(args, "g30_polarity_junk", False)),
             check_v134_setoption=not args.no_v134_setoption,
             v134_allow_strictening=not args.disallow_strictening,
+            lean_cli_flags=active_cli_flags,
             strict=args.strict,
         )
+        out_payload = res.to_dict()
+        out_payload["lean_cli_flags"] = list(active_cli_flags)
+        lean_bin_override = getattr(args, "lean_bin", None)
+        if active_cli_flags == HARDENED_LEAN_CLI_FLAGS and not lean_bin_override:
+            out_payload["hardened_lean_cmd"] = list(build_hardened_lean_cmd(str(args.path)))
+        else:
+            out_payload["hardened_lean_cmd"] = [str(lean_bin_override or "lean"), *active_cli_flags, str(args.path)]
+        if bool(getattr(args, "compile", False)):
+            comp_rep = invoke_check_lean_compiler(
+                args.path,
+                active_cli_flags,
+                lean_bin=lean_bin_override,
+            )
+            out_payload["compiler_audit"] = comp_rep
+            if comp_rep["verdict"] != "ACCEPT":
+                out_payload["verdict"] = "REJECT"
+                comp_code = str(comp_rep["primary_code"])
+                if comp_code not in out_payload["violations"]:
+                    out_payload["violations"] = sorted(set([*out_payload["violations"], comp_code]))
+                if res.verdict == "ACCEPT":
+                    out_payload["primary_code"] = comp_code
+                out_payload["findings"] = [*out_payload["findings"], *comp_rep["findings"]]
         _emit_gate_output(
-            res.to_dict(),
+            out_payload,
             fmt=args.format,
             artifact_uri=str(args.path),
             source=src,
             suite_name="ProofGate.LeanGate",
             sarif_out=args.sarif_out,
         )
-        return 0 if res.verdict == "ACCEPT" else 1
+        return 0 if out_payload["verdict"] == "ACCEPT" else 1
 
     if args.cmd in ("check-ast", "check-ast-v3", "ast-v3"):
         use_v3 = bool(args.ast_v3 or args.cmd in ("check-ast-v3", "ast-v3"))
