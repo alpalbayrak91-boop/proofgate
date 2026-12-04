@@ -1450,6 +1450,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_rci.add_argument("--sarif", "--sarif-out", dest="sarif_out", type=pathlib.Path, default=None)
     p_rci.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_g78_v2 = sub.add_parser(
+        "check-g78-v2",
+        aliases=["g78-v2"],
+        help="Audit Lean 4 rounding contracts, FlashProve-Next FPNZK2 envelopes, and Vendi VS_2 kernels via G78 v2.0.0 Hardened",
+    )
+    p_g78_v2.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_g78_v2.add_argument("--self-test", action="store_true", help="Run canonical clean G78 v2.0.0 self-test bundle")
+    p_g78_v2.add_argument("--adversarial-demo", action="store_true", help="Run adversarial G78-V2-D1..D4 demo returning exit code 1")
+    p_g78_v2.add_argument("--matrix-14", action="store_true", help="Run the 14-case FlashProve-Next cheating matrix benchmark")
+    p_g78_v2.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
+    p_g78_v2.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     return parser
 
 
@@ -4355,6 +4367,55 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(res_rci, indent=2, ensure_ascii=False)))
         return 0 if res_rci.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-g78-v2", "g78-v2"):
+        from .g78_v2_hardened_flashprove_sarif_gate import (
+            FORMAL_G78_V2_LEAN_PATH,
+            audit_g78_v2_bundle,
+            build_g78_v2_adversarial_demo_bundle,
+            build_g78_v2_selftest_bundle,
+            export_g78_v2_sarif_v210,
+            run_flashprove_14_cheating_matrix_v2,
+        )
+        if args.matrix_14:
+            m14 = run_flashprove_14_cheating_matrix_v2()
+            res_78 = {
+                "verdict": "ACCEPT" if m14.get("all_pass") else "REJECT",
+                "passed": bool(m14.get("all_pass")),
+                "gate_bps": 65400 if m14.get("all_pass") else -27200,
+                "matrix_14": m14,
+                "sarif_v2": m14["sarif_v2"],
+            }
+            uri_78 = "benchmarks/flashprove_next_14_matrix_v2.json"
+        elif args.adversarial_demo:
+            b_78 = build_g78_v2_adversarial_demo_bundle()
+            res_78 = audit_g78_v2_bundle(b_78)
+            uri_78 = str(res_78.get("artifact_uri", "formal/g78_v2_adversarial_demo.lean"))
+        elif args.self_test or args.path is None:
+            b_78 = build_g78_v2_selftest_bundle()
+            res_78 = audit_g78_v2_bundle(b_78)
+            uri_78 = str(res_78.get("artifact_uri", FORMAL_G78_V2_LEAN_PATH))
+        else:
+            raw_78 = args.path.read_text(encoding="utf-8")
+            if args.path.suffix.lower() == ".json":
+                req_78 = json.loads(raw_78)
+            else:
+                req_78 = {"artifact_uri": args.path.name, "lean_source": raw_78}
+            res_78 = audit_g78_v2_bundle(req_78)
+            uri_78 = str(res_78.get("artifact_uri", args.path.name))
+
+        sarif_78 = export_g78_v2_sarif_v210(res_78, artifact_uri=uri_78)
+        sarif_78_txt = _strip_chr36(json.dumps(sarif_78, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_78_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_78_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(res_78, suite_name="ProofGate.G78V2HardenedGate")))
+        else:
+            print(_strip_chr36(json.dumps(res_78, indent=2, ensure_ascii=False)))
+        return 0 if res_78.get("verdict") == "ACCEPT" else 1
 
     return 2
 
