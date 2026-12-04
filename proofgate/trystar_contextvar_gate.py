@@ -91,13 +91,16 @@ def _is_functools_partial_expr(expr: ast.AST) -> bool:
     return False
 
 
-def _is_closing_cm_expr(expr: ast.AST) -> Optional[ast.Call]:
-    """Return wrapped generator `Call` if `expr` is `closing(gen(...))` or `aclosing(gen(...))`."""
+def _is_closing_cm_expr(
+    expr: ast.AST, shadowed_closing: Optional[Set[str]] = None
+) -> Optional[ast.Call]:
+    """Return wrapped generator `Call` if `expr` is unshadowed `closing(gen(...))` or `aclosing(gen(...))`."""
     if not isinstance(expr, ast.Call) or len(expr.args) != 1 or expr.keywords:
         return None
     fn = expr.func
+    shadowed = shadowed_closing or set()
     is_closing = (
-        isinstance(fn, ast.Name) and fn.id in ("closing", "aclosing")
+        isinstance(fn, ast.Name) and fn.id in ("closing", "aclosing") and fn.id not in shadowed
     ) or (
         isinstance(fn, ast.Attribute)
         and fn.attr in ("closing", "aclosing")
@@ -335,6 +338,11 @@ def _classify_context_expr_target(
     return "NONE", ""
 
 
+_NON_CONTEXT_RUN_RECEIVERS: frozenset[str] = frozenset({
+    "asyncio", "subprocess", "trio", "anyio", "uvicorn", "flask", "curio",
+})
+
+
 def _classify_context_run_call(
     call: ast.Call,
     aliases: Mapping[str, str],
@@ -343,6 +351,12 @@ def _classify_context_run_call(
     """Classify `.run(fn, ...)` call as ('EPHEMERAL', ''), ('NAMED', ctx_key), or ('NONE', '')."""
     fn = call.func
     if not (isinstance(fn, ast.Attribute) and fn.attr == "run" and len(call.args) >= 1):
+        return "NONE", ""
+    if (
+        isinstance(fn.value, ast.Name)
+        and fn.value.id in _NON_CONTEXT_RUN_RECEIVERS
+        and fn.value.id not in ctx_copy_vars
+    ):
         return "NONE", ""
     return _classify_context_expr_target(fn.value, aliases, ctx_copy_vars)
 
@@ -795,6 +809,19 @@ class TryStarContextVarAuditorV2:
 
     def audit_tree(self, tree: ast.AST) -> List[Dict[str, Any]]:
         self.findings = []
+        self._shadowed_closing: Set[str] = set()
+        for _node in ast.walk(tree):
+            if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _node.name in ("closing", "aclosing"):
+                self._shadowed_closing.add(_node.name)
+            elif isinstance(_node, ast.ImportFrom):
+                for _al in _node.names:
+                    _bound = _al.asname or _al.name
+                    if _bound in ("closing", "aclosing") and (_node.module != "contextlib" or _al.name not in ("closing", "aclosing")):
+                        self._shadowed_closing.add(_bound)
+            elif isinstance(_node, ast.Assign):
+                for _tgt in _node.targets:
+                    if isinstance(_tgt, ast.Name) and _tgt.id in ("closing", "aclosing"):
+                        self._shadowed_closing.add(_tgt.id)
         if isinstance(tree, ast.Module):
             self._scan_block(tree.body, {}, {}, set(), inside_isolated_run=False)
         elif isinstance(tree, ast.stmt):
@@ -1419,7 +1446,27 @@ class TryStarContextVarAuditorV2:
                 _purge_name_from_maps(st.name, aliases, method_aliases, fn_aliases)
                 ctx_copies.discard(st.name)
                 rebound_ctx.discard(st.name)
-                self._scan_block(st.body, {}, {}, set(), inside_isolated_run=False)
+                param_names: Set[str] = {
+                    a.arg for a in (*st.args.posonlyargs, *st.args.args, *st.args.kwonlyargs)
+                }
+                if st.args.vararg is not None:
+                    param_names.add(st.args.vararg.arg)
+                if st.args.kwarg is not None:
+                    param_names.add(st.args.kwarg.arg)
+                child_aliases = {k: v for k, v in aliases.items() if k not in param_names}
+                child_methods = {k: v for k, v in method_aliases.items() if k not in param_names}
+                child_fn_aliases = {k: v for k, v in fn_aliases.items() if k not in param_names}
+                child_local_fns = {k: v for k, v in local_fns.items() if k not in param_names}
+                self._scan_block(
+                    st.body,
+                    child_aliases,
+                    child_methods,
+                    set(),
+                    inside_isolated_run=False,
+                    parent_local_fns=child_local_fns,
+                    init_fn_aliases=child_fn_aliases,
+                    visiting_fns=active_visiting | {st.name},
+                )
                 exported_ctx_copies = set(ctx_copies)
                 idx += 1
                 continue
@@ -1675,7 +1722,7 @@ class TryStarContextVarAuditorV2:
                         for sub in ast.walk(item.optional_vars):
                             if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
                                 with_header_mut.add(sub.id)
-                    wrapped_gen_call = _is_closing_cm_expr(item.context_expr)
+                    wrapped_gen_call = _is_closing_cm_expr(item.context_expr, getattr(self, "_shadowed_closing", None))
                     opt_var_clobbered = (
                         isinstance(item.optional_vars, ast.Name) and item.optional_vars.id in body_mut_preview
                     )
@@ -1908,6 +1955,7 @@ class TryStarContextVarAuditorV2:
                         "end_lineno": int(getattr(handler, "end_lineno", getattr(handler, "lineno", 1)) or 1),
                         "end_col_offset": int(getattr(handler, "end_col_offset", getattr(handler, "col_offset", 0)) or 0),
                         "handler_index": idx,
+                        "clause_kind": "except*",
                         "cross_read_after_write": cross_rw,
                         "cross_write_after_write": cross_ww,
                     }
@@ -1963,6 +2011,7 @@ class TryStarContextVarAuditorV2:
                         "end_lineno": int(getattr(f0, "end_lineno", getattr(f0, "lineno", 1)) or 1),
                         "end_col_offset": int(getattr(f0, "end_col_offset", getattr(f0, "col_offset", 0)) or 0),
                         "handler_index": len(node.handlers),
+                        "clause_kind": "finally",
                         "cross_read_after_write": cross_rw_f,
                         "cross_write_after_write": cross_ww_f,
                     }
@@ -2000,3 +2049,16 @@ def audit_python_trystar_v23(source: str) -> Dict[str, Any]:
         "version": TRYSTAR_V23_VERSION,
         "findings": findings,
     }
+
+
+__all__ = [
+    "TRYSTAR_V2_VERSION",
+    "TRYSTAR_V23_VERSION",
+    "TryStarContextVarAuditorV2",
+    "TryStarContextVarAuditorV23",
+    "audit_python_trystar_v2",
+    "audit_python_trystar_v23",
+    "canonical_ctxvar_receiver",
+    "canonical_ctxvar_receiver_with_deps",
+    "canonical_ctxvar_receivers_with_deps",
+]
