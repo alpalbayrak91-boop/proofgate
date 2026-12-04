@@ -96,7 +96,7 @@ def parse_unified_diff(diff_text: str) -> List[Dict[str, Any]]:
         if not blk.startswith("diff --git "):
             continue
         lines = blk.splitlines(keepends=True)
-        match = re.match(r"^diff --git a/(.+?) b/(.+?)\r?\n?$", lines[0])
+        match = re.match(r"^diff --git a/(.+?) b/(.+?)\r?\n?\Z", lines[0])
         if not match:
             continue
         a_path, b_path = match.group(1), match.group(2)
