@@ -562,6 +562,9 @@ def handle_proofgate_bhdago_http(method: str, raw_path: str, headers: Mapping[st
     if path in ("/v1/synth/bmc-ackbc-twdag", "/v1/synth/dagcost-kbc-sql3vl", "/v1/synth/ibmc-ackbc-twdag-sql3vl"):
         from .dagcost_kbc_sql3vl_gate import handle_proofgate_dagcost_http
         return handle_proofgate_dagcost_http(method, raw_path, headers, body_bytes)
+    if path in ("/v1/audit/v131-seal-gate", "/v1/audit/v131-seal-gate/sarif", "/v1/audit/v131-seal-gate/health"):
+        from .v131_attrinst_aliasvoid_curried_gcdmod_sinterp_seal_gate import handle_v131_seal_gate_http
+        return handle_v131_seal_gate_http(method, raw_path, headers, body_bytes)
     if path != "/v1/synth/bhdago-dag":
         return 404, jhdr, canonical_json_bytes({"error": "NOT_FOUND", "path": path})
     if method.upper() != "POST":

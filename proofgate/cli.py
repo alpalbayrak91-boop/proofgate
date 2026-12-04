@@ -1450,6 +1450,17 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_rci.add_argument("--sarif", "--sarif-out", dest="sarif_out", type=pathlib.Path, default=None)
     p_rci.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_v131 = sub.add_parser(
+        "check-v131-seal-gate",
+        aliases=["v131-seal-gate"],
+        help="Audit Lean 4 source or JSON bundle with hardened ProofGate v13.1 (V395..V412) and SARIF v2.1.0",
+    )
+    p_v131.add_argument("path", nargs="?", default=None, type=pathlib.Path)
+    p_v131.add_argument("--self-test", action="store_true", help="Run canonical ProofGate v13.1 clean self-test")
+    p_v131.add_argument("--adversarial-demo", action="store_true", help="Run ProofGate v13.1 adversarial demo returning exit code 1")
+    p_v131.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
+    p_v131.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     return parser
 
 
@@ -4355,6 +4366,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(res_rci, indent=2, ensure_ascii=False)))
         return 0 if res_rci.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-v131-seal-gate", "v131-seal-gate"):
+        from .v131_attrinst_aliasvoid_curried_gcdmod_sinterp_seal_gate import (
+            audit_v131_seal_gate_bundle,
+            build_v131_adversarial_demo_bundle,
+            build_v131_selftest_bundle,
+            export_v131_seal_gate_sarif_v210,
+        )
+        if args.adversarial_demo:
+            v131_req = build_v131_adversarial_demo_bundle()
+        elif args.self_test or args.path is None:
+            v131_req = build_v131_selftest_bundle()
+        else:
+            v131_req = {"artifact_uri": str(args.path), "lean_source": args.path.read_text(encoding="utf-8")}
+        v131_res = audit_v131_seal_gate_bundle(v131_req)
+        v131_sarif = export_v131_seal_gate_sarif_v210(v131_res)
+        v131_sarif_txt = _strip_chr36(json.dumps(v131_sarif, indent=2, ensure_ascii=False, allow_nan=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(v131_sarif_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(v131_sarif_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(v131_res, suite_name="ProofGate.V131SealGate")))
+        else:
+            print(_strip_chr36(json.dumps(v131_res, indent=2, ensure_ascii=False, allow_nan=False)))
+        return 0 if v131_res.get("verdict") == "ACCEPT" else 1
 
     return 2
 
