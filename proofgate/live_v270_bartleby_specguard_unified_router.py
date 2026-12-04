@@ -1800,3 +1800,12 @@ __all__ = [
 ]
 
 PROVENANCE_SUSPECT_CODE = "VERIFIER_INPUT_SUSPECT"
+
+
+def verify_module_input_provenance(payload_bytes: bytes, expected_sha256: str) -> dict[str, object]:
+    """Delegates cryptographic input-provenance verification to ProofGate G98 (arXiv:2612.05155v1)."""
+    from proofgate.g98_givo_provenance_placebo_gate import verify_input_provenance_envelope
+    verdict = verify_input_provenance_envelope(payload_bytes, expected_sha256)
+    if not verdict.should_mutate:
+        return {"status": PROVENANCE_SUSPECT_CODE, "should_mutate": False, "observed_sha256": verdict.observed_sha256}
+    return {"status": verdict.status, "should_mutate": True, "observed_sha256": verdict.observed_sha256}
