@@ -35,6 +35,12 @@ import posixpath
 import re
 import sys
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
+
+try:
+    from fastapi import Request, Response  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover
+    Request = Any  # type: ignore[assignment,misc]
+    Response = Any  # type: ignore[assignment,misc]
 from urllib.parse import parse_qs, unquote, urlparse
 
 MODULE_NAME: str = "ProofGate.CompassG31"

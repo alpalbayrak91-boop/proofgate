@@ -36,6 +36,12 @@ from pathlib import Path
 import sys
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+
+try:
+    from fastapi import Request, Response  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover
+    Request = Any  # type: ignore[assignment,misc]
+    Response = Any  # type: ignore[assignment,misc]
 from urllib.parse import parse_qs, urlparse
 
 
