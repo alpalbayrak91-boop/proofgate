@@ -144,11 +144,15 @@ try:
 except Exception:
     _TOPIC_GUARD = None
 
-# gugilokan7 2026-11-30: IS-AGUGILO-1D7A3B — ProofGate v12.0 InterpComment/NegBool/ParamInd/Directive Gate
+# hortazork 2026-12-04: EYLEM-82-11302350 — ProofGate v12.1 SpacedInterp/InChain/StrictOrder/ZeroCtor/Escape/FailClosed-Sealer Gate (replaces v12.0)
 try:
-    import proofgate_v120_interpcomment_negbool_paramind_directive_gate as _V120_GATE  # type: ignore[import-not-found]
+    import proofgate_v121_spacedinterp_inchain_forall_order_voidind_sealer_gate as _V121_GATE  # type: ignore[import-not-found]
 except Exception:
-    _V120_GATE = None
+    try:
+        from tools import proofgate_v121_spacedinterp_inchain_forall_order_voidind_sealer_gate as _V121_GATE  # type: ignore[import-not-found]
+    except Exception:
+        _V121_GATE = None
+_V120_GATE = _V121_GATE
 
 # gugilokan7 2026-12-01: IS-AGUGILO-8445DB — ProofGate INV-10 v8.0.0 Hardened Auditor MCP & CI Integration
 try:
@@ -2565,18 +2569,19 @@ def preflight_live_mcp_call(params: dict[str, Any]) -> dict[str, Any]:
                 "inv10_v8_findings": inv10_v8_findings,
                 "cost_usd": "0.0000 USD",
             }
-    lean_src_pf = params.get("lean_source_v120")
-    if isinstance(lean_src_pf, str) and lean_src_pf.strip() and _V120_GATE is not None:
-        v120_findings = _V120_GATE.preflight_scan_v120_vectors(lean_src_pf)
-        if v120_findings:
-            first_c = v120_findings[0].get("code", "PREFLIGHT_V120_REJECT")
+    lean_src_pf = params.get("lean_source_v121", params.get("lean_source_v120"))
+    if isinstance(lean_src_pf, str) and lean_src_pf.strip() and _V121_GATE is not None:
+        v121_findings = _V121_GATE.preflight_scan_v121_vectors(lean_src_pf)
+        if v121_findings:
+            first_c = v121_findings[0].get("code", "PREFLIGHT_V121_REJECT")
             return {
                 "allowed": False,
-                "reason_code": f"DENY_V120_{first_c}",
+                "reason_code": f"DENY_V121_{first_c}",
                 "pitstop_required": False,
                 "fencing_ok": False,
-                "advisory": "FIX_V120_LEAN_PREFLIGHT_DEFECTS",
-                "v120_findings": v120_findings,
+                "advisory": "FIX_V121_LEAN_PREFLIGHT_DEFECTS",
+                "v121_findings": v121_findings,
+                "v120_findings": v121_findings,
                 "cost_usd": "0.0000 USD",
             }
     lean_src_pf_v127 = params.get("lean_source_v127")
@@ -3261,12 +3266,12 @@ DEFAULT_WRITE_FENCE_REGISTRY = AccountScopedWriteFenceRegistry()
 DEFAULT_WRITE_FENCE_GUARD = DEFAULT_WRITE_FENCE_REGISTRY.guards[DEFAULT_ACCOUNT_SCOPE]
 
 
-def verify_v120_lean_gate(params: dict[str, Any]) -> dict[str, Any]:
-    if _V120_GATE is None:
-        return {"ok": False, "error": "V120_GATE_MODULE_UNAVAILABLE", "score_bps": -30000, "cost_usd": "0.0000 USD"}
+def verify_v121_lean_gate(params: dict[str, Any]) -> dict[str, Any]:
+    if _V121_GATE is None:
+        return {"ok": False, "error": "V121_GATE_MODULE_UNAVAILABLE", "score_bps": -30000, "cost_usd": "0.0000 USD"}
     src = str(params.get("lean_source", params.get("source", "")))
-    findings = _V120_GATE.preflight_scan_v120_vectors(src)
-    purity = _V120_GATE.audit_gate_ast_purity_v120()
+    findings = _V121_GATE.preflight_scan_v121_vectors(src)
+    purity = _V121_GATE.audit_gate_ast_purity_v121()
     purity_ok = sum(purity.values()) == 0
     chr36_cnt = src.count(chr(36))
     ok = (len(findings) == 0) and purity_ok and (chr36_cnt == 0)
@@ -3276,59 +3281,67 @@ def verify_v120_lean_gate(params: dict[str, Any]) -> dict[str, Any]:
     ft = params.get("formal_theorems", 1)
     if ok and key_hex and ax_sha:
         try:
-            sealed = _V120_GATE.audit_and_seal_lean_source_v120(
+            sealed = _V121_GATE.audit_and_seal_lean_source_v121(
                 lean_src=src,
                 secret_key=bytes.fromhex(key_hex),
                 lean_version=lver,
                 axioms_sha256=ax_sha,
                 formal_theorems=int(ft) if isinstance(ft, int) and not isinstance(ft, bool) else 1,
             )
-            return {**sealed, "version": "12.0.0", "chr36_count": 0, "cost_usd": "0.0000 USD"}
+            return {**sealed, "version": "12.1.0", "chr36_count": 0, "cost_usd": "0.0000 USD"}
         except Exception as exc:
             return {
                 "ok": False,
-                "version": "12.0.0",
+                "version": "12.1.0",
                 "error": str(exc).replace(chr(36), "USD"),
                 "findings": findings,
-                "score_bps": _V120_GATE.proofgate_v120_zerodunder_k3s4_gate_bps(0, 1, 0, 0, 0),
+                "score_bps": _V121_GATE.proofgate_v121_zerodunder_k3s4_gate_bps(0, 1, 0, 0, 0),
                 "chr36_count": 0,
                 "cost_usd": "0.0000 USD",
             }
     return {
         "ok": ok,
-        "version": "12.0.0",
+        "version": "12.1.0",
         "preflight_findings_count": len(findings),
         "findings": findings,
         "ast_purity": purity,
-        "score_bps": _V120_GATE.proofgate_v120_zerodunder_k3s4_gate_bps(1 if ok else 0, 1, 100, 100, 100),
+        "score_bps": _V121_GATE.proofgate_v121_zerodunder_k3s4_gate_bps(1 if ok else 0, 1, 100, 100, 100),
         "chr36_count": 0,
         "cost_usd": "0.0000 USD",
     }
 
 
-def emit_v120_sarif_report(params: dict[str, Any]) -> dict[str, Any]:
-    if _V120_GATE is None:
-        return {"ok": False, "error": "V120_GATE_MODULE_UNAVAILABLE", "cost_usd": "0.0000 USD"}
+def verify_v120_lean_gate(params: dict[str, Any]) -> dict[str, Any]:
+    return verify_v121_lean_gate(params)
+
+
+def emit_v121_sarif_report(params: dict[str, Any]) -> dict[str, Any]:
+    if _V121_GATE is None:
+        return {"ok": False, "error": "V121_GATE_MODULE_UNAVAILABLE", "cost_usd": "0.0000 USD"}
     src = str(params.get("lean_source", params.get("source", "")))
     uri = str(params.get("artifact_uri", params.get("file_path", "input.lean")))
-    findings = _V120_GATE.preflight_scan_v120_vectors(src)
+    findings = _V121_GATE.preflight_scan_v121_vectors(src)
     results_for_sarif = [
         {
-            "case_id": f.get("id", "V341"),
+            "case_id": f.get("id", "V347"),
             "verdict": "REJECT_STATIC",
-            "defects": [f"{f.get('id', 'V341')}:{f.get('code', 'V120_DEFECT')}:{f.get('snippet', '')}"],
+            "defects": [f"{f.get('id', 'V347')}:{f.get('code', 'V121_DEFECT')}:{f.get('snippet', '')}"],
         }
         for f in findings
     ]
     sarif_bundle = emit_sarif_report(results_for_sarif, file_path=uri)
     return {
         "ok": len(findings) == 0,
-        "version": "12.0.0",
+        "version": "12.1.0",
         "preflight_findings_count": len(findings),
-        "score_bps": _V120_GATE.proofgate_v120_zerodunder_k3s4_gate_bps(1 if len(findings) == 0 else 0, 1, 100, 100, 100),
+        "score_bps": _V121_GATE.proofgate_v121_zerodunder_k3s4_gate_bps(1 if len(findings) == 0 else 0, 1, 100, 100, 100),
         **sarif_bundle,
         "cost_usd": "0.0000 USD",
     }
+
+
+def emit_v120_sarif_report(params: dict[str, Any]) -> dict[str, Any]:
+    return emit_v121_sarif_report(params)
 
 
 def verify_v127_lean_gate(params: dict[str, Any]) -> dict[str, Any]:
@@ -3593,8 +3606,10 @@ def _execute_proofgate_islem_inner(islem: str, params: dict[str, Any]) -> dict[s
         return emit_ci_annotations(list(params.get("results", [])), file_path=str(params.get("file_path", "LeanSpec.lean")))
     if islem == "emit_sarif_report":
         return emit_sarif_report(list(params.get("results", [])), file_path=str(params.get("file_path", "LeanSpec.lean")))
+    if islem == "emit_v121_sarif_report":
+        return emit_v121_sarif_report(params)
     if islem == "emit_v120_sarif_report":
-        return emit_v120_sarif_report(params)
+        return emit_v121_sarif_report(params)
     if islem == "emit_v127_sarif_report":
         return emit_v127_sarif_report(params)
     if islem == "emit_v130_sarif_report":
@@ -3631,7 +3646,7 @@ MCP_TOOLS_SPEC: list[dict[str, Any]] = [
                         "verify_g26_ast_junk", "check_g3_quorum", "plan_reality_batches",
                         "verify_bundle", "audit_batch", "verify_merkle_inclusion",
                         "evaluate_pitstop_handoff", "preflight_live_mcp_call",
-                        "evaluate_semantic_topic_drift", "evaluate_sakaguchi_drift_guard", "verify_v120_lean_gate", "verify_v127_lean_gate", "verify_v130_lean_gate", "audit_inv10_v8_receipts", "scan_inv10_v8_kernel_escapes", "audit_inv10_v8_decl_graph",
+                        "evaluate_semantic_topic_drift", "evaluate_sakaguchi_drift_guard", "verify_v120_lean_gate", "verify_v121_lean_gate", "verify_v127_lean_gate", "verify_v130_lean_gate", "audit_inv10_v8_receipts", "scan_inv10_v8_kernel_escapes", "audit_inv10_v8_decl_graph",
                         "replay_live_audit_distribution", "v29_parity_score",
                         "verify_mcp_tool_descriptor", "verify_tier0_host_receipt",
                         "preflight_lean_tier0", "parse_lean_axioms_strict",
@@ -3652,7 +3667,7 @@ MCP_TOOLS_SPEC: list[dict[str, Any]] = [
             "properties": {
                 "islem": {
                     "type": "string",
-                    "enum": ["emit_ci_annotations", "emit_sarif_report", "emit_v120_sarif_report", "emit_v127_sarif_report", "emit_v130_sarif_report", "emit_inv10_v8_sarif_report", "build_audit_receipt", "build_merkle_receipt"],
+                    "enum": ["emit_ci_annotations", "emit_sarif_report", "emit_v120_sarif_report", "emit_v121_sarif_report", "emit_v127_sarif_report", "emit_v130_sarif_report", "emit_inv10_v8_sarif_report", "build_audit_receipt", "build_merkle_receipt"],
                 },
                 "parametreler_json": {"type": "string", "default": "{}"},
             },
@@ -3734,8 +3749,10 @@ def dispatch_proofgate_oku(
         return evaluate_semantic_topic_drift_preflight(params)
     if islem == "evaluate_sakaguchi_drift_guard":
         return evaluate_sakaguchi_drift_guard(params)
+    if islem == "verify_v121_lean_gate":
+        return verify_v121_lean_gate(params)
     if islem == "verify_v120_lean_gate":
-        return verify_v120_lean_gate(params)
+        return verify_v121_lean_gate(params)
     if islem == "audit_inv10_v8_receipts":
         return audit_inv10_v8_receipts(params)
     if islem == "scan_inv10_v8_kernel_escapes":
@@ -3868,7 +3885,8 @@ def dispatch_proofgate_oku(
             "tier0_receipt_bridge_v15_parity": _TIER0_BRIDGE is not None,
             "topic_drift_guard_parity": _TOPIC_GUARD is not None,
             "sakaguchi_drift_guard_parity": _SAKAGUCHI_GUARD is not None,
-            "v120_interpcomment_negbool_gate_parity": _V120_GATE is not None,
+            "v120_interpcomment_negbool_gate_parity": _V121_GATE is not None,
+            "v121_spacedinterp_inchain_order_sealer_gate_parity": _V121_GATE is not None,
             "v127_arrowalias_indctor_gate_parity": _V127_GATE is not None,
             "v130_localinst_recvoid_gate_parity": _V130_GATE is not None,
             "inv10_v8_hardened_auditor_parity": _INV10_V8 is not None,
@@ -3884,7 +3902,8 @@ def dispatch_proofgate_oku(
                 "tier0_receipt_bridge": _TIER0_BRIDGE is not None,
                 "konu_sapmasi_pre_submit_guard": _TOPIC_GUARD is not None,
                 "konu10_kuramoto_sakaguchi_consensus_lab": _SAKAGUCHI_GUARD is not None,
-                "proofgate_v120_gate": _V120_GATE is not None,
+                "proofgate_v120_gate": _V121_GATE is not None,
+                "proofgate_v121_gate": _V121_GATE is not None,
                 "proofgate_v127_gate": _V127_GATE is not None,
                 "proofgate_v130_gate": _V130_GATE is not None,
                 "proofgate_inv10_v8_hardened_auditor": _INV10_V8 is not None,
