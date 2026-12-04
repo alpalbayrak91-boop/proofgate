@@ -1322,3 +1322,5 @@ if __name__ == "__main__":
     raw_json = json.dumps(audit_out, indent=2, ensure_ascii=False)
     assert_zero_chr36(raw_json)
     print(raw_json)
+
+PROVENANCE_SUSPECT_CODE = "VERIFIER_INPUT_SUSPECT"

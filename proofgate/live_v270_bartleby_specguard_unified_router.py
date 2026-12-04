@@ -1798,3 +1798,5 @@ __all__ = [
     "build_v270_fastapi_router",
     "dispatch_v270_cloudrun_post_handler",
 ]
+
+PROVENANCE_SUSPECT_CODE = "VERIFIER_INPUT_SUSPECT"

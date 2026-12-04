@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate Cloud Run /v1/audit/g90 ASGI 3.0 & Optional FastAPI Router.
 
 Wires vitrin/proofgate_g90_veratn_refactor_coi_vendi_gate.py (VERA-TN trust-boundary

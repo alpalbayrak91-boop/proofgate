@@ -1795,3 +1795,5 @@ def handle_g46_v47_guardaware_http(
         sarif_doc = export_g46_v47_guardaware_sarif_v210(res)
         return status, shdr, canonical_json_bytes(sarif_doc)
     return status, jhdr, canonical_json_bytes(res)
+
+PROVENANCE_SUSPECT_CODE = "VERIFIER_INPUT_SUSPECT"
