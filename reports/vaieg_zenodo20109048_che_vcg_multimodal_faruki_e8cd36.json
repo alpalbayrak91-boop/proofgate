@@ -1,0 +1,78 @@
+{
+  "package_code": "HIBRIT-KESIF-202612040735-E8CD36",
+  "is_id": "IS-K8-VAIEG-ZENODO20109048-CHE4D-MULTIMODAL-E8CD36",
+  "topic": "KONU-8-ALPESS-PLATFORM",
+  "account": "faruki985310",
+  "zenodo_20109048_ed25519_edge_guard": {
+    "doi": "10.5281/zenodo.20109048",
+    "record_url": "https://zenodo.org/records/20109048",
+    "pdf_size_bytes": 1452305,
+    "pdf_md5": "68289d65503534ca316b1d6c532186a6",
+    "pdf_sha256": "9ec94d8acc07b9a91ef2bd10fe70f3c4bf54ed2b60606e5189b1accc84d4c529",
+    "openssl_pure_rfc8032_parity": true,
+    "rfc6962_merkle_root_1000": "eaa41d7fc5b24ab39d1eeb99b714efc3a1aa22ba6ec1a5aa29bcc8908a832bb0",
+    "rfc6962_inclusion_proofs_verified": true,
+    "merkle_proof_depth_1000": 10,
+    "replay_bypasses": 0,
+    "malleability_bypasses": 0,
+    "noncommercial_k2_k3_bypasses": 0
+  },
+  "omega_lean_che_4d_combinatorial_vcg": {
+    "iterations": 1000,
+    "lanes": 4,
+    "mean_opt_score_usd": 451.39,
+    "mean_total_payment_usd": 173.74,
+    "joint_4d_deviation_trials": 4000,
+    "joint_4d_dsic_violations": 0,
+    "ir_violations": 0,
+    "surplus_violations": 0,
+    "oeis_candidate_b3_backhaul_n0_to_12": [
+      1,
+      1,
+      4,
+      13,
+      52,
+      229,
+      1042,
+      4897,
+      23464,
+      112141,
+      526486,
+      2413657,
+      10804108
+    ]
+  },
+  "chrono_hypermem_1000_tolerance_0_01_usd": {
+    "threshold_usd": 0.01,
+    "cache_hits": 15200,
+    "cache_misses": 800,
+    "bitemporal_cutover_evictions": 400,
+    "max_memo_vs_fresh_score_err_usd": 0.0,
+    "max_memo_vs_fresh_payment_err_usd": 0.0,
+    "max_bps_vs_float_quality_err_usd": 0.005,
+    "mean_bps_vs_float_quality_err_usd": 0.002,
+    "max_bps_vs_float_vcg_pay_err_usd": 0.005,
+    "max_decoherent_vs_reverse_vcg_err_usd": 0.0,
+    "all_metrics_within_0_01_usd": true,
+    "sub_cent_float_tie_sensitivity_probes": 1000
+  },
+  "alpess_multimodal_law_as_math": {
+    "regimes_tested": [
+      "CMR_ROAD",
+      "HAGUE_VISBY_MARITIME",
+      "COTIF_CIM_RAIL",
+      "MONTREAL_AIR_PRE_2024",
+      "MONTREAL_AIR"
+    ],
+    "collusion_deterred_iterations": 1000,
+    "escrow_conservation_errors": 0,
+    "montreal_2024_unbreakable_willful_checks": 29,
+    "pg17_shipments_verified_rows": 110,
+    "pg17_shipments_total_usd": 5566.0,
+    "pg17_tcmb_sdr_to_usd": 1.343337
+  },
+  "runtime": {
+    "wall_seconds": 2.1426,
+    "direct_cost_usd": 0.0
+  }
+}
