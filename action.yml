@@ -1,16 +1,17 @@
 name: "ProofGate Omni-Gate Action"
-description: "Fail-closed Lean 4 faithfulness/spec-diff, Python CloakFEM AST v3.2, SARIF v2.1.0, and multi-agent eval verification."
+description: "Zero-chr(36) Composite Action for Lean 4.36.0 kernel replay, Portfolio Repo-CI, CloakFEM AST v3.2, SpecGuard v1.3, and OASIS SARIF v2.1.0."
 branding:
   icon: "shield"
   color: "green"
 inputs:
   mode:
-    description: "Verification mode: check-lean, check-ast, check-ast-v3, check-reporeuse, check-g77, check-sfdr-v210, diff-lean, spec-diff, check-spec-diff-v3, spec-diff-v3, check-spec-diff-v4, spec-diff-v4, check-kernel, check-pg34-ci-v2, check-v270-bartleby, tvg-audit, heat-vendi-audit, check-substance, check-trajectory, eval-agents, check-lean-v3, check-clique-unroll, check-harness-rpc-durable, check-g46-guardaware, check-decl-axiom-parity, check-g72, check-ast-ffsm, merkle-root, slsa-attest, check-lsvas, check-compass-g31, check-rover-tw4, check-loader-vacuous-skip, check-meta-v2, check-lean-deadend, check-g67, check-packhallu, check-agent-eval-v3"
-    required: true
+    description: "Verification mode: check-repo-ci, repo-ci, portfolio-ci, check-preexec-specguard, check-specguard-v13, check-lean, check-ast, check-ast-v3, check-reporeuse, check-g77, check-sfdr-v210, diff-lean, spec-diff, check-spec-diff-v3, spec-diff-v3, check-spec-diff-v4, spec-diff-v4, check-kernel, check-pg34-ci-v2, check-v270-bartleby, tvg-audit, heat-vendi-audit, check-substance, check-trajectory, eval-agents, check-lean-v3, check-clique-unroll, check-harness-rpc-durable, check-g46-guardaware, check-decl-axiom-parity, check-g72, check-ast-ffsm, merkle-root, slsa-attest, check-lsvas, check-compass-g31, check-rover-tw4, check-loader-vacuous-skip, check-meta-v2, check-lean-deadend, check-g67, check-packhallu, check-agent-eval-v3"
+    required: false
     default: "check-lean"
   target:
-    description: "Path to candidate Lean/Python/JSON file (or --self-test when mode is check-ast-v3 or ast_v3 is true)"
-    required: true
+    description: "Path to candidate repository, directory, Lean/Python/JSON file (or --self-test when mode is check-ast-v3 or ast_v3 is true)"
+    required: false
+    default: "."
   base_path:
     description: "Baseline Lean specification path (required for diff-lean or spec-diff)"
     required: false
@@ -27,10 +28,50 @@ inputs:
     description: "Enable hardened CloakFEM AST v3.2 engine (check_python_source_v3, D1..D14) on check-ast mode (true/false; mode check-ast-v3 always enforces --ast-v3)"
     required: false
     default: "false"
+  fresh:
+    description: "Enable fresh kernel replay when supported (true/false)"
+    required: false
+    default: "false"
+  verify_lean_kernel:
+    description: "Replay Pure-Init Lean 4.36.0 modules through host lean --trust=0 -DwarningAsError=true and leanchecker in check-repo-ci mode (true/false)"
+    required: false
+    default: "false"
+  enforce_repo_zero_chr36:
+    description: "Enforce zero ASCII-36 bytes across all repository files in check-repo-ci mode (true/false)"
+    required: false
+    default: "false"
+  allow_network_imports:
+    description: "Allow outbound stdlib/HTTP imports in dataset downloader repos (true/false)"
+    required: false
+    default: "false"
+  lean_timeout_s:
+    description: "Per-module Lean 4 kernel timeout in seconds for check-repo-ci (default 120.0)"
+    required: false
+    default: "120.0"
+  max_workers:
+    description: "Optional maximum Lean 4 worker count override for check-repo-ci (defaults to min(4, os.cpu_count() or 2))"
+    required: false
+    default: ""
   sarif_out:
     description: "Optional relative file path to write zero-chr36 SARIF v2.1.0 report"
     required: false
     default: ""
 runs:
-  using: "docker"
-  image: "Dockerfile"
+  using: "composite"
+  steps:
+    - name: Run ProofGate Composite Omni-Gate Runner
+      id: proofgate_run
+      shell: python3 {0}
+      run: |
+        import os
+        import pathlib
+        import sys
+
+        act_dir = os.environ.get("GITHUB_ACTION_PATH") or "."
+        sys.path.insert(0, str(pathlib.Path(act_dir).resolve()))
+        elan_bin = pathlib.Path.home() / ".elan" / "bin"
+        if elan_bin.is_dir():
+            cur_p = os.environ.get("PATH", "")
+            os.environ["PATH"] = f"{elan_bin}:{cur_p}" if cur_p else str(elan_bin)
+        from proofgate.action_runner import run_from_env
+        raise SystemExit(run_from_env())

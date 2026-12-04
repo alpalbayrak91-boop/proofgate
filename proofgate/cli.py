@@ -1434,6 +1434,22 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_srh_v4.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
     p_srh_v4.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_rci = sub.add_parser(
+        "check-repo-ci",
+        aliases=["repo-ci", "portfolio-ci"],
+        help="Audit a scientific or verification repository (AST security, Pure-Init/Mathlib Lean 4, unittest parity, strict JSON, WL-(1,2) Vendi, OASIS SARIF v2.1.0)",
+    )
+    p_rci.add_argument("path", nargs="?", default=pathlib.Path("."), type=pathlib.Path)
+    p_rci.add_argument("--self-test", dest="repo_ci_self_test", action="store_true", help="Run Portfolio Repo-CI v2.7.2 self-test")
+    p_rci.add_argument("--verify-lean-kernel", action="store_true", help="Replay Pure-Init Lean 4.36.0 files through lean --trust=0 -DwarningAsError=true and leanchecker")
+    p_rci.add_argument("--lean-timeout-s", type=float, default=120.0, help="Per-module Lean 4 kernel timeout in seconds (default: 120.0)")
+    p_rci.add_argument("--max-workers", type=int, default=None, help="Maximum Lean 4 worker threads (default: min(4, os.cpu_count() or 2))")
+    p_rci.add_argument("--enforce-repo-zero-chr36", action="store_true", help="Require zero ASCII-36 bytes across all repository files")
+    p_rci.add_argument("--allow-network-imports", action="store_true", help="Allow outbound HTTP/socket client imports in service repos")
+    p_rci.add_argument("--min-vendi-vs1", type=float, default=1.0, help="Minimum WL-(1,2) Schur-Hadamard Vendi VS_1 floor")
+    p_rci.add_argument("--sarif", "--sarif-out", dest="sarif_out", type=pathlib.Path, default=None)
+    p_rci.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     return parser
 
 
@@ -4307,6 +4323,38 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.cmd in ("check-spec-diff-v3", "spec-diff-v3", "check-spec-diff-v4", "spec-diff-v4"):
         return _dispatch_check_spec_diff_hardened(args)
+
+    if args.cmd in ("check-repo-ci", "repo-ci", "portfolio-ci"):
+        from .repo_ci_gate import (
+            audit_portfolio_repository_ci,
+            export_portfolio_ci_sarif_v210,
+            run_portfolio_repo_ci_selftest,
+        )
+
+        if args.repo_ci_self_test:
+            res_rci = run_portfolio_repo_ci_selftest()
+        else:
+            res_rci = audit_portfolio_repository_ci(
+                args.path,
+                verify_lean_kernel=bool(args.verify_lean_kernel),
+                lean_timeout_s=float(args.lean_timeout_s),
+                max_workers=args.max_workers,
+                enforce_repo_zero_chr36=bool(args.enforce_repo_zero_chr36),
+                allow_network_imports=bool(args.allow_network_imports),
+                min_vendi_vs1=float(args.min_vendi_vs1),
+            )
+        sarif_rci = export_portfolio_ci_sarif_v210(res_rci)
+        sarif_rci_txt = _strip_chr36(json.dumps(sarif_rci, indent=2, ensure_ascii=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_rci_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_rci_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(res_rci, suite_name="ProofGate.PortfolioRepoCiV272")))
+        else:
+            print(_strip_chr36(json.dumps(res_rci, indent=2, ensure_ascii=False)))
+        return 0 if res_rci.get("verdict") == "ACCEPT" else 1
 
     return 2
 
