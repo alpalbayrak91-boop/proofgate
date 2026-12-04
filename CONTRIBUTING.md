@@ -2,7 +2,7 @@
 
 Thank you for contributing to ProofGate (`alpalbayrak91-boop/proofgate`), an OSI-licensed (`MIT License`) zero-dependency Python 3.10+ and Pure-Init Lean 4 (`--trust=0`) formal verification and trajectory security toolkit.
 
-Prospective Google Summer of Code (GSoC) 2027 contributors applying under the Python Software Foundation (PSF) umbrella should also read [docs/GSOC_2027_PROJECT_IDEAS.md](docs/GSOC_2027_PROJECT_IDEAS.md) and our [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) alongside the [Python Community Code of Conduct](https://policies.python.org/python.org/code-of-conduct/).
+Prospective Google Summer of Code (GSoC) 2027 contributors applying under the Python Software Foundation (PSF) umbrella should also read [docs/GSOC_2027_PROJECT_IDEAS.md](docs/GSOC_2027_PROJECT_IDEAS.md) and our [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) alongside the [Python Community Code of Conduct](https://policies.python.org/python.org/code-of-conduct/). For maintainer roles, consensus rules, security response SLAs, and succession stewardship, see [GOVERNANCE.md](GOVERNANCE.md).
 
 ## 1. Developer Certificate of Origin (DCO 1.1)
 
