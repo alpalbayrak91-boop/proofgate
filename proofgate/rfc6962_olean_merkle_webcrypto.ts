@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Alp Albayrak
+// SPDX-License-Identifier: MIT
 /**
  * ProofGate RFC 6962 Lean4 .olean Merkle Tree + WebCrypto API Ed25519 + CHRONO-HYPERMEM Cross-Check.
  *
@@ -80,8 +82,17 @@ export function largestPowerOfTwoLessThan(n: number): number {
   return k;
 }
 
+async function getWebCryptoSubtle(): Promise<SubtleCrypto> {
+  if (typeof globalThis.crypto !== "undefined" && globalThis.crypto && globalThis.crypto.subtle) {
+    return globalThis.crypto.subtle;
+  }
+  const nodeCrypto = await import("node:crypto");
+  return nodeCrypto.webcrypto.subtle as unknown as SubtleCrypto;
+}
+
 export async function sha256(data: Uint8Array): Promise<Uint8Array> {
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", data);
+  const subtle = await getWebCryptoSubtle();
+  const digest = await subtle.digest("SHA-256", data);
   return new Uint8Array(digest);
 }
 
@@ -292,6 +303,146 @@ export async function verifyConsistencyProof(
 }
 
 // ---------------------------------------------------------------------------
+// Ed25519 Prime-Subgroup [L]A == O & Coset-Torsion Guard (EYLEM-61419)
+// ---------------------------------------------------------------------------
+export const ED25519_P = (1n << 255n) - 19n;
+export const ED25519_L = (1n << 252n) + 27742317777372353535851937790883648493n;
+export const ED25519_COFACTOR = 8;
+export const ED25519_TORSION8_HEX: ReadonlyArray<string> = [
+  "0100000000000000000000000000000000000000000000000000000000000000",
+  "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+  "0000000000000000000000000000000000000000000000000000000000000000",
+  "0000000000000000000000000000000000000000000000000000000000000080",
+  "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+  "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+  "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+  "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+];
+
+type ExtPoint = readonly [bigint, bigint, bigint, bigint];
+
+function modPowP(base: bigint, exp: bigint): bigint {
+  let res = 1n;
+  let b = ((base % ED25519_P) + ED25519_P) % ED25519_P;
+  let e = exp;
+  while (e > 0n) {
+    if ((e & 1n) === 1n) res = (res * b) % ED25519_P;
+    b = (b * b) % ED25519_P;
+    e >>= 1n;
+  }
+  return res;
+}
+
+function modInvP(x: bigint): bigint {
+  return modPowP(x, ED25519_P - 2n);
+}
+
+const ED_D = ((ED25519_P - 121665n) * modInvP(121666n)) % ED25519_P;
+const ED_SQRT_M1 = modPowP(2n, (ED25519_P - 1n) / 4n);
+const ED_NEUTRAL: ExtPoint = [0n, 1n, 1n, 0n];
+
+function edAddPt(p1: ExtPoint, p2: ExtPoint): ExtPoint {
+  const a = ((p1[1] - p1[0] + ED25519_P) * (p2[1] - p2[0] + ED25519_P)) % ED25519_P;
+  const b = ((p1[1] + p1[0]) * (p2[1] + p2[0])) % ED25519_P;
+  const c = (((2n * ED_D) % ED25519_P) * ((p1[3] * p2[3]) % ED25519_P)) % ED25519_P;
+  const d = (2n * p1[2] * p2[2]) % ED25519_P;
+  const e = (b - a + ED25519_P) % ED25519_P;
+  const f = (d - c + ED25519_P) % ED25519_P;
+  const g = (d + c) % ED25519_P;
+  const h = (b + a) % ED25519_P;
+  return [(e * f) % ED25519_P, (g * h) % ED25519_P, (f * g) % ED25519_P, (e * h) % ED25519_P];
+}
+
+function edDoublePt(pt: ExtPoint): ExtPoint {
+  const a = (pt[0] * pt[0]) % ED25519_P;
+  const b = (pt[1] * pt[1]) % ED25519_P;
+  const c = (2n * pt[2] * pt[2]) % ED25519_P;
+  const h = (a + b) % ED25519_P;
+  const xy = (pt[0] + pt[1]) % ED25519_P;
+  const e = (h - ((xy * xy) % ED25519_P) + ED25519_P) % ED25519_P;
+  const g = (a - b + ED25519_P) % ED25519_P;
+  const f = (c + g) % ED25519_P;
+  return [(e * f) % ED25519_P, (g * h) % ED25519_P, (f * g) % ED25519_P, (e * h) % ED25519_P];
+}
+
+function edScalarMultPt(pt: ExtPoint, scalar: bigint): ExtPoint {
+  let acc: ExtPoint = ED_NEUTRAL;
+  let addend: ExtPoint = pt;
+  let n = scalar;
+  while (n > 0n) {
+    if ((n & 1n) === 1n) acc = edAddPt(acc, addend);
+    addend = edDoublePt(addend);
+    n >>= 1n;
+  }
+  return acc;
+}
+
+function edIsIdentityPt(pt: ExtPoint): boolean {
+  return (pt[0] % ED25519_P) === 0n && ((pt[1] - pt[2] + ED25519_P) % ED25519_P) === 0n;
+}
+
+function edEncodePt(pt: ExtPoint): Uint8Array {
+  const zi = modInvP(pt[2]);
+  const xp = (pt[0] * zi) % ED25519_P;
+  const yp = (pt[1] * zi) % ED25519_P;
+  const out = new Uint8Array(32);
+  let v = yp;
+  for (let i = 0; i < 32; i += 1) {
+    out[i] = Number(v & 0xffn);
+    v >>= 8n;
+  }
+  out[31] |= Number(xp & 1n) << 7;
+  return out;
+}
+
+function edDecodeStrictPt(raw: Uint8Array): ExtPoint | null {
+  if (raw.length !== 32) return null;
+  const sign = (raw[31] >> 7) & 1;
+  let y = 0n;
+  for (let i = 31; i >= 0; i -= 1) {
+    const b = i === 31 ? (raw[i] & 0x7f) : raw[i];
+    y = (y << 8n) | BigInt(b);
+  }
+  if (y >= ED25519_P) return null;
+  const y2 = (y * y) % ED25519_P;
+  const u = (y2 - 1n + ED25519_P) % ED25519_P;
+  const v = (ED_D * y2 + 1n) % ED25519_P;
+  const x2 = (u * modInvP(v)) % ED25519_P;
+  let x: bigint;
+  if (x2 === 0n) {
+    if (sign === 1) return null;
+    x = 0n;
+  } else {
+    x = modPowP(x2, (ED25519_P + 3n) / 8n);
+    if ((x * x) % ED25519_P !== x2) {
+      x = (x * ED_SQRT_M1) % ED25519_P;
+      if ((x * x) % ED25519_P !== x2) return null;
+    }
+    if (Number(x & 1n) !== sign) x = ED25519_P - x;
+  }
+  const lhs = (ED25519_P - ((x * x) % ED25519_P) + y2) % ED25519_P;
+  const rhs = (1n + (((ED_D * x) % ED25519_P) * ((x * y2) % ED25519_P))) % ED25519_P;
+  if (lhs !== rhs) return null;
+  return [x, y, 1n, (x * y) % ED25519_P];
+}
+
+export function cosetTorsionIndex(pubkey32: Uint8Array): number | null {
+  const pt = edDecodeStrictPt(pubkey32);
+  if (pt === null) return null;
+  const qPt = edScalarMultPt(pt, ED25519_L);
+  const tPt = edAddPt(edDoublePt(edDoublePt(qPt)), qPt);
+  const tHex = bytesToHex(edEncodePt(tPt));
+  const idx = ED25519_TORSION8_HEX.indexOf(tHex);
+  return idx >= 0 ? idx : null;
+}
+
+export function verifyPrimeSubgroupKey(pubkey32: Uint8Array): boolean {
+  if (pubkey32.length !== 32) return false;
+  const pt = edDecodeStrictPt(pubkey32);
+  return pt !== null && !edIsIdentityPt(pt) && edIsIdentityPt(edScalarMultPt(pt, ED25519_L));
+}
+
+// ---------------------------------------------------------------------------
 // WebCrypto API Ed25519 Keypair, Canonical STH Signing & Verification
 // ---------------------------------------------------------------------------
 export function canonicalSthMessage(
@@ -322,7 +473,7 @@ export function canonicalSthMessage(
 }
 
 export async function generateEd25519KeyPair(): Promise<CryptoKeyPair> {
-  const kp = await globalThis.crypto.subtle.generateKey(
+  const kp = await (await getWebCryptoSubtle()).generateKey(
     { name: "Ed25519" },
     true,
     ["sign", "verify"]
@@ -331,12 +482,12 @@ export async function generateEd25519KeyPair(): Promise<CryptoKeyPair> {
 }
 
 export async function exportPublicKeyHex(publicKey: CryptoKey): Promise<string> {
-  const raw = await globalThis.crypto.subtle.exportKey("raw", publicKey);
+  const raw = await (await getWebCryptoSubtle()).exportKey("raw", publicKey);
   return bytesToHex(new Uint8Array(raw));
 }
 
 export async function importEd25519PublicKeyHex(pubHex: string): Promise<CryptoKey> {
-  return globalThis.crypto.subtle.importKey(
+  return (await getWebCryptoSubtle()).importKey(
     "raw",
     hexToBytes(pubHex),
     { name: "Ed25519" },
@@ -361,7 +512,7 @@ export async function signTreeHeadWebCrypto(
     tree.rootHex,
     anchorT0RootHex
   );
-  const sigBuf = await globalThis.crypto.subtle.sign({ name: "Ed25519" }, keyPair.privateKey, msg);
+  const sigBuf = await (await getWebCryptoSubtle()).sign({ name: "Ed25519" }, keyPair.privateKey, msg);
   const pubHex = await exportPublicKeyHex(keyPair.publicKey);
   return {
     epoch_label: epochLabel,
@@ -377,6 +528,15 @@ export async function signTreeHeadWebCrypto(
 
 export async function verifyTreeHeadWebCrypto(sth: SignedTreeHead): Promise<boolean> {
   try {
+    const pubBytes = hexToBytes(sth.public_key_hex);
+    const sigBytes = hexToBytes(sth.signature_hex);
+    if (pubBytes.length !== 32 || sigBytes.length !== 64) return false;
+    let sScalar = 0n;
+    for (let i = 63; i >= 32; i -= 1) {
+      sScalar = (sScalar << 8n) | BigInt(sigBytes[i]);
+    }
+    if (sScalar >= ED25519_L) return false;
+    if (!verifyPrimeSubgroupKey(pubBytes)) return false;
     const pubKey = await importEd25519PublicKeyHex(sth.public_key_hex);
     const msg = canonicalSthMessage(
       sth.epoch_label,
@@ -386,10 +546,11 @@ export async function verifyTreeHeadWebCrypto(sth: SignedTreeHead): Promise<bool
       sth.root_hash_hex,
       sth.anchor_t0_root_hex
     );
-    return await globalThis.crypto.subtle.verify(
+    const subtle = await getWebCryptoSubtle();
+    return await subtle.verify(
       { name: "Ed25519" },
       pubKey,
-      hexToBytes(sth.signature_hex),
+      sigBytes,
       msg
     );
   } catch {
@@ -403,14 +564,24 @@ export async function verifyChronoHypermemCrossCheck(
   pinnedT0RootHex: string,
   consistencyProofHex: ReadonlyArray<string>
 ): Promise<ChronoCrossCheckResult> {
+  let t0SubOk = false;
+  let t1SubOk = false;
+  try {
+    t0SubOk = verifyPrimeSubgroupKey(hexToBytes(sthT0.public_key_hex));
+    t1SubOk = verifyPrimeSubgroupKey(hexToBytes(sthT1.public_key_hex));
+  } catch {
+    t0SubOk = false;
+    t1SubOk = false;
+  }
   const checks: Record<string, boolean> = {
     ledger_anchor_match: sthT0.root_hash_hex === pinnedT0RootHex,
     t1_anchors_t0_root: sthT1.anchor_t0_root_hex === sthT0.root_hash_hex,
     monotonic_tx_time: sthT1.tx_time_ms > sthT0.tx_time_ms,
     monotonic_tree_size: sthT1.tree_size >= sthT0.tree_size && sthT0.tree_size > 0,
     separation_distinct_keys: sthT0.public_key_hex !== sthT1.public_key_hex,
-    sig_t0_valid: await verifyTreeHeadWebCrypto(sthT0),
-    sig_t1_valid: await verifyTreeHeadWebCrypto(sthT1),
+    subgroup_keys_valid: t0SubOk && t1SubOk,
+    sig_t0_valid: t0SubOk ? await verifyTreeHeadWebCrypto(sthT0) : false,
+    sig_t1_valid: t1SubOk ? await verifyTreeHeadWebCrypto(sthT1) : false,
     consistency_proof_valid: false,
   };
 
@@ -435,6 +606,14 @@ export async function verifyChronoHypermemCrossCheck(
       accepted: false,
       code: "SEPARATION_KEY_COLLISION",
       reason: "Okafor Separation violated: t=0 prover and t=1 verifier share Ed25519 key",
+      checks,
+    };
+  }
+  if (!checks.subgroup_keys_valid) {
+    return {
+      accepted: false,
+      code: "SUBGROUP_KEY_REJECTED",
+      reason: "Ed25519 public key failed [L]A == O prime-subgroup admission (torsion/coset key)",
       checks,
     };
   }

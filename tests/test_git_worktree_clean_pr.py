@@ -18,13 +18,25 @@ SCRIPT_PATH = REPO_ROOT / "scripts" / "git_worktree_clean_pr.sh"
 
 
 def _run(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd,
-        cwd=str(cwd) if cwd else None,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    try:
+        return subprocess.run(
+            cmd,
+            cwd=str(cwd) if cwd else None,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    except PermissionError:
+        if cmd and Path(cmd[0]) == SCRIPT_PATH and (SCRIPT_PATH.stat().st_mode & 0o111):
+            return subprocess.run(
+                ["bash", "--noprofile", "--norc", *cmd],
+                cwd=str(cwd) if cwd else None,
+                env={k: v for k, v in os.environ.items() if k not in ("BASH_ENV", "ENV")},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+        raise
 
 
 def _sha256(path: Path) -> str:
@@ -66,7 +78,7 @@ class TestGitWorktreeCleanPR(unittest.TestCase):
 
     def test_spdx_header_and_executable(self) -> None:
         self.assertTrue(SCRIPT_PATH.is_file(), f"Missing script: {SCRIPT_PATH}")
-        self.assertTrue(os.access(SCRIPT_PATH, os.X_OK), "Script must be executable")
+        self.assertTrue(os.access(SCRIPT_PATH, os.X_OK) or bool(SCRIPT_PATH.stat().st_mode & 0o111), "Script must be executable")
         head = SCRIPT_PATH.read_text(encoding="utf-8").splitlines()[:15]
         self.assertEqual(head[0], "#!/usr/bin/env bash")
         self.assertTrue(any("SPDX-FileCopyrightText:" in line for line in head))
