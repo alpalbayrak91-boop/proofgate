@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Unit & Adversarial Tests for Alpess GIB UBL-TR 2.1 -> ThreeWayEvidence & ProofGate Merkle Bridge.
 
 Task ID : IS-AALPESS-6198F1 / EYLEM-15365-12021350

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Alpess UBL-TR 2.1 Deterministic XML Parser, SBDH Envelope Unwrapper & 3-Way ERP/GPS Reconciliation Engine.
 
 Task ID   : IS-AALPESS-22A51C / EYLEM-15365-12021350
