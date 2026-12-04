@@ -497,6 +497,9 @@ def handle_proofgate_bhdago_http(method: str, raw_path: str, headers: Mapping[st
                 "/v1/audit/g77",
                 "/v1/audit/g77/sarif",
                 "/v1/audit/g77/health",
+                "/v1/audit/g78-v2",
+                "/v1/audit/g78-v2/sarif",
+                "/v1/audit/g78-v2/health",
                 "/v1/audit/v114-strict-receipt",
                 "/v1/audit/v114-strict-receipt/sarif",
                 "/v1/audit/v114-strict-receipt/health",
@@ -550,6 +553,9 @@ def handle_proofgate_bhdago_http(method: str, raw_path: str, headers: Mapping[st
     if path in ("/v1/audit/g77", "/v1/audit/g77/sarif", "/v1/audit/g77/health"):
         from .g77_semanteq_auxspec_eg_vendi_gate import handle_g77_http
         return handle_g77_http(method, raw_path, headers, body_bytes)
+    if path in ("/v1/audit/g78-v2", "/v1/audit/g78-v2/sarif", "/v1/audit/g78-v2/health"):
+        from .g78_v2_hardened_flashprove_sarif_gate import handle_g78_v2_http
+        return handle_g78_v2_http(method, raw_path, headers, body_bytes)
     if path in ("/v1/audit/specguard-v2", "/v1/audit/specguard-v2/sarif", "/v1/audit/specguard-v2/health"):
         from .specguard_v2_hardened_preexec_conflict_gate import handle_specguard_v2_http
         return handle_specguard_v2_http(method, raw_path, headers, body_bytes)
