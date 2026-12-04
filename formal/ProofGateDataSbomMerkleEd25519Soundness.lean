@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-
   ProofGate Data-SBOM Merkle Tree + Ed25519 Signature Integrity Soundness
   Pure Lean 4 (no Mathlib, no sorry, no custom axioms, no decide shortcuts).
