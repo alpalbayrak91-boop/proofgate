@@ -14,6 +14,7 @@ from proofgate.pg34_v3_hardened_cache_replay_pin import (
     audit_ci_invocation_mode_v3,
     audit_workflow_yaml_cli_and_olean_cache_v3,
     compute_certified_cache_key_v3,
+    compute_lean_cache_key,
     compute_largest_import_closed_restorable_v3,
     pg34_v3_gate_bps,
     pure_ast_pg34_v31_pr_gate_bps,
@@ -202,6 +203,93 @@ class TestPg34V3HardenedCacheReplayPin(unittest.TestCase):
                 res3 = verify_or_populate_olean_cache_v3(tmp, [lean_src], require_toolchain=True)
                 self.assertEqual(res3["verdict"], "ACCEPT")
                 self.assertEqual(res3["rebuilt"], ["StatementPin"])
+
+
+    def test_compute_lean_cache_key_order_invariance_and_version_transition(self):
+        flags_a = ("--trust=0", "-DwarningAsError=true", "-DautoImplicit=false")
+        flags_b = ("-DautoImplicit=false", "--trust=0", "-DwarningAsError=true")
+        deps_a = {"mathlib": "a" * 64, "batteries": "b" * 64}
+        deps_b = {"batteries": "b" * 64, "mathlib": "a" * 64}
+
+        key_436_a = compute_lean_cache_key("4.36.0", flags_a, deps_a)
+        key_436_b = compute_lean_cache_key("4.36.0", flags_b, deps_b)
+        self.assertEqual(len(key_436_a), 64)
+        self.assertEqual(key_436_a, key_436_b)
+
+        # Version transition must invalidate cache key to prevent stale .olean reuse
+        key_437 = compute_lean_cache_key("4.37.0-rc1", flags_a, deps_a)
+        self.assertNotEqual(key_436_a, key_437)
+
+        # Flag or dependency mutation must also change cache key
+        key_flag_change = compute_lean_cache_key(
+            "4.36.0", ("--trust=0", "-DwarningAsError=true", "-DautoImplicit=true"), deps_a
+        )
+        key_dep_change = compute_lean_cache_key(
+            "4.36.0", flags_a, {"mathlib": "c" * 64, "batteries": "b" * 64}
+        )
+        self.assertNotEqual(key_436_a, key_flag_change)
+        self.assertNotEqual(key_436_a, key_dep_change)
+
+        with self.assertRaises(ValueError):
+            compute_lean_cache_key("   ", flags_a, deps_a)
+
+    def test_ci_certified_cache_key_v3_invalidates_stale_cache_on_version_transition(self):
+        h = lambda s: hashlib.sha256(s.encode("utf-8")).hexdigest()
+        bins = {"lean": h("lean"), "lake": h("lake"), "leanchecker": h("leanchecker")}
+        env = {"LEAN_PATH": "/opt/lean", "LEAN_NUM_THREADS": "4"}
+        flags_1 = ("--trust=0", "-DwarningAsError=true")
+        flags_2 = ("-DwarningAsError=true", "--trust=0")
+        deps_1 = {"ProofGate": h("pg-src"), "StatementPin": h("sp-src")}
+        deps_2 = {"StatementPin": h("sp-src"), "ProofGate": h("pg-src")}
+
+        res_436_a = compute_certified_cache_key_v3(
+            "leanprover/lean4:v4.36.0",
+            h("manifest"),
+            h("lakefile"),
+            bins,
+            h("fw"),
+            env,
+            compile_flags=flags_1,
+            dependency_digests=deps_1,
+        )
+        res_436_b = compute_certified_cache_key_v3(
+            "leanprover/lean4:v4.36.0",
+            h("manifest"),
+            h("lakefile"),
+            bins,
+            h("fw"),
+            env,
+            compile_flags=flags_2,
+            dependency_digests=deps_2,
+        )
+        res_437 = compute_certified_cache_key_v3(
+            "leanprover/lean4:v4.37.0-rc1",
+            h("manifest"),
+            h("lakefile"),
+            bins,
+            h("fw"),
+            env,
+            compile_flags=flags_1,
+            dependency_digests=deps_1,
+        )
+        self.assertTrue(res_436_a["ok"])
+        self.assertTrue(res_436_b["ok"])
+        self.assertTrue(res_437["ok"])
+        self.assertEqual(res_436_a["cache_key"], res_436_b["cache_key"])
+        self.assertNotEqual(res_436_a["cache_key"], res_437["cache_key"])
+
+        # Verify import-closed restorable partition forces full rebuild when cache_key_match=False
+        part = compute_largest_import_closed_restorable_v3(
+            modules=("StatementPin",),
+            imports={"StatementPin": ()},
+            cache_key_match=(res_436_a["cache_key"] == res_437["cache_key"]),
+            cached_source_sha={"StatementPin": h("sp-src")},
+            current_source_sha={"StatementPin": h("sp-src")},
+            cached_olean_sha={"StatementPin": h("sp-olean")},
+            current_olean_sha={"StatementPin": h("sp-olean")},
+        )
+        self.assertEqual(part["restorable"], [])
+        self.assertEqual(part["must_rebuild"], ["StatementPin"])
 
     def test_kural3_zero_chr36_in_artifacts(self):
         for rel in (
