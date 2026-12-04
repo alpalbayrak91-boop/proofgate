@@ -1533,3 +1533,5 @@ def run_self_test_and_benchmark(force: bool = False, benchmark_iters: int = 3) -
 
 if __name__ == "__main__":
     print(json.dumps(run_self_test_and_benchmark(), indent=2))
+
+PROVENANCE_SUSPECT_CODE = "VERIFIER_INPUT_SUSPECT"

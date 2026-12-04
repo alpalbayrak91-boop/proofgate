@@ -676,3 +676,5 @@ if __name__ == "__main__":
     st, _, body = handle_unified_v241_http("GET", "/v2/audit/health", {}, b"")
     assert st == 200
     print(body.decode("utf-8"))
+
+PROVENANCE_SUSPECT_CODE = "VERIFIER_INPUT_SUSPECT"
