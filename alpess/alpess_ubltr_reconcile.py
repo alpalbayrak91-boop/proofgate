@@ -38,7 +38,7 @@ import math
 from pathlib import Path
 import re
 import sys
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 import uuid
 import xml.etree.ElementTree as ET
 
@@ -92,6 +92,64 @@ except ImportError:
         XMLSecurityMetrics = _guard_mod.XMLSecurityMetrics
         parse_xml_hardened = _guard_mod.parse_xml_hardened
         validate_party_tax_id = _guard_mod.validate_party_tax_id
+
+try:
+    from alpess.adr_1136_eirsaliye_precheck import (
+        ADR1136ValidationError,
+        ADR_1136_MULTIPLIERS,
+        ADR_1136_POINT_LIMIT,
+        Adr1136CargoItem,
+        Adr1136PrecheckResult,
+        CarrierPrecheckContext,
+        EMPTY_UNCLEANED_HINT_RE,
+        REC20_NOMINAL_FACTORS,
+        TANK_OR_BULK_HINT_RE,
+        compute_adr_1136_points,
+        evaluate_eirsaliye_adr_1136_precheck,
+        normalize_adr_class,
+        normalize_un_code,
+        parse_category_from_text_hint,
+    )
+except ImportError:
+    try:
+        from adr_1136_eirsaliye_precheck import (  # type: ignore[no-redef]
+            ADR1136ValidationError,
+            ADR_1136_MULTIPLIERS,
+            ADR_1136_POINT_LIMIT,
+            Adr1136CargoItem,
+            Adr1136PrecheckResult,
+            CarrierPrecheckContext,
+            EMPTY_UNCLEANED_HINT_RE,
+            REC20_NOMINAL_FACTORS,
+            TANK_OR_BULK_HINT_RE,
+            compute_adr_1136_points,
+            evaluate_eirsaliye_adr_1136_precheck,
+            normalize_adr_class,
+            normalize_un_code,
+            parse_category_from_text_hint,
+        )
+    except ImportError:
+        _adr_path = Path(__file__).resolve().with_name("adr_1136_eirsaliye_precheck.py")
+        _adr_spec = importlib.util.spec_from_file_location("_adr_1136_eirsaliye_precheck", _adr_path)
+        if _adr_spec is None or _adr_spec.loader is None:
+            raise ImportError("Cannot load adr_1136_eirsaliye_precheck companion module")
+        _adr_mod = importlib.util.module_from_spec(_adr_spec)
+        sys.modules[_adr_spec.name] = _adr_mod
+        _adr_spec.loader.exec_module(_adr_mod)
+        ADR1136ValidationError = _adr_mod.ADR1136ValidationError
+        ADR_1136_MULTIPLIERS = _adr_mod.ADR_1136_MULTIPLIERS
+        ADR_1136_POINT_LIMIT = _adr_mod.ADR_1136_POINT_LIMIT
+        Adr1136CargoItem = _adr_mod.Adr1136CargoItem
+        Adr1136PrecheckResult = _adr_mod.Adr1136PrecheckResult
+        CarrierPrecheckContext = _adr_mod.CarrierPrecheckContext
+        EMPTY_UNCLEANED_HINT_RE = _adr_mod.EMPTY_UNCLEANED_HINT_RE
+        REC20_NOMINAL_FACTORS = _adr_mod.REC20_NOMINAL_FACTORS
+        TANK_OR_BULK_HINT_RE = _adr_mod.TANK_OR_BULK_HINT_RE
+        compute_adr_1136_points = _adr_mod.compute_adr_1136_points
+        evaluate_eirsaliye_adr_1136_precheck = _adr_mod.evaluate_eirsaliye_adr_1136_precheck
+        normalize_adr_class = _adr_mod.normalize_adr_class
+        normalize_un_code = _adr_mod.normalize_un_code
+        parse_category_from_text_hint = _adr_mod.parse_category_from_text_hint
 
 MICRO_USD_PER_USD = Decimal("1000000")
 CENT_QUANT = Decimal("0.01")
@@ -392,6 +450,10 @@ class UBLLineSummary:
     notes: Tuple[str, ...]
     line_extension_amount_usd: Optional[Decimal] = None
     unit_price_usd: Optional[Decimal] = None
+    adr_un_code: Optional[str] = None
+    adr_hazard_class: Optional[str] = None
+    adr_transport_category: Optional[int] = None
+    adr_empty_uncleaned: bool = False
 
 
 @dataclass(frozen=True)
@@ -1274,6 +1336,49 @@ def parse_ubl_tr_xml(
                 l_notes.append(ln_el.text.strip())
                 raw_notes.append(ln_el.text.strip())
 
+        haz_el = _find_path(le, ("Item", "HazardousItem"))
+        adr_un_val: Optional[str] = None
+        adr_cls_val: Optional[str] = None
+        adr_cat_val: Optional[int] = None
+        adr_emp_val = False
+        if haz_el is not None:
+            raw_un = _find_text(haz_el, ("UNDGCode",))
+            raw_cls = _find_text(haz_el, ("HazardClassID",))
+            if raw_un:
+                adr_un_val = normalize_un_code(raw_un)
+            if raw_cls:
+                adr_cls_val = normalize_adr_class(raw_cls)
+            for tag_cand in (
+                "CategoryName",
+                "TransportCategory",
+                "EmergencyProceduresCode",
+                "AdditionalInformation",
+                "TechnicalName",
+            ):
+                parsed_cat = parse_category_from_text_hint(_find_text(haz_el, (tag_cand,)))
+                if parsed_cat is not None:
+                    adr_cat_val = parsed_cat
+                    break
+            if adr_cat_val is None:
+                for n_txt in l_notes:
+                    parsed_cat = parse_category_from_text_hint(n_txt)
+                    if parsed_cat is not None:
+                        adr_cat_val = parsed_cat
+                        break
+            haz_blob = " ".join(
+                filter(
+                    None,
+                    [
+                        iname,
+                        _find_text(haz_el, ("AdditionalInformation",)),
+                        _find_text(haz_el, ("TechnicalName",)),
+                        *l_notes,
+                    ],
+                )
+            )
+            if EMPTY_UNCLEANED_HINT_RE.search(haz_blob):
+                adr_emp_val = True
+
         lines.append(
             UBLLineSummary(
                 line_id=lid,
@@ -1287,6 +1392,10 @@ def parse_ubl_tr_xml(
                 notes=tuple(l_notes),
                 line_extension_amount_usd=line_ext_usd,
                 unit_price_usd=unit_price_usd,
+                adr_un_code=adr_un_val,
+                adr_hazard_class=adr_cls_val,
+                adr_transport_category=adr_cat_val,
+                adr_empty_uncleaned=adr_emp_val,
             )
         )
 
@@ -1841,3 +1950,80 @@ def reconcile_three_way(
         audit_hash_sha256=audit_sha256,
         pod_phase_coherence_bps=pod_coherence_bps,
     )
+
+
+def precheck_despatch_advice_adr_1136(
+    despatch_xml: bytes | str,
+    carrier: Optional[CarrierPrecheckContext] = None,
+    *,
+    carriage_mode: Optional[str] = None,
+    line_category_overrides: Optional[Mapping[str, int]] = None,
+    enforce_table_11363_cat2_333_cap: bool = False,
+) -> Tuple[ParsedUBLDocument, Adr1136PrecheckResult]:
+    """Execute deterministic ADR 1.1.3.6 1000-point precheck on a GIB UBL-TR 2.1
+    DespatchAdvice (e-Irsaliye) XML document prior to carrier dispatch.
+    """
+    doc = parse_ubl_tr_xml(despatch_xml)
+    if doc.doc_type != "DespatchAdvice":
+        raise UBLParseError(
+            f"ERR_EXPECTED_DESPATCH_ADVICE_FOR_ADR_PRECHECK:{doc.doc_type}"
+        )
+    if carriage_mode is not None:
+        eff_mode = carriage_mode
+    else:
+        notes_blob = " ".join(doc.damage.raw_notes)
+        if TANK_OR_BULK_HINT_RE.search(notes_blob):
+            upper_notes = notes_blob.upper()
+            eff_mode = "TANK" if "TANK" in upper_notes else "BULK"
+        else:
+            eff_mode = "PACKAGED"
+
+    cargo_items: List[Adr1136CargoItem] = []
+    overrides = dict(line_category_overrides or {})
+    for ln in doc.lines:
+        has_override = ln.line_id in overrides
+        is_haz_line = (
+            ln.adr_un_code is not None
+            or ln.adr_hazard_class is not None
+            or has_override
+        )
+        if not is_haz_line:
+            continue
+        if not ln.adr_un_code or not ln.adr_hazard_class:
+            raise ADR1136ValidationError(
+                "ERR_INCOMPLETE_HAZARDOUS_ITEM",
+                f"DespatchLine {ln.line_id} declares partial HazardousItem without both UNDGCode and HazardClassID.",
+            )
+        cat = overrides[ln.line_id] if has_override else ln.adr_transport_category
+        if cat is None:
+            raise ADR1136ValidationError(
+                "ERR_MISSING_TRANSPORT_CATEGORY",
+                f"DespatchLine {ln.line_id} ({ln.adr_un_code}) missing ADR 1.1.3.6 Transport Category (0..4).",
+            )
+        cargo_items.append(
+            Adr1136CargoItem(
+                line_id=ln.line_id,
+                un_code=ln.adr_un_code,
+                adr_class=ln.adr_hazard_class,
+                transport_category=cat,
+                net_quantity=ln.delivered_or_received_qty,
+                unit_code=ln.qty_unit_code,
+                empty_uncleaned_packaging=ln.adr_empty_uncleaned,
+                item_name=ln.item_name,
+            )
+        )
+
+    eff_carrier = carrier
+    if eff_carrier is None and (doc.carrier_vkn_tckn or doc.vehicle_plate):
+        eff_carrier = CarrierPrecheckContext(
+            carrier_vkn_tckn=doc.carrier_vkn_tckn,
+            vehicle_plate=doc.vehicle_plate,
+        )
+
+    result = evaluate_eirsaliye_adr_1136_precheck(
+        cargo_items,
+        carrier=eff_carrier,
+        carriage_mode=eff_mode,
+        enforce_table_11363_cat2_333_cap=enforce_table_11363_cat2_333_cap,
+    )
+    return doc, result
