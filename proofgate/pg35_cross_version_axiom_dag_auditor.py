@@ -52,7 +52,10 @@ _GROUPED_BINDER_RE = re.compile(
 _FORALL_BINDER_RE = re.compile(
     r"(?:forall|\u2200)\s+([A-Za-z_][A-Za-z0-9_'\s]*?)\s*:\s*([^,]+),"
 )
-_IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_']*\b")
+# PG35-B1a/c: Standalone identifier NOT preceded by "." (preserves Nat.zero) and prime-safe (supports x')
+_IDENT_RE = re.compile(r"(?<![A-Za-z0-9_'.])[A-Za-z_][A-Za-z0-9_']*(?![A-Za-z0-9_'])")
+# PG35-B1b: Canonicalize standalone ASCII forall keyword to Unicode ∀
+_FORALL_KW_RE = re.compile(r"(?<![A-Za-z0-9_'.])forall(?![A-Za-z0-9_'])")
 _RESERVED_TYPES: frozenset[str] = frozenset({
     "Nat", "Int", "Prop", "Type", "Sort", "Bool", "Real", "Rat", "String",
     "List", "Option", "Fin", "Array", "Char", "Unit", "Empty", "True", "False",
@@ -142,16 +145,28 @@ def canonicalize_type_alpha(
     type_expr: str,
     trusted_align_map: dict[str, str] | None = None,
 ) -> str:
-    """PG35-B1 + PG35-B5: Simultaneous alpha-normalization using ONLY trusted align_map."""
+    """PG35-B1 (v2.1: B1a..d) + PG35-B5: Capture-avoiding simultaneous alpha-normalization.
+
+    - PG35-B1a: Dot-qualified suffixes (e.g. `Nat.zero`) are never corrupted by binders.
+    - PG35-B1b: ASCII `forall` and Unicode `∀` normalize to a single canonical quantifier.
+    - PG35-B1c: Prime-suffixed binder variables (e.g. `x'`) are matched and alpha-renamed.
+    - PG35-B1d: Fresh `__alpha_k` IDs skip any identifier occurring free in `expr`,
+                preventing `(x : Nat) : x = __alpha_0` from collapsing into `(x : Nat) : x = x`.
+    """
     expr = " ".join(type_expr.split())
+    expr = _FORALL_KW_RE.sub("∀", expr)
     if trusted_align_map:
         keys = sorted(trusted_align_map.keys(), key=len, reverse=True)
         if keys:
-            pat = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in keys) + r")\b")
+            pat = re.compile(
+                r"(?<![A-Za-z0-9_'.])(?:"
+                + "|".join(re.escape(k) for k in keys)
+                + r")(?![A-Za-z0-9_'])"
+            )
             expr = pat.sub(lambda m: trusted_align_map[m.group(0)], expr)
 
-    mapping: dict[str, str] = {}
-    counter = 0
+    bound_order: list[str] = []
+    bound_set: set[str] = set()
     spans: list[tuple[int, str]] = []
     for m in _GROUPED_BINDER_RE.finditer(expr):
         spans.append((m.start(), m.group(2)))
@@ -160,9 +175,20 @@ def canonicalize_type_alpha(
     spans.sort(key=lambda item: item[0])
     for _, binder_vars in spans:
         for var in binder_vars.split():
-            if var not in mapping and var not in _RESERVED_TYPES:
-                mapping[var] = f"__alpha_{counter}"
-                counter += 1
+            if var not in bound_set and var not in _RESERVED_TYPES:
+                bound_set.add(var)
+                bound_order.append(var)
+
+    all_idents = set(_IDENT_RE.findall(expr))
+    free_idents = all_idents - bound_set
+
+    mapping: dict[str, str] = {}
+    counter = 0
+    for var in bound_order:
+        while f"__alpha_{counter}" in free_idents:
+            counter += 1
+        mapping[var] = f"__alpha_{counter}"
+        counter += 1
     return _simultaneous_replace(expr, mapping)
 
 
