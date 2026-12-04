@@ -6,7 +6,14 @@ import ast
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
-from .trystar_contextvar_gate import TryStarContextVarAuditorV2
+from .trystar_contextvar_gate import (
+    TRYSTAR_V2_VERSION,
+    TRYSTAR_V23_VERSION,
+    TryStarContextVarAuditorV2,
+    TryStarContextVarAuditorV23,
+    audit_python_trystar_v2,
+    audit_python_trystar_v23,
+)
 
 CLOAKFEM_AST_VERSION: str = "v2.1"
 TRYSTAR_CONTEXTVAR_RULE_ID: str = "PG-OCEMI-TRYSTAR-CTX-01"
@@ -672,10 +679,16 @@ def check_python_source(
         for handler_node, meta in audit_trystar_contextvar_isolation(tree):
             rw = meta["cross_read_after_write"]
             ww = meta["cross_write_after_write"]
+            clause_kind = meta.get("clause_kind", "except*")
+            clause_label = (
+                "PEP 654 try/except* finally block"
+                if clause_kind == "finally"
+                else f"PEP 654 except* handler #{meta['handler_index']}"
+            )
             _add(
                 "REJECT_AST_TRYSTAR_CONTEXTVAR_LEAK",
                 (
-                    f"[{TRYSTAR_CONTEXTVAR_RULE_ID}] PEP 654 except* handler #{meta['handler_index']} "
+                    f"[{TRYSTAR_CONTEXTVAR_RULE_ID}] {clause_label} "
                     f"leaks prior ContextVar state without copy_context() isolation "
                     f"(read_after_write={rw}, write_after_write={ww})"
                 ),
@@ -684,6 +697,10 @@ def check_python_source(
                 extra={
                     "rule_id": TRYSTAR_CONTEXTVAR_RULE_ID,
                     "handler_index": meta["handler_index"],
+                    "clause_kind": clause_kind,
+                    "col_offset_utf8": int(meta.get("col_offset", 0) or 0),
+                    "end_line": int(meta.get("end_lineno", meta["lineno"]) or meta["lineno"]),
+                    "end_col_offset_utf8": int(meta.get("end_col_offset", 0) or 0),
                     "cross_read_after_write": rw,
                     "cross_write_after_write": ww,
                 },

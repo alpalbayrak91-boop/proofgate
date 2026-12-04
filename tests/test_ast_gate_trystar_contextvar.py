@@ -156,5 +156,136 @@ class TestAstGateTryStarContextVar(unittest.TestCase):
         self.assertEqual(len(results[0]["partialFingerprints"]["proofgateSha256"]), 64)
 
 
+
+    def test_v23_reexports_clause_kind_finally_and_spans(self) -> None:
+        from proofgate.ast_gate import (
+            TRYSTAR_V23_VERSION,
+            TryStarContextVarAuditorV23,
+            audit_python_trystar_v23,
+        )
+        self.assertEqual(TRYSTAR_V23_VERSION, "2.3.0")
+        self.assertIsNotNone(TryStarContextVarAuditorV23)
+        src = """
+from contextvars import ContextVar
+ROLE = ContextVar("role", default="guest")
+try:
+    raise ExceptionGroup("g", [ValueError()])
+except* ValueError:
+    ROLE.set("admin")
+finally:
+    _ = ROLE.get()
+"""
+        direct = audit_python_trystar_v23(src)
+        self.assertEqual(direct["verdict"], "REJECT")
+        self.assertEqual(direct["findings"][0]["clause_kind"], "finally")
+        res = check_python_source(src)
+        self.assertEqual(res.verdict, "REJECT")
+        f0 = res.findings[0]
+        self.assertEqual(f0["clause_kind"], "finally")
+        self.assertIn("finally block", f0["message"])
+        self.assertGreaterEqual(f0["end_line"], f0["line"])
+        self.assertIn("end_col_offset_utf8", f0)
+
+    def test_asyncio_run_not_misclassified_as_context_run(self) -> None:
+        src = """
+import asyncio
+from contextvars import ContextVar
+ROLE = ContextVar("role", default="guest")
+async def agen():
+    tok = ROLE.set("admin")
+    try:
+        yield 1
+    finally:
+        ROLE.reset(tok)
+async def main():
+    try:
+        raise ExceptionGroup("g", [ValueError(), TypeError()])
+    except* ValueError:
+        async for _ in agen():
+            break
+    except* TypeError:
+        _ = ROLE.get()
+asyncio.run(main())
+"""
+        res = check_python_source(src)
+        self.assertEqual(res.verdict, "REJECT")
+        self.assertIn("REJECT_AST_TRYSTAR_CONTEXTVAR_LEAK", res.violations)
+
+    def test_module_level_helper_and_alias_inherited_inside_function_def(self) -> None:
+        src = """
+from contextvars import ContextVar
+ROLE = ContextVar("role", default="guest")
+ALIAS = ROLE
+def helper():
+    ALIAS.set("admin")
+def entry():
+    try:
+        raise ExceptionGroup("g", [ValueError(), TypeError()])
+    except* ValueError:
+        helper()
+    except* TypeError:
+        _ = ROLE.get()
+"""
+        res = check_python_source(src)
+        self.assertEqual(res.verdict, "REJECT")
+        self.assertIn("REJECT_AST_TRYSTAR_CONTEXTVAR_LEAK", res.violations)
+
+    def test_shadowed_closing_and_aclosing_rejected(self) -> None:
+        src_sync = """
+from contextlib import nullcontext
+from contextvars import ContextVar
+ROLE = ContextVar("role", default="guest")
+def closing(x):
+    return nullcontext(x)
+def gen():
+    tok = ROLE.set("admin")
+    try:
+        yield 1
+    finally:
+        ROLE.reset(tok)
+try:
+    raise ExceptionGroup("g", [ValueError(), TypeError()])
+except* ValueError:
+    with closing(gen()) as g:
+        next(g)
+except* TypeError:
+    _ = ROLE.get()
+"""
+        res_sync = check_python_source(src_sync)
+        self.assertEqual(res_sync.verdict, "REJECT")
+        src_async = """
+from contextlib import nullcontext as aclosing
+from contextvars import ContextVar
+ROLE = ContextVar("role", default="guest")
+async def agen():
+    tok = ROLE.set("admin")
+    try:
+        yield 1
+    finally:
+        ROLE.reset(tok)
+async def main():
+    try:
+        raise ExceptionGroup("g", [ValueError(), TypeError()])
+    except* ValueError:
+        async with aclosing(agen()) as g:
+            await g.__anext__()
+    except* TypeError:
+        _ = ROLE.get()
+"""
+        res_async = check_python_source(src_async)
+        self.assertEqual(res_async.verdict, "REJECT")
+
+    def test_worktree_soundness_lean_spdx_and_hygiene(self) -> None:
+        from pathlib import Path
+        lean_file = Path(__file__).resolve().parents[1] / "formal" / "ProofGateTryStarCtxWorktreeSoundness.lean"
+        self.assertTrue(lean_file.is_file())
+        txt = lean_file.read_text(encoding="utf-8")
+        self.assertIn("SPDX-License-Identifier: MIT", txt)
+        self.assertNotIn(chr(36), txt)
+        from proofgate.slsa_provenance import strip_lean4_nested_comments
+        stripped = strip_lean4_nested_comments(txt)
+        self.assertNotIn("native_decide", stripped)
+        self.assertNotIn("sorry", stripped)
+
 if __name__ == "__main__":
     unittest.main()
