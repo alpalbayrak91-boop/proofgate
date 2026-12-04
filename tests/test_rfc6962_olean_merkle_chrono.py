@@ -389,9 +389,41 @@ class Test1000TheoremScaleAndChronoHypermem(unittest.TestCase):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
             json.dump(py_bench, tf)
             bundle_path = tf.name
+        ver_proc = subprocess.run([node_bin, "-p", "process.versions.node"], capture_output=True, text=True, check=True)
+        major_minor = [int(x) for x in ver_proc.stdout.strip().split(".")[:2]]
+        mjs_tmp: str | None = None
+        if tuple(major_minor) >= (22, 6):
+            cmd = [node_bin, str(ts_file), "--verify-python-bundle", bundle_path]
+        else:
+            import re as _re
+            s = ts_file.read_text(encoding="utf-8")
+            s = _re.sub(r"(?s)export\s+interface\s+\w+\s*\{.*?\}\n", "", s)
+            s = _re.sub(r"(?m)^type\s+\w+\s*=.*?;\n", "", s)
+            s = _re.sub(r"(?m)^\s*(?:private|public)\s+(?:readonly\s+)?\w+\s*:[^;=\n]+;\n", "", s)
+            s = _re.sub(r"\b(?:private|public)\s+static\s+", "static ", s)
+            s = _re.sub(r"\b(?:private|public)\s+", "", s)
+            s = _re.sub(r"\bnew\s+Map<[^()]+>\(", "new Map(", s)
+            s = _re.sub(r"(?s)\s+as\s+unknown\s+as\s+\{(?:[^{}]|\{[^{}]*\})*\}", "", s)
+            s = _re.sub(r"(?s)\s+as\s+\{(?:[^{}]|\{[^{}]*\})*\}", "", s)
+            s = _re.sub(r"\s+as\s+unknown\s+as\s+[A-Za-z0-9_]+\b", "", s)
+            s = _re.sub(r"\s+as\s+[A-Za-z0-9_]+\b", "", s)
+            s = _re.sub(r"\)\s*:\s*[A-Za-z0-9_<>,\[\]\s|]+(?=\s*\{)", ")", s)
+            tpat = (
+                r"(?:ReadonlyArray<[^>=]+>|Record<[^>=]+>|Promise<[^>=]+>|Map<[^>=]+>"
+                r"|ExtPoint\s*\|\s*null|number\s*\|\s*null|string\s*\|\s*null"
+                r"|Uint8Array\[\]\[\]|Uint8Array\[\]|string\[\]|number\[\]"
+                r"|Uint8Array|SubtleCrypto|CryptoKeyPair|CryptoKey|ChronoCrossCheckResult|SignedTreeHead|OleanTheoremArtifact|RFC6962MerkleTree|ExtPoint"
+                r"|bigint|number|string|boolean)"
+            )
+            s = _re.sub(rf"\b(let|const|function\s+\w+|\w+)\s*:\s*{tpat}", r"\1", s)
+            s = s.replace('endsWith("rfc6962_olean_merkle_webcrypto.ts")', 'endsWith("rfc6962_olean_merkle_webcrypto_exec.mjs")')
+            mjs_dir = tempfile.mkdtemp(prefix="pg_wc_ts_")
+            mjs_tmp = str(Path(mjs_dir) / "rfc6962_olean_merkle_webcrypto_exec.mjs")
+            Path(mjs_tmp).write_text(s, encoding="utf-8")
+            cmd = [node_bin, mjs_tmp, "--verify-python-bundle", bundle_path]
         try:
             proc = subprocess.run(
-                [node_bin, str(ts_file), "--verify-python-bundle", bundle_path],
+                cmd,
                 capture_output=True,
                 text=True,
                 check=True,
@@ -415,6 +447,8 @@ class Test1000TheoremScaleAndChronoHypermem(unittest.TestCase):
             self.assertTrue(wc_sth.verify_signature())
         finally:
             os.unlink(bundle_path)
+            if mjs_tmp and os.path.exists(mjs_tmp):
+                shutil.rmtree(os.path.dirname(mjs_tmp), ignore_errors=True)
 
     def test_zero_dollar_sign_hygiene(self) -> None:
         for rel in [

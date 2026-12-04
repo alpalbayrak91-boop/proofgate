@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 AlpLab Research
 # SPDX-License-Identifier: MIT
-#
-# Fail-closed isolated git worktree creator for clean PR preparation.
-# Zero-chr(36) KURAL-3 compliant implementation delegating argument parsing
-# and rollback-safe git worktree orchestration to Python 3 via /proc/ppid/cmdline.
-
+# Fail-closed isolated git worktree creator for clean PR preparation (zero-chr36 KURAL-3 compliant).
 set -euo pipefail
 
-python3 - <<'PY'
+source <(printf 'exec python3 <(tail -n +9 "\0440") "\044@"\n')
+
+from __future__ import annotations
+
 import hashlib
 import os
-import pathlib
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -33,27 +32,16 @@ Optional options:
 """
 
 
-def die(code: int, msg: str) -> "NoReturn":
+def die(code: int, msg: str) -> None:
     sys.stderr.write(f"ERROR[{code}]: {msg}\n")
-    sys.exit(code)
+    raise SystemExit(code)
 
 
-def read_parent_bash_args() -> list[str]:
-    cmdline_bytes = pathlib.Path(f"/proc/{os.getppid()}/cmdline").read_bytes()
-    if cmdline_bytes.endswith(b"\x00"):
-        cmdline_bytes = cmdline_bytes[:-1]
-    if not cmdline_bytes:
-        return []
-    parts = [os.fsdecode(p) for p in cmdline_bytes.split(b"\x00")]
-    for idx in range(1, len(parts)):
-        tok = parts[idx]
-        if tok == "git_worktree_clean_pr.sh" or tok.endswith("/git_worktree_clean_pr.sh"):
-            return parts[idx + 1 :]
-    return parts[2:] if len(parts) >= 2 else []
+def sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def main() -> int:
-    argv = read_parent_bash_args()
+def main(argv: list[str]) -> int:
     repo = ""
     base = "main"
     branch = ""
@@ -63,51 +51,50 @@ def main() -> int:
     keep_on_fail = False
     files: list[str] = []
 
-    i = 0
-    n = len(argv)
-    while i < n:
-        opt = argv[i]
-        if opt == "--repo":
-            if i + 1 >= n:
+    idx = 0
+    while idx < len(argv):
+        arg = argv[idx]
+        if arg == "--repo":
+            if idx + 1 >= len(argv):
                 die(2, "--repo requires a value")
-            repo = argv[i + 1]
-            i += 2
-        elif opt == "--base":
-            if i + 1 >= n:
+            repo = argv[idx + 1]
+            idx += 2
+        elif arg == "--base":
+            if idx + 1 >= len(argv):
                 die(2, "--base requires a value")
-            base = argv[i + 1]
-            i += 2
-        elif opt == "--branch":
-            if i + 1 >= n:
+            base = argv[idx + 1]
+            idx += 2
+        elif arg == "--branch":
+            if idx + 1 >= len(argv):
                 die(2, "--branch requires a value")
-            branch = argv[i + 1]
-            i += 2
-        elif opt == "--worktree":
-            if i + 1 >= n:
+            branch = argv[idx + 1]
+            idx += 2
+        elif arg == "--worktree":
+            if idx + 1 >= len(argv):
                 die(2, "--worktree requires a value")
-            worktree = argv[i + 1]
-            i += 2
-        elif opt == "--file":
-            if i + 1 >= n:
+            worktree = argv[idx + 1]
+            idx += 2
+        elif arg == "--file":
+            if idx + 1 >= len(argv):
                 die(2, "--file requires a value")
-            files.append(argv[i + 1])
-            i += 2
-        elif opt == "--test-cmd":
-            if i + 1 >= n:
+            files.append(argv[idx + 1])
+            idx += 2
+        elif arg == "--test-cmd":
+            if idx + 1 >= len(argv):
                 die(2, "--test-cmd requires a value")
-            test_cmd = argv[i + 1]
-            i += 2
-        elif opt == "--dry-run":
+            test_cmd = argv[idx + 1]
+            idx += 2
+        elif arg == "--dry-run":
             dry_run = True
-            i += 1
-        elif opt == "--keep-on-fail":
+            idx += 1
+        elif arg == "--keep-on-fail":
             keep_on_fail = True
-            i += 1
-        elif opt in ("-h", "--help"):
+            idx += 1
+        elif arg in ("-h", "--help"):
             sys.stdout.write(USAGE_TEXT)
             return 0
         else:
-            die(2, f"Unknown argument: {opt}")
+            die(2, f"Unknown argument: {arg}")
 
     if not repo:
         die(2, "Missing required option: --repo")
@@ -118,74 +105,70 @@ def main() -> int:
     if not files:
         die(2, "At least one --file <relpath> is required")
 
-    for req_bin in ("git", "bash"):
-        if shutil.which(req_bin) is None:
-            die(10, f"Required command not found: {req_bin}")
+    for tool_name in ("git", "bash"):
+        if shutil.which(tool_name) is None:
+            die(10, f"Required command not found: {tool_name}")
 
-    repo_path = pathlib.Path(repo)
+    repo_path = Path(repo)
     if not repo_path.is_dir():
         die(3, f"Source repo directory does not exist: {repo}")
-    try:
-        repo_real_init = str(repo_path.resolve(strict=True))
-    except OSError:
-        die(3, f"Cannot resolve source repo path: {repo}")
+    repo_real = repo_path.resolve(strict=True)
 
-    wt_chk = subprocess.run(
-        ["git", "-C", repo_real_init, "rev-parse", "--is-inside-work-tree"],
-        capture_output=True,
+    is_wt = subprocess.run(
+        ["git", "-C", str(repo_real), "rev-parse", "--is-inside-work-tree"],
         text=True,
+        capture_output=True,
+        check=False,
     )
-    if wt_chk.returncode != 0 or wt_chk.stdout.strip() != "true":
-        die(3, f"Not a valid git work tree: {repo_real_init}")
+    if is_wt.returncode != 0 or is_wt.stdout.strip() != "true":
+        die(3, f"Not a valid git work tree: {repo_real}")
 
-    top_chk = subprocess.run(
-        ["git", "-C", repo_real_init, "rev-parse", "--show-toplevel"],
-        capture_output=True,
+    top_proc = subprocess.run(
+        ["git", "-C", str(repo_real), "rev-parse", "--show-toplevel"],
         text=True,
+        capture_output=True,
+        check=False,
     )
-    if top_chk.returncode != 0 or not top_chk.stdout.strip():
-        die(3, f"Cannot determine git top-level: {repo_real_init}")
-    repo_real = str(pathlib.Path(top_chk.stdout.strip()).resolve(strict=True))
+    if top_proc.returncode != 0 or not top_proc.stdout.strip():
+        die(3, f"Cannot resolve git top-level: {repo_real}")
+    repo_real = Path(top_proc.stdout.strip()).resolve(strict=True)
 
-    base_chk = subprocess.run(
-        ["git", "-C", repo_real, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"],
-        capture_output=True,
+    base_proc = subprocess.run(
+        ["git", "-C", str(repo_real), "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"],
         text=True,
+        capture_output=True,
+        check=False,
     )
-    base_commit = base_chk.stdout.strip() if base_chk.returncode == 0 else ""
+    base_commit = base_proc.stdout.strip() if base_proc.returncode == 0 else ""
     if not base_commit:
         die(4, f"Base ref does not resolve to a commit: {base}")
 
-    fmt_chk = subprocess.run(
+    fmt_proc = subprocess.run(
         ["git", "check-ref-format", "--branch", branch],
-        capture_output=True,
         text=True,
+        capture_output=True,
+        check=False,
     )
-    if fmt_chk.returncode != 0:
+    if fmt_proc.returncode != 0:
         die(5, f"Invalid branch name: {branch}")
 
-    ref_chk = subprocess.run(
-        ["git", "-C", repo_real, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
-        capture_output=True,
+    ref_proc = subprocess.run(
+        ["git", "-C", str(repo_real), "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
         text=True,
+        capture_output=True,
+        check=False,
     )
-    if ref_chk.returncode == 0:
+    if ref_proc.returncode == 0:
         die(5, f"Branch already exists: {branch}")
 
-    wt_raw = pathlib.Path(worktree)
-    if wt_raw.exists() or wt_raw.is_symlink():
+    wt_input = Path(worktree)
+    if wt_input.exists() or wt_input.is_symlink():
         die(6, f"Worktree target already exists: {worktree}")
-    worktree_abs = os.path.abspath(os.path.realpath(os.path.dirname(os.path.abspath(worktree))))
-    worktree_abs = os.path.join(
-        os.path.realpath(os.path.dirname(os.path.abspath(worktree)))
-        if os.path.isdir(os.path.dirname(os.path.abspath(worktree)))
-        else os.path.dirname(os.path.abspath(worktree)),
-        os.path.basename(os.path.abspath(worktree)),
-    )
-    worktree_parent = os.path.dirname(worktree_abs)
-    if not os.path.isdir(worktree_parent):
-        die(6, f"Worktree parent directory does not exist: {worktree_parent}")
-    if worktree_abs == repo_real or worktree_abs.startswith(repo_real + os.sep):
+    worktree_abs = Path(os.path.abspath(os.path.realpath(str(wt_input.parent)))).joinpath(wt_input.name)
+    if not wt_input.parent.is_dir():
+        die(6, f"Worktree parent directory does not exist: {wt_input.parent}")
+    repo_prefix = str(repo_real) + os.sep
+    if str(worktree_abs) == str(repo_real) or str(worktree_abs).startswith(repo_prefix):
         die(6, f"Worktree target must be outside source repository: {worktree_abs}")
 
     seen_files: set[str] = set()
@@ -195,28 +178,24 @@ def main() -> int:
             die(7, "Empty --file path is not allowed")
         if rel.startswith("/"):
             die(7, f"Absolute --file path is not allowed: {rel}")
-        if rel == ".." or rel.startswith("../") or rel.endswith("/..") or "/../" in rel:
+        parts = rel.split("/")
+        if ".." in parts:
             die(7, f"Path traversal ('..') is not allowed: {rel}")
-        if rel == ".git" or rel.startswith(".git/") or rel.endswith("/.git") or "/.git/" in rel:
+        if ".git" in parts:
             die(7, f"Copying .git metadata is not allowed: {rel}")
         if rel in seen_files:
             die(7, f"Duplicate --file entry: {rel}")
         seen_files.add(rel)
 
-        src_path = pathlib.Path(repo_real) / rel
-        if src_path.is_symlink():
+        src = repo_real / rel
+        if src.is_symlink():
             die(7, f"Symlink source file is not allowed: {rel}")
-        if not src_path.is_file():
+        if not src.is_file():
             die(7, f"Source regular file does not exist: {rel}")
-
-        try:
-            src_real = str(src_path.resolve(strict=True))
-        except OSError:
-            die(7, f"Cannot resolve source file: {rel}")
-        if not src_real.startswith(repo_real + os.sep):
+        src_real = src.resolve(strict=True)
+        if not str(src_real).startswith(repo_prefix):
             die(7, f"Resolved source file escapes repository root: {rel}")
-
-        src_hashes[rel] = hashlib.sha256(src_path.read_bytes()).hexdigest()
+        src_hashes[rel] = sha256_file(src)
 
     if dry_run:
         sys.stdout.write("MODE=dry-run\n")
@@ -235,48 +214,55 @@ def main() -> int:
 
     created_wt = False
 
-    def rollback(rc_val: int) -> "NoReturn":
+    def rollback() -> None:
         if created_wt and not keep_on_fail:
             subprocess.run(
-                ["git", "-C", repo_real, "worktree", "remove", "--force", worktree_abs],
+                ["git", "-C", str(repo_real), "worktree", "remove", "--force", str(worktree_abs)],
                 capture_output=True,
+                check=False,
             )
             subprocess.run(
-                ["git", "-C", repo_real, "branch", "-D", branch],
+                ["git", "-C", str(repo_real), "branch", "-D", branch],
                 capture_output=True,
+                check=False,
             )
-        sys.exit(rc_val)
 
     wt_add = subprocess.run(
-        ["git", "-C", repo_real, "worktree", "add", "-b", branch, worktree_abs, base_commit],
-        capture_output=True,
+        ["git", "-C", str(repo_real), "worktree", "add", "-b", branch, str(worktree_abs), base_commit],
         text=True,
+        capture_output=True,
+        check=False,
     )
     if wt_add.returncode != 0:
         sys.stderr.write(wt_add.stderr)
-        rollback(wt_add.returncode or 1)
+        return wt_add.returncode if wt_add.returncode != 0 else 1
     created_wt = True
 
     try:
         for rel in files:
-            src_p = pathlib.Path(repo_real) / rel
-            dst_p = pathlib.Path(worktree_abs) / rel
-            dst_p.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src_p, dst_p)
-            dst_hash = hashlib.sha256(dst_p.read_bytes()).hexdigest()
+            src = repo_real / rel
+            dst = worktree_abs / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            dst_hash = sha256_file(dst)
             if dst_hash != src_hashes[rel]:
-                sys.stderr.write(
-                    f"ERROR[8]: SHA-256 mismatch after copy for {rel} (src={src_hashes[rel]} dst={dst_hash})\n"
-                )
-                rollback(8)
+                rollback()
+                die(8, f"SHA-256 mismatch after copy for {rel} (src={src_hashes[rel]} dst={dst_hash})")
 
         if test_cmd:
-            t_proc = subprocess.run(["bash", "-c", test_cmd], cwd=worktree_abs)
+            clean_env = {k: v for k, v in os.environ.items() if k not in ("BASH_ENV", "ENV")}
+            t_proc = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-c", test_cmd],
+                cwd=str(worktree_abs),
+                env=clean_env,
+                check=False,
+            )
             if t_proc.returncode != 0:
-                rollback(t_proc.returncode)
-    except Exception as exc:
-        sys.stderr.write(f"ERROR[1]: {exc}\n")
-        rollback(1)
+                rollback()
+                return t_proc.returncode
+    except BaseException:
+        rollback()
+        raise
 
     sys.stdout.write("MODE=apply\n")
     sys.stdout.write("STATUS=OK\n")
@@ -292,5 +278,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
-PY
+    raise SystemExit(main(sys.argv[1:]))

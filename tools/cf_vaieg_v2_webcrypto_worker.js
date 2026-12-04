@@ -14,6 +14,9 @@
 
 const ED25519_P = (1n << 255n) - 19n;
 const ED25519_L = (1n << 252n) + 27742317777372353535851937790883648493n;
+const ED25519_COFACTOR = 8;
+const ED25519_L_MOD_8 = ED25519_L % 8n;
+const ED25519_L_INV_MOD_8 = 5n;
 const ED25519_TORSION8_HEX = [
   "0100000000000000000000000000000000000000000000000000000000000000",
   "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
@@ -122,6 +125,15 @@ function edAdd(p1, p2) {
   const g = (d + c) % ED25519_P;
   const h = (b + a) % ED25519_P;
   return [(e * f) % ED25519_P, (g * h) % ED25519_P, (f * g) % ED25519_P, (e * h) % ED25519_P];
+}
+
+function edNegate(pt) {
+  return [
+    (ED25519_P - (pt[0] % ED25519_P)) % ED25519_P,
+    pt[1],
+    pt[2],
+    (ED25519_P - (pt[3] % ED25519_P)) % ED25519_P
+  ];
 }
 
 function edDouble(pt) {
@@ -503,7 +515,18 @@ function decodeLittleEndianBigInt(bytes32) {
   return acc;
 }
 
+const TORSION8_INDEX_MAP = (function buildTorsionIndexMap() {
+  const m = new Map();
+  for (let i = 0; i < ED25519_TORSION8_HEX.length; i += 1) {
+    m.set(ED25519_TORSION8_HEX[i], i);
+  }
+  return m;
+})();
+
 function isZeroOrIdentityPubkey(pubkey32) {
+  if (!pubkey32 || pubkey32.length !== 32) {
+    return false;
+  }
   let allZero = true;
   let isIdentity = (pubkey32[0] === 0x01);
   for (let i = 0; i < 32; i += 1) {
@@ -515,6 +538,103 @@ function isZeroOrIdentityPubkey(pubkey32) {
     }
   }
   return allZero || isIdentity;
+}
+
+function isTorsion8Pubkey(pubkey32) {
+  if (!pubkey32 || pubkey32.length !== 32) {
+    return false;
+  }
+  return TORSION8_INDEX_MAP.has(bytesToHex(pubkey32));
+}
+
+function extractCosetTorsionPoint(pubkey32) {
+  if (!pubkey32 || pubkey32.length !== 32) {
+    return null;
+  }
+  const pt = edDecodePointStrict(pubkey32);
+  if (pt === null) {
+    return null;
+  }
+  const qPt = edScalarMult(pt, ED25519_L);
+  const tPt = edAdd(edDouble(edDouble(qPt)), qPt);
+  const tBytes = edEncodePoint(tPt);
+  if (!TORSION8_INDEX_MAP.has(bytesToHex(tBytes))) {
+    return null;
+  }
+  return tBytes;
+}
+
+function cosetTorsionIndex(pubkey32) {
+  const tBytes = extractCosetTorsionPoint(pubkey32);
+  if (tBytes === null) {
+    return null;
+  }
+  const idx = TORSION8_INDEX_MAP.get(bytesToHex(tBytes));
+  return idx === undefined ? null : idx;
+}
+
+function projectToPrimeSubgroup(pubkey32) {
+  if (!pubkey32 || pubkey32.length !== 32) {
+    return null;
+  }
+  const pt = edDecodePointStrict(pubkey32);
+  if (pt === null) {
+    return null;
+  }
+  const qPt = edScalarMult(pt, ED25519_L);
+  const tPt = edAdd(edDouble(edDouble(qPt)), qPt);
+  const a0Pt = edAdd(pt, edNegate(tPt));
+  return edEncodePoint(a0Pt);
+}
+
+function decomposeEd25519Coset(pubkey32) {
+  if (!pubkey32 || pubkey32.length !== 32) {
+    return {
+      valid_point: false,
+      coset_index: null,
+      torsion_hex: "",
+      prime_subgroup_hex: "",
+      is_prime_subgroup: false,
+      is_torsion8: false
+    };
+  }
+  const pt = edDecodePointStrict(pubkey32);
+  if (pt === null) {
+    return {
+      valid_point: false,
+      coset_index: null,
+      torsion_hex: "",
+      prime_subgroup_hex: "",
+      is_prime_subgroup: false,
+      is_torsion8: false
+    };
+  }
+  const qPt = edScalarMult(pt, ED25519_L);
+  const tPt = edAdd(edDouble(edDouble(qPt)), qPt);
+  const tHex = bytesToHex(edEncodePoint(tPt));
+  const idx = TORSION8_INDEX_MAP.get(tHex);
+  if (idx === undefined) {
+    return {
+      valid_point: false,
+      coset_index: null,
+      torsion_hex: "",
+      prime_subgroup_hex: "",
+      is_prime_subgroup: false,
+      is_torsion8: false
+    };
+  }
+  const a0Pt = edAdd(pt, edNegate(tPt));
+  const a0Hex = bytesToHex(edEncodePoint(a0Pt));
+  const isTorsion = edIsIdentity(a0Pt);
+  const isPrimeSub = (idx === 0) && (!isTorsion);
+  return {
+    valid_point: true,
+    coset_index: idx,
+    torsion_hex: tHex,
+    prime_subgroup_hex: a0Hex,
+    is_prime_subgroup: isPrimeSub,
+    is_torsion8: isTorsion
+  };
 }
 
 function verifyPrimeSubgroupKey(pubkey32) {
@@ -579,16 +699,43 @@ async function ed25519VerifyStrict(pubkey32, message, sig64) {
   }
 }
 
-async function computeBatchTranscriptDigest(items) {
+function normalizeBatchItems(items) {
   if (!Array.isArray(items)) {
     return null;
   }
-  const parts = [TEXT_ENCODER.encode("OP-K4-ODD-BATCH-TRANSCRIPT-V72:" + String(items.length) + ":")];
+  const out = [];
   for (let i = 0; i < items.length; i += 1) {
-    const item = items[i];
-    if (!item || !item.pub32 || item.pub32.length !== 32 || !item.sig64 || item.sig64.length !== 64 || !item.msg) {
+    const raw = items[i];
+    let pub32 = null;
+    let msg = null;
+    let sig64 = null;
+    if (Array.isArray(raw) && raw.length === 3) {
+      pub32 = raw[0];
+      msg = raw[1];
+      sig64 = raw[2];
+    } else if (raw && typeof raw === "object") {
+      pub32 = raw.pub32;
+      msg = raw.msg;
+      sig64 = raw.sig64;
+    } else {
       return null;
     }
+    if (!pub32 || pub32.length !== 32 || !sig64 || sig64.length !== 64 || !msg) {
+      return null;
+    }
+    out.push({ pub32: pub32, msg: msg, sig64: sig64 });
+  }
+  return out;
+}
+
+async function computeBatchTranscriptDigest(items) {
+  const norm = normalizeBatchItems(items);
+  if (norm === null) {
+    return null;
+  }
+  const parts = [TEXT_ENCODER.encode("OP-K4-ODD-BATCH-TRANSCRIPT-V72:" + String(norm.length) + ":")];
+  for (let i = 0; i < norm.length; i += 1) {
+    const item = norm[i];
     const lenBuf = new Uint8Array(8);
     let mLen = BigInt(item.msg.length);
     for (let b = 0; b < 8; b += 1) {
@@ -620,13 +767,18 @@ async function verifySubgroupOddScalarBatch(items, options) {
   if (items.length === 0) {
     return true;
   }
+  const norm = normalizeBatchItems(items);
+  if (norm === null) {
+    return false;
+  }
   const opts = options || {};
-  const enforceOddWeights = opts.enforceOddWeights !== false;
-  const enforceSubgroupKey = opts.enforceSubgroupKey !== false;
-  const useCofactor8 = opts.useCofactor8 === true;
-  const customWeights = Array.isArray(opts.customWeights) ? opts.customWeights : null;
+  const enforceOddWeights = (opts.enforceOddWeights !== undefined ? opts.enforceOddWeights : opts.enforce_odd_weights) !== false;
+  const enforceSubgroupKey = (opts.enforceSubgroupKey !== undefined ? opts.enforceSubgroupKey : opts.enforce_subgroup_key) !== false;
+  const useCofactor8 = (opts.useCofactor8 === true) || (opts.use_cofactor_8 === true);
+  const rawWeights = Array.isArray(opts.customWeights) ? opts.customWeights : (Array.isArray(opts.custom_weights) ? opts.custom_weights : null);
+  const customWeights = rawWeights;
 
-  const transcriptDigest = await computeBatchTranscriptDigest(items);
+  const transcriptDigest = await computeBatchTranscriptDigest(norm);
   if (!transcriptDigest) {
     return false;
   }
@@ -636,8 +788,8 @@ async function verifySubgroupOddScalarBatch(items, options) {
   const zList = [];
   const keyAcc = new Map();
 
-  for (let i = 0; i < items.length; i += 1) {
-    const item = items[i];
+  for (let i = 0; i < norm.length; i += 1) {
+    const item = norm[i];
     const rBytes = item.sig64.subarray(0, 32);
     const sBytes = item.sig64.subarray(32, 64);
     const sVal = decodeLittleEndianBigInt(sBytes);
@@ -779,6 +931,53 @@ async function verifySignedTreeHead(sthObj, logPubkeyBytes) {
   return { ok: true, reason: "OK" };
 }
 
+async function verifySthBatch(sths, defaultPubkeyBytes) {
+  if (!Array.isArray(sths)) {
+    return false;
+  }
+  if (sths.length === 0) {
+    return true;
+  }
+  const batchItems = [];
+  for (let i = 0; i < sths.length; i += 1) {
+    const sthObj = sths[i];
+    if (!sthObj || typeof sthObj !== "object") {
+      return false;
+    }
+    const pubBytes = sthObj.public_key_hex ? hexToBytes(sthObj.public_key_hex) : defaultPubkeyBytes;
+    const rootBytes = hexToBytes(sthObj.root_hash_hex);
+    const sigBytes = hexToBytes(sthObj.signature_hex);
+    if (!pubBytes || pubBytes.length !== 32 || !rootBytes || rootBytes.length !== 32 || !sigBytes || sigBytes.length !== 64) {
+      return false;
+    }
+    let msg;
+    if (Object.prototype.hasOwnProperty.call(sthObj, "epoch_label")) {
+      const payloadObj = {
+        anchor_t0_root_hex: sthObj.anchor_t0_root_hex || "",
+        epoch_label: sthObj.epoch_label,
+        root_hash_hex: sthObj.root_hash_hex,
+        schema: "proofgate.rfc6962.sth.v1",
+        tree_size: sthObj.tree_size,
+        tx_time_ms: sthObj.tx_time_ms,
+        valid_time_ms: sthObj.valid_time_ms
+      };
+      msg = TEXT_ENCODER.encode(canonicalJsonJcsAscii(payloadObj));
+    } else if (Object.prototype.hasOwnProperty.call(sthObj, "event_time_unix")) {
+      if (!Number.isInteger(sthObj.event_time_unix) || !Number.isInteger(sthObj.ingestion_time_unix) || sthObj.event_time_unix > sthObj.ingestion_time_unix) {
+        return false;
+      }
+      msg = dualTimeSthCanonicalBytes(sthObj.tree_size, sthObj.event_time_unix, sthObj.ingestion_time_unix, rootBytes);
+    } else {
+      if (!Number.isInteger(sthObj.timestamp_unix) || sthObj.timestamp_unix < 0) {
+        return false;
+      }
+      msg = sthV2CanonicalBytes(sthObj.tree_size, sthObj.timestamp_unix, rootBytes);
+    }
+    batchItems.push({ pub32: pubBytes, msg: msg, sig64: sigBytes });
+  }
+  return verifySubgroupOddScalarBatch(batchItems);
+}
+
 async function evaluateVector(vec) {
   const kind = vec.kind;
   if (kind === "root") {
@@ -885,6 +1084,18 @@ async function evaluateVector(vec) {
     const ok = verifyPrimeSubgroupKey(pubkey);
     return { id: vec.id, accepted: ok, reason: ok ? "OK" : "SUBGROUP_KEY_REJECTED" };
   }
+  if (kind === "coset_inspect") {
+    const pubkey = hexToBytes(vec.pubkey_hex);
+    const dec = decomposeEd25519Coset(pubkey);
+    return Object.assign(
+      {
+        id: vec.id,
+        accepted: dec.is_prime_subgroup,
+        reason: dec.is_prime_subgroup ? "OK" : (dec.valid_point ? "SUBGROUP_KEY_REJECTED" : "INVALID_CURVE_POINT")
+      },
+      dec
+    );
+  }
   if (kind === "batch_ed25519") {
     if (!Array.isArray(vec.items)) {
       return { id: vec.id, accepted: false, reason: "BAD_BATCH_ITEMS" };
@@ -955,6 +1166,10 @@ async function handleFetch(request) {
     const res = await evaluateVector(Object.assign({ id: 0, kind: "subgroup_key" }, body));
     return jsonResponse(res, res.accepted ? 200 : 422);
   }
+  if (path === "/verify/coset") {
+    const res = await evaluateVector(Object.assign({ id: 0, kind: "coset_inspect" }, body));
+    return jsonResponse(res, res.accepted ? 200 : 422);
+  }
   if (path === "/verify/batch") {
     const res = await evaluateVector(Object.assign({ id: 0, kind: "batch_ed25519" }, body));
     return jsonResponse(res, res.accepted ? 200 : 422);
@@ -976,6 +1191,9 @@ async function handleFetch(request) {
 const workerApi = {
   ED25519_P: ED25519_P,
   ED25519_L: ED25519_L,
+  ED25519_COFACTOR: ED25519_COFACTOR,
+  ED25519_L_MOD_8: ED25519_L_MOD_8,
+  ED25519_L_INV_MOD_8: ED25519_L_INV_MOD_8,
   ED25519_TORSION8_HEX: ED25519_TORSION8_HEX,
   hexToBytes: hexToBytes,
   bytesToHex: bytesToHex,
@@ -991,12 +1209,18 @@ const workerApi = {
   edDecodePointStrict: edDecodePointStrict,
   edEncodePoint: edEncodePoint,
   edAdd: edAdd,
+  edNegate: edNegate,
   edDouble: edDouble,
   edScalarMult: edScalarMult,
   edIsIdentity: edIsIdentity,
   edPointsEqual: edPointsEqual,
   pippengerMsm128: pippengerMsm128,
   isZeroOrIdentityPubkey: isZeroOrIdentityPubkey,
+  isTorsion8Pubkey: isTorsion8Pubkey,
+  extractCosetTorsionPoint: extractCosetTorsionPoint,
+  cosetTorsionIndex: cosetTorsionIndex,
+  projectToPrimeSubgroup: projectToPrimeSubgroup,
+  decomposeEd25519Coset: decomposeEd25519Coset,
   verifyPrimeSubgroupKey: verifyPrimeSubgroupKey,
   ed25519VerifyStrict: ed25519VerifyStrict,
   computeBatchTranscriptDigest: computeBatchTranscriptDigest,
@@ -1006,6 +1230,7 @@ const workerApi = {
   dualTimeSthCanonicalBytes: dualTimeSthCanonicalBytes,
   canonicalJsonJcsAscii: canonicalJsonJcsAscii,
   verifySignedTreeHead: verifySignedTreeHead,
+  verifySthBatch: verifySthBatch,
   evaluateVector: evaluateVector,
   fetch: handleFetch
 };
