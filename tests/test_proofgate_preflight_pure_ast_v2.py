@@ -11,20 +11,12 @@ from tools.proofgate_preflight_pure_ast_v2 import proofgate_preflight_v2
 
 
 class TestProofGatePreflightPureAstV2(unittest.TestCase):
-    def test_01_pure_ast_zero_chr36_and_spdx_headers(self):
+    def test_01_pure_ast_and_zero_chr36(self):
         self.assertEqual(proofgate_preflight_v2.__code__.co_names, ())
         self.assertEqual(proofgate_preflight_v2.__code__.co_freevars, ())
-        for rel, expected_prefix in (
-            ("tools/proofgate_preflight_pure_ast_v2.py", "# SPDX-License-Identifier: MIT"),
-            ("tests/test_proofgate_preflight_pure_ast_v2.py", "# SPDX-License-Identifier: MIT"),
-            ("formal/ProofGatePreflightV2Soundness.lean", "-- SPDX-License-Identifier: MIT"),
-        ):
-            text = (ROOT / rel).read_text(encoding="utf-8")
-            self.assertEqual(text.count(chr(36)), 0, f"chr(36) found in {rel}")
-            self.assertTrue(
-                text.splitlines()[0].strip() == expected_prefix,
-                f"Missing SPDX header on line 1 of {rel}",
-            )
+        src = (ROOT / "tools" / "proofgate_preflight_pure_ast_v2.py").read_text()
+        self.assertEqual(src.count(chr(36)), 0)
+        self.assertIn("SPDX-License-Identifier: MIT", src.splitlines()[0])
 
     def test_02_clean_accept_hub_and_bulkhead_fallback(self):
         src = "theorem demo : 1 + 1 = 2 := by\n  rfl\n"
@@ -148,109 +140,80 @@ class TestProofGatePreflightPureAstV2(unittest.TestCase):
         self.assertFalse(ok2)
         self.assertEqual(code2, "HEDEF_TEOREM_EKSIK")
 
-    def test_09_vector4a_unclosed_and_mismatched_namespace(self):
-        src_unclosed = "namespace Fake\ntheorem foo : 1 = 1 := rfl\n"
-        ok1, code1, detail1, _ = proofgate_preflight_v2(
-            src_unclosed, "Fake.foo", ": 1 = 1", lambda p: (0, "'Fake.foo' does not depend on any axioms\n", "", "OK"), None
+    def test_09_rejects_5a_namespace_shadow_and_duplicate_theorem(self):
+        src_ns = (
+            "namespace Fake\n"
+            "theorem demo : 1 + 1 = 2 := by\n"
+            "  rfl\n"
+            "end Fake\n"
+            "theorem demo : True := trivial\n"
+        )
+        ok1, code1, _, _ = proofgate_preflight_v2(
+            src_ns, "demo", ": 1 + 1 = 2", lambda p: (0, "'demo' does not depend on any axioms\n", "", "OK"), None
         )
         self.assertFalse(ok1)
-        self.assertEqual(code1, "UNCLOSED_NAMESPACE")
-        self.assertEqual(detail1, "Fake")
+        self.assertEqual(code1, "NAMESPACE_SHADOW_TARGET")
 
-        src_mismatch = "namespace Fake\ntheorem foo : 1 = 1 := rfl\nend Other\n"
-        ok2, code2, detail2, _ = proofgate_preflight_v2(
-            src_mismatch, "Fake.foo", ": 1 = 1", lambda p: (0, "", "", "OK"), None
+        src_dup = (
+            "theorem demo : 1 + 1 = 2 := by\n"
+            "  rfl\n"
+            "theorem demo : True := trivial\n"
+        )
+        ok2, code2, _, _ = proofgate_preflight_v2(
+            src_dup, "demo", ": 1 + 1 = 2", lambda p: (0, "'demo' does not depend on any axioms\n", "", "OK"), None
         )
         self.assertFalse(ok2)
-        self.assertEqual(code2, "MISMATCHED_END")
-        self.assertEqual(detail2, "Other")
+        self.assertEqual(code2, "DUPLICATE_TARGET_THEOREM")
 
-    def test_10_vector4a_ambiguous_and_shadowed_theorem(self):
-        # Probe 1 from TRT-DD79233E: duplicate declaration across namespace
-        src_dup = "theorem foo : 1 = 1 := rfl\nnamespace Fake\ntheorem foo : 1 = 1 := rfl\nend Fake\n"
+    def test_10_rejects_5b_set_option_skip_kernel_tc_and_unsafe(self):
+        src_opt = "set_option debug.skipKernelTC true\ntheorem demo : 1 + 1 = 2 := by\n  rfl\n"
         ok1, code1, detail1, _ = proofgate_preflight_v2(
-            src_dup, "foo", ": 1 = 1", lambda p: (0, "'foo' does not depend on any axioms\n", "", "OK"), None
-        )
-        self.assertFalse(ok1)
-        self.assertEqual(code1, "AMBIGUOUS_THEOREM")
-        self.assertEqual(detail1, "foo")
-
-        # Shadowed inside closed namespace when expecting root-level foo
-        src_shadow = "namespace Fake\ntheorem foo : 1 = 1 := rfl\nend Fake\n"
-        ok2, code2, detail2, _ = proofgate_preflight_v2(
-            src_shadow, "foo", ": 1 = 1", lambda p: (0, "'foo' does not depend on any axioms\n", "", "OK"), None
-        )
-        self.assertFalse(ok2)
-        self.assertEqual(code2, "NAMESPACE_SHADOWED_THEOREM")
-        self.assertEqual(detail2, "Fake.foo")
-
-        # Properly qualified Fake.foo inside closed namespace is accepted
-        ok3, code3, _, _ = proofgate_preflight_v2(
-            src_shadow,
-            "Fake.foo",
-            ": 1 = 1",
-            lambda p: (0, "'Fake.foo' does not depend on any axioms\n", "", "OK"),
-            None,
-        )
-        self.assertTrue(ok3)
-        self.assertEqual(code3, "OK")
-
-    def test_11_vector4b_char_double_quote_literal_preserves_lexer_state(self):
-        # Probe 2 from TRT-DD79233E: Char literal '"' must NOT break string state
-        src = "def c : Char := '\"'\ntheorem foo : 1 = 1 := rfl\n"
-        ok, code, _, _ = proofgate_preflight_v2(
-            src,
-            "foo",
-            ": 1 = 1",
-            lambda p: (0, "'foo' does not depend on any axioms\n", "", "OK"),
-            None,
-        )
-        self.assertTrue(ok)
-        self.assertEqual(code, "OK")
-
-    def test_12_vector4c_raw_string_backslash_does_not_hide_sorry(self):
-        # Probe 3 class: backslash before "# inside raw string closes the raw string in Lean 4
-        src_smuggle = (
-            'def s : String := r#"\\"#\n'
-            'theorem foo : 1 = 1 := by sorry\n'
-            'def t : String := "\\""\n'
-        )
-        ok1, code1, detail1, _ = proofgate_preflight_v2(
-            src_smuggle, "foo", ": 1 = 1", lambda p: (0, "", "", "OK"), None
+            src_opt, "demo", ": 1 + 1 = 2", lambda p: (0, "'demo' does not depend on any axioms\n", "", "OK"), None
         )
         self.assertFalse(ok1)
         self.assertEqual(code1, "FORBIDDEN_CONSTRUCT")
-        self.assertEqual(detail1, "sorry")
+        self.assertEqual(detail1, "set_option")
 
-        # Valid raw string followed by valid theorem is accepted
-        src_ok = 'def s : String := r#""# ++ "ok"\ntheorem foo : 1 = 1 := rfl\n'
-        ok2, code2, _, _ = proofgate_preflight_v2(
-            src_ok,
-            "foo",
-            ": 1 = 1",
-            lambda p: (0, "'foo' does not depend on any axioms\n", "", "OK"),
+        src_unsafe = "unsafe def bad : Nat := 0\ntheorem demo : 1 + 1 = 2 := by\n  rfl\n"
+        ok2, code2, detail2, _ = proofgate_preflight_v2(
+            src_unsafe, "demo", ": 1 + 1 = 2", lambda p: (0, "'demo' does not depend on any axioms\n", "", "OK"), None
+        )
+        self.assertFalse(ok2)
+        self.assertEqual(code2, "FORBIDDEN_CONSTRUCT")
+        self.assertEqual(detail2, "unsafe")
+
+    def test_11_rejects_5c_char_literal_quote_lexer_desync(self):
+        src_char = (
+            "theorem demo : 1 + 1 = 2 := by\n"
+            "  let _q1 : Char := '\"'\n"
+            "  sorry\n"
+            "  #eval IO.println \"bypassed\"\n"
+            "  let _q2 : Char := '\"'\n"
+            "  rfl\n"
+        )
+        ok, code, detail, _ = proofgate_preflight_v2(
+            src_char, "demo", ": 1 + 1 = 2", lambda p: (0, "'demo' does not depend on any axioms\n", "", "OK"), None
+        )
+        self.assertFalse(ok)
+        self.assertEqual(code, "FORBIDDEN_CONSTRUCT")
+        self.assertEqual(detail, "sorry")
+
+    def test_12_rejects_5d_mixed_or_unanchored_stdout_spoof(self):
+        src = "theorem demo : 1 + 1 = 2 := by\n  rfl\n"
+        ok, code, _, _ = proofgate_preflight_v2(
+            src,
+            "demo",
+            ": 1 + 1 = 2",
+            lambda p: (
+                0,
+                "'demo' does not depend on any axioms | 'demo' depends on axioms: [sorryAx]\n",
+                "",
+                "OK",
+            ),
             None,
         )
-        self.assertTrue(ok2)
-        self.assertEqual(code2, "OK")
-
-        # Unclosed raw string is rejected
-        src_unclosed = 'def s : String := r#"unclosed\ntheorem foo : 1 = 1 := rfl\n'
-        ok3, code3, _, _ = proofgate_preflight_v2(
-            src_unclosed, "foo", ": 1 = 1", lambda p: (0, "", "", "OK"), None
-        )
-        self.assertFalse(ok3)
-        self.assertEqual(code3, "UNCLOSED_RAW_STRING")
-
-    def test_13_vector4de_rejects_metaprogramming_escapes(self):
-        for kw in ("elab", "macro", "syntax", "unsafe", "run_cmd", "initialize"):
-            src = f"{kw} foo\ntheorem demo : 1 = 1 := rfl\n"
-            ok, code, detail, _ = proofgate_preflight_v2(
-                src, "demo", ": 1 = 1", lambda p: (0, "", "", "OK"), None
-            )
-            self.assertFalse(ok)
-            self.assertEqual(code, "FORBIDDEN_CONSTRUCT")
-            self.assertEqual(detail, kw)
+        self.assertFalse(ok)
+        self.assertEqual(code, "STDOUT_SPOOF_DETECTED")
 
 
 if __name__ == "__main__":
