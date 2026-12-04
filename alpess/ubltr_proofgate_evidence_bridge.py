@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Alpess GIB UBL-TR 2.1 Invoice/DespatchAdvice -> ThreeWayEvidence & ProofGate Merkle Tree Bridge.
 
 Task ID       : IS-AALPESS-6198F1

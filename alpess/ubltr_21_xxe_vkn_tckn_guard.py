@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Alpess Connect UBL-TR 2.1 Invoice & DespatchAdvice Hardened Parser + VKN/TCKN Guard.
 
 Package : FLEX-202611291541-81F0D9
