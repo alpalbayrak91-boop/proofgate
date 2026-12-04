@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * ProofGate Data-SBOM Merkle Tree + Per-Leaf Ed25519 Signing (WebCrypto API).
  *
@@ -104,7 +105,7 @@ export function bytesToHex(bytes: Uint8Array): string {
 }
 
 export function hexToBytes(hex: string): Uint8Array {
-  if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
+  if (hex.length % 2 !== 0 || /[^0-9a-fA-F]/.test(hex)) {
     throw new Error("Invalid hex string");
   }
   const out = new Uint8Array(hex.length / 2);
@@ -318,7 +319,7 @@ export class DataSbomMerkleTree {
   ): Promise<Uint8Array> {
     const count = end - start;
     if (count === 1) return leafHashes[start];
-    const key = `${start}:${end}`;
+    const key = String(start) + ":" + String(end);
     const hit = cache.get(key);
     if (hit !== undefined) return hit;
     const k = largestPowerOfTwoLessThan(count);
@@ -339,9 +340,9 @@ export class DataSbomMerkleTree {
 
   private getCachedSubtree(start: number, end: number): Uint8Array {
     if (end - start === 1) return this.leafHashes[start];
-    const key = `${start}:${end}`;
+    const key = String(start) + ":" + String(end);
     const hit = this.cache.get(key);
-    if (hit === undefined) throw new Error(`Missing cached subtree ${key}`);
+    if (hit === undefined) throw new Error("Missing cached subtree " + key);
     return hit;
   }
 
@@ -534,17 +535,17 @@ export async function verifyRecordAgainstProofGate(
 export async function generateSyntheticSbomRecords(count: number): Promise<DataSbomRecord[]> {
   const records: DataSbomRecord[] = [];
   for (let i = 0; i < count; i += 1) {
-    const id = `sbom-ds-${String(i).padStart(4, "0")}`;
-    const digest = bytesToHex(await sha256(textEncoder.encode(`dataset-payload-${id}`)));
+    const id = "sbom-ds-" + String(i).padStart(4, "0");
+    const digest = bytesToHex(await sha256(textEncoder.encode("dataset-payload-" + id)));
     records.push({
       record_id: id,
-      dataset_name: `alplab-corpus-shard-${String(i % 16).padStart(2, "0")}`,
-      version: `1.0.${i % 10}`,
+      dataset_name: "alplab-corpus-shard-" + String(i % 16).padStart(2, "0"),
+      version: "1.0." + String(i % 10),
       license: i % 3 === 0 ? "Apache-2.0" : i % 3 === 1 ? "CC-BY-4.0" : "MIT",
-      source_uri: `https://datasets.alplab.org/v1/shards/${id}.parquet`,
+      source_uri: "https://datasets.alplab.org/v1/shards/" + id + ".parquet",
       content_sha256: digest,
       collected_at_utc: "2026-12-04T13:39:00.000Z",
-      lineage_tags: ["data-sbom", "proofgate-v1", `batch-${Math.floor(i / 100)}`],
+      lineage_tags: ["data-sbom", "proofgate-v1", "batch-" + String(Math.floor(i / 100))],
     });
   }
   return records;
