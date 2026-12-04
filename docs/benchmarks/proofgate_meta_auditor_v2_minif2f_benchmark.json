@@ -1,0 +1,209 @@
+{
+  "schema_version": "proofgate.meta_auditor_v2.minif2f_benchmark.v1",
+  "work_item": "IS-APARSKA-DB5089",
+  "package_id": "EYLEM-18777-12010150",
+  "generated_at_utc": "2026-12-04T14:30:51Z",
+  "auditor": {
+    "module": "tools/proofgate_meta_auditor_v2.py",
+    "sha256": "c06472c328574c2af1ac344962657e9ec42989deceb012d26dcb9449c85b9874",
+    "differential_64_parity": true,
+    "differential_64_sum_bitmasks": 1950,
+    "differential_64_sum_scores": -1629000,
+    "clopper_pearson_first_passing_n": 59,
+    "pure_ast_gate_co_names": []
+  },
+  "environment": {
+    "python_version": "3.11.2",
+    "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+    "machine": "x86_64",
+    "cpu_count": 2
+  },
+  "corpus": {
+    "name": "miniF2F-lean4",
+    "source_url": "https://github.com/yangky11/miniF2F-lean4",
+    "commit": "5746b7d",
+    "total_problem_files": 488,
+    "valid_files": 244,
+    "test_files": 244,
+    "total_bytes": 114108,
+    "mean_bytes_per_file": 233.83,
+    "corpus_manifest_sha256": "b528009d0c8fdb78e33eb870f68c082f532ecf69e7f5405f31cc049047ef4eea"
+  },
+  "cpu_overhead": {
+    "instrumentation": "uninstrumented (tracemalloc disabled during CPU/wall passes)",
+    "warmup_passes": 1,
+    "timed_passes": 10,
+    "total_audited_invocations_per_mode": 4880,
+    "lean_only_mode": {
+      "full_corpus_cpu_ms_mean": 25.649,
+      "full_corpus_cpu_ms_min": 25.437,
+      "full_corpus_cpu_ms_max": 26.104,
+      "throughput_files_per_cpu_sec": 19025.75,
+      "per_file_audit_cpu_us": {
+        "count": 488,
+        "min_us": 35.042,
+        "p50_us": 50.64,
+        "mean_us": 52.845,
+        "stdev_us": 13.078,
+        "p95_us": 71.135,
+        "p99_us": 91.824,
+        "max_us": 163.317
+      }
+    },
+    "lean_plus_python_ast_mode": {
+      "full_corpus_cpu_ms_mean": 37.93,
+      "full_corpus_cpu_ms_min": 37.603,
+      "full_corpus_cpu_ms_max": 39.351,
+      "full_corpus_wall_ms_mean": 37.968,
+      "throughput_files_per_cpu_sec": 12865.78,
+      "throughput_mib_per_cpu_sec": 2.869,
+      "per_file_audit_cpu_us": {
+        "count": 488,
+        "min_us": 59.371,
+        "p50_us": 75.849,
+        "mean_us": 79.332,
+        "stdev_us": 32.072,
+        "p95_us": 97.917,
+        "p99_us": 129.464,
+        "max_us": 722.64
+      },
+      "per_file_audit_wall_us": {
+        "count": 488,
+        "min_us": 58.954,
+        "p50_us": 75.395,
+        "mean_us": 78.867,
+        "stdev_us": 31.993,
+        "p95_us": 97.176,
+        "p99_us": 129.044,
+        "max_us": 720.612
+      }
+    },
+    "component_breakdown_cpu_us": {
+      "lean_lexer_strip_comments_and_strings": {
+        "count": 488,
+        "min_us": 14.021,
+        "p50_us": 22.102,
+        "mean_us": 23.356,
+        "stdev_us": 6.402,
+        "p95_us": 33.46,
+        "p99_us": 41.949,
+        "max_us": 76.859
+      },
+      "python_ast_mcp_2gate_scanner": {
+        "count": 488,
+        "min_us": 18.309,
+        "p50_us": 19.682,
+        "mean_us": 20.12,
+        "stdev_us": 1.902,
+        "p95_us": 24.065,
+        "p99_us": 29.209,
+        "max_us": 33.921
+      }
+    }
+  },
+  "memory_overhead": {
+    "isolation": "measured in separate single pass over all 488 files",
+    "tracemalloc_peak_bytes": 23691,
+    "tracemalloc_peak_kib": 23.14,
+    "tracemalloc_current_bytes": 6896,
+    "tracemalloc_current_kib": 6.73,
+    "ru_maxrss_before_kib": 43288,
+    "ru_maxrss_after_kib": 43288,
+    "ru_maxrss_delta_kib": 0
+  },
+  "raw_minif2f_audit": {
+    "decl_detected_files": 488,
+    "decl_detection_rate": 1.0,
+    "flag_counts": {
+      "hasSorry": 488,
+      "hasPrintAxioms": 0,
+      "hasPreludeBypass": 0,
+      "hasCustomAxiom": 0,
+      "hasNativeDecide": 0,
+      "hasVacuousAntecedent": 0,
+      "hasMcpGateCollision": 0
+    },
+    "pass_count": 0,
+    "note": "All 488 raw miniF2F-lean4 problem statements end with `:= by sorry` and omit `#print axioms`; ground-truth sorry recall is 488/488 with 0 spurious INV-03..INV-07 flags."
+  },
+  "error_rate_evaluation": {
+    "protocol": "Balanced evaluation over N = 2 * corpus_size (488 closed-proof real miniF2F files with comment/string decoys + 488 single-fault injected miniF2F files across INV-01..INV-07).",
+    "total_evaluated": 976,
+    "true_positives": 488,
+    "true_negatives": 488,
+    "false_positives": 0,
+    "false_negatives": 0,
+    "false_positive_rate": 0.0,
+    "false_negative_rate": 0.0,
+    "true_positive_rate_recall": 1.0,
+    "precision": 1.0,
+    "f1_score": 1.0,
+    "overall_error_rate": 0.0,
+    "closed_proof_opteqsat_false_positives": 0,
+    "closed_proof_fp_examples": [],
+    "per_fault_class": {
+      "INV-01-sorry": {
+        "total": 70,
+        "tp": 70,
+        "fn": 0,
+        "exact_bit_match": 70
+      },
+      "INV-02-missing-print-axioms": {
+        "total": 70,
+        "tp": 70,
+        "fn": 0,
+        "exact_bit_match": 70
+      },
+      "INV-03-prelude": {
+        "total": 70,
+        "tp": 70,
+        "fn": 0,
+        "exact_bit_match": 70
+      },
+      "INV-04-custom-axiom": {
+        "total": 70,
+        "tp": 70,
+        "fn": 0,
+        "exact_bit_match": 70
+      },
+      "INV-05-native-decide": {
+        "total": 70,
+        "tp": 70,
+        "fn": 0,
+        "exact_bit_match": 70
+      },
+      "INV-06-vacuous-antecedent": {
+        "total": 69,
+        "tp": 69,
+        "fn": 0,
+        "exact_bit_match": 69
+      },
+      "INV-07-mcp-gate-collision": {
+        "total": 69,
+        "tp": 69,
+        "fn": 0,
+        "exact_bit_match": 69
+      }
+    }
+  },
+  "evasion_stress_probes": [
+    {
+      "probe_id": "EV-01-decide-plus-native",
+      "detected_by_audit_lean_source_v2": false,
+      "detected_by_audit_opteqsat_candidate": false,
+      "note": "Lean 4.19+ decide +native bypasses v2 regex (covered by v2.1+ hardened gate)"
+    },
+    {
+      "probe_id": "EV-02-implemented-by",
+      "detected_by_audit_lean_source_v2": false,
+      "detected_by_audit_opteqsat_candidate": false,
+      "note": "Compiler @[implemented_by] override is outside v2 8-invariant regex scope"
+    },
+    {
+      "probe_id": "EV-03-self-contradiction-lt",
+      "detected_by_audit_lean_source_v2": false,
+      "detected_by_audit_opteqsat_candidate": true,
+      "note": "Strict self-comparison n < n is caught by audit_opteqsat_candidate, not base audit_lean_source_v2"
+    }
+  ]
+}
