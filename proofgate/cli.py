@@ -2413,6 +2413,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 ck_bins,
                 ck_fw,
                 ck.get("env_vars", {}),
+                compile_flags=ck.get("compile_flags", ()),
+                dependency_digests=ck.get("dependency_digests", ()),
             )
             out_v3["cache_key"] = ck_res
             if not ck_res.get("ok"):

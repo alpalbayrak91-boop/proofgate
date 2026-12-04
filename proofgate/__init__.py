@@ -98,6 +98,10 @@ from .lean_gate import (
     verify_g30_export_contract,
 )
 from .leanchecker_bridge import KernelReplayResult, LeanToolchain, discover_lean_toolchain, replay_lean_kernel
+from .pg34_v3_hardened_cache_replay_pin import (
+    compute_certified_cache_key_v3,
+    compute_lean_cache_key,
+)
 from .pg34_ci_v2_olean_replay_vendi_gate import (
     PG34_CI_V2_VERSION,
     PG34CiV2Result,
@@ -365,6 +369,8 @@ __all__ = [
     "audit_pg34_proof_and_ci_vendi_pool",
     "build_pg34_ci_v2_adversarial_demo_bundle",
     "build_pg34_ci_v2_showcase_operator_pool",
+    "compute_certified_cache_key_v3",
+    "compute_lean_cache_key",
     "compute_certified_cache_key_ci_v2",
     "compute_largest_import_closed_restorable_ci_v2",
     "detect_import_cycle_ci_v2",
