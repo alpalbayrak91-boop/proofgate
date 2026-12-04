@@ -18,6 +18,12 @@ import ast
 from http.server import BaseHTTPRequestHandler
 import json
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+try:
+    from fastapi import Request, Response  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover
+    Request = Any  # type: ignore[assignment,misc]
+    Response = Any  # type: ignore[assignment,misc]
 from urllib.parse import parse_qs, urlparse
 
 from .g83_v20_hardened_mixgreedy_splice_gate import (

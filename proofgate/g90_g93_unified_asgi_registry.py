@@ -33,6 +33,12 @@ import math
 import sys
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+
+try:
+    from fastapi import Request, Response  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover
+    Request = Any  # type: ignore[assignment,misc]
+    Response = Any  # type: ignore[assignment,misc]
 from urllib.parse import urlsplit
 
 _THIS_DIR = Path(__file__).resolve().parent
