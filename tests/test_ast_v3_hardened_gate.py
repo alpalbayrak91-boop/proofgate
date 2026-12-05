@@ -45,7 +45,11 @@ class TestAstV3HardenedGate(unittest.TestCase):
         for case_id, src, expected_code in LEGACY_GAPS_CLOSED_IN_V3:
             with self.subTest(case_id=case_id):
                 leg = legacy_check_python_source(src)
-                self.assertEqual(leg.verdict, "ACCEPT", case_id)
+                if case_id == "D3a_while_list_lit":
+                    # Backported into ast_gate.py via PG-AST-D5 hardening
+                    self.assertEqual(leg.verdict, "REJECT", case_id)
+                else:
+                    self.assertEqual(leg.verdict, "ACCEPT", case_id)
                 v3 = check_python_source_v3(src)
                 self.assertEqual(v3.verdict, "REJECT", case_id)
                 self.assertIn(expected_code, v3.violations, case_id)
