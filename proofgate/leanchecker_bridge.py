@@ -8,6 +8,7 @@ while preserving ProofGate's zero-dependency runtime core and zero-chr(36) stand
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+import hashlib
 import os
 import pathlib
 import re
@@ -66,7 +67,7 @@ _COMPILER_SORRY_WARN_RE = re.compile(
     re.IGNORECASE,
 )
 _LIVE_AXIOM_DECL_RE = re.compile(
-    r"(?:^|[;\n])\s*(?:(?:private|protected|noncomputable|unsafe)\s+)*axiom\b"
+    r"(?:^|[;\n])\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|unsafe)\s+)*axiom\b"
 )
 _LIVE_SORRY_TOKEN_RE = re.compile(r"(?<![\w'.])(?:sorry|admit)(?![\w'])|_root_\s*\.\s*sorryAx|(?<![\w'.])sorryAx(?![\w'])")
 _LIVE_NATIVE_DECIDE_RE = re.compile(r"(?<![\w'])native_decide(?![\w'])")
@@ -118,6 +119,15 @@ def _strip_lean_comments_and_strings(src: str) -> str:
             block_depth = 1
             i += 2
             continue
+        if ch == "'":
+            if i + 3 < n and src[i + 1] == chr(92) and src[i + 3] == "'":
+                out.append(" ")
+                i += 4
+                continue
+            if i + 2 < n and src[i + 1] != "\n" and src[i + 1] != chr(92) and src[i + 2] == "'":
+                out.append(" ")
+                i += 3
+                continue
         if ch == '"':
             in_str = True
             out.append(" ")
@@ -192,11 +202,6 @@ def audit_kernel_replay_axioms(
                 line=line_no,
             )
         for m_sr in _LIVE_SORRY_TOKEN_RE.finditer(code_only):
-            line_start = code_only.rfind(chr(10), 0, m_sr.start()) + 1
-            line_end = code_only.find(chr(10), m_sr.end())
-            line_str = code_only[line_start : (len(code_only) if line_end == -1 else line_end)].lstrip()
-            if m_sr.group(0) == "sorryAx" and line_str.startswith("|"):
-                continue
             line_no = code_only[: m_sr.start()].count(chr(10)) + 1
             _add(
                 "REJECT_SORRYAX",
@@ -213,6 +218,221 @@ def audit_kernel_replay_axioms(
                 "Lean source invokes native_decide bypassing kernel reduction.",
                 line=line_no,
             )
+
+    return violations, findings, rejected_axioms
+
+
+
+
+_OLEAN_AXIOM_AUDIT_LIB_SRC = """
+import Lean.Environment
+
+open Lean
+
+partial def pgCollectAxioms (env : Environment) (roots : Array Name) : Array Name :=
+  Id.run do
+    let mut visited : NameSet := {}
+    let mut axioms : Array Name := #[]
+    let mut stack : Array Name := roots
+    while !stack.isEmpty do
+      let c := stack.back!
+      stack := stack.pop
+      if visited.contains c then continue
+      visited := visited.insert c
+      if let some info := env.find? c then
+        match info with
+        | .axiomInfo _ => axioms := axioms.push c
+        | .defnInfo v =>
+          for dep in v.type.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+          for dep in v.value.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+        | .thmInfo v =>
+          for dep in v.type.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+          for dep in v.value.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+        | .opaqueInfo v =>
+          for dep in v.type.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+          for dep in v.value.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+        | .recInfo v =>
+          for dep in v.type.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+          for r in v.rules do
+            for dep in r.rhs.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+        | _ =>
+          for dep in info.type.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+    return axioms
+
+def pgAuditModule (modName : Name) : IO Unit := do
+  initSearchPath (<- findSysroot)
+  let env <- importModules #[{ module := modName }] {}
+  let some modIdx := env.getModuleIdx? modName
+    | throw <| IO.userError s!"PG_AXIOM_AUDIT_ERR|MODULE_NOT_FOUND|{modName}"
+  let modData := env.header.moduleData[modIdx.toNat]!
+  let allowed : List Name := [`propext, `Classical.choice, `Quot.sound]
+  let mut bad := false
+  for cName in modData.constNames do
+    if let some (ConstantInfo.axiomInfo _) := env.find? cName then
+      IO.println s!"PG_AXIOM_VIOLATION|AXIOM_DECL|{cName}|{cName}"
+      bad := true
+    for ax in pgCollectAxioms env #[cName] do
+      if !(allowed.contains ax) then
+        IO.println s!"PG_AXIOM_VIOLATION|TRANSITIVE|{cName}|{ax}"
+        bad := true
+  if !bad then
+    IO.println s!"PG_AXIOM_AUDIT_OK|{modData.constNames.size}"
+"""
+
+
+def _ensure_olean_audit_lib(
+    tc: LeanToolchain,
+    timeout_sec: float,
+    fallback_dir: pathlib.Path,
+) -> Tuple[Optional[pathlib.Path], Optional[str]]:
+    """Compile and cache PgAuditLib.olean keyed by toolchain and inspector source hash."""
+    key_src = f"{tc.toolchain_name}|{tc.lean_bin}|{_OLEAN_AXIOM_AUDIT_LIB_SRC}".encode("utf-8")
+    cache_key = hashlib.sha256(key_src).hexdigest()[:16]
+    base_cache = pathlib.Path.home() / ".cache" / "proofgate" / "olean_axiom_audit" / cache_key
+    try:
+        base_cache.mkdir(parents=True, exist_ok=True)
+        target_dir = base_cache
+    except OSError:
+        target_dir = fallback_dir / f"pg_audit_lib_{cache_key}"
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+    olean_path = target_dir / "PgAuditLib.olean"
+    lean_path = target_dir / "PgAuditLib.lean"
+    if olean_path.exists() and olean_path.stat().st_size > 0:
+        return target_dir, None
+
+    tmp_olean = target_dir / f"PgAuditLib.{os.getpid()}.olean.tmp"
+    try:
+        lean_path.write_text(_OLEAN_AXIOM_AUDIT_LIB_SRC, encoding="utf-8")
+        proc = subprocess.run(
+            [tc.lean_bin, "-R", str(target_dir), "-o", str(tmp_olean), str(lean_path)],
+            cwd=str(target_dir),
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=max(timeout_sec, 30.0),
+        )
+        if proc.returncode != 0 or not tmp_olean.exists():
+            err = (proc.stderr or proc.stdout or "PgAuditLib compilation failed").strip()
+            return None, err[:400]
+        os.replace(tmp_olean, olean_path)
+        return target_dir, None
+    except Exception as exc:
+        if tmp_olean.exists():
+            try:
+                tmp_olean.unlink()
+            except OSError:
+                pass
+        return None, str(exc)[:400]
+
+
+def audit_olean_environment_axioms(
+    tc: LeanToolchain,
+    tmpdir: str,
+    mod_name: str,
+    base_env: Dict[str, str],
+    timeout_sec: float = 30.0,
+    allowed_axioms: frozenset[str] = ALLOWED_STANDARD_AXIOMS,
+) -> Tuple[List[str], List[Dict[str, Any]], List[str]]:
+    """Inspect compiled .olean module constants and transitive axiom closures via Lean Environment."""
+    violations: List[str] = []
+    findings: List[Dict[str, Any]] = []
+    rejected_axioms: List[str] = []
+
+    def _add(code: str, msg: str, axiom_name: Optional[str] = None) -> None:
+        if code not in violations:
+            violations.append(code)
+        if axiom_name and axiom_name not in rejected_axioms:
+            rejected_axioms.append(axiom_name)
+        findings.append({"code": code, "line": 1, "col": 1, "message": msg})
+
+    tmp_path = pathlib.Path(tmpdir)
+    lib_dir, lib_err = _ensure_olean_audit_lib(tc, timeout_sec, tmp_path)
+    if lib_dir is None:
+        _add(
+            "REJECT_AXIOM_AUDIT_ERROR",
+            f"Failed to compile trusted .olean axiom auditor: {lib_err or 'unknown error'}",
+        )
+        return violations, findings, rejected_axioms
+
+    run_lean = tmp_path / "PgOleanAxiomAuditRun.lean"
+    run_lean.write_text(
+        f"import PgAuditLib\n#eval pgAuditModule `{mod_name}\n",
+        encoding="utf-8",
+    )
+    audit_env = dict(base_env)
+    prev_lp = audit_env.get("LEAN_PATH", "")
+    lp_parts = [str(tmp_path), str(lib_dir)]
+    if prev_lp:
+        lp_parts.append(prev_lp)
+    audit_env["LEAN_PATH"] = os.pathsep.join(lp_parts)
+
+    try:
+        proc = subprocess.run(
+            [tc.lean_bin, "-R", str(tmp_path), str(run_lean)],
+            cwd=tmpdir,
+            env=audit_env,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=max(timeout_sec, 30.0),
+        )
+    except subprocess.TimeoutExpired:
+        _add(
+            "REJECT_AXIOM_AUDIT_ERROR",
+            f"Compiled .olean axiom environment audit timed out after {timeout_sec}s.",
+        )
+        return violations, findings, rejected_axioms
+
+    stdout_lines = (proc.stdout or "").splitlines()
+    saw_ok = False
+    for raw_line in stdout_lines:
+        line = raw_line.strip()
+        if line.startswith("PG_AXIOM_AUDIT_OK|"):
+            saw_ok = True
+            continue
+        if line.startswith("PG_AXIOM_VIOLATION|"):
+            parts = line.split("|", 3)
+            if len(parts) == 4:
+                _, kind, decl_name, ax_name = parts
+                if ax_name in allowed_axioms and kind != "AXIOM_DECL":
+                    continue
+                if ax_name == "sorryAx" or ax_name.endswith(".sorryAx"):
+                    _add(
+                        "REJECT_SORRYAX",
+                        f"Compiled .olean declaration '{decl_name}' depends on forbidden sorry axiom '{ax_name}'.",
+                        axiom_name=ax_name,
+                    )
+                elif ax_name in KERNEL_TRUST_AXIOMS or "._native.native_decide." in ax_name:
+                    _add(
+                        "REJECT_KERNEL_TRUST_AXIOM",
+                        f"Compiled .olean declaration '{decl_name}' depends on compiler-trust axiom '{ax_name}'.",
+                        axiom_name=ax_name,
+                    )
+                elif kind == "AXIOM_DECL":
+                    _add(
+                        "REJECT_CUSTOM_AXIOM_DECL",
+                        f"Compiled .olean module declares custom axiom '{decl_name}'.",
+                        axiom_name=ax_name,
+                    )
+                else:
+                    _add(
+                        "REJECT_CUSTOM_AXIOM",
+                        f"Compiled .olean declaration '{decl_name}' depends on non-standard axiom '{ax_name}'.",
+                        axiom_name=ax_name,
+                    )
+
+    if proc.returncode != 0 and not violations:
+        err = (proc.stderr or proc.stdout or "olean axiom audit returned non-zero").strip()
+        _add(
+            "REJECT_AXIOM_AUDIT_ERROR",
+            f"Compiled .olean axiom environment audit failed (rc={proc.returncode}): {err[:300]}",
+        )
+    elif not saw_ok and not violations:
+        _add(
+            "REJECT_AXIOM_AUDIT_ERROR",
+            "Compiled .olean axiom environment audit produced neither OK sentinel nor violations (fail-closed).",
+        )
 
     return violations, findings, rejected_axioms
 
@@ -493,6 +713,32 @@ def replay_lean_kernel(
                 stderr_excerpt=err_msg[:800],
                 stdout_full=((c_proc.stdout or "") + ((chr(10) + k_proc.stdout) if k_proc.stdout else "")),
             )
+
+        if enforce_axiom_whitelist:
+            olean_viols, olean_findings, _olean_rejected = audit_olean_environment_axioms(
+                tc,
+                tmpdir,
+                mod_name,
+                env,
+                timeout_sec=eff_timeout,
+            )
+            if olean_viols:
+                err_summary = olean_findings[0]["message"] if olean_findings else "Forbidden axiom detected in compiled .olean environment."
+                combined_out = (c_proc.stdout or "") + ((chr(10) + k_proc.stdout) if k_proc.stdout else "")
+                return KernelReplayResult(
+                    verdict="REJECT",
+                    primary_code=olean_viols[0],
+                    violations=olean_viols,
+                    lean_rc=c_proc.returncode,
+                    leanchecker_rc=0,
+                    fresh=fresh,
+                    toolchain=tc.toolchain_name,
+                    findings=olean_findings,
+                    stdout_excerpt=(c_proc.stdout or "")[:800],
+                    stderr_excerpt=err_summary[:800],
+                    stdout_full=combined_out,
+                    static_gate=prescan_report,
+                )
 
     if enforce_axiom_whitelist:
         combined_out = (c_proc.stdout or "") + ((chr(10) + k_proc.stdout) if k_proc.stdout else "")

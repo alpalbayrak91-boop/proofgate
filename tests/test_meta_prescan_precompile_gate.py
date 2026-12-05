@@ -184,9 +184,11 @@ class TestMetaPrescanPrecompileGate(unittest.TestCase):
 
         def fake_run(cmd, **kwargs):
             if pathlib.Path(cmd[0]).name == "lean":
-                out_idx = cmd.index("-o") + 1
-                pathlib.Path(cmd[out_idx]).write_bytes(b"OLEAN_OK")
-                return mock.Mock(returncode=0, stdout="'add_zero_right' does not depend on any axioms\n", stderr="")
+                if "-o" in cmd:
+                    out_idx = cmd.index("-o") + 1
+                    pathlib.Path(cmd[out_idx]).write_bytes(b"OLEAN_OK")
+                    return mock.Mock(returncode=0, stdout="'add_zero_right' does not depend on any axioms\n", stderr="")
+                return mock.Mock(returncode=0, stdout="PG_AXIOM_AUDIT_OK|1\n", stderr="")
             return mock.Mock(returncode=0, stdout="", stderr="")
 
         with tempfile.TemporaryDirectory() as td:
@@ -201,7 +203,7 @@ class TestMetaPrescanPrecompileGate(unittest.TestCase):
                         run_meta_v21=True,
                         require_toolchain=True,
                     )
-                    self.assertEqual(mock_run.call_count, 2)
+                    self.assertGreaterEqual(mock_run.call_count, 3)
                     self.assertEqual(pipe_res["verdict"], "ACCEPT")
                     self.assertEqual(pipe_res["primary_code"], "KERNEL_REPLAY_ACCEPT")
                     self.assertTrue(pipe_res["compile_invoked"])

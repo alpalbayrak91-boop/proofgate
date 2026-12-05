@@ -75,9 +75,11 @@ def _make_fake_lean_runner(calls: list[list[str]]):
     def _fake_run(cmd, **kwargs):
         calls.append(list(cmd))
         if pathlib.Path(cmd[0]).name == "lean":
-            out_idx = cmd.index("-o") + 1
-            pathlib.Path(cmd[out_idx]).write_bytes(b"FAKE_OLEAN_436")
-            return mock.Mock(returncode=0, stdout="'add_zero_clean' does not depend on any axioms\n", stderr="")
+            if "-o" in cmd:
+                out_idx = cmd.index("-o") + 1
+                pathlib.Path(cmd[out_idx]).write_bytes(b"FAKE_OLEAN_436")
+                return mock.Mock(returncode=0, stdout="'add_zero_clean' does not depend on any axioms\n", stderr="")
+            return mock.Mock(returncode=0, stdout="PG_AXIOM_AUDIT_OK|1\n", stderr="")
         return mock.Mock(returncode=0, stdout="", stderr="")
 
     return _fake_run
@@ -168,7 +170,7 @@ class TestMetaAuditorStaticPrescanPrecompileGate(unittest.TestCase):
         self.assertEqual(res["verdict"], "ACCEPT")
         self.assertTrue(res["pass"])
         self.assertTrue(res["compilation_invoked"])
-        self.assertEqual(len(calls), 2)
+        self.assertGreaterEqual(len(calls), 3)
         self.assertEqual(res["prescan"]["verdict"], "WARN")
         self.assertEqual(len(res["early_warnings"]), 1)
         self.assertEqual(res["early_warnings"][0]["rule_id"], "LOCAL_SYNTAX_OVERRIDE")
@@ -187,7 +189,7 @@ class TestMetaAuditorStaticPrescanPrecompileGate(unittest.TestCase):
         self.assertTrue(res["pass"])
         self.assertIsNone(res["stage_halted"])
         self.assertTrue(res["compilation_invoked"])
-        self.assertEqual(len(calls), 2)
+        self.assertGreaterEqual(len(calls), 3)
         self.assertIn("--trust=0", calls[0])
         self.assertIn("-DwarningAsError=true", calls[0])
 

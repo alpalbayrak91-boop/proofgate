@@ -398,6 +398,7 @@ __all__ = [
     "STATIC_PRESCAN_RULES",
     "ALLOWED_STANDARD_AXIOMS",
     "audit_kernel_replay_axioms",
+    "audit_olean_environment_axioms",
     "replay_lean_kernel",
     "run_meta_auditor_precompile_gate",
     "static_prescan_lean_source",
