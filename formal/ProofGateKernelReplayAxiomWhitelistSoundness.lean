@@ -32,7 +32,7 @@ inductive AxiomKind where
   | propext
   | classicalChoice
   | quotSound
-  | sorryAx
+  | sorryPlaceholderAx
   | ofReduceBool
   | trustCompiler
   | nativeDecideAx
@@ -56,7 +56,7 @@ def isAllowedAxiom : AxiomKind -> Bool
   | .propext => true
   | .classicalChoice => true
   | .quotSound => true
-  | .sorryAx => false
+  | .sorryPlaceholderAx => false
   | .ofReduceBool => false
   | .trustCompiler => false
   | .nativeDecideAx => false
@@ -81,12 +81,12 @@ theorem isAllowedAxiom_iff (a : AxiomKind) :
   cases a <;> simp [isAllowedAxiom]
 
 theorem sorryAx_always_rejected (inp : ReplayAuditInput)
-    (h : AxiomKind.sorryAx ∈ inp.printedAxioms) :
+    (h : AxiomKind.sorryPlaceholderAx ∈ inp.printedAxioms) :
     auditVerdict inp = .reject := by
   have hfalse : allAxiomsAllowed inp.printedAxioms = false := by
     unfold allAxiomsAllowed
     rw [List.all_eq_false]
-    exact ⟨AxiomKind.sorryAx, h, by simp [isAllowedAxiom]⟩
+    exact ⟨AxiomKind.sorryPlaceholderAx, h, by simp [isAllowedAxiom]⟩
   simp [auditVerdict, hfalse]
 
 theorem custom_axiom_always_rejected (inp : ReplayAuditInput) (k : Nat)
