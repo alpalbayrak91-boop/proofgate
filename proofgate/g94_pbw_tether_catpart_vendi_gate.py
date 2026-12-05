@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G94: Plausible-but-Wrong Patch Guard + Tether Stateful IFC Lattice
 + Category-Partition Guaranteed-PSD Schur-Hadamard Vendi (VS_2/VS_1) Selector + Pure-AST 6-Ring Gate.
 

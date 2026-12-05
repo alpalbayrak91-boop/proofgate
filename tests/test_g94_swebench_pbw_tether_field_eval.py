@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Tests for ProofGate G94 SWE-bench Verified (Shen et al. 2611.33639v1) field evaluation."""
 
 from __future__ import annotations
