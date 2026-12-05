@@ -32,7 +32,8 @@ class TestDocsAndHygiene(unittest.TestCase):
             if path.is_dir():
                 continue
             rel = path.relative_to(REPO_ROOT).as_posix()
-            if rel == ".git" or rel.startswith(".git/") or "__pycache__/" in rel or ".egg-info/" in rel:
+            # faruki985310 2026-12-05: ignore transient Lake and PG-34 .olean build directories as in license audit
+            if rel == ".git" or rel.startswith(".git/") or "__pycache__/" in rel or ".egg-info/" in rel or "/.lake/" in f"/{rel}" or "/.pg34_olean_cache/" in f"/{rel}" or "/.pytest_cache/" in f"/{rel}":
                 continue
             raw = path.read_bytes()
             if path.suffix == ".sh":
@@ -131,7 +132,8 @@ class TestDocsAndHygiene(unittest.TestCase):
             if path.is_dir():
                 continue
             rel = path.relative_to(REPO_ROOT).as_posix()
-            if rel == ".git" or rel.startswith(".git/") or "__pycache__/" in rel or ".pytest_cache/" in rel:
+            # faruki985310 2026-12-05: ignore transient Lake and PG-34 .olean build directories
+            if rel == ".git" or rel.startswith(".git/") or "__pycache__/" in rel or ".pytest_cache/" in rel or "/.lake/" in f"/{rel}" or "/.pg34_olean_cache/" in f"/{rel}":
                 continue
             txt = path.read_text(encoding="utf-8", errors="ignore")
             if forbidden_prefix in txt:
