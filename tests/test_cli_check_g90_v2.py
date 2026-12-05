@@ -200,5 +200,31 @@ class TestCliCheckG90V2(unittest.TestCase):
         self.assertNotIn(chr(36), json.dumps(sarif))
 
 
+    def test_10_fail_closed_on_non_string_uri_falsy_tie_break_and_dir_sarif_out(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = pathlib.Path(tmp)
+            for idx, bad_uri in enumerate((None, True, 123, ["a.py"])):  # type: ignore[list-item]
+                b = build_g90_v2_selftest_bundle()
+                b["sarif_artifact_uri"] = bad_uri
+                p = tmp_dir / f"bad_uri_{idx}.json"
+                p.write_text(json.dumps(b), encoding="utf-8")
+                rc, out = _run_cli(["check-g90-v2", str(p)])
+                self.assertEqual(rc, 1)
+                self.assertEqual(json.loads(out)["primary_code"], "PG-G90-V2-INPUT-INVALID")
+
+            for idx, bad_tie in enumerate((False, 0, "", {}, None)):
+                b = build_g90_v2_selftest_bundle()
+                b["tie_break_latencies"] = bad_tie
+                p = tmp_dir / f"bad_tie_{idx}.json"
+                p.write_text(json.dumps(b), encoding="utf-8")
+                rc, out = _run_cli(["check-g90-v2", str(p)])
+                self.assertEqual(rc, 1)
+                self.assertEqual(json.loads(out)["primary_code"], "PG-G90-V2-INPUT-INVALID")
+
+            rc_dir, out_dir = _run_cli(["check-g90-v2", "--self-test", "--sarif-out", str(tmp_dir)])
+            self.assertEqual(rc_dir, 1)
+            self.assertEqual(json.loads(out_dir)["primary_code"], "PG-G90-V2-INPUT-INVALID")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -234,9 +234,17 @@ def audit_g90_v2_bundle(
         raise ValueError("Fields 'ast_feature_vectors' and 'coi_feature_vectors' must be JSON arrays")
 
     unreachable_pairs = _normalize_pairs(bundle["unreachable_proofs"], "unreachable_proofs")
-    raw_tie = bundle.get("tie_break_latencies", [[100, 4], [100, 7], [90, 2]])
-    tie_pairs = _normalize_pairs(raw_tie, "tie_break_latencies") if raw_tie else []
-    artifact_uri = str(bundle.get("sarif_artifact_uri", default_uri))
+    if "tie_break_latencies" in bundle:
+        tie_pairs = _normalize_pairs(bundle["tie_break_latencies"], "tie_break_latencies")
+    else:
+        tie_pairs = _normalize_pairs([[100, 4], [100, 7], [90, 2]], "tie_break_latencies")
+    if "sarif_artifact_uri" in bundle:
+        raw_uri_val = bundle["sarif_artifact_uri"]
+        if not isinstance(raw_uri_val, str):
+            raise ValueError("Field 'sarif_artifact_uri' must be a JSON string")
+        artifact_uri = raw_uri_val
+    else:
+        artifact_uri = default_uri
 
     report = _G90_V2.evaluate_g90_v2_certification(
         veratn_source=bundle["veratn_source"],

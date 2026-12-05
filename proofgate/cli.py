@@ -4704,8 +4704,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         sarif_90 = export_g90_v2_sarif_v210(res_90, artifact_uri=uri_90)
         sarif_90_txt = _strip_chr36(json.dumps(sarif_90, indent=2, ensure_ascii=False, allow_nan=False))
         if args.sarif_out is not None:
-            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
-            args.sarif_out.write_text(sarif_90_txt + chr(10), encoding="utf-8")
+            try:
+                args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+                args.sarif_out.write_text(sarif_90_txt + chr(10), encoding="utf-8")
+            except OSError as exc:
+                return _emit_cli_error(
+                    "PG-G90-V2-INPUT-INVALID",
+                    f"Cannot write SARIF v2.1.0 output {args.sarif_out}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=uri_90,
+                    suite_name="ProofGate.G90V2HardenedGate",
+                    sarif_out=None,
+                )
         if args.format == "sarif":
             print(sarif_90_txt)
         elif args.format == "junit":
