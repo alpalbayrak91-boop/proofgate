@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+name = "ProofGateFormal"
+defaultTargets = ["ProofGateCoreV21Trilogy6Soundness"]
+moreLeanArgs = ["--trust=0", "-DwarningAsError=true"]
+
+[[lean_lib]]
+name = "ProofGateCoreV21Trilogy6Soundness"
+srcDir = "."
+roots = ["ProofGateCoreV21Trilogy6Soundness"]

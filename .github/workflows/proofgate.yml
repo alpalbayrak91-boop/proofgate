@@ -97,6 +97,15 @@ jobs:
           python3 -m proofgate.cli check-pg34-v3 --olean-cache-dir .pg34_olean_cache --lean-files formal/ProofGatePg34V3HardenedCacheReplayPinSoundness.lean formal/ProofGatePg34V3PrCiGateSoundness.lean --require-toolchain --format json > /tmp/pg34_v3_second_hit.json
           python3 -c "import json, pathlib; rep=json.loads(pathlib.Path('/tmp/pg34_v3_second_hit.json').read_text('utf-8')); assert rep['verdict']=='ACCEPT' and rep['cache_key_hit'] is True and len(rep['restorable'])==2 and rep['rebuilt']==[] and len(rep['replayed'])==2, rep"
 
+      - name: Replay Core v2.1 Trilogy-6 18-Theorem Soundness (--trust=0 + leanchecker, EYLEM-1779)
+        env:
+          PROOFGATE_REQUIRE_LEAN_TESTS: "1"
+        run: |
+          mkdir -p /tmp/pg34_trilogy6_olean
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg34_trilogy6_olean/ProofGateCoreV21Trilogy6Soundness.olean formal/ProofGateCoreV21Trilogy6Soundness.lean
+          LEAN_PATH=/tmp/pg34_trilogy6_olean ~/.elan/bin/leanchecker ProofGateCoreV21Trilogy6Soundness
+          python3 -W error::DeprecationWarning -m unittest tests.test_core_v21_trilogy6_lean_regression -v
+
       - name: Upload certified .olean replay SARIF artifact
         uses: actions/upload-artifact@v4
         with:
