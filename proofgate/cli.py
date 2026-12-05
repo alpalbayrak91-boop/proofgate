@@ -1026,6 +1026,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_slsa.add_argument("--hmac-key-env", default="PROOFGATE_HMAC_KEY", help="Env var holding HMAC signing secret")
     p_slsa.add_argument("--ephemeral-key", action="store_true", help="Generate random ephemeral HMAC key for local test envelopes")
     p_slsa.add_argument("--merkle", action="store_true", help="Include RFC 6962 Merkle root in externalParameters")
+    p_slsa.add_argument("--handoff-debt-json", default=None, help="JSON object string carrying the 5 Handoff Debt fields")
+    p_slsa.add_argument("--require-handoff-debt", action="store_true", help="Enforce Handoff Debt schema verification")
     p_slsa.add_argument("--verify", action="store_true", help="Self-verify generated DSSE envelope")
     p_slsa.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
@@ -2138,7 +2140,41 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             ext_params["rfc6962_merkle_root"] = tree.root_hex
             ext_params["rfc6962_tree_size"] = tree.size
 
-        stmt = build_in_toto_slsa_statement(subjects, external_parameters=ext_params)
+        hd_payload: Optional[Dict[str, Any]] = None
+        if getattr(args, "handoff_debt_json", None):
+            try:
+                parsed_hd = json.loads(args.handoff_debt_json)
+            except ValueError as exc:
+                return _emit_cli_error(
+                    "REJECT_HANDOFF_DEBT_JSON",
+                    f"--handoff-debt-json must be valid JSON: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(args.paths[0]),
+                    suite_name="ProofGate.SLSA",
+                )
+            if not isinstance(parsed_hd, dict):
+                return _emit_cli_error(
+                    "REJECT_HANDOFF_DEBT_JSON",
+                    "--handoff-debt-json must decode to a JSON object",
+                    fmt=args.format,
+                    artifact_uri=str(args.paths[0]),
+                    suite_name="ProofGate.SLSA",
+                )
+            hd_payload = parsed_hd
+        try:
+            stmt = build_in_toto_slsa_statement(
+                subjects,
+                external_parameters=ext_params,
+                handoff_debt=hd_payload,
+            )
+        except ValueError as exc:
+            return _emit_cli_error(
+                "REJECT_HANDOFF_DEBT_SCHEMA",
+                str(exc),
+                fmt=args.format,
+                artifact_uri=str(args.paths[0]),
+                suite_name="ProofGate.SLSA",
+            )
         stmt_bytes = canonical_json_bytes(stmt)
 
         key_bytes: Optional[bytes] = None
@@ -2165,6 +2201,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     envelope,
                     key_bytes,
                     expected_subjects={s["name"]: s["digest"]["sha256"] for s in subjects},
+                    require_handoff_debt=True,
                 )
                 out_obj["verification"] = v_res.to_dict()
                 rc = 0 if v_res.verdict == "ACCEPT" else 1
