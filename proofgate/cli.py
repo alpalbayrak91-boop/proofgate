@@ -1594,6 +1594,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_g78_v2.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
     p_g78_v2.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_g90_v2 = sub.add_parser(
+        "check-g90-v2",
+        aliases=["g90-v2"],
+        help="Audit VERA-TN trust-boundary, RefactorPlatform AST chunking, COI-Reachability & Schur-PSD Vendi via G90 v2.0.0 Hardened",
+    )
+    p_g90_v2.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional G90 v2 JSON bundle file path")
+    p_g90_v2.add_argument("--self-test", action="store_true", help="Run canonical clean G90 v2.0.0 self-test bundle")
+    p_g90_v2.add_argument("--adversarial-demo", action="store_true", help="Run adversarial G90-V1-D1..D6 exploit demo returning exit code 1")
+    p_g90_v2.add_argument("--benchmark", action="store_true", help="Run canonical OpenTitan AES + Entropy Source G90 v2.0.0 benchmark")
+    p_g90_v2.add_argument("--sarif", "--sarif-out", dest="sarif_out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path (zero chr(36))")
+    p_g90_v2.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     return parser
 
 
@@ -4612,6 +4624,95 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(res_78, indent=2, ensure_ascii=False)))
         return 0 if res_78.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-g90-v2", "g90-v2"):
+        from .g90_v2_hardened_cli_sarif_gate import (
+            DEFAULT_G90_V2_ARTIFACT_URI,
+            audit_g90_v2_bundle,
+            build_g90_v2_adversarial_demo_bundle,
+            build_g90_v2_selftest_bundle,
+            export_g90_v2_sarif_v210,
+            run_g90_v2_benchmark_report,
+        )
+        mode_count = int(bool(args.self_test)) + int(bool(args.adversarial_demo)) + int(bool(args.benchmark))
+        if mode_count > 1:
+            return _emit_cli_error(
+                "REJECT_CONFLICTING_FLAGS",
+                "--self-test, --adversarial-demo, and --benchmark are mutually exclusive",
+                fmt=args.format,
+                artifact_uri=DEFAULT_G90_V2_ARTIFACT_URI,
+                suite_name="ProofGate.G90V2HardenedGate",
+                sarif_out=args.sarif_out,
+            )
+        if mode_count > 0 and args.path is not None:
+            return _emit_cli_error(
+                "REJECT_CONFLICTING_FLAGS",
+                "--self-test/--adversarial-demo/--benchmark cannot be combined with a positional bundle path",
+                fmt=args.format,
+                artifact_uri=str(args.path),
+                suite_name="ProofGate.G90V2HardenedGate",
+                sarif_out=args.sarif_out,
+            )
+        if args.benchmark:
+            res_90 = run_g90_v2_benchmark_report()
+            uri_90 = str(res_90.get("artifact_uri", DEFAULT_G90_V2_ARTIFACT_URI))
+        elif args.adversarial_demo:
+            b_90 = build_g90_v2_adversarial_demo_bundle()
+            res_90 = audit_g90_v2_bundle(b_90)
+            uri_90 = str(res_90.get("artifact_uri", "invalid_uri_blocked"))
+        elif args.self_test or args.path is None:
+            b_90 = build_g90_v2_selftest_bundle()
+            res_90 = audit_g90_v2_bundle(b_90)
+            uri_90 = str(res_90.get("artifact_uri", DEFAULT_G90_V2_ARTIFACT_URI))
+        else:
+            try:
+                raw_90 = args.path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "PG-G90-V2-INPUT-INVALID",
+                    f"Cannot read G90 v2 bundle file {args.path}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=args.path.name,
+                    suite_name="ProofGate.G90V2HardenedGate",
+                    sarif_out=args.sarif_out,
+                )
+            if chr(36) in raw_90:
+                return _emit_cli_error(
+                    "PG-G90-V2-INPUT-INVALID",
+                    "Forbidden ASCII-36 byte in G90 v2 JSON input; write USD only",
+                    fmt=args.format,
+                    artifact_uri=args.path.name,
+                    suite_name="ProofGate.G90V2HardenedGate",
+                    sarif_out=args.sarif_out,
+                )
+            try:
+                req_90 = _strict_json_loads_cli(raw_90)
+                if not isinstance(req_90, dict):
+                    raise ValueError("G90 v2 bundle JSON root must be an object")
+                res_90 = audit_g90_v2_bundle(req_90, default_uri=args.path.name)
+            except (ValueError, TypeError, KeyError) as exc:
+                return _emit_cli_error(
+                    "PG-G90-V2-INPUT-INVALID",
+                    str(exc),
+                    fmt=args.format,
+                    artifact_uri=args.path.name,
+                    suite_name="ProofGate.G90V2HardenedGate",
+                    sarif_out=args.sarif_out,
+                )
+            uri_90 = str(res_90.get("artifact_uri", args.path.name))
+
+        sarif_90 = export_g90_v2_sarif_v210(res_90, artifact_uri=uri_90)
+        sarif_90_txt = _strip_chr36(json.dumps(sarif_90, indent=2, ensure_ascii=False, allow_nan=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(sarif_90_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(sarif_90_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(res_90, suite_name="ProofGate.G90V2HardenedGate")))
+        else:
+            print(_strip_chr36(json.dumps(res_90, indent=2, ensure_ascii=False, allow_nan=False)))
+        return 0 if res_90.get("verdict") == "ACCEPT" else 1
 
     return 2
 
