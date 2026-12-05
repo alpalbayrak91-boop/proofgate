@@ -811,17 +811,28 @@ class TryStarContextVarAuditorV2:
         self.findings = []
         self._shadowed_closing: Set[str] = set()
         for _node in ast.walk(tree):
-            if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _node.name in ("closing", "aclosing"):
+            if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and _node.name in ("closing", "aclosing"):
                 self._shadowed_closing.add(_node.name)
+            elif isinstance(_node, ast.Name) and isinstance(_node.ctx, ast.Store) and _node.id in ("closing", "aclosing"):
+                self._shadowed_closing.add(_node.id)
+            elif isinstance(_node, ast.arg) and _node.arg in ("closing", "aclosing"):
+                self._shadowed_closing.add(_node.arg)
+            elif isinstance(_node, ast.ExceptHandler) and _node.name in ("closing", "aclosing"):
+                self._shadowed_closing.add(_node.name)
+            elif isinstance(_node, (ast.MatchAs, ast.MatchStar)) and _node.name in ("closing", "aclosing"):
+                self._shadowed_closing.add(_node.name)
+            elif isinstance(_node, ast.Import):
+                for _al in _node.names:
+                    _bound = _al.asname or _al.name
+                    if _bound in ("closing", "aclosing"):
+                        self._shadowed_closing.add(_bound)
             elif isinstance(_node, ast.ImportFrom):
                 for _al in _node.names:
                     _bound = _al.asname or _al.name
-                    if _bound in ("closing", "aclosing") and (_node.module != "contextlib" or _al.name not in ("closing", "aclosing")):
+                    if _bound in ("closing", "aclosing") and (
+                        _node.level != 0 or _node.module != "contextlib" or _al.name != _bound
+                    ):
                         self._shadowed_closing.add(_bound)
-            elif isinstance(_node, ast.Assign):
-                for _tgt in _node.targets:
-                    if isinstance(_tgt, ast.Name) and _tgt.id in ("closing", "aclosing"):
-                        self._shadowed_closing.add(_tgt.id)
         if isinstance(tree, ast.Module):
             self._scan_block(tree.body, {}, {}, set(), inside_isolated_run=False)
         elif isinstance(tree, ast.stmt):

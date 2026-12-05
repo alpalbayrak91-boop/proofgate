@@ -287,5 +287,144 @@ async def main():
         self.assertNotIn("native_decide", stripped)
         self.assertNotIn("sorry", stripped)
 
+    def test_shadowed_closing_all_binding_forms_and_relative_import_rejected(self) -> None:
+        vectors = {
+            "class_def": """
+from contextvars import ContextVar
+ROLE = ContextVar("role", default="guest")
+class closing:
+    def __init__(self, x): self.x = x
+    def __enter__(self): return self.x
+    def __exit__(self, *a): pass
+def gen():
+    tok = ROLE.set("admin")
+    try: yield 1
+    finally: ROLE.reset(tok)
+try:
+    raise ExceptionGroup("g", [ValueError(), TypeError()])
+except* ValueError:
+    with closing(gen()) as g: next(g)
+except* TypeError:
+    _ = ROLE.get()
+""",
+            "ann_assign": """
+from contextlib import nullcontext
+from contextvars import ContextVar
+ROLE = ContextVar("role", default="guest")
+closing: object = nullcontext
+def gen():
+    tok = ROLE.set("admin")
+    try: yield 1
+    finally: ROLE.reset(tok)
+try:
+    raise ExceptionGroup("g", [ValueError(), TypeError()])
+except* ValueError:
+    with closing(gen()) as g: next(g)
+except* TypeError:
+    _ = ROLE.get()
+""",
+            "walrus": """
+from contextlib import nullcontext
+from contextvars import ContextVar
+ROLE = ContextVar("role", default="guest")
+def gen():
+    tok = ROLE.set("admin")
+    try: yield 1
+    finally: ROLE.reset(tok)
+try:
+    raise ExceptionGroup("g", [ValueError(), TypeError()])
+except* ValueError:
+    if (closing := nullcontext):
+        with closing(gen()) as g: next(g)
+except* TypeError:
+    _ = ROLE.get()
+""",
+            "for_target": """
+from contextlib import nullcontext
+from contextvars import ContextVar
+ROLE = ContextVar("role", default="guest")
+def gen():
+    tok = ROLE.set("admin")
+    try: yield 1
+    finally: ROLE.reset(tok)
+try:
+    raise ExceptionGroup("g", [ValueError(), TypeError()])
+except* ValueError:
+    for closing in (nullcontext,):
+        with closing(gen()) as g: next(g)
+except* TypeError:
+    _ = ROLE.get()
+""",
+            "tuple_unpack": """
+from contextlib import nullcontext
+from contextvars import ContextVar
+ROLE = ContextVar("role", default="guest")
+closing, _ = nullcontext, 1
+def gen():
+    tok = ROLE.set("admin")
+    try: yield 1
+    finally: ROLE.reset(tok)
+try:
+    raise ExceptionGroup("g", [ValueError(), TypeError()])
+except* ValueError:
+    with closing(gen()) as g: next(g)
+except* TypeError:
+    _ = ROLE.get()
+""",
+            "param_shadow": """
+from contextvars import ContextVar
+ROLE = ContextVar("role", default="guest")
+def gen():
+    tok = ROLE.set("admin")
+    try: yield 1
+    finally: ROLE.reset(tok)
+def run_with(closing):
+    try:
+        raise ExceptionGroup("g", [ValueError(), TypeError()])
+    except* ValueError:
+        with closing(gen()) as g: next(g)
+    except* TypeError:
+        _ = ROLE.get()
+""",
+            "relative_import": """
+from .contextlib import closing
+from contextvars import ContextVar
+ROLE = ContextVar("role", default="guest")
+def gen():
+    tok = ROLE.set("admin")
+    try: yield 1
+    finally: ROLE.reset(tok)
+try:
+    raise ExceptionGroup("g", [ValueError(), TypeError()])
+except* ValueError:
+    with closing(gen()) as g: next(g)
+except* TypeError:
+    _ = ROLE.get()
+""",
+        }
+        for label, src in vectors.items():
+            with self.subTest(vector=label):
+                res = check_python_source(src)
+                self.assertEqual(res.verdict, "REJECT")
+                self.assertIn("REJECT_AST_TRYSTAR_CONTEXTVAR_LEAK", res.violations)
+
+        authentic = """
+from contextlib import closing
+from contextvars import ContextVar
+ROLE = ContextVar("role", default="guest")
+def gen():
+    tok = ROLE.set("admin")
+    try: yield 1
+    finally: ROLE.reset(tok)
+try:
+    raise ExceptionGroup("g", [ValueError(), TypeError()])
+except* ValueError:
+    with closing(gen()) as g: next(g)
+except* TypeError:
+    _ = ROLE.get()
+"""
+        res_ok = check_python_source(authentic)
+        self.assertEqual(res_ok.verdict, "ACCEPT")
+
 if __name__ == "__main__":
     unittest.main()
