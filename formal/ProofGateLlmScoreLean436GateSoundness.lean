@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT
--- ProofGate EYLEM-2020-12011550: Mandatory Lean 4.36.0 Gate over LLM/Heuristic Scores
+-- ProofGate EYLEM-2020-12011550 + IS-BLG-6889E9EC (PG-LLM-AX-WRAP-01):
+-- Mandatory Lean 4.36.0 Gate over LLM/Heuristic Scores
 -- Pure-Init Lean 4.36.0 soundness specification (--trust=0, -DwarningAsError=true, no sorry).
 
 set_option autoImplicit false
@@ -38,6 +39,20 @@ def gateApprove
   (minLlmBps <= llmScoreBps)
     && (minHeurBps <= heuristicScoreBps)
     && lean436KernelGate leanVerified trustLevel warningAsError sorryCount hasNonstandardAxiom major minor
+
+/-- PG-LLM-AX-WRAP-01 strict gate: also rejects any unparsed/truncated `#print axioms` block. -/
+def gateApproveStrict
+    (llmScoreBps heuristicScoreBps minLlmBps minHeurBps : Nat)
+    (leanVerified : Bool)
+    (trustLevel : Nat)
+    (warningAsError : Bool)
+    (sorryCount : Nat)
+    (hasNonstandardAxiom : Bool)
+    (major minor : Nat)
+    (unparsedAxiomBlocks : Nat) : Bool :=
+  gateApprove llmScoreBps heuristicScoreBps minLlmBps minHeurBps
+    leanVerified trustLevel warningAsError sorryCount hasNonstandardAxiom major minor
+    && (unparsedAxiomBlocks == 0)
 
 theorem llm_score_alone_never_approves
     (llmScoreBps heuristicScoreBps minLlmBps minHeurBps trustLevel sorryCount major minor : Nat)
@@ -101,6 +116,29 @@ theorem approve_implies_all_lean436_invariants
       ∧ hasNonstandardAxiom = false := by
   simp_all [gateApprove, lean436KernelGate]
 
+theorem unparsed_axioms_block_always_rejects
+    (llmScoreBps heuristicScoreBps minLlmBps minHeurBps trustLevel sorryCount major minor unparsed : Nat)
+    (leanVerified warningAsError hasNonstandardAxiom : Bool)
+    (hUnparsed : unparsed ≠ 0) :
+    gateApproveStrict llmScoreBps heuristicScoreBps minLlmBps minHeurBps
+      leanVerified trustLevel warningAsError sorryCount hasNonstandardAxiom major minor unparsed = false := by
+  have hEq : (unparsed == 0) = false := beq_false_of_ne hUnparsed
+  simp [gateApproveStrict, hEq]
+
+theorem strict_approve_implies_zero_unparsed_blocks
+    (llmScoreBps heuristicScoreBps minLlmBps minHeurBps trustLevel sorryCount major minor unparsed : Nat)
+    (leanVerified warningAsError hasNonstandardAxiom : Bool)
+    (hOk :
+      gateApproveStrict llmScoreBps heuristicScoreBps minLlmBps minHeurBps
+        leanVerified trustLevel warningAsError sorryCount hasNonstandardAxiom major minor unparsed = true) :
+    unparsed = 0
+      ∧ leanVerified = true
+      ∧ trustLevel = 0
+      ∧ warningAsError = true
+      ∧ sorryCount = 0
+      ∧ hasNonstandardAxiom = false := by
+  simp_all [gateApproveStrict, gateApprove, lean436KernelGate]
+
 theorem clean_lean436_witness_approves :
     gateApprove 9800 9500 8000 8000 true 0 true 0 false 4 36 = true := by
   rfl
@@ -114,4 +152,6 @@ end ProofGateLlmScoreLean436Gate
 #print axioms ProofGateLlmScoreLean436Gate.nonstandard_axiom_always_rejects
 #print axioms ProofGateLlmScoreLean436Gate.below_lean_436_minor_always_rejects
 #print axioms ProofGateLlmScoreLean436Gate.approve_implies_all_lean436_invariants
+#print axioms ProofGateLlmScoreLean436Gate.unparsed_axioms_block_always_rejects
+#print axioms ProofGateLlmScoreLean436Gate.strict_approve_implies_zero_unparsed_blocks
 #print axioms ProofGateLlmScoreLean436Gate.clean_lean436_witness_approves

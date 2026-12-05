@@ -348,5 +348,117 @@ class TestLlmScoreMandatoryLean436Gate(unittest.TestCase):
                 self.assertTrue(live_ok.approved, live_ok.to_dict())
 
 
+    def test_multiline_wrapped_clean_axioms_accepted(self) -> None:
+        """Regression PG-LLM-AX-WRAP-01: Lean 4.36.0 80-col wrapped #print axioms must parse."""
+        wrapped_clean = (
+            "'ProofGateLlmScoreLean436Gate.below_lean_436_minor_always_rejects' "
+            "depends on axioms: [propext,\n Classical.choice,\n Quot.sound]\n"
+        )
+        ax, nonstd, saw_sorry, cnt = parse_axioms_from_lean_stdout(wrapped_clean)
+        self.assertEqual(ax, ["propext", "Classical.choice", "Quot.sound"])
+        self.assertEqual(nonstd, [])
+        self.assertFalse(saw_sorry)
+        self.assertEqual(cnt, 1)
+
+        def _mock_wrapped_clean(*args: Any, **kwargs: Any) -> KernelReplayResult:
+            return KernelReplayResult(
+                verdict="ACCEPT",
+                primary_code="KERNEL_REPLAY_ACCEPT",
+                violations=[],
+                lean_rc=0,
+                leanchecker_rc=0,
+                fresh=False,
+                toolchain="leanprover--lean4---v4.36.0",
+                stdout_full=wrapped_clean,
+            )
+
+        res = verify_candidate_with_mandatory_lean436_gate(
+            CandidateScoreInput(
+                candidate_id="wrapped-clean-436",
+                llm_score=0.99,
+                heuristic_score_bps=9800,
+                llm_verdict="ACCEPT",
+                lean_source=CLEAN_LEAN_PROOF,
+            ),
+            replay_fn=_mock_wrapped_clean,
+        )
+        self.assertTrue(res.approved, res.to_dict())
+        self.assertEqual(res.primary_code, "LEAN436_GATE_ACCEPT")
+        self.assertEqual(res.axioms_found, ["propext", "Classical.choice", "Quot.sound"])
+
+    def test_multiline_wrapped_sorry_or_custom_axiom_bypass_rejected(self) -> None:
+        """Regression PG-LLM-AX-WRAP-01: wrapped sorryAx/custom axiom after clean theorem must REJECT."""
+        wrapped_bypass = (
+            "'ok' does not depend on any axioms\n"
+            "'VeryLongNamespace.very_long_theorem_name_exceeding_eighty_columns' "
+            "depends on axioms: [propext,\n sorryAx,\n EvilCustomAxiom]\n"
+        )
+        ax, nonstd, saw_sorry, cnt = parse_axioms_from_lean_stdout(wrapped_bypass)
+        self.assertTrue(saw_sorry)
+        self.assertIn("sorryAx", nonstd)
+        self.assertIn("EvilCustomAxiom", nonstd)
+        self.assertEqual(cnt, 2)
+
+        def _mock_wrapped_bypass(*args: Any, **kwargs: Any) -> KernelReplayResult:
+            return KernelReplayResult(
+                verdict="ACCEPT",
+                primary_code="KERNEL_REPLAY_ACCEPT",
+                violations=[],
+                lean_rc=0,
+                leanchecker_rc=0,
+                fresh=False,
+                toolchain="leanprover--lean4---v4.36.0",
+                stdout_full=wrapped_bypass,
+            )
+
+        res = verify_candidate_with_mandatory_lean436_gate(
+            CandidateScoreInput(
+                candidate_id="wrapped-bypass-436",
+                llm_score=1.0,
+                heuristic_score_bps=10_000,
+                llm_verdict="ACCEPT",
+                lean_source=CLEAN_LEAN_PROOF,
+            ),
+            replay_fn=_mock_wrapped_bypass,
+        )
+        self.assertFalse(res.approved)
+        self.assertEqual(res.primary_code, "REJECT_NONSTANDARD_OR_SORRY_AXIOM")
+        self.assertIn("REJECT_SORRY_AX_IN_KERNEL_STDOUT", res.violations)
+        self.assertIn("EvilCustomAxiom", res.nonstandard_axioms)
+
+    def test_truncated_axioms_block_rejected_fail_closed(self) -> None:
+        """Regression PG-LLM-AX-WRAP-01: unclosed/truncated depends-on-axioms block must REJECT."""
+        truncated = (
+            "'ok' does not depend on any axioms\n"
+            "'Long.thm' depends on axioms: [propext,\n Classical.choice"
+        )
+        _ax, nonstd, _saw_sorry, _cnt = parse_axioms_from_lean_stdout(truncated)
+        self.assertIn("<truncated_or_malformed_axioms_block>", nonstd)
+
+        def _mock_truncated(*args: Any, **kwargs: Any) -> KernelReplayResult:
+            return KernelReplayResult(
+                verdict="ACCEPT",
+                primary_code="KERNEL_REPLAY_ACCEPT",
+                violations=[],
+                lean_rc=0,
+                leanchecker_rc=0,
+                fresh=False,
+                toolchain="leanprover--lean4---v4.36.0",
+                stdout_full=truncated,
+            )
+
+        res = verify_candidate_with_mandatory_lean436_gate(
+            CandidateScoreInput(
+                candidate_id="truncated-ax-436",
+                llm_score=1.0,
+                heuristic_score_bps=10_000,
+                llm_verdict="ACCEPT",
+                lean_source=CLEAN_LEAN_PROOF,
+            ),
+            replay_fn=_mock_truncated,
+        )
+        self.assertFalse(res.approved)
+        self.assertEqual(res.primary_code, "REJECT_NONSTANDARD_OR_SORRY_AXIOM")
+
 if __name__ == "__main__":
     unittest.main()

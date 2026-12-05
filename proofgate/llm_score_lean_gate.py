@@ -107,40 +107,63 @@ def extract_lean_version_from_toolchain(
     return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
 
 
+_DEPENDS_HEADER_RE = re.compile(r"depends\s+on\s+axioms\s*:")
+_SORRY_AX_TOKEN_RE = re.compile(r"sorryAx")
+
+
 def parse_axioms_from_lean_stdout(
     stdout_text: str,
 ) -> Tuple[List[str], List[str], bool, int]:
-    """Parse `#print axioms` lines from Lean stdout.
+    """Parse single-line and multi-line wrapped `#print axioms` blocks from Lean stdout.
+
+    Fixes PG-LLM-AX-WRAP-01: Lean 4.36.0 wraps long `#print axioms` lists across
+    multiple lines at column 80. Scanning full stdout via finditer (plus fail-closed
+    detection of truncated/unclosed `depends on axioms:` blocks and bare `sorryAx`)
+    prevents both multi-line sorryAx bypasses and clean-proof false rejections.
 
     Returns:
         (all_axioms, nonstandard_axioms, saw_sorry_ax, theorem_print_count)
     """
+    text = stdout_text or ""
     all_axioms: List[str] = []
     nonstandard: List[str] = []
     saw_sorry_ax = False
     print_count = 0
+    matched_depends_blocks = 0
 
-    for line in (stdout_text or "").splitlines():
-        m_no = _NO_AXIOMS_LINE_RE.search(line)
-        if m_no:
-            print_count += 1
+    for _m_no in _NO_AXIOMS_LINE_RE.finditer(text):
+        print_count += 1
+
+    for m_ax in _PRINT_AXIOMS_LINE_RE.finditer(text):
+        print_count += 1
+        matched_depends_blocks += 1
+        raw_list = m_ax.group(2).strip()
+        if not raw_list:
             continue
-        m_ax = _PRINT_AXIOMS_LINE_RE.search(line)
-        if m_ax:
-            print_count += 1
-            raw_list = m_ax.group(2).strip()
-            if not raw_list:
+        for item in raw_list.split(","):
+            ax = " ".join(item.split())
+            if not ax:
                 continue
-            for item in raw_list.split(","):
-                ax = item.strip()
-                if not ax:
-                    continue
-                if ax not in all_axioms:
-                    all_axioms.append(ax)
-                if "sorry" in ax.lower():
-                    saw_sorry_ax = True
-                if ax not in ALLOWED_STANDARD_AXIOMS and ax not in nonstandard:
-                    nonstandard.append(ax)
+            if ax not in all_axioms:
+                all_axioms.append(ax)
+            if "sorry" in ax.lower():
+                saw_sorry_ax = True
+            if ax not in ALLOWED_STANDARD_AXIOMS and ax not in nonstandard:
+                nonstandard.append(ax)
+
+    raw_depends_blocks = len(_DEPENDS_HEADER_RE.findall(text))
+    if raw_depends_blocks > matched_depends_blocks:
+        marker = "<truncated_or_malformed_axioms_block>"
+        if marker not in nonstandard:
+            nonstandard.append(marker)
+
+    if _SORRY_AX_TOKEN_RE.search(text):
+        saw_sorry_ax = True
+        if "sorryAx" not in all_axioms:
+            all_axioms.append("sorryAx")
+        if "sorryAx" not in nonstandard:
+            nonstandard.append("sorryAx")
+
     return all_axioms, nonstandard, saw_sorry_ax, print_count
 
 
