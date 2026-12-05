@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Verification test suite for ProofGate G94 (PBW + Tether IFC + Category-Partition PSD Vendi + Pure-AST 6-Ring Gate)."""
 
 from __future__ import annotations

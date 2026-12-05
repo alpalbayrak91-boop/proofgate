@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G94 Field Evaluation on Real SWE-bench Verified Patches (Shen et al. 2611.33639v1).
 
 Downloads and SHA-256-verifies the 90 real agent-written Django patches from:
