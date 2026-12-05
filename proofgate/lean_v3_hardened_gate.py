@@ -41,6 +41,7 @@ except ImportError:
 
 try:
     from .lean_gate import (
+        HARDENED_LEAN_CLI_FLAGS,
         LeanGateResult,
         STANDARD_AXIOMS,
         TAINT_CLEAN,
@@ -62,6 +63,7 @@ try:
         _normalize_prop,
         _skip_optional_universe_params,
         _unwrap_guillemets,
+        audit_lean_cli_flags,
         audit_lean_declaration_g30,
         check_lean_source,
         lattice_join,
@@ -69,6 +71,7 @@ try:
     )
 except ImportError:
     from lean_gate import (  # type: ignore[no-redef]
+        HARDENED_LEAN_CLI_FLAGS,
         LeanGateResult,
         STANDARD_AXIOMS,
         TAINT_CLEAN,
@@ -90,6 +93,7 @@ except ImportError:
         _normalize_prop,
         _skip_optional_universe_params,
         _unwrap_guillemets,
+        audit_lean_cli_flags,
         audit_lean_declaration_g30,
         check_lean_source,
         lattice_join,
@@ -660,9 +664,12 @@ class LeanGateV3Result:
     gate_bps: int
     findings: List[Dict[str, Any]] = field(default_factory=list)
     source_sha256: str = ""
+    lean_cli_flags: Tuple[str, ...] = HARDENED_LEAN_CLI_FLAGS
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        d["lean_cli_flags"] = list(self.lean_cli_flags)
+        return d
 
 
 def check_lean_source_v3(
@@ -677,6 +684,8 @@ def check_lean_source_v3(
     check_g30_junk_guards: bool = False,
     check_g30_polarity_junk: bool = False,
     check_v134_setoption: bool = True,
+    v134_allow_strictening: bool = True,
+    lean_cli_flags: Sequence[str] = HARDENED_LEAN_CLI_FLAGS,
     forbid_metaprog: bool = True,
     strict: bool = False,
 ) -> LeanGateV3Result:
@@ -691,6 +700,7 @@ def check_lean_source_v3(
         forbid_metaprog = True
 
     src = lean_source or ""
+    resolved_cli_flags: Tuple[str, ...] = tuple(str(f) for f in lean_cli_flags)
     base = check_lean_source(
         src,
         printed_axioms=printed_axioms,
@@ -763,8 +773,11 @@ def check_lean_source_v3(
             _add("REJECT_GUILLEMET_OPTION_BYPASS", f"Guillemet-obfuscated autoImplicit re-enable: {m_gauto.group(0)}")
             _add("REJECT_MISSING_AUTO_IMPLICIT_FALSE", "autoImplicit re-enabled via guillemet set_option")
 
+    if check_v134_setoption:
+        for cli_issue in audit_lean_cli_flags(resolved_cli_flags):
+            _add(cli_issue["code"], cli_issue["message"], 1)
     if check_v134_setoption and _v134_static_audit_lean_source is not None:
-        v134_res = _v134_static_audit_lean_source(src, allow_strictening=True)
+        v134_res = _v134_static_audit_lean_source(src, allow_strictening=v134_allow_strictening)
         if not v134_res.allowed:
             for v_item in v134_res.violations:
                 if v_item.rule_id == "PG_NATIVE_DECIDE_FORBIDDEN":
@@ -887,6 +900,7 @@ def check_lean_source_v3(
         gate_bps=gate_bps,
         findings=findings,
         source_sha256=hashlib.sha256(src.encode("utf-8")).hexdigest(),
+        lean_cli_flags=resolved_cli_flags,
     )
 
 

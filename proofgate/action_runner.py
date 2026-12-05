@@ -454,7 +454,7 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
 
     if mode == "check-ast-v3" or (mode == "check-ast" and ast_v3):
         args.append("--ast-v3")
-    if norm_mode == "check-lean" and strict:
+    if norm_mode in ("check-lean", "check-lean-v3") and strict:
         args.append("--strict")
     if norm_mode == "check-kernel":
         if fresh:
