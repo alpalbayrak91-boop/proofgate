@@ -42,6 +42,10 @@ class SarifFinding:
 
 
 _RULE_CATALOG: Dict[str, Tuple[str, str, str, str]] = {
+    'REJECT_SORRYAX': ('PG-LEAN-001', 'Incomplete proof via sorryAx', 'error', 'Kernel replay detected sorryAx or sorry declaration warning.'),
+    'REJECT_KERNEL_TRUST_AXIOM': ('PG-LEAN-006', 'Compiler-trust axiom during kernel replay', 'error', 'Kernel replay detected Lean.ofReduceBool, Lean.trustCompiler, or native_decide axiom.'),
+    'REJECT_CUSTOM_AXIOM': ('PG-LEAN-007', 'Custom or non-standard axiom during kernel replay', 'error', 'Kernel replay detected a printed axiom outside {propext, Classical.choice, Quot.sound}.'),
+    'REJECT_CUSTOM_AXIOM_DECL': ('PG-LEAN-007', 'Custom axiom declaration during kernel replay', 'error', 'Lean source declares a custom axiom outside the standard kernel whitelist.'),
     'REJECT_LEAN_SORRY': ('PG-LEAN-001', 'Incomplete proof via sorry', 'error', 'ProofGate detected a live sorry placeholder in Lean 4 code.'),
     'REJECT_LEAN_SORRY_WARNING': ('PG-LEAN-001', 'Incomplete proof via sorry', 'error', 'Lean compiler emitted a sorry declaration warning.'),
     'REJECT_LEAN_ADMIT': ('PG-LEAN-002', 'Incomplete proof via admit', 'error', 'ProofGate detected a live admit placeholder in Lean 4 code.'),

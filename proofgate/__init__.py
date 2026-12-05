@@ -99,7 +99,7 @@ from .lean_gate import (
     strip_lean_comments_and_strings,
     verify_g30_export_contract,
 )
-from .leanchecker_bridge import KernelReplayResult, LeanToolchain, discover_lean_toolchain, replay_lean_kernel
+from .leanchecker_bridge import ALLOWED_STANDARD_AXIOMS, KernelReplayResult, LeanToolchain, audit_kernel_replay_axioms, discover_lean_toolchain, replay_lean_kernel
 # faruki985310 2026-12-05: preserve both EYLEM-312 static_prescan_gate and main pg34_v3 exports
 from .static_prescan_gate import STATIC_PRESCAN_RULES, run_meta_auditor_precompile_gate, static_prescan_lean_source
 from .pg34_v3_hardened_cache_replay_pin import (
@@ -396,6 +396,8 @@ __all__ = [
     "pg34_ci_v2_6ring_gate_bps",
     "render_statement_pin_lean",
     "STATIC_PRESCAN_RULES",
+    "ALLOWED_STANDARD_AXIOMS",
+    "audit_kernel_replay_axioms",
     "replay_lean_kernel",
     "run_meta_auditor_precompile_gate",
     "static_prescan_lean_source",
