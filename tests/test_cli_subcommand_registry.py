@@ -49,6 +49,7 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "check-meta-v2",
     "check-lean-deadend",
     "check-g67",
+    "check-g90-v2",
 )
 
 
