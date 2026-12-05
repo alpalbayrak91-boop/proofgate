@@ -44,6 +44,179 @@ class KernelReplayResult:
         return asdict(self)
 
 
+
+ALLOWED_STANDARD_AXIOMS: frozenset[str] = frozenset({
+    "propext",
+    "Classical.choice",
+    "Quot.sound",
+})
+
+KERNEL_TRUST_AXIOMS: frozenset[str] = frozenset({
+    "Lean.ofReduceBool",
+    "Lean.trustCompiler",
+    "Lean.ofReduceNat",
+})
+
+_PRINT_AXIOMS_RE = re.compile(
+    r"^(?:info:\s*|(?:[^\n:]+:\d+:\d+:\s*(?:info:\s*)?))?'([^'\n]+)'\s+depends\s+on\s+axioms:\s*\[([^\]]*)\]",
+    re.MULTILINE,
+)
+_COMPILER_SORRY_WARN_RE = re.compile(
+    r"warning:\s*declaration\s+uses\s+[`']sorry[`']",
+    re.IGNORECASE,
+)
+_LIVE_AXIOM_DECL_RE = re.compile(
+    r"(?:^|[;\n])\s*(?:(?:private|protected|noncomputable|unsafe)\s+)*axiom\b"
+)
+_LIVE_SORRY_TOKEN_RE = re.compile(r"(?<![\w'.])(?:sorry|admit)(?![\w'])|_root_\s*\.\s*sorryAx|(?<![\w'.])sorryAx(?![\w'])")
+_LIVE_NATIVE_DECIDE_RE = re.compile(r"(?<![\w'])native_decide(?![\w'])")
+
+
+def _strip_lean_comments_and_strings(src: str) -> str:
+    """Strip Lean 4 line comments, nested block comments, and string literals preserving newlines."""
+    out: List[str] = []
+    n = len(src)
+    i = 0
+    block_depth = 0
+    in_str = False
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if in_str:
+            if ch == chr(92) and i + 1 < n:
+                if nxt == "\n":
+                    out.append("\n")
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+                out.append(" ")
+            elif ch == "\n":
+                out.append("\n")
+            i += 1
+            continue
+        if block_depth > 0:
+            if ch == "/" and nxt == "-":
+                block_depth += 1
+                i += 2
+                continue
+            if ch == "-" and nxt == "/":
+                block_depth -= 1
+                out.append(" ")
+                i += 2
+                continue
+            if ch == "\n":
+                out.append("\n")
+            i += 1
+            continue
+        if ch == "-" and nxt == "-":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and nxt == "-":
+            block_depth = 1
+            i += 2
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(" ")
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def audit_kernel_replay_axioms(
+    stdout_text: str,
+    stderr_text: str = "",
+    *,
+    source_text: str = "",
+    allowed_axioms: frozenset[str] = ALLOWED_STANDARD_AXIOMS,
+) -> Tuple[List[str], List[Dict[str, Any]], List[str]]:
+    """Audit Lean kernel replay stdout/stderr and live source against the standard axiom whitelist."""
+    violations: List[str] = []
+    findings: List[Dict[str, Any]] = []
+    rejected_axioms: List[str] = []
+
+    def _add(code: str, msg: str, line: int = 1, axiom_name: Optional[str] = None) -> None:
+        if code not in violations:
+            violations.append(code)
+        if axiom_name and axiom_name not in rejected_axioms:
+            rejected_axioms.append(axiom_name)
+        findings.append({"code": code, "line": line, "col": 1, "message": msg})
+
+    combined = (stdout_text or "") + "\n" + (stderr_text or "")
+    for m in _PRINT_AXIOMS_RE.finditer(combined):
+        decl_name = m.group(1).strip()
+        raw_list = m.group(2)
+        axioms = [tok.strip() for tok in raw_list.split(",") if tok.strip()]
+        for ax in axioms:
+            if ax in allowed_axioms:
+                continue
+            if ax == "sorryAx" or ax.endswith(".sorryAx"):
+                _add(
+                    "REJECT_SORRYAX",
+                    f"Declaration '{decl_name}' depends on forbidden sorry axiom '{ax}'.",
+                    axiom_name=ax,
+                )
+            elif ax in KERNEL_TRUST_AXIOMS or "._native.native_decide." in ax:
+                _add(
+                    "REJECT_KERNEL_TRUST_AXIOM",
+                    f"Declaration '{decl_name}' depends on compiler-trust axiom '{ax}'.",
+                    axiom_name=ax,
+                )
+            else:
+                _add(
+                    "REJECT_CUSTOM_AXIOM",
+                    f"Declaration '{decl_name}' depends on non-standard axiom '{ax}'.",
+                    axiom_name=ax,
+                )
+
+    if _COMPILER_SORRY_WARN_RE.search(combined):
+        _add(
+            "REJECT_SORRYAX",
+            "Lean compiler emitted a sorry declaration warning during kernel replay.",
+            axiom_name="sorryAx",
+        )
+
+    if source_text:
+        code_only = _strip_lean_comments_and_strings(source_text)
+        m_ax = _LIVE_AXIOM_DECL_RE.search(code_only)
+        if m_ax:
+            line_no = code_only[: m_ax.start()].count("\n") + 1
+            _add(
+                "REJECT_CUSTOM_AXIOM_DECL",
+                "Lean source declares a custom axiom outside the standard kernel whitelist.",
+                line=line_no,
+            )
+        for m_sr in _LIVE_SORRY_TOKEN_RE.finditer(code_only):
+            line_start = code_only.rfind(chr(10), 0, m_sr.start()) + 1
+            line_end = code_only.find(chr(10), m_sr.end())
+            line_str = code_only[line_start : (len(code_only) if line_end == -1 else line_end)].lstrip()
+            if m_sr.group(0) == "sorryAx" and line_str.startswith("|"):
+                continue
+            line_no = code_only[: m_sr.start()].count(chr(10)) + 1
+            _add(
+                "REJECT_SORRYAX",
+                f"Lean source contains live incomplete proof token '{m_sr.group(0)}'.",
+                line=line_no,
+                axiom_name="sorryAx",
+            )
+            break
+        m_nd = _LIVE_NATIVE_DECIDE_RE.search(code_only)
+        if m_nd:
+            line_no = code_only[: m_nd.start()].count("\n") + 1
+            _add(
+                "REJECT_KERNEL_TRUST_AXIOM",
+                "Lean source invokes native_decide bypassing kernel reduction.",
+                line=line_no,
+            )
+
+    return violations, findings, rejected_axioms
+
+
 def _version_sort_key(path: pathlib.Path) -> Tuple[int, Tuple[int, ...]]:
     is_stable = 0 if re.search(r"-(rc|alpha|beta)\d*", path.name, re.I) else 1
     nums = [int(x) for x in re.findall(r"\d+", path.name)]
@@ -93,6 +266,7 @@ def replay_lean_kernel(
     prescan_mode: str = "reject",
     prescan_halt_on_error: bool = True,
     static_prescan_mode: str = "off",
+    enforce_axiom_whitelist: bool = True,
 ) -> KernelReplayResult:
     """Compile a standalone Lean 4 file into .olean and replay it through C++ `leanchecker`."""
     src_path = pathlib.Path(lean_path)
@@ -318,6 +492,31 @@ def replay_lean_kernel(
                 stdout_excerpt=(k_proc.stdout or "")[:800],
                 stderr_excerpt=err_msg[:800],
                 stdout_full=((c_proc.stdout or "") + ((chr(10) + k_proc.stdout) if k_proc.stdout else "")),
+            )
+
+    if enforce_axiom_whitelist:
+        combined_out = (c_proc.stdout or "") + ((chr(10) + k_proc.stdout) if k_proc.stdout else "")
+        combined_err = (c_proc.stderr or "") + ((chr(10) + k_proc.stderr) if k_proc.stderr else "")
+        ax_viols, ax_findings, _ax_rejected = audit_kernel_replay_axioms(
+            combined_out,
+            combined_err,
+            source_text=src_text,
+        )
+        if ax_viols:
+            err_summary = ax_findings[0]["message"] if ax_findings else "Forbidden axiom detected during kernel replay."
+            return KernelReplayResult(
+                verdict="REJECT",
+                primary_code=ax_viols[0],
+                violations=ax_viols,
+                lean_rc=c_proc.returncode,
+                leanchecker_rc=0,
+                fresh=fresh,
+                toolchain=tc.toolchain_name,
+                findings=ax_findings,
+                stdout_excerpt=(c_proc.stdout or "")[:800],
+                stderr_excerpt=err_summary[:800],
+                stdout_full=combined_out,
+                static_gate=prescan_report,
             )
 
     return KernelReplayResult(
