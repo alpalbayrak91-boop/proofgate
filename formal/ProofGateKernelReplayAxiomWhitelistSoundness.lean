@@ -12,7 +12,7 @@ What this module PROVES:
      declaration, live sorry token, or `native_decide` token is present.
   3. Monotonicity (no overwrite erasure): appending any new axiom or flag to a
      rejected audit input preserves `Reject`.
-  4. Every bypass class (sorryAx, ofReduceBool, trustCompiler, native_decide,
+  4. Every bypass class (sorryAx, reduceBoolPlaceholderAx, compilerTrustPlaceholderAx, native_decide,
      custom axiom, silent axiom decl, warningAsError-false sorry warning)
      unconditionally forces `Reject`.
 
@@ -33,8 +33,8 @@ inductive AxiomKind where
   | classicalChoice
   | quotSound
   | sorryPlaceholderAx
-  | ofReduceBool
-  | trustCompiler
+  | reduceBoolPlaceholderAx
+  | compilerTrustPlaceholderAx
   | nativeDecideAx
   | custom (id : Nat)
   deriving DecidableEq, Repr
@@ -57,8 +57,8 @@ def isAllowedAxiom : AxiomKind -> Bool
   | .classicalChoice => true
   | .quotSound => true
   | .sorryPlaceholderAx => false
-  | .ofReduceBool => false
-  | .trustCompiler => false
+  | .reduceBoolPlaceholderAx => false
+  | .compilerTrustPlaceholderAx => false
   | .nativeDecideAx => false
   | .custom _ => false
 

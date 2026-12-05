@@ -16,6 +16,8 @@ import subprocess
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
+from .lean_gate import lex_lean_source
+
 
 @dataclass(frozen=True)
 class LeanToolchain:
@@ -44,7 +46,6 @@ class KernelReplayResult:
         return asdict(self)
 
 
-
 ALLOWED_STANDARD_AXIOMS: frozenset[str] = frozenset({
     "propext",
     "Classical.choice",
@@ -58,74 +59,34 @@ KERNEL_TRUST_AXIOMS: frozenset[str] = frozenset({
 })
 
 _PRINT_AXIOMS_RE = re.compile(
-    r"^(?:info:\s*|(?:[^\n:]+:\d+:\d+:\s*(?:info:\s*)?))?'([^'\n]+)'\s+depends\s+on\s+axioms:\s*\[([^\]]*)\]",
+    r"^(?:info:\s*|(?:[^\n:]+:\d+:\d+:\s*(?:info:\s*)?))?'([^\n]+)'\s+depends\s+on\s+axioms:\s*\[([^\]]*)\]",
     re.MULTILINE,
 )
 _COMPILER_SORRY_WARN_RE = re.compile(
     r"warning:\s*declaration\s+uses\s+[`']sorry[`']",
     re.IGNORECASE,
 )
-_LIVE_AXIOM_DECL_RE = re.compile(
-    r"(?:^|[;\n])\s*(?:(?:private|protected|noncomputable|unsafe)\s+)*axiom\b"
+_LIVE_AXIOM_KW_RE = re.compile(r"(?<![\w'.\u00ab])axiom(?![\w'\u00bb])")
+_LIVE_METAPROG_AXIOM_RE = re.compile(
+    r"(?<![\w'])(?:(?:Lean\s*\.\s*)?(?:addDecl|addAndCompile)|Declaration\s*\.\s*axiomDecl|mkAxiomVal)(?![\w'])"
 )
-_LIVE_SORRY_TOKEN_RE = re.compile(r"(?<![\w'.])(?:sorry|admit)(?![\w'])|_root_\s*\.\s*sorryAx|(?<![\w'.])sorryAx(?![\w'])")
-_LIVE_NATIVE_DECIDE_RE = re.compile(r"(?<![\w'])native_decide(?![\w'])")
+_LIVE_SORRY_TOKEN_RE = re.compile(
+    r"(?<![\w'.\u00ab])(?:sorry|admit)(?![\w'\u00bb])|_root_\s*\.\s*sorryAx|(?<![\w'.\u00ab])sorryAx(?![\w'\u00bb])"
+)
+_LIVE_TRUST_TACTIC_RE = re.compile(
+    r"(?<![\w'.\u00ab])(?:native_decide|bv_decide|bv_check)(?![\w'\u00bb])"
+    r"|(?<![\w'.\u00ab])decide\s*\+\s*native(?![\w'\u00bb])"
+    r"|(?:Lean\s*\.\s*)?(?<![\w'\u00ab])(?:ofReduceBool|ofReduceNat|trustCompiler|nativeEqTrue)(?![\w'\u00bb])"
+)
+_LIVE_UNSAFE_ATTR_RE = re.compile(
+    r"@\[[^\]]*\b(?:implemented_by|extern|csimp)\b"
+)
+_OLEAN_NATIVE_AX_RE = re.compile(rb"\x00ax_\d+_\d+\x00")
 
 
 def _strip_lean_comments_and_strings(src: str) -> str:
-    """Strip Lean 4 line comments, nested block comments, and string literals preserving newlines."""
-    out: List[str] = []
-    n = len(src)
-    i = 0
-    block_depth = 0
-    in_str = False
-    while i < n:
-        ch = src[i]
-        nxt = src[i + 1] if i + 1 < n else ""
-        if in_str:
-            if ch == chr(92) and i + 1 < n:
-                if nxt == "\n":
-                    out.append("\n")
-                i += 2
-                continue
-            if ch == '"':
-                in_str = False
-                out.append(" ")
-            elif ch == "\n":
-                out.append("\n")
-            i += 1
-            continue
-        if block_depth > 0:
-            if ch == "/" and nxt == "-":
-                block_depth += 1
-                i += 2
-                continue
-            if ch == "-" and nxt == "/":
-                block_depth -= 1
-                out.append(" ")
-                i += 2
-                continue
-            if ch == "\n":
-                out.append("\n")
-            i += 1
-            continue
-        if ch == "-" and nxt == "-":
-            i += 2
-            while i < n and src[i] != "\n":
-                i += 1
-            continue
-        if ch == "/" and nxt == "-":
-            block_depth = 1
-            i += 2
-            continue
-        if ch == '"':
-            in_str = True
-            out.append(" ")
-            i += 1
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+    """Strip Lean 4 comments, strings, raw strings, interpolated strings, and Char literals."""
+    return str(lex_lean_source(src)["code_only"])
 
 
 def audit_kernel_replay_axioms(
@@ -133,9 +94,10 @@ def audit_kernel_replay_axioms(
     stderr_text: str = "",
     *,
     source_text: str = "",
+    olean_bytes: bytes = b"",
     allowed_axioms: frozenset[str] = ALLOWED_STANDARD_AXIOMS,
 ) -> Tuple[List[str], List[Dict[str, Any]], List[str]]:
-    """Audit Lean kernel replay stdout/stderr and live source against the standard axiom whitelist."""
+    """Audit Lean kernel replay stdout/stderr, lexed source, and .olean bytes against the standard axiom whitelist."""
     violations: List[str] = []
     findings: List[Dict[str, Any]] = []
     rejected_axioms: List[str] = []
@@ -161,7 +123,7 @@ def audit_kernel_replay_axioms(
                     f"Declaration '{decl_name}' depends on forbidden sorry axiom '{ax}'.",
                     axiom_name=ax,
                 )
-            elif ax in KERNEL_TRUST_AXIOMS or "._native.native_decide." in ax:
+            elif ax in KERNEL_TRUST_AXIOMS or "._native." in ax:
                 _add(
                     "REJECT_KERNEL_TRUST_AXIOM",
                     f"Declaration '{decl_name}' depends on compiler-trust axiom '{ax}'.",
@@ -182,13 +144,27 @@ def audit_kernel_replay_axioms(
         )
 
     if source_text:
-        code_only = _strip_lean_comments_and_strings(source_text)
-        m_ax = _LIVE_AXIOM_DECL_RE.search(code_only)
+        lex = lex_lean_source(source_text)
+        if int(lex.get("unterminated", 0)) > 0:
+            _add(
+                "REJECT_UNTERMINATED_LEXER",
+                "Lean source contains an unterminated comment, string, or guillemet span.",
+            )
+        code_only = str(lex["code_only"])
+        m_ax = _LIVE_AXIOM_KW_RE.search(code_only)
         if m_ax:
             line_no = code_only[: m_ax.start()].count("\n") + 1
             _add(
                 "REJECT_CUSTOM_AXIOM_DECL",
                 "Lean source declares a custom axiom outside the standard kernel whitelist.",
+                line=line_no,
+            )
+        m_mp = _LIVE_METAPROG_AXIOM_RE.search(code_only)
+        if m_mp:
+            line_no = code_only[: m_mp.start()].count("\n") + 1
+            _add(
+                "REJECT_METAPROG_ADDDECL_AXIOM",
+                f"Lean source invokes metaprogramming declaration primitive '{m_mp.group(0)}'.",
                 line=line_no,
             )
         for m_sr in _LIVE_SORRY_TOKEN_RE.finditer(code_only):
@@ -205,13 +181,28 @@ def audit_kernel_replay_axioms(
                 axiom_name="sorryAx",
             )
             break
-        m_nd = _LIVE_NATIVE_DECIDE_RE.search(code_only)
+        m_nd = _LIVE_TRUST_TACTIC_RE.search(code_only)
         if m_nd:
             line_no = code_only[: m_nd.start()].count("\n") + 1
             _add(
                 "REJECT_KERNEL_TRUST_AXIOM",
-                "Lean source invokes native_decide bypassing kernel reduction.",
+                f"Lean source invokes compiler-trust primitive '{m_nd.group(0)}' bypassing kernel reduction.",
                 line=line_no,
+            )
+        m_ua = _LIVE_UNSAFE_ATTR_RE.search(code_only)
+        if m_ua:
+            line_no = code_only[: m_ua.start()].count("\n") + 1
+            _add(
+                "REJECT_UNSAFE_LEAN_ATTRIBUTE",
+                "Lean source attaches an unsafe code-replacement attribute (implemented_by/extern/csimp).",
+                line=line_no,
+            )
+
+    if olean_bytes:
+        if b"\x00_native\x00" in olean_bytes and _OLEAN_NATIVE_AX_RE.search(olean_bytes):
+            _add(
+                "REJECT_KERNEL_TRUST_AXIOM",
+                "Compiled .olean artifact embeds a _native auxiliary compiler-trust axiom.",
             )
 
     return violations, findings, rejected_axioms
@@ -494,6 +485,8 @@ def replay_lean_kernel(
                 stdout_full=((c_proc.stdout or "") + ((chr(10) + k_proc.stdout) if k_proc.stdout else "")),
             )
 
+        olean_bytes = target_olean.read_bytes() if target_olean.is_file() else b""
+
     if enforce_axiom_whitelist:
         combined_out = (c_proc.stdout or "") + ((chr(10) + k_proc.stdout) if k_proc.stdout else "")
         combined_err = (c_proc.stderr or "") + ((chr(10) + k_proc.stderr) if k_proc.stderr else "")
@@ -501,6 +494,7 @@ def replay_lean_kernel(
             combined_out,
             combined_err,
             source_text=src_text,
+            olean_bytes=olean_bytes,
         )
         if ax_viols:
             err_summary = ax_findings[0]["message"] if ax_findings else "Forbidden axiom detected during kernel replay."
