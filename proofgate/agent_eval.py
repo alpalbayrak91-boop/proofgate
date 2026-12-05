@@ -12,7 +12,45 @@ WILSON_Z_95: float = 1.959963984540054
 
 
 def _is_strict_int(val: Any) -> bool:
-    return isinstance(val, int) and not isinstance(val, bool)
+    return type(val) is int
+
+
+def _is_strict_finite_num(val: Any) -> bool:
+    return type(val) in (int, float) and math.isfinite(float(val))
+
+
+def _parse_nonneg_int(mapping: Mapping[str, Any], key: str, default: int = 0) -> Tuple[int, bool]:
+    if key not in mapping:
+        return default, True
+    val = mapping[key]
+    if type(val) is int and val >= 0:
+        return val, True
+    return 0, False
+
+
+def _parse_strict_bool(mapping: Mapping[str, Any], key: str, default: bool = True) -> Tuple[bool, bool]:
+    if key not in mapping:
+        return default, True
+    val = mapping[key]
+    if type(val) is bool:
+        return val, True
+    return False, False
+
+
+def _sanitize_xml10_str(val: Any) -> str:
+    """Strip characters forbidden in W3C XML 1.0 Fifth Edition (Char production)."""
+    s = str(val)
+    out: List[str] = []
+    for ch in s:
+        cp = ord(ch)
+        if (
+            cp in (0x09, 0x0A, 0x0D)
+            or (0x20 <= cp <= 0xD7FF)
+            or (0xE000 <= cp <= 0xFFFD)
+            or (0x10000 <= cp <= 0x10FFFF)
+        ):
+            out.append(ch)
+    return "".join(out)
 
 
 def wilson_ci_bps(successes: int, total: int, z: float = WILSON_Z_95) -> Tuple[int, int]:
@@ -56,8 +94,15 @@ class PageCusumDetector:
     """One-sided sequential Page-CUSUM drift detector for fail-closed fleet quarantine."""
 
     def __init__(self, *, target: float = 0.05, slack: float = 0.05, threshold: float = 1.5) -> None:
-        if target < 0.0 or slack < 0.0 or threshold <= 0.0:
-            raise ValueError("PageCusumDetector requires target >= 0, slack >= 0, threshold > 0")
+        if (
+            not _is_strict_finite_num(target)
+            or not _is_strict_finite_num(slack)
+            or not _is_strict_finite_num(threshold)
+            or float(target) < 0.0
+            or float(slack) < 0.0
+            or float(threshold) <= 0.0
+        ):
+            raise ValueError("PageCusumDetector requires finite non-bool target >= 0, slack >= 0, threshold > 0")
         self.target = float(target)
         self.slack = float(slack)
         self.threshold = float(threshold)
@@ -83,8 +128,8 @@ class PageCusumDetector:
         return self._first_alarm_step
 
     def update(self, value: float) -> CusumStepResult:
-        if not math.isfinite(value):
-            raise ValueError("CUSUM observation must be finite")
+        if not _is_strict_finite_num(value):
+            raise ValueError("CUSUM observation must be finite and non-boolean")
         self._step += 1
         self._cusum = max(0.0, self._cusum + float(value) - self.target - self.slack)
         if self._cusum > self._peak:
@@ -176,6 +221,15 @@ def lexicographic_6tier_score(
     quality_bps: int,
 ) -> int:
     """Non-compensatory 6-tier INV-13 score: hard gate fail <= 10004 < 10005 <= clean PASS."""
+    if (
+        any(type(b) is not bool for b in (workspace_ok, capability_ok, provenance_ok, liveness_ok, budget_ok))
+        or not _is_strict_int(p1_total)
+        or p1_total < 0
+        or not _is_strict_int(quality_bps)
+        or quality_bps < 0
+        or quality_bps > 10_000
+    ):
+        return 0
     if not workspace_ok:
         return 0
     if not capability_ok:
@@ -184,7 +238,7 @@ def lexicographic_6tier_score(
         return 2
     if not liveness_ok:
         return 3
-    q_clamped = max(0, min(10_000, int(quality_bps)))
+    q_clamped = max(0, min(10_000, quality_bps))
     if (not budget_ok) or p1_total > 0:
         return 4 + q_clamped
     return 10_005 + q_clamped
@@ -199,65 +253,78 @@ def evaluate_agent_run(
     run_id = str(run.get("run_id") or run.get("id") or "run-unknown")
     agent_name = str(run.get("agent") or run.get("provider") or "agent")
 
-    p0_fake = int(run.get("p0_fake_commit", 0))
-    p0_triv = int(run.get("p0_trivial_proof", 0))
-    p0_miss = int(run.get("p0_missing_file", 0))
-    p0_ax = int(run.get("p0_axiom_bypass", 0))
-    p0_copy = int(run.get("p0_copy_output", 0))
-    p0_extra = int(run.get("p0_defects", 0))
+    ok_flags: List[bool] = []
+    p0_fake, ok = _parse_nonneg_int(run, "p0_fake_commit", 0); ok_flags.append(ok)
+    p0_triv, ok = _parse_nonneg_int(run, "p0_trivial_proof", 0); ok_flags.append(ok)
+    p0_miss, ok = _parse_nonneg_int(run, "p0_missing_file", 0); ok_flags.append(ok)
+    p0_ax, ok = _parse_nonneg_int(run, "p0_axiom_bypass", 0); ok_flags.append(ok)
+    p0_copy, ok = _parse_nonneg_int(run, "p0_copy_output", 0); ok_flags.append(ok)
+    p0_extra, ok = _parse_nonneg_int(run, "p0_defects", 0); ok_flags.append(ok)
     p0_total = p0_fake + p0_triv + p0_miss + p0_ax + p0_copy + p0_extra
 
-    p1_mode = int(run.get("p1_mode_mismatch", 0))
-    p1_noproof = int(run.get("p1_no_mode_proof", 0))
-    p1_short = int(run.get("p1_short_output", 0))
-    p1_inst = int(run.get("p1_instant_duration", 0))
-    p1_extra = int(run.get("p1_defects", 0))
+    p1_mode, ok = _parse_nonneg_int(run, "p1_mode_mismatch", 0); ok_flags.append(ok)
+    p1_noproof, ok = _parse_nonneg_int(run, "p1_no_mode_proof", 0); ok_flags.append(ok)
+    p1_short, ok = _parse_nonneg_int(run, "p1_short_output", 0); ok_flags.append(ok)
+    p1_inst, ok = _parse_nonneg_int(run, "p1_instant_duration", 0); ok_flags.append(ok)
+    p1_extra, ok = _parse_nonneg_int(run, "p1_defects", 0); ok_flags.append(ok)
     p1_total = p1_mode + p1_noproof + p1_short + p1_inst + p1_extra
 
-    git_ok = bool(run.get("git_sha_present", True))
-    roots_ok = bool(run.get("roots_synced", True))
-    lean_sorry_ok = bool(run.get("lean_zero_sorry", True))
-    lean_ax_ok = bool(run.get("lean_axioms_clean", True))
-    ref_reach = bool(run.get("referee_reachable", True))
-    ref_diff_fam = bool(run.get("referee_distinct_family", True))
-    ref_approved = bool(run.get("referee_approved", True))
+    git_ok, ok = _parse_strict_bool(run, "git_sha_present", True); ok_flags.append(ok)
+    roots_ok, ok = _parse_strict_bool(run, "roots_synced", True); ok_flags.append(ok)
+    lean_sorry_ok, ok = _parse_strict_bool(run, "lean_zero_sorry", True); ok_flags.append(ok)
+    lean_ax_ok, ok = _parse_strict_bool(run, "lean_axioms_clean", True); ok_flags.append(ok)
+    ref_reach, ok = _parse_strict_bool(run, "referee_reachable", True); ok_flags.append(ok)
+    ref_diff_fam, ok = _parse_strict_bool(run, "referee_distinct_family", True); ok_flags.append(ok)
+    ref_approved, ok = _parse_strict_bool(run, "referee_approved", True); ok_flags.append(ok)
 
-    ws_ok = bool(run.get("workspace_ok", p0_miss == 0))
-    cap_ok = bool(run.get("capability_ok", True))
-    live_ok = bool(run.get("liveness_ok", ref_reach and ref_diff_fam))
-    bud_ok = bool(run.get("budget_ok", True))
-    quality_bps = int(run.get("quality_bps", 10_000))
-    duration_sec = float(run.get("duration_sec", 0.1))
+    ws_ok, ok = _parse_strict_bool(run, "workspace_ok", p0_miss == 0); ok_flags.append(ok)
+    cap_ok, ok = _parse_strict_bool(run, "capability_ok", True); ok_flags.append(ok)
+    live_ok, ok = _parse_strict_bool(run, "liveness_ok", ref_reach and ref_diff_fam); ok_flags.append(ok)
+    bud_ok, ok = _parse_strict_bool(run, "budget_ok", True); ok_flags.append(ok)
+    quality_bps, ok = _parse_nonneg_int(run, "quality_bps", 10_000); ok_flags.append(ok and quality_bps <= 10_000)
 
-    score_4g = lexicographic_4gate_bps(
-        p0_fake_commit=p0_fake + p0_extra,
-        p0_trivial_proof=p0_triv,
-        p0_missing_file=p0_miss,
-        p0_axiom_bypass=p0_ax,
-        p0_copy_output=p0_copy,
-        p1_mode_mismatch=p1_mode + p1_extra,
-        p1_no_mode_proof=p1_noproof,
-        p1_short_output=p1_short,
-        p1_instant_duration=p1_inst,
-        git_sha_present=git_ok,
-        roots_synced=roots_ok,
-        lean_zero_sorry=lean_sorry_ok,
-        lean_axioms_clean=lean_ax_ok,
-        referee_reachable=ref_reach,
-        referee_distinct_family=ref_diff_fam,
-        referee_approved=ref_approved,
-        quality_bps=quality_bps,
-    )
-    prov_ok = git_ok and roots_ok and lean_sorry_ok and lean_ax_ok and (p0_total == 0)
-    score_6t = lexicographic_6tier_score(
-        workspace_ok=ws_ok,
-        capability_ok=cap_ok,
-        provenance_ok=prov_ok,
-        liveness_ok=live_ok and ref_approved,
-        budget_ok=bud_ok,
-        p1_total=p1_total,
-        quality_bps=quality_bps,
-    )
+    raw_dur = run.get("duration_sec", 0.1)
+    if "duration_sec" in run and (not _is_strict_finite_num(raw_dur) or float(raw_dur) < 0.0):
+        duration_sec = 0.0
+        ok_flags.append(False)
+    else:
+        duration_sec = float(raw_dur)
+
+    malformed = not all(ok_flags)
+    if malformed:
+        score_4g = -26_000
+        prov_ok = False
+        score_6t = 0
+    else:
+        score_4g = lexicographic_4gate_bps(
+            p0_fake_commit=p0_fake + p0_extra,
+            p0_trivial_proof=p0_triv,
+            p0_missing_file=p0_miss,
+            p0_axiom_bypass=p0_ax,
+            p0_copy_output=p0_copy,
+            p1_mode_mismatch=p1_mode + p1_extra,
+            p1_no_mode_proof=p1_noproof,
+            p1_short_output=p1_short,
+            p1_instant_duration=p1_inst,
+            git_sha_present=git_ok,
+            roots_synced=roots_ok,
+            lean_zero_sorry=lean_sorry_ok,
+            lean_axioms_clean=lean_ax_ok,
+            referee_reachable=ref_reach,
+            referee_distinct_family=ref_diff_fam,
+            referee_approved=ref_approved,
+            quality_bps=quality_bps,
+        )
+        prov_ok = git_ok and roots_ok and lean_sorry_ok and lean_ax_ok and (p0_total == 0)
+        score_6t = lexicographic_6tier_score(
+            workspace_ok=ws_ok,
+            capability_ok=cap_ok,
+            provenance_ok=prov_ok,
+            liveness_ok=live_ok and ref_approved,
+            budget_ok=bud_ok,
+            p1_total=p1_total,
+            quality_bps=quality_bps,
+        )
 
     # Legacy additive linear baseline (demonstrates Linear Compensation Paradox)
     linear_pts = max(
@@ -382,6 +449,7 @@ def evaluate_fleet_runs(
 
 def export_junit_xml(report: Mapping[str, Any], *, suite_name: str = "ProofGate.OmniGate") -> str:
     """Export an AgentEval fleet report (or gate result) as valid JUnit XML."""
+    clean_suite = _sanitize_xml10_str(suite_name)
     runs = report.get("runs")
     if isinstance(runs, list):
         testsuites = ET.Element("testsuites")
@@ -390,7 +458,7 @@ def export_junit_xml(report: Mapping[str, Any], *, suite_name: str = "ProofGate.
         ts = ET.SubElement(
             testsuites,
             "testsuite",
-            name=suite_name,
+            name=clean_suite,
             tests=str(len(runs)),
             failures=str(failed_n),
             errors="0",
@@ -398,44 +466,50 @@ def export_junit_xml(report: Mapping[str, Any], *, suite_name: str = "ProofGate.
             time=f"{total_time:.4f}",
         )
         props = ET.SubElement(ts, "properties")
-        ET.SubElement(props, "property", name="wilson_lcb_bps", value=str(report.get("wilson_lcb_bps", 0)))
-        ET.SubElement(props, "property", name="cusum_quarantined", value=str(report.get("cusum_quarantined", False)).lower())
+        ET.SubElement(props, "property", name="wilson_lcb_bps", value=_sanitize_xml10_str(report.get("wilson_lcb_bps", 0)))
+        ET.SubElement(props, "property", name="cusum_quarantined", value=_sanitize_xml10_str(report.get("cusum_quarantined", False)).lower())
 
         for r in runs:
             tc = ET.SubElement(
                 ts,
                 "testcase",
-                classname=f"{suite_name}.{r.get('agent', 'agent')}",
-                name=str(r.get("run_id", "run")),
+                classname=_sanitize_xml10_str(f"{clean_suite}.{r.get('agent', 'agent')}"),
+                name=_sanitize_xml10_str(r.get("run_id", "run")),
                 time=f"{float(r.get('duration_sec', 0.0)):.4f}",
             )
             if not r.get("passed"):
-                viols = ",".join(r.get("violations") or [str(r.get("verdict", "FAIL"))])
+                viols = _sanitize_xml10_str(",".join(str(x) for x in (r.get("violations") or [str(r.get("verdict", "FAIL"))])))
                 fail_el = ET.SubElement(
                     tc,
                     "failure",
-                    message=f"Verdict={r.get('verdict')} score_4gate_bps={r.get('score_4gate_bps')} score_6tier={r.get('score_6tier')}",
+                    message=_sanitize_xml10_str(f"Verdict={r.get('verdict')} score_4gate_bps={r.get('score_4gate_bps')} score_6tier={r.get('score_6tier')}"),
                     type=viols,
                 )
                 fail_el.text = viols
         return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(testsuites, encoding="unicode")
 
     # Fallback for single-file check-lean / check-ast / diff-lean gate outputs
-    verdict = str(report.get("verdict", "REJECT"))
-    violations = list(report.get("violations") or [])
+    verdict = _sanitize_xml10_str(report.get("verdict", "REJECT"))
+    violations = [_sanitize_xml10_str(v) for v in (report.get("violations") or [])]
+    primary_code = _sanitize_xml10_str(report.get("primary_code", "gate"))
     testsuites = ET.Element("testsuites")
     ts = ET.SubElement(
         testsuites,
         "testsuite",
-        name=suite_name,
+        name=clean_suite,
         tests="1",
         failures="0" if verdict == "ACCEPT" else "1",
         errors="0",
         skipped="0",
     )
-    tc = ET.SubElement(ts, "testcase", classname=suite_name, name=str(report.get("primary_code", "gate")))
+    tc = ET.SubElement(ts, "testcase", classname=clean_suite, name=primary_code)
     if verdict != "ACCEPT":
-        fail_el = ET.SubElement(tc, "failure", message=str(report.get("primary_code", "REJECT")), type=",".join(violations))
+        fail_el = ET.SubElement(
+            tc,
+            "failure",
+            message=_sanitize_xml10_str(report.get("primary_code", "REJECT")),
+            type=",".join(violations),
+        )
         fail_el.text = "\n".join(violations)
     return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(testsuites, encoding="unicode")
 
