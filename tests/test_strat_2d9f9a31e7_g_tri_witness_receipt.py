@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit tests for ProofGate STRAT-2D9F9A31E7 G_tri(L) witness and Lean receipt bundle."""
 
 from fractions import Fraction
