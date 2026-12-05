@@ -74,7 +74,45 @@ FORBIDDEN_MODULES: frozenset[str] = frozenset({
     "xmlrpc",
     "fileinput",
     "linecache",
+    # PG-AST-D1: C-extension private & indirect escape modules
+    "_ctypes",
+    "_imp",
+    "_frozen_importlib",
+    "_frozen_importlib_external",
+    "_socket",
+    "_signal",
+    "_pickle",
+    "_ssl",
+    "_sqlite3",
+    "_dbm",
+    "_gdbm",
+    "_ndbm",
+    "_multiprocessing",
+    "_asyncio",
+    "_overlapped",
+    "_testcapi",
+    "_testinternalcapi",
+    "_xxsubinterpreters",
+    "_interpreters",
+    "_bootsubprocess",
+    "_sitebuiltins",
+    "_pyio",
+    "_tracemalloc",
+    "_opcode",
+    "asyncio",
+    "codecs",
+    "smtplib",
+    "poplib",
+    "imaplib",
+    "sysconfig",
+    "site",
+    "modulefinder",
+    "compileall",
+    "py_compile",
+    "atexit",
 })
+
+SAFE_DUNDER_NAMES: frozenset[str] = frozenset({"__name__"})
 
 FORBIDDEN_BUILTINS: frozenset[str] = frozenset({
     "eval",
@@ -244,6 +282,11 @@ def _eval_const_bool_expr(node: ast.AST, env: Mapping[str, int]) -> Optional[boo
                 return lv > rv
             if isinstance(op, ast.GtE):
                 return lv >= rv
+    # PG-AST-D5: Non-empty literal collections are statically truthy
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return len(node.elts) > 0
+    if isinstance(node, ast.Dict):
+        return len(node.keys) > 0
     return None
 
 
@@ -306,7 +349,7 @@ def _is_dead_param_constant_oracle(fn_node: ast.FunctionDef | ast.AsyncFunctionD
         arg_objs.append(fn_node.args.vararg)
     if fn_node.args.kwarg is not None:
         arg_objs.append(fn_node.args.kwarg)
-    if len(arg_objs) < 2:
+    if len(arg_objs) < 2 and fn_node.args.vararg is None and fn_node.args.kwarg is None:
         return False
 
     body = list(fn_node.body)
@@ -353,6 +396,18 @@ def _is_dead_param_constant_oracle(fn_node: ast.FunctionDef | ast.AsyncFunctionD
     if param_names & loaded_names:
         return False
     return all(_is_pure_literal_or_const_local(r.value, const_locals) for r in return_nodes)
+
+
+def _is_dead_param_constant_lambda(lam_node: ast.Lambda) -> bool:
+    """Detect multi-argument or variadic lambda returning a pure constant (PG-AST-D6)."""
+    arg_objs = list(lam_node.args.posonlyargs) + list(lam_node.args.args) + list(lam_node.args.kwonlyargs)
+    if lam_node.args.vararg is not None:
+        arg_objs.append(lam_node.args.vararg)
+    if lam_node.args.kwarg is not None:
+        arg_objs.append(lam_node.args.kwarg)
+    if len(arg_objs) < 2 and lam_node.args.vararg is None and lam_node.args.kwarg is None:
+        return False
+    return _is_pure_literal_or_const_local(lam_node.body, set())
 
 
 def check_python_source(
@@ -447,7 +502,18 @@ def check_python_source(
 
     def _iter_trips(iter_node: ast.AST, *, emit_findings: bool = True) -> int:
         if isinstance(iter_node, ast.Call) and isinstance(iter_node.func, ast.Name) and iter_node.func.id == "range":
-            args = iter_node.args
+            flat_args: List[ast.expr] = []
+            for raw_arg in iter_node.args:
+                if isinstance(raw_arg, ast.Starred):
+                    if isinstance(raw_arg.value, (ast.Tuple, ast.List)):
+                        flat_args.extend(raw_arg.value.elts)
+                    else:
+                        if emit_findings:
+                            _add("REJECT_AST_UNANALYZABLE_RANGE", "Dynamic starred argument in range() rejected", iter_node)
+                        return max_range_bound + 1
+                else:
+                    flat_args.append(raw_arg)
+            args = flat_args
             if not (1 <= len(args) <= 3):
                 if emit_findings:
                     _add("REJECT_AST_UNANALYZABLE_RANGE", f"Unanalyzable range() arity={len(args)}", iter_node)
@@ -594,8 +660,31 @@ def check_python_source(
             if node.attr.startswith("__") and node.attr.endswith("__"):
                 _add("REJECT_AST_DUNDER_ESCAPE", f"Dunder attribute access rejected: {node.attr}", node)
         elif isinstance(node, ast.Name):
-            if node.id in FORBIDDEN_BUILTINS and isinstance(node.ctx, ast.Load):
-                _add("REJECT_AST_FORBIDDEN_BUILTIN", f"Reference to restricted builtin: {node.id}", node)
+            if isinstance(node.ctx, ast.Load):
+                if node.id in FORBIDDEN_BUILTINS:
+                    _add("REJECT_AST_FORBIDDEN_BUILTIN", f"Reference to restricted builtin: {node.id}", node)
+                elif (
+                    node.id.startswith("__")
+                    and node.id.endswith("__")
+                    and len(node.id) > 4
+                    and node.id not in SAFE_DUNDER_NAMES
+                ):
+                    _add("REJECT_AST_DUNDER_ESCAPE", f"Dunder name access rejected: {node.id}", node)
+        elif hasattr(ast, "MatchClass") and isinstance(node, ast.MatchClass):
+            for kwd_attr in getattr(node, "kwd_attrs", ()):
+                if isinstance(kwd_attr, str) and kwd_attr.startswith("__") and kwd_attr.endswith("__"):
+                    _add(
+                        "REJECT_AST_DUNDER_ESCAPE",
+                        f"Dunder attribute access in match pattern rejected: {kwd_attr}",
+                        node,
+                    )
+        elif isinstance(node, ast.Lambda):
+            if _is_dead_param_constant_lambda(node):
+                _add(
+                    "REJECT_AST_TRIVIAL_CONSTANT_ORACLE_SPOOF",
+                    "Multi-argument or variadic lambda ignores parameters and returns a constant literal",
+                    node,
+                )
         elif isinstance(node, ast.Call):
             func_name = _call_target_name(node)
             if func_name in FORBIDDEN_BUILTINS:
