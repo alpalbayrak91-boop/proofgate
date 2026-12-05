@@ -65,27 +65,39 @@ _LOOP_CALLBACK_NAMES: Dict[str, int] = {
 }
 
 
-def _is_contextvar_class_expr(expr: ast.AST) -> bool:
-    if isinstance(expr, ast.Name) and expr.id == "ContextVar":
+def _is_contextvar_class_expr(
+    expr: ast.AST,
+    ctxvar_cls_aliases: Optional[Set[str]] = None,
+    ctxvars_mod_aliases: Optional[Set[str]] = None,
+) -> bool:
+    cls_names = ctxvar_cls_aliases or {"ContextVar"}
+    mod_names = ctxvars_mod_aliases or {"contextvars"}
+    if isinstance(expr, ast.Name) and expr.id in cls_names:
         return True
     if (
         isinstance(expr, ast.Attribute)
         and expr.attr == "ContextVar"
         and isinstance(expr.value, ast.Name)
-        and expr.value.id == "contextvars"
+        and expr.value.id in mod_names
     ):
         return True
     return False
 
 
-def _is_functools_partial_expr(expr: ast.AST) -> bool:
-    if isinstance(expr, ast.Name) and expr.id == "partial":
+def _is_functools_partial_expr(
+    expr: ast.AST,
+    partial_fn_aliases: Optional[Set[str]] = None,
+    functools_mod_aliases: Optional[Set[str]] = None,
+) -> bool:
+    fn_names = partial_fn_aliases or {"partial", "partialmethod"}
+    mod_names = functools_mod_aliases or {"functools"}
+    if isinstance(expr, ast.Name) and expr.id in fn_names:
         return True
     if (
         isinstance(expr, ast.Attribute)
-        and expr.attr == "partial"
+        and expr.attr in ("partial", "partialmethod")
         and isinstance(expr.value, ast.Name)
-        and expr.value.id == "functools"
+        and expr.value.id in mod_names
     ):
         return True
     return False
@@ -298,13 +310,18 @@ def _purge_name_from_maps(
             fn_aliases.pop(k, None)
 
 
-def _is_copy_context_call(expr: ast.AST, ctx_copy_vars: Set[str]) -> bool:
+def _is_copy_context_call(
+    expr: ast.AST,
+    ctx_copy_vars: Set[str],
+    copy_ctx_aliases: Optional[Set[str]] = None,
+) -> bool:
     if not isinstance(expr, ast.Call):
         return False
     if len(expr.args) != 0 or len(expr.keywords) != 0:
         return False
     fn = expr.func
-    if isinstance(fn, ast.Name) and fn.id == "copy_context":
+    cc_names = copy_ctx_aliases or {"copy_context"}
+    if isinstance(fn, ast.Name) and fn.id in cc_names:
         return True
     if isinstance(fn, ast.Attribute):
         if fn.attr == "copy_context":
@@ -526,8 +543,10 @@ def _resolve_local_fn_target(
     expr: ast.AST,
     local_fns: Mapping[str, ast.FunctionDef | ast.AsyncFunctionDef],
     fn_aliases: Mapping[str, str],
+    partial_fn_aliases: Optional[Set[str]] = None,
+    functools_mod_aliases: Optional[Set[str]] = None,
 ) -> Optional[str]:
-    """Resolve direct local function Name, function alias, or `functools.partial(local_fn, ...)` target name."""
+    """Resolve direct local function Name, self.<attr>, function alias, or `functools.partial/partialmethod(local_fn, ...)` target name."""
     leaves, _ = _unwrap_inline_ast_targets(expr)
     if len(leaves) != 1:
         return None
@@ -538,8 +557,18 @@ def _resolve_local_fn_target(
         if cur.id in fn_aliases and fn_aliases[cur.id] in local_fns:
             return fn_aliases[cur.id]
         return None
-    if isinstance(cur, ast.Call) and _is_functools_partial_expr(cur.func) and len(cur.args) >= 1:
-        return _resolve_local_fn_target(cur.args[0], local_fns, fn_aliases)
+    if isinstance(cur, ast.Attribute) and isinstance(cur.value, ast.Name) and cur.value.id in ("self", "cls"):
+        if cur.attr in local_fns:
+            return cur.attr
+        if cur.attr in fn_aliases and fn_aliases[cur.attr] in local_fns:
+            return fn_aliases[cur.attr]
+        return None
+    if (
+        isinstance(cur, ast.Call)
+        and _is_functools_partial_expr(cur.func, partial_fn_aliases, functools_mod_aliases)
+        and len(cur.args) >= 1
+    ):
+        return _resolve_local_fn_target(cur.args[0], local_fns, fn_aliases, partial_fn_aliases, functools_mod_aliases)
     return None
 
 
@@ -810,7 +839,30 @@ class TryStarContextVarAuditorV2:
     def audit_tree(self, tree: ast.AST) -> List[Dict[str, Any]]:
         self.findings = []
         self._shadowed_closing: Set[str] = set()
+        self._ctxvars_mod_aliases: Set[str] = {"contextvars"}
+        self._ctxvar_cls_aliases: Set[str] = {"ContextVar"}
+        self._copy_ctx_aliases: Set[str] = {"copy_context"}
+        self._functools_mod_aliases: Set[str] = {"functools"}
+        self._partial_fn_aliases: Set[str] = {"partial", "partialmethod"}
+        self._lambda_aliases: Dict[str, ast.Lambda] = {}
         for _node in ast.walk(tree):
+            if isinstance(_node, ast.Import):
+                for _al in _node.names:
+                    _bound = _al.asname or _al.name.split(".")[0]
+                    if _al.name == "contextvars":
+                        self._ctxvars_mod_aliases.add(_bound)
+                    elif _al.name == "functools":
+                        self._functools_mod_aliases.add(_bound)
+            elif isinstance(_node, ast.ImportFrom):
+                for _al in _node.names:
+                    _bound = _al.asname or _al.name
+                    if _node.module == "contextvars":
+                        if _al.name == "ContextVar":
+                            self._ctxvar_cls_aliases.add(_bound)
+                        elif _al.name == "copy_context":
+                            self._copy_ctx_aliases.add(_bound)
+                    elif _node.module == "functools" and _al.name in ("partial", "partialmethod"):
+                        self._partial_fn_aliases.add(_bound)
             if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _node.name in ("closing", "aclosing"):
                 self._shadowed_closing.add(_node.name)
             elif isinstance(_node, ast.ImportFrom):
@@ -1194,7 +1246,33 @@ class TryStarContextVarAuditorV2:
                             unrestored_writes.add(rcvr)
                 return
 
-            fn_target = _resolve_local_fn_target(expr.func, local_fns, fn_aliases)
+            if (
+                isinstance(expr.func, ast.Attribute)
+                and expr.func.attr in ("callback", "push_async_callback")
+                and expr.args
+            ):
+                r_cb, sw_cb, uw_cb = self._scan_callback_target(
+                    expr.args[0],
+                    aliases,
+                    method_aliases,
+                    local_fns,
+                    fn_aliases,
+                    inside_isolated_run=inside_isolated_run,
+                    visiting_fns=visiting_fns,
+                )
+                ambient_reads |= r_cb
+                scoped_writes |= sw_cb
+                if not inside_isolated_run:
+                    unrestored_writes |= uw_cb
+                return
+
+            fn_target = _resolve_local_fn_target(
+                expr.func,
+                local_fns,
+                fn_aliases,
+                getattr(self, "_partial_fn_aliases", None),
+                getattr(self, "_functools_mod_aliases", None),
+            )
             if fn_target is not None and fn_target not in visiting_fns:
                 fn_def = local_fns[fn_target]
                 r_sub, sw_sub, uw_sub, _ = self._scan_block(
@@ -1214,7 +1292,17 @@ class TryStarContextVarAuditorV2:
                 return
 
             func_leaves, _ = _unwrap_inline_ast_targets(expr.func)
+            lam_map = getattr(self, "_lambda_aliases", {})
             for fl in func_leaves:
+                if isinstance(fl, ast.Name) and fl.id in lam_map:
+                    fl = lam_map[fl.id]
+                elif (
+                    isinstance(fl, ast.Attribute)
+                    and isinstance(fl.value, ast.Name)
+                    and fl.value.id in ("self", "cls")
+                    and fl.attr in lam_map
+                ):
+                    fl = lam_map[fl.attr]
                 if isinstance(fl, ast.Lambda):
                     self._scan_expr(
                         fl.body, aliases, method_aliases, ctx_copy_vars, local_fns, fn_aliases,
@@ -1252,7 +1340,7 @@ class TryStarContextVarAuditorV2:
         while hasattr(ast, "NamedExpr") and isinstance(cur_rhs, ast.NamedExpr):
             cur_rhs = cur_rhs.value
 
-        if _is_copy_context_call(cur_rhs, ctx_copies):
+        if _is_copy_context_call(cur_rhs, ctx_copies, getattr(self, "_copy_ctx_aliases", None)):
             _purge_name_from_maps(lhs_name, aliases, method_aliases, fn_aliases)
             ctx_copies.add(lhs_name)
             if track_local_rebound_ctx:
@@ -1278,10 +1366,29 @@ class TryStarContextVarAuditorV2:
             method_aliases[lhs_name] = next(iter(m_refs))
             return
 
-        fn_target = _resolve_local_fn_target(cur_rhs, local_fns, fn_aliases)
+        fn_target = _resolve_local_fn_target(
+            cur_rhs,
+            local_fns,
+            fn_aliases,
+            getattr(self, "_partial_fn_aliases", None),
+            getattr(self, "_functools_mod_aliases", None),
+        )
         if fn_target is not None:
             _purge_name_from_maps(lhs_name, aliases, method_aliases, fn_aliases)
             fn_aliases[lhs_name] = fn_target
+            return
+        if (
+            isinstance(cur_rhs, ast.Call)
+            and _is_functools_partial_expr(
+                cur_rhs.func,
+                getattr(self, "_partial_fn_aliases", None),
+                getattr(self, "_functools_mod_aliases", None),
+            )
+            and cur_rhs.args
+            and isinstance(cur_rhs.args[0], ast.Lambda)
+        ):
+            if hasattr(self, "_lambda_aliases"):
+                self._lambda_aliases[lhs_name] = cur_rhs.args[0]
             return
 
         if isinstance(cur_rhs, (ast.List, ast.Tuple, ast.Dict)):
@@ -1475,7 +1582,15 @@ class TryStarContextVarAuditorV2:
                 _purge_name_from_maps(st.name, aliases, method_aliases, fn_aliases)
                 ctx_copies.discard(st.name)
                 rebound_ctx.discard(st.name)
-                self._scan_block(st.body, {}, {}, set(), inside_isolated_run=False)
+                self._scan_block(
+                    st.body,
+                    dict(aliases),
+                    dict(method_aliases),
+                    set(),
+                    inside_isolated_run=False,
+                    parent_local_fns=local_fns,
+                    init_fn_aliases=dict(fn_aliases),
+                )
                 exported_ctx_copies = set(ctx_copies)
                 idx += 1
                 continue
@@ -1644,8 +1759,13 @@ class TryStarContextVarAuditorV2:
                 loop_fn_aliases = dict(fn_aliases)
                 for m_nm in mut:
                     _purge_name_from_maps(m_nm, loop_aliases, loop_methods, loop_fn_aliases)
-                loop_copies = {c for c in ctx_copies if c not in mut}
-                loop_rebound = {c for c in rebound_ctx if c not in mut}
+                header_walrus = set()
+                if isinstance(st, ast.While) and hasattr(ast, "NamedExpr"):
+                    for _hn in ast.walk(st.test):
+                        if isinstance(_hn, ast.NamedExpr) and isinstance(_hn.target, ast.Name):
+                            header_walrus.add(_hn.target.id)
+                loop_copies = {c for c in ctx_copies if c not in mut or c in header_walrus}
+                loop_rebound = {c for c in rebound_ctx if c not in mut or c in header_walrus}
                 for sub_b in (st.body, st.orelse):
                     r_b, sw_b, uw_b, _ = self._scan_block(
                         sub_b, loop_aliases, loop_methods, loop_copies,
