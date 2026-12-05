@@ -60,22 +60,22 @@ def canonical_json_dumps(obj: Any) -> str:
     """Serialize Python JSON values strictly per RFC 8785 (JCS): UTF-16-BE key sort and -0.0 -> 0."""
     if obj is None:
         return "null"
-    if isinstance(obj, bool):
+    if type(obj) is bool:
         return "true" if obj else "false"
-    if isinstance(obj, int):
+    if type(obj) is int:
         return str(obj)
-    if isinstance(obj, float):
+    if type(obj) is float:
         return _format_jcs_float(obj)
-    if isinstance(obj, str):
+    if type(obj) is str:
         obj.encode("utf-8")
         return json.dumps(obj, ensure_ascii=False)
-    if isinstance(obj, (list, tuple)):
+    if type(obj) in (list, tuple):
         return "[" + ",".join(canonical_json_dumps(item) for item in obj) + "]"
-    if isinstance(obj, dict):
+    if type(obj) is dict:
         entries: List[Tuple[bytes, str, Any]] = []
         for key, val in obj.items():
-            if not isinstance(key, str):
-                raise TypeError(f"RFC 8785 JCS requires string object keys, got {type(key).__name__}")
+            if type(key) is not str:
+                raise TypeError(f"RFC 8785 JCS requires exact str object keys, got {type(key).__name__}")
             entries.append((key.encode("utf-16-be"), key, val))
         entries.sort(key=lambda item: item[0])
         return (
@@ -228,14 +228,18 @@ def verify_inclusion_proof(
     audit_path_hex: Sequence[str],
     expected_root_hex: str,
 ) -> bool:
-    """Verify an RFC 6962 Merkle audit path against an expected root hash."""
+    """Verify an RFC 6962 Merkle audit path iteratively in O(1) stack against an expected root hash."""
+    if type(payload) is not bytes:
+        return False
+    if type(leaf_index) is not int or type(tree_size) is not int:
+        return False
+    if not isinstance(audit_path_hex, (list, tuple)):
+        return False
     if leaf_index < 0 or tree_size <= 0 or leaf_index >= tree_size:
         return False
     expected_root = _decode_sha256_hex(expected_root_hex)
     if expected_root is None:
         return False
-    if tree_size == 1 and not audit_path_hex:
-        return hash_leaf(payload) == expected_root
 
     decoded_path: List[bytes] = []
     for item in audit_path_hex:
@@ -244,25 +248,22 @@ def verify_inclusion_proof(
             return False
         decoded_path.append(raw)
 
-    def _rec(m: int, n: int, path: List[bytes]) -> bytes:
-        if n == 1:
-            if len(path) != 0:
-                raise ValueError("unexpected extra proof nodes")
-            return hash_leaf(payload)
-        k = _largest_power_of_two_less_than(n)
-        if not path:
-            raise ValueError("insufficient proof nodes")
-        sibling = path[-1]
-        rest = path[:-1]
-        if m < k:
-            return hash_node(_rec(m, k, rest), sibling)
-        return hash_node(sibling, _rec(m - k, n - k, rest))
-
-    try:
-        computed = _rec(leaf_index, tree_size, decoded_path)
-    except ValueError:
-        return False
-    return computed == expected_root
+    fn = leaf_index
+    sn = tree_size - 1
+    r = hash_leaf(payload)
+    for sibling in decoded_path:
+        if sn == 0:
+            return False
+        if (fn & 1) or (fn == sn):
+            r = hash_node(sibling, r)
+            while fn != 0 and (fn & 1) == 0:
+                fn >>= 1
+                sn >>= 1
+        else:
+            r = hash_node(r, sibling)
+        fn >>= 1
+        sn >>= 1
+    return sn == 0 and r == expected_root
 
 
 def verify_consistency_proof(
@@ -273,7 +274,9 @@ def verify_consistency_proof(
     new_root_hex: str,
 ) -> bool:
     """Verify an RFC 6962 Section 2.1.2 Merkle consistency proof between old_size and new_size."""
-    if isinstance(old_size, bool) or isinstance(new_size, bool):
+    if type(old_size) is not int or type(new_size) is not int:
+        return False
+    if not isinstance(consistency_path_hex, (list, tuple)):
         return False
     if old_size < 0 or new_size < 0 or old_size > new_size:
         return False
@@ -289,7 +292,7 @@ def verify_consistency_proof(
             return False
         if new_size == 0:
             return new_root == empty_root
-        return True
+        return new_root != empty_root
 
     if old_size == new_size:
         return len(consistency_path_hex) == 0 and old_root == new_root
