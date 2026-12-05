@@ -58,6 +58,44 @@ def filter_semantic_env(
     return dict(sorted(out.items()))
 
 
+def compute_lean_cache_key(
+    lean_version: str,
+    compile_flags: Sequence[str] = (),
+    dependency_digests: Sequence[str] | dict[str, str] = (),
+    extra_context: dict[str, Any] | None = None,
+) -> str:
+    """Compute a canonical SHA-256 build cache key sensitive to Lean version,
+    order-invariant compiler flags, and order-invariant dependency digests.
+
+    Version transitions (e.g. 4.36.0 -> 4.37.0-rc1) always produce a distinct
+    key so stale .olean build caches cannot be reused across toolchains.
+    """
+    if not isinstance(lean_version, str) or not lean_version.strip():
+        raise ValueError("EMPTY_LEAN_VERSION")
+    if isinstance(compile_flags, (str, bytes)):
+        raise TypeError("compile_flags must be a sequence of strings, not str/bytes")
+    canon_flags = sorted({str(flag).strip() for flag in compile_flags if isinstance(flag, str) and flag.strip()})
+    if isinstance(dependency_digests, dict):
+        canon_deps = sorted(
+            f"{str(k).strip()}={str(v).strip()}"
+            for k, v in dependency_digests.items()
+            if isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip()
+        )
+    elif isinstance(dependency_digests, (str, bytes)):
+        raise TypeError("dependency_digests must be a dict or sequence of strings, not str/bytes")
+    else:
+        canon_deps = sorted({str(d).strip() for d in dependency_digests if isinstance(d, str) and d.strip()})
+    payload: dict[str, Any] = {
+        "schema": "pg34-lean-cache-key-v1",
+        "lean_version": lean_version.strip(),
+        "compile_flags": canon_flags,
+        "dependency_digests": canon_deps,
+    }
+    if extra_context is not None:
+        payload["extra_context"] = extra_context
+    return _canonical_sha256(payload)
+
+
 def compute_certified_cache_key_v3(
     toolchain: str,
     manifest_sha256: str,
@@ -66,6 +104,8 @@ def compute_certified_cache_key_v3(
     framework_compiled_sha256: str,
     env_vars: dict[str, str],
     extra_cache_env: tuple[str, ...] = (),
+    compile_flags: Sequence[str] = (),
+    dependency_digests: Sequence[str] | dict[str, str] = (),
 ) -> dict[str, Any]:
     errors: list[str] = []
     if not isinstance(toolchain, str) or not toolchain.strip():
@@ -87,16 +127,21 @@ def compute_certified_cache_key_v3(
                 errors.append(f"INVALID_BINARY_SHA256:{bk}")
     if errors:
         return {"ok": False, "cache_key": None, "errors": errors, "reasons": list(errors)}
-    payload = {
+    extra_context = {
         "schema": "pg34-v3-cache-key",
-        "toolchain": toolchain.strip(),
         "manifest_sha256": manifest_sha256,
         "lakefile_sha256": lakefile_sha256,
         "binary_hashes": dict(sorted(binary_hashes.items())),
         "framework_compiled_sha256": framework_compiled_sha256,
         "semantic_env": filter_semantic_env(env_vars, extra_cache_env),
     }
-    return {"ok": True, "cache_key": _canonical_sha256(payload), "errors": [], "reasons": []}
+    cache_key = compute_lean_cache_key(
+        lean_version=toolchain.strip(),
+        compile_flags=compile_flags,
+        dependency_digests=dependency_digests,
+        extra_context=extra_context,
+    )
+    return {"ok": True, "cache_key": cache_key, "errors": [], "reasons": []}
 
 
 def unwrap_command_prefixes_v3(cmd_tokens: tuple[str, ...]) -> tuple[str, ...]:
@@ -664,6 +709,8 @@ def verify_or_populate_olean_cache_v3(
         binary_hashes=bin_hashes,
         framework_compiled_sha256=fw_sha,
         env_vars={k: v for k, v in os.environ.items() if isinstance(v, str)},
+        compile_flags=("--trust=0", "-DwarningAsError=true"),
+        dependency_digests={sp.stem: _sha256_file(sp) for sp in sorted(src_paths, key=lambda p: p.stem)},
     )
     if not ck_res["ok"]:
         return {

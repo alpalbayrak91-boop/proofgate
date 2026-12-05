@@ -1,16 +1,25 @@
 #!/usr/bin/env node
+// SPDX-FileCopyrightText: 2026 AlpLab Research
 // SPDX-License-Identifier: MIT
 /**
  * ProofGate Merkle + Ed25519 Attestation Generator (Node 20+ WebCrypto)
- * Computes SHA-256 hashes of 3 artifacts (model_weights, tool_manifest, prompt),
+ * Version 1.1.0: Computes SHA-256 hashes of 3 artifacts (model_weights, tool_manifest, prompt),
  * builds a domain-separated Merkle tree (0x00 leaf / 0x01 internal node),
- * and signs canonical { root, manifest } with Ed25519 via WebCrypto.
+ * and signs canonical { version, signatureAlgorithm, publicKeyJwk, root, manifest, signedAt }
+ * with Ed25519 via WebCrypto so both signer identity and timestamp are cryptographically bound.
  */
 import { readFile, writeFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { webcrypto } from "node:crypto";
 
 const subtle = (globalThis.crypto ?? webcrypto).subtle;
+export const ATTESTATION_VERSION = "1.1.0";
+export function isIsoUtcTimestamp(s) {
+  if (typeof s !== "string" || !s.endsWith("Z") || s.length < 20 || s.length > 24) return false;
+  if (s[4] !== "-" || s[7] !== "-" || s[10] !== "T" || s[13] !== ":" || s[16] !== ":") return false;
+  const ms = Date.parse(s);
+  return Number.isFinite(ms);
+}
 
 export function toHex(bytes) {
   return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -32,6 +41,17 @@ export function canonicalJson(value) {
   if (Array.isArray(value)) return "[" + value.map(canonicalJson).join(",") + "]";
   const keys = Object.keys(value).sort();
   return "{" + keys.map((k) => JSON.stringify(k) + ":" + canonicalJson(value[k])).join(",") + "}";
+}
+
+export function buildSignedPayload({ version, signatureAlgorithm, publicKeyJwk, root, manifest, signedAt }) {
+  return {
+    version,
+    signatureAlgorithm,
+    publicKeyJwk,
+    root,
+    manifest,
+    signedAt,
+  };
 }
 
 export async function sha256Bytes(data) {
@@ -77,7 +97,7 @@ export async function buildThreeLeafMerkle(leafBytes) {
   return { rootHex: toHex(root), node01Hex: toHex(node01), proofs };
 }
 
-export async function createAttestation(artifactSpecs, existingKeyPair = null) {
+export async function createAttestation(artifactSpecs, existingKeyPair = null, options = {}) {
   const entries = [];
   const leafBytes = [];
   for (const spec of artifactSpecs) {
@@ -107,19 +127,31 @@ export async function createAttestation(artifactSpecs, existingKeyPair = null) {
     existingKeyPair ??
     (await subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]));
   const publicKeyJwk = await subtle.exportKey("jwk", keyPair.publicKey);
+  const signedAt = typeof options.signedAt === "string" ? options.signedAt : new Date().toISOString();
+  if (!isIsoUtcTimestamp(signedAt)) {
+    throw new Error("Invalid ISO-8601 UTC signedAt timestamp: " + signedAt);
+  }
 
-  const signedPayload = { root: rootHex, manifest };
+  const signatureAlgorithm = "Ed25519";
+  const signedPayload = buildSignedPayload({
+    version: ATTESTATION_VERSION,
+    signatureAlgorithm,
+    publicKeyJwk,
+    root: rootHex,
+    manifest,
+    signedAt,
+  });
   const payloadBytes = new TextEncoder().encode(canonicalJson(signedPayload));
   const signature = await subtle.sign({ name: "Ed25519" }, keyPair.privateKey, payloadBytes);
 
   const attestation = {
-    version: "1.0.0",
-    signatureAlgorithm: "Ed25519",
+    version: ATTESTATION_VERSION,
+    signatureAlgorithm,
     publicKeyJwk,
     root: rootHex,
     manifest,
+    signedAt,
     signatureHex: toHex(signature),
-    signedAt: new Date().toISOString(),
   };
   return { attestation, keyPair };
 }
@@ -142,6 +174,7 @@ if (import.meta.url === "file://" + process.argv[1]) {
   const manifestPath = args.manifest || resolve("sample_artifacts/tool_manifest.json");
   const promptPath = args.prompt || resolve("sample_artifacts/prompt.txt");
   const outPath = args.out || resolve("attestation.json");
+  const trustedKeyOut = args["trusted-key-out"] || null;
 
   const t0 = performance.now();
   const { attestation } = await createAttestation([
@@ -151,13 +184,19 @@ if (import.meta.url === "file://" + process.argv[1]) {
   ]);
   const jsonText = JSON.stringify(attestation, null, 2) + "\n";
   await writeFile(outPath, jsonText, "utf8");
+  if (trustedKeyOut) {
+    await writeFile(trustedKeyOut, JSON.stringify(attestation.publicKeyJwk, null, 2) + "\n", "utf8");
+  }
   const elapsedMs = +(performance.now() - t0).toFixed(3);
 
   console.log(
     JSON.stringify({
       status: "ATTESTED",
+      version: attestation.version,
       outPath,
+      trustedKeyOut,
       root: attestation.root,
+      signedAt: attestation.signedAt,
       sizeBytes: Buffer.byteLength(jsonText, "utf8"),
       elapsedMs,
     })

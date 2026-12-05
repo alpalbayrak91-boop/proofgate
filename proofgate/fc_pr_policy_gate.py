@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """PR policy gate for google-deepmind/formal-conjectures (CONTRIBUTING.md).
 
 Zero external dependencies (Python standard library only).

@@ -32,9 +32,19 @@ class TestDocsAndHygiene(unittest.TestCase):
             if path.is_dir():
                 continue
             rel = path.relative_to(REPO_ROOT).as_posix()
-            if rel == ".git" or rel.startswith(".git/") or "__pycache__/" in rel or ".egg-info/" in rel:
+            # faruki985310 2026-12-05: ignore transient Lake and PG-34 .olean build directories as in license audit
+            if rel == ".git" or rel.startswith(".git/") or "__pycache__/" in rel or ".egg-info/" in rel or "/.lake/" in f"/{rel}" or "/.pg34_olean_cache/" in f"/{rel}" or "/.pytest_cache/" in f"/{rel}":
                 continue
-            cnt = path.read_bytes().count(36)
+            raw = path.read_bytes()
+            if path.suffix == ".sh":
+                # POSIX/Bash scripts require chr(36) for variable expansion;
+                # reject currency amounts (chr(36) followed by decimal/comma digits).
+                pat = re.escape(bytes([36])) + rb"[0-9]+(?:[.,][0-9]+)+"
+                currency_amount_hits = len(re.findall(pat, raw))
+                if currency_amount_hits:
+                    violations.append((rel, currency_amount_hits))
+                continue
+            cnt = raw.count(36)
             if cnt:
                 violations.append((rel, cnt))
         self.assertEqual(violations, [], f"Found literal chr(36) in repo files: {violations}")
@@ -122,7 +132,8 @@ class TestDocsAndHygiene(unittest.TestCase):
             if path.is_dir():
                 continue
             rel = path.relative_to(REPO_ROOT).as_posix()
-            if rel == ".git" or rel.startswith(".git/") or "__pycache__/" in rel or ".pytest_cache/" in rel:
+            # faruki985310 2026-12-05: ignore transient Lake and PG-34 .olean build directories
+            if rel == ".git" or rel.startswith(".git/") or "__pycache__/" in rel or ".pytest_cache/" in rel or "/.lake/" in f"/{rel}" or "/.pg34_olean_cache/" in f"/{rel}":
                 continue
             txt = path.read_text(encoding="utf-8", errors="ignore")
             if forbidden_prefix in txt:

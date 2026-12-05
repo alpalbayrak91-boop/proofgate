@@ -4,3 +4,6 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+.lake/
+formal/.lake/
+.pg34_olean_cache/

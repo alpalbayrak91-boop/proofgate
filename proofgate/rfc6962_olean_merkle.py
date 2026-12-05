@@ -64,6 +64,12 @@ _D = (-121665 * pow(121666, _P - 2, _P)) % _P
 _SQRT_M1 = pow(2, (_P - 1) // 4, _P)
 _BY = (4 * pow(5, _P - 2, _P)) % _P
 
+ED25519_P: int = _P
+ED25519_L: int = _L
+ED25519_COFACTOR: int = 8
+ED25519_L_MOD_8: int = _L % 8
+ED25519_L_INV_MOD_8: int = 5
+
 ED25519_TORSION8_HEX: Tuple[str, ...] = (
     "0100000000000000000000000000000000000000000000000000000000000000",
     "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
@@ -230,17 +236,122 @@ def _clamp_scalar(first_32: bytes) -> int:
     return int.from_bytes(arr, "little")
 
 
+def _point_neg(pt: Tuple[int, int, int, int]) -> Tuple[int, int, int, int]:
+    """Negate an extended twisted Edwards curve point: -(X:Y:Z:T) = (-X:Y:Z:-T)."""
+    x, y, z, t = pt
+    return ((-x) % _P, y, z, (-t) % _P)
+
+
+_TORSION8_INDEX_BY_HEX: Dict[str, int] = {
+    h: idx for idx, h in enumerate(ED25519_TORSION8_HEX)
+}
+
+
+def is_torsion8_pubkey(public_key: bytes) -> bool:
+    """Return True iff 32-byte key is a canonical encoding of one of the 8 E[8] torsion points."""
+    if not isinstance(public_key, (bytes, bytearray)) or len(public_key) != 32:
+        return False
+    return bytes(public_key).hex() in _TORSION8_INDEX_BY_HEX
+
+
+def extract_coset_torsion_point(public_key: bytes) -> Optional[bytes]:
+    """Extract exact torsion component T_k in E[8] of A = A_0 + T_k via CRT identity T_k = [5]([L]A)."""
+    if not isinstance(public_key, (bytes, bytearray)) or len(public_key) != 32:
+        return None
+    pt = _decode_point_strict(bytes(public_key))
+    if pt is None:
+        return None
+    q_pt = _scalar_mult(_L, pt)
+    q4_pt = _point_double(_point_double(q_pt))
+    t_pt = _point_add(q4_pt, q_pt)
+    t_bytes = _encode_point(t_pt)
+    if t_bytes.hex() not in _TORSION8_INDEX_BY_HEX:
+        return None
+    return t_bytes
+
+
+def coset_torsion_index(public_key: bytes) -> Optional[int]:
+    """Return coset index k in {0..7} (matching ED25519_TORSION8_HEX[k]) for A in G_L + T_k, or None."""
+    t_bytes = extract_coset_torsion_point(public_key)
+    if t_bytes is None:
+        return None
+    return _TORSION8_INDEX_BY_HEX.get(t_bytes.hex())
+
+
+def project_to_prime_subgroup(public_key: bytes) -> Optional[bytes]:
+    """Project canonical curve point A = A_0 + T_k onto its unique prime-subgroup component A_0 in G_L."""
+    if not isinstance(public_key, (bytes, bytearray)) or len(public_key) != 32:
+        return None
+    pt = _decode_point_strict(bytes(public_key))
+    if pt is None:
+        return None
+    q_pt = _scalar_mult(_L, pt)
+    t_pt = _point_add(_point_double(_point_double(q_pt)), q_pt)
+    a0_pt = _point_add(pt, _point_neg(t_pt))
+    return _encode_point(a0_pt)
+
+
+@dataclass(frozen=True)
+class CosetDecomposition:
+    valid_point: bool
+    coset_index: Optional[int]
+    torsion_hex: str
+    prime_subgroup_hex: str
+    is_prime_subgroup: bool
+    is_torsion8: bool
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "valid_point": self.valid_point,
+            "coset_index": self.coset_index,
+            "torsion_hex": self.torsion_hex,
+            "prime_subgroup_hex": self.prime_subgroup_hex,
+            "is_prime_subgroup": self.is_prime_subgroup,
+            "is_torsion8": self.is_torsion8,
+        }
+
+
+def decompose_ed25519_coset(public_key: bytes) -> CosetDecomposition:
+    """Decompose 32-byte Ed25519 key along E(F_p)[8L] = G_L (+) E[8] via T_k = [5]([L]A)."""
+    if not isinstance(public_key, (bytes, bytearray)) or len(public_key) != 32:
+        return CosetDecomposition(False, None, "", "", False, False)
+    raw = bytes(public_key)
+    pt = _decode_point_strict(raw)
+    if pt is None:
+        return CosetDecomposition(False, None, "", "", False, False)
+    q_pt = _scalar_mult(_L, pt)
+    t_pt = _point_add(_point_double(_point_double(q_pt)), q_pt)
+    t_bytes = _encode_point(t_pt)
+    t_hex = t_bytes.hex()
+    idx = _TORSION8_INDEX_BY_HEX.get(t_hex)
+    if idx is None:
+        return CosetDecomposition(False, None, "", "", False, False)
+    a0_pt = _point_add(pt, _point_neg(t_pt))
+    a0_hex = _encode_point(a0_pt).hex()
+    is_torsion = _is_identity(a0_pt)
+    is_prime_sub = (idx == 0) and (not is_torsion)
+    return CosetDecomposition(
+        valid_point=True,
+        coset_index=idx,
+        torsion_hex=t_hex,
+        prime_subgroup_hex=a0_hex,
+        is_prime_subgroup=is_prime_sub,
+        is_torsion8=is_torsion,
+    )
+
+
 def verify_prime_subgroup_key(public_key: bytes) -> bool:
     """Certify A in G_L minus {O} via [L]A == O: blocks E[8] and A0 + T_k coset-torsion keys."""
-    if len(public_key) != 32:
+    if not isinstance(public_key, (bytes, bytearray)) or len(public_key) != 32:
         return False
-    cached = _SUBGROUP_KEY_CACHE.get(public_key)
+    raw = bytes(public_key)
+    cached = _SUBGROUP_KEY_CACHE.get(raw)
     if cached is not None:
         return cached
-    pt = _decode_point(public_key)
+    pt = _decode_point(raw)
     ok = pt is not None and (not _is_identity(pt)) and _is_identity(_scalar_mult(_L, pt))
     if len(_SUBGROUP_KEY_CACHE) < 1024:
-        _SUBGROUP_KEY_CACHE[public_key] = ok
+        _SUBGROUP_KEY_CACHE[raw] = ok
     return ok
 
 

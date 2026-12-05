@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit tests for tools/proofgate_fc_pr_policy_gate.py (PR #9284 & #9290 profiles)."""
 
 import os

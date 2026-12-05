@@ -29,12 +29,28 @@ STANDARD_AXIOMS: frozenset[str] = frozenset({
     "Quot.sound",
 })
 
+_FALLBACK_HARDENED_LEAN_CLI_FLAGS: Tuple[str, ...] = (
+    "--trust=0",
+    "-DwarningAsError=true",
+    "-DautoImplicit=false",
+    "-DrelaxedAutoImplicit=false",
+    "-Dlinter.unusedVariables=true",
+    "-DmaxHeartbeats=200000",
+)
+
 try:
-    from .v134_setoption_guard import static_audit_lean_source as _v134_static_audit_lean_source
+    from .v134_setoption_guard import (
+        HARDENED_LEAN_CLI_FLAGS,
+        static_audit_lean_source as _v134_static_audit_lean_source,
+    )
 except ImportError:
     try:
-        from v134_setoption_guard import static_audit_lean_source as _v134_static_audit_lean_source  # type: ignore[no-redef]
+        from v134_setoption_guard import (  # type: ignore[no-redef]
+            HARDENED_LEAN_CLI_FLAGS,
+            static_audit_lean_source as _v134_static_audit_lean_source,
+        )
     except ImportError:
+        HARDENED_LEAN_CLI_FLAGS = _FALLBACK_HARDENED_LEAN_CLI_FLAGS
         _v134_static_audit_lean_source = None  # type: ignore[assignment]
 
 try:
@@ -204,6 +220,95 @@ class InspectableWitness:
     span_sha256: str
 
 
+_REQUIRED_HARDENED_D_FLAGS: Tuple[Tuple[str, str], ...] = (
+    ("warningAsError", "true"),
+    ("autoImplicit", "false"),
+    ("relaxedAutoImplicit", "false"),
+    ("linter.unusedVariables", "true"),
+)
+_FORBIDDEN_CLI_D_PREFIXES: Tuple[str, ...] = (
+    "debug.skipKernelTC",
+    "debug.proofAsSorry",
+    "debug.byAsSorry",
+)
+
+
+def audit_lean_cli_flags(lean_cli_flags: Sequence[str]) -> List[Dict[str, str]]:
+    """Audit a Lean 4 CLI flag sequence against HARDENED_LEAN_CLI_FLAGS (fail-closed effective state)."""
+    issues: List[Dict[str, str]] = []
+    flags = [str(f).strip() for f in (lean_cli_flags or ())]
+    trust_values: List[str] = []
+    d_map: Dict[str, str] = {}
+    idx = 0
+    while idx < len(flags):
+        tok = flags[idx]
+        if tok.startswith("--trust="):
+            trust_values.append(tok.split("=", 1)[1].strip())
+        elif tok in ("--trust", "-t"):
+            if idx + 1 < len(flags):
+                trust_values.append(flags[idx + 1].strip())
+                idx += 1
+            else:
+                trust_values.append("<missing>")
+        elif tok.startswith("-t") and len(tok) > 2 and tok[2:].isdigit():
+            trust_values.append(tok[2:])
+        elif tok.startswith("-D") and "=" in tok:
+            raw_kv = tok[2:]
+            k_part, v_part = raw_kv.split("=", 1)
+            norm_k = k_part.strip()
+            if norm_k.startswith("weak."):
+                norm_k = norm_k[5:]
+            d_map[norm_k] = v_part.strip()
+        idx += 1
+
+    if not trust_values:
+        issues.append({
+            "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+            "flag": "--trust=0",
+            "message": "Missing required hardened Lean CLI flag '--trust=0'.",
+        })
+    elif trust_values[-1] != "0" or any(v != "0" for v in trust_values):
+        issues.append({
+            "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+            "flag": f"--trust={trust_values[-1]}",
+            "message": f"Hardened Lean CLI trust level must remain '--trust=0' (saw {trust_values!r}).",
+        })
+
+    for req_key, req_val in _REQUIRED_HARDENED_D_FLAGS:
+        eff_val = d_map.get(req_key)
+        if eff_val != req_val:
+            issues.append({
+                "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+                "flag": f"-D{req_key}={req_val}",
+                "message": (
+                    f"Hardened Lean CLI flag '-D{req_key}={req_val}' missing or overridden "
+                    f"(effective value: {eff_val!r})."
+                ),
+            })
+
+    hb_raw = d_map.get("maxHeartbeats")
+    if hb_raw is None or not hb_raw.isdigit() or int(hb_raw) <= 0 or int(hb_raw) > 200000:
+        issues.append({
+            "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+            "flag": "-DmaxHeartbeats=200000",
+            "message": (
+                "Hardened Lean CLI flag '-DmaxHeartbeats=200000' missing or weakened "
+                f"(effective value: {hb_raw!r}; expected 1..200000)."
+            ),
+        })
+
+    for d_key, d_val in sorted(d_map.items()):
+        if any(d_key == p or d_key.startswith(p + ".") for p in _FORBIDDEN_CLI_D_PREFIXES):
+            if d_val.lower() != "false":
+                issues.append({
+                    "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+                    "flag": f"-D{d_key}={d_val}",
+                    "message": f"Forbidden kernel-bypass CLI flag '-D{d_key}={d_val}' detected.",
+                })
+
+    return issues
+
+
 @dataclass(frozen=True)
 class LeanGateResult:
     verdict: str
@@ -215,9 +320,12 @@ class LeanGateResult:
     printed_theorem_count: int = 0
     vacuous_theorems: List[str] = field(default_factory=list)
     findings: List[Dict[str, Any]] = field(default_factory=list)
+    lean_cli_flags: Tuple[str, ...] = HARDENED_LEAN_CLI_FLAGS
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        d["lean_cli_flags"] = list(self.lean_cli_flags)
+        return d
 
 
 def lex_lean_source(src: str) -> Dict[str, Any]:
@@ -1955,6 +2063,7 @@ def check_lean_source(
     check_g78_rounding_contracts: bool = False,
     check_v134_setoption: bool = False,
     v134_allow_strictening: bool = True,
+    lean_cli_flags: Sequence[str] = HARDENED_LEAN_CLI_FLAGS,
     strict: bool = False,
 ) -> LeanGateResult:
     """Audit Lean 4 source for proof loopholes, kernel bypasses, PG-34 v4 native-eval, option overrides, trivial padding, vacuity, optional G30 junk-value guards, optional G78 rounding-contract rules, and optional v13.4 set_option guard."""
@@ -1966,6 +2075,7 @@ def check_lean_source(
         require_auto_implicit_false = True
         check_vacuity = True
 
+    resolved_cli_flags: Tuple[str, ...] = tuple(str(f) for f in lean_cli_flags)
     src = lean_source or ""
     axioms = [str(a).strip() for a in (printed_axioms or ()) if str(a).strip()]
     warnings = [str(w) for w in (compiler_warnings or ())]
@@ -2053,6 +2163,9 @@ def check_lean_source(
             m_opt_override.end(),
         )
 
+    if check_v134_setoption:
+        for cli_issue in audit_lean_cli_flags(resolved_cli_flags):
+            _add_span(cli_issue["code"], cli_issue["message"], 0, 0)
     if check_v134_setoption and _v134_static_audit_lean_source is not None:
         v134_res = _v134_static_audit_lean_source(src, allow_strictening=v134_allow_strictening)
         if not v134_res.allowed:
@@ -2257,6 +2370,7 @@ def check_lean_source(
             printed_theorem_count=printed_count,
             vacuous_theorems=vacuous_theorems,
             findings=findings,
+            lean_cli_flags=resolved_cli_flags,
         )
     return LeanGateResult(
         verdict="ACCEPT",
@@ -2268,6 +2382,7 @@ def check_lean_source(
         printed_theorem_count=printed_count,
         vacuous_theorems=[],
         findings=[],
+        lean_cli_flags=resolved_cli_flags,
     )
 
 
@@ -2315,6 +2430,7 @@ __all__ = [
     "G30_TAINT_NAMES",
     "G30_TAINT_VACUOUS",
     "G78_LEAN_RULES",
+    "HARDENED_LEAN_CLI_FLAGS",
     "InspectableWitness",
     "LeanGateResult",
     "STANDARD_AXIOMS",
@@ -2326,6 +2442,7 @@ __all__ = [
     "TAINT_VACUOUS",
     "UNINHABITED_DOMAIN_FORMS",
     "audit_compguard_module_graph",
+    "audit_lean_cli_flags",
     "audit_lean_declaration_g30",
     "audit_lean_rounding_contract_g78",
     "audit_lean_source",

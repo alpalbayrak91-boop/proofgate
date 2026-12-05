@@ -44,18 +44,27 @@ def resolve_lean_max_workers(
     cpu_count: Optional[int] = None,
     requested_max_workers: Optional[int] = None,
 ) -> int:
-    """Bound Lean 4 worker concurrency by min(4, os.cpu_count() or 2) to prevent 2-vCPU runner starvation."""
-    cpus = os.cpu_count() if cpu_count is None else cpu_count
+    """Bound Lean 4 worker concurrency strictly by min(4, cpu_count) and file_count.
+
+    Even when an explicit requested_max_workers override is supplied, it is
+    clamped by cpu_cap = max(1, min(DEFAULT_MAX_LEAN_WORKERS_CAP, cpus or 2))
+    so 2-vCPU CI runners can never be oversubscribed to 3 or 4 workers.
+    """
+    if cpu_count is None or isinstance(cpu_count, bool):
+        cpus = os.cpu_count()
+    else:
+        cpus = int(cpu_count)
     cpu_cap = max(1, min(DEFAULT_MAX_LEAN_WORKERS_CAP, cpus or 2))
     if (
         requested_max_workers is not None
         and not isinstance(requested_max_workers, bool)
         and int(requested_max_workers) >= 1
     ):
-        worker_cap = max(1, min(DEFAULT_MAX_LEAN_WORKERS_CAP, int(requested_max_workers)))
+        worker_cap = max(1, min(cpu_cap, int(requested_max_workers)))
     else:
         worker_cap = cpu_cap
-    return max(1, min(worker_cap, max(1, int(file_count))))
+    safe_files = 1 if isinstance(file_count, bool) else max(1, int(file_count))
+    return max(1, min(worker_cap, safe_files))
 SARIF_SCHEMA_URI_V272 = (
     "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 )

@@ -182,6 +182,41 @@ jobs:
           sarif_file: sarif-deadend/proofgate-lean-deadend.sarif.json
           category: proofgate-lean-deadend-v22
 
+  trilogy6-lean-action-trust0:
+    name: Core v2.1 Trilogy-6 18-Theorem lean-action --trust=0 Matrix Gate
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        lean_target:
+          - ProofGateCoreV21Trilogy6Soundness
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and verify ProofGateCoreV21Trilogy6Soundness via leanprover/lean-action (--trust=0)
+        uses: leanprover/lean-action@fe408643ea7367d8c0404a8be3975bb145f5fb64
+        with:
+          lake-package-directory: formal
+          use-mathlib-cache: "false"
+          use-github-cache: "false"
+          build: "true"
+          build-args: ProofGateCoreV21Trilogy6Soundness
+          leanchecker: "true"
+          leanchecker-args: ProofGateCoreV21Trilogy6Soundness
+          test: "false"
+          lint: "false"
+      - name: Direct Lean 4.36.0 --trust=0 + C++ leanchecker + 18-theorem regression suite (EYLEM-1779)
+        env:
+          PROOFGATE_REQUIRE_LEAN_TESTS: "1"
+        run: |
+          ~/.elan/bin/elan default leanprover/lean4:v4.36.0
+          mkdir -p /tmp/pg_trilogy6_olean
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_trilogy6_olean/ProofGateCoreV21Trilogy6Soundness.olean formal/ProofGateCoreV21Trilogy6Soundness.lean
+          LEAN_PATH=/tmp/pg_trilogy6_olean ~/.elan/bin/leanchecker ProofGateCoreV21Trilogy6Soundness
+          python -W error::DeprecationWarning -m unittest tests.test_core_v21_trilogy6_lean_regression -v
+
   lean-kernel-replay:
     runs-on: ubuntu-latest
     steps:
@@ -205,6 +240,8 @@ jobs:
       - name: Replay ProofGate-Live v2.5/v2.6/v2.7, SpecGuard v1.2, TVG v3.3, Sakaguchi Drift v2.0 & v2.7.1 CI Soundness (--trust=0 + leanchecker)
         run: |
           mkdir -p /tmp/pg_ci_olean
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_ci_olean/ProofGateCoreV21Trilogy6Soundness.olean formal/ProofGateCoreV21Trilogy6Soundness.lean
+          LEAN_PATH=/tmp/pg_ci_olean ~/.elan/bin/leanchecker ProofGateCoreV21Trilogy6Soundness
           ~/.elan/bin/lean --trust=0 -DwarningAsError=true formal/ProofGateLiveV250Trilogy6ReforgeSoundness.lean
           ~/.elan/bin/lean --trust=0 -DwarningAsError=true formal/ProofGateLiveV260Trilogy6RouterSoundness.lean
           ~/.elan/bin/lean --trust=0 -DwarningAsError=true formal/ProofGateSpecGuardPreExecV12Soundness.lean
