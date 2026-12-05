@@ -1,0 +1,80 @@
+{
+  "schema_version": "1.0.0",
+  "package": "STRAT-2D9F9A31E7",
+  "topic": "KONU-4-ONCU-ARGE-VITRIN",
+  "account": "gugilokan7@gmail.com",
+  "author": "Alp Albayrak (ORCID 0009-0008-9737-4477)",
+  "source_repo": "alpalbayrak91-boop/erdos-kucuk-degerler",
+  "branch": "feat/STRAT-2D9F9A31E7",
+  "lean_compilation_receipts": [
+    {
+      "file": "formal/G_tri_L_closed_form.lean",
+      "source_package": "STRAT-023F0A0F33",
+      "toolchain": "leanprover/lean4:v4.36.0",
+      "exit_code": 0,
+      "theorems_verified": 8,
+      "axioms": ["propext", "Quot.sound"],
+      "sorry_count": 0,
+      "decide_count": 0,
+      "file_sha256": "16e5f0ecf64c384ab31bc3a74c060fb61774e6f865342c3711cb8b2d4458943b",
+      "olean_sha256": "d71fe3310621e5b1bd3875f7ab2297a7bacc6dfda27a949c6f9211de9bd8b15c"
+    },
+    {
+      "file": "formal/G_tri_L_fifo3_plateau.lean",
+      "source_package": "STRAT-DC1A9ECABD",
+      "toolchain": "leanprover/lean4:v4.36.0",
+      "exit_code": 0,
+      "theorems_verified": 8,
+      "axioms": ["propext", "Classical.choice", "Quot.sound"],
+      "sorry_count": 0,
+      "decide_count": 0,
+      "file_sha256": "645da09f"
+    },
+    {
+      "file": "formal/G_tri_L_fifoK_universal_plateau_draft.lean",
+      "source_package": "STRAT-2D9F9A31E7",
+      "toolchain": "leanprover/lean4:v4.36.0",
+      "status": "DRAFT_PENDING_LEAN_BULKHEAD_RELEASE",
+      "partial_typecheck_note": "5/7 universal theorems type-checked in STRAT-2D9F9A31E7-gtri-fifoK-universal with [propext, Classical.choice, Quot.sound] and 0 sorryAx; witness semicolon fixed; final re-compile blocked by LEAN_BULKHEAD_BUSY (PURE_INIT) and delegated to waiting sub-task"
+    }
+  ],
+  "verified_rational_witnesses": {
+    "n8_fifo3_top_H3_gt_H2_all": {
+      "gid": 533,
+      "g6": "G?`@F_",
+      "pair": [7, 3],
+      "H0": "10",
+      "H1": "10",
+      "H2": "10",
+      "H3": "49/4",
+      "H3_minus_H2": "9/4"
+    },
+    "n8_fifo3_top_H3_gt_H1_biconnected_triple_reversal": {
+      "gid": 2625,
+      "g6": "G?qadk",
+      "pair": [7, 5],
+      "H0": "173/32",
+      "H1": "1929/410",
+      "H2": "24677/5175",
+      "H3": "6122/1265",
+      "H3_minus_H2": "4043/56925",
+      "H3_minus_H1": "13967/103730"
+    },
+    "g_tri_5_n8_fifo4_wrapping_drop": {
+      "gid": 4691,
+      "g6": "GCQ`eo",
+      "L": 5,
+      "n": 8,
+      "states": 68,
+      "H0": "34/3",
+      "H1": "27/4",
+      "H2": "193/28",
+      "H3": "193/28",
+      "H4": "787/122"
+    }
+  },
+  "external_search_certificates": {
+    "shannon_c7_5_fiber_lns_sha256": "56d694b5f3a2287af3da5b3031560b8669748a544f0f41edc1f3358f2e781b52",
+    "ramsey_r3_10_d20_anticirculant_sha256": "93e69ecc71413be92f57da58895117b373a23fa2a3c6f0f900ceb55b60f5d4e7"
+  }
+}
