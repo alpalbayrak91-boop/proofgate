@@ -89,6 +89,10 @@ def replay_lean_kernel(
     timeout_sec: Optional[int] = None,
     trust_level: int = 0,
     warning_as_error: bool = True,
+    static_prescan: bool = False,
+    prescan_mode: str = "reject",
+    prescan_halt_on_error: bool = True,
+    static_prescan_mode: str = "off",
 ) -> KernelReplayResult:
     """Compile a standalone Lean 4 file into .olean and replay it through C++ `leanchecker`."""
     src_path = pathlib.Path(lean_path)
@@ -104,6 +108,68 @@ def replay_lean_kernel(
             findings=[{"code": "REJECT_LEAN_COMPILE", "line": 1, "col": 1, "message": msg}],
             stderr_excerpt=msg,
         )
+
+    # faruki985310 2026-12-05: support both static_prescan_mode (658b5db) and static_prescan (0c08f7c)
+    if static_prescan_mode not in ("off", "warn", "reject"):
+        raise ValueError(
+            f"Unsupported static_prescan_mode: {static_prescan_mode!r}; expected 'off', 'warn', or 'reject'."
+        )
+    src_text = src_path.read_text(encoding="utf-8")
+    prescan_report: Optional[Dict[str, Any]] = None
+    if static_prescan_mode in ("warn", "reject"):
+        from .static_prescan_gate import static_prescan_lean_source
+
+        prescan_report = static_prescan_lean_source(src_text, mode=static_prescan_mode)
+        if prescan_report["compile_blocked"]:
+            first_msg = (
+                prescan_report["findings"][0]["message"]
+                if prescan_report["findings"]
+                else "Static pre-scan gate rejected Lean source before compilation."
+            )
+            return KernelReplayResult(
+                verdict="REJECT",
+                primary_code="REJECT_STATIC_PRESCAN",
+                violations=list(prescan_report["violations"]),
+                lean_rc=None,
+                leanchecker_rc=None,
+                fresh=fresh,
+                toolchain=None,
+                findings=list(prescan_report["findings"]),
+                stderr_excerpt=first_msg[:800],
+                static_gate=prescan_report,
+            )
+    elif static_prescan:
+        from .meta_prescan_gate import prescan_lean_source
+
+        prescan_report = prescan_lean_source(
+            src_text,
+            mode=prescan_mode,
+            halt_on_error=prescan_halt_on_error,
+        )
+        if prescan_report["should_halt_compile"]:
+            viol_codes = list(prescan_report["violations"])
+            msg = f"Static pre-scan halted Lean 4.36.0 compilation before invoking lean: {viol_codes}"
+            return KernelReplayResult(
+                verdict="REJECT",
+                primary_code="REJECT_STATIC_PRESCAN",
+                violations=["REJECT_STATIC_PRESCAN"] + viol_codes,
+                lean_rc=None,
+                leanchecker_rc=None,
+                fresh=fresh,
+                toolchain=None,
+                findings=[
+                    {
+                        "code": f["code"],
+                        "rule_id": f["rule_id"],
+                        "line": f["line"],
+                        "col": f["col"],
+                        "message": f["message"],
+                    }
+                    for f in prescan_report["findings"]
+                ],
+                stderr_excerpt=msg,
+                static_gate=prescan_report,
+            )
 
     tc = discover_lean_toolchain()
     if tc is None:
@@ -132,7 +198,6 @@ def replay_lean_kernel(
         )
 
     eff_timeout = timeout_sec if timeout_sec is not None else (240 if fresh else 90)
-    src_text = src_path.read_text(encoding="utf-8")
 
     with tempfile.TemporaryDirectory() as tmpdir:
         mod_name = "PgTarget"
@@ -267,4 +332,5 @@ def replay_lean_kernel(
         stdout_excerpt=(c_proc.stdout or "")[:800],
         stderr_excerpt="",
         stdout_full=(c_proc.stdout or ""),
+        static_gate=prescan_report,
     )

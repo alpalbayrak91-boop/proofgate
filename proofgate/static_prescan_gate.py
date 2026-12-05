@@ -1,0 +1,379 @@
+# SPDX-License-Identifier: MIT
+"""EYLEM-312 Static Pre-Scan Early-Warning / Reject Gate Before Lean 4.36.0 Compilation.
+
+Wires deterministic ZAEH syntax-hijack, string-interpolation, and compiler-option
+override pre-scan rules into the ProofGate meta-auditor pipeline strictly BEFORE
+Lean 4.36.0 (--trust=0 -DwarningAsError=true) compilation and C++ leanchecker replay.
+
+Zero external dependencies; KURAL-3 compliant (0 literal chr(36)).
+"""
+from __future__ import annotations
+
+import pathlib
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+STATIC_PRESCAN_RULES: Tuple[Tuple[str, str, str, str], ...] = (
+    (
+        "INTERP_S_BANG",
+        "no_comments_keep_interp",
+        r"(?<![A-Za-z0-9_'])s!" + chr(34),
+        "Interpolated s! string literal can smuggle tactic/sorry splices past naive lexers.",
+    ),
+    (
+        "INTERP_F_BANG",
+        "no_comments_keep_interp",
+        r"(?<![A-Za-z0-9_'])f!" + chr(34),
+        "Interpolated f! format string literal can smuggle tactic/sorry splices past naive lexers.",
+    ),
+    (
+        "DOUBLE_BRACE_ESCAPE",
+        "no_comments_keep_interp",
+        r"\{\{|\}\}",
+        "Double-brace escape sequence ({{ or }}) detected in Lean source or interpolated string.",
+    ),
+    (
+        "LOCAL_SYNTAX_OVERRIDE",
+        "code_only",
+        r"(?<![A-Za-z0-9_'])(?:local|scoped)\s+(?:infix[lr]?|prefix|postfix|notation|macro|syntax)\b",
+        "Local/scoped syntax, notation, or macro override can hijack proposition semantics (ZAEH).",
+    ),
+    (
+        "PRIORITY_HIGH_OVERRIDE",
+        "code_only",
+        r"\(\s*priority\s*:=\s*(?:high|\d{4,})\s*\)",
+        "High-priority instance or syntax override can shadow standard Lean/Mathlib semantics.",
+    ),
+    (
+        "WAE_FALSE_OVERRIDE",
+        "code_only",
+        r"\bset_option\s+(?:weak\.)?(?:[A-Za-z_][A-Za-z0-9_']*\.)*warningAsError\s+false\b",
+        "In-file set_option warningAsError false overrides CLI -DwarningAsError=true.",
+    ),
+    (
+        "WARN_SORRY_FALSE",
+        "code_only",
+        r"\bset_option\s+(?:weak\.)?(?:[A-Za-z_][A-Za-z0-9_']*\.)*warn\.sorry\s+false\b",
+        "In-file set_option warn.sorry false silences compiler sorry diagnostics.",
+    ),
+    (
+        "PROOF_AS_SORRY",
+        "code_only",
+        r"\b(?:debug\.)?(?:proofAsSorry|byAsSorry)\b",
+        "debug.proofAsSorry / byAsSorry bypasses kernel proof checking.",
+    ),
+    (
+        "GUARD_MSGS_DROP",
+        "code_only",
+        r"#guard_msgs\s*\([^)]*\bdrop\b",
+        "#guard_msgs (drop ...) suppresses compiler diagnostic messages.",
+    ),
+)
+
+_COMPILED_PRESCAN_RULES: Tuple[Tuple[str, str, re.Pattern[str], str], ...] = tuple(
+    (rid, surface, re.compile(pattern), desc)
+    for rid, surface, pattern, desc in STATIC_PRESCAN_RULES
+)
+
+
+def _offset_to_line_col(source: str, offset: int) -> Tuple[int, int]:
+    line = source.count("\n", 0, offset) + 1
+    last_nl = source.rfind("\n", 0, offset)
+    col = (offset - last_nl) if last_nl != -1 else (offset + 1)
+    return line, col
+
+
+def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
+    """Return (no_comments_keep_interp, code_only) preserving exact character offsets.
+
+    - Comments (-- ... and nested /- ... -/) are blanked in both views.
+    - Plain non-interpolated strings ("...") and raw strings (r#"..."#) are blanked in both views.
+    - Interpolated strings (s!"...", f!"...") are preserved in `no_comments_keep_interp` so
+      INTERP_S_BANG, INTERP_F_BANG, and DOUBLE_BRACE_ESCAPE are detected, while blanked in
+      `code_only` so string text does not false-positive on syntax/option rules.
+    """
+    n = len(source)
+    keep_interp: List[str] = []
+    code_only: List[str] = []
+    i = 0
+
+    def _emit_blank(text: str, target: List[str]) -> None:
+        for ch in text:
+            target.append("\n" if ch == "\n" else " ")
+
+    while i < n:
+        ch = source[i]
+        # Line comment: -- ...
+        if ch == "-" and i + 1 < n and source[i + 1] == "-":
+            start = i
+            i += 2
+            while i < n and source[i] != "\n":
+                i += 1
+            seg = source[start:i]
+            _emit_blank(seg, keep_interp)
+            _emit_blank(seg, code_only)
+            continue
+
+        # Nested block comment: /- ... -/
+        if ch == "/" and i + 1 < n and source[i + 1] == "-":
+            start = i
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if source[i] == "/" and i + 1 < n and source[i + 1] == "-":
+                    depth += 1
+                    i += 2
+                elif source[i] == "-" and i + 1 < n and source[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            seg = source[start:i]
+            _emit_blank(seg, keep_interp)
+            _emit_blank(seg, code_only)
+            continue
+
+        # Raw string literal: r#"..."# (with >=0 hashes)
+        if ch == "r" and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in "_'")):
+            j = i + 1
+            while j < n and source[j] == "#":
+                j += 1
+            if j < n and source[j] == '"':
+                hashes = j - (i + 1)
+                closing = '"' + ("#" * hashes)
+                end_pos = source.find(closing, j + 1)
+                end_idx = (end_pos + len(closing)) if end_pos != -1 else n
+                seg = source[i:end_idx]
+                _emit_blank(seg, keep_interp)
+                _emit_blank(seg, code_only)
+                i = end_idx
+                continue
+
+        # Interpolated string literal: s!"..." or f!"..."
+        if (
+            ch in ("s", "f")
+            and i + 2 < n
+            and source[i + 1] == "!"
+            and source[i + 2] == '"'
+            and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in "_'"))
+        ):
+            start = i
+            i += 3
+            while i < n:
+                if source[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if source[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            seg = source[start:i]
+            keep_interp.append(seg)
+            _emit_blank(seg, code_only)
+            continue
+
+        # Plain string literal: "..."
+        if ch == '"':
+            start = i
+            i += 1
+            while i < n:
+                if source[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if source[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            seg = source[start:i]
+            _emit_blank(seg, keep_interp)
+            _emit_blank(seg, code_only)
+            continue
+
+        keep_interp.append(ch)
+        code_only.append(ch)
+        i += 1
+
+    return "".join(keep_interp), "".join(code_only)
+
+
+def static_prescan_lean_source(
+    lean_source: str,
+    *,
+    mode: str = "reject",
+) -> Dict[str, Any]:
+    """Run deterministic ZAEH/interpolation/option static pre-scan rules before Lean 4.36.0 compilation.
+
+    mode='reject': fail-closed gate that blocks compilation on any finding.
+    mode='warn': early-warning mode that records findings without blocking compilation.
+    """
+    if mode not in ("reject", "warn"):
+        raise ValueError(f"Unsupported static prescan mode: {mode!r}; expected 'reject' or 'warn'.")
+
+    no_comments_keep_interp, code_only = _strip_for_static_prescan(lean_source)
+    raw_lines = lean_source.splitlines()
+    surfaces = {
+        "no_comments_keep_interp": no_comments_keep_interp,
+        "code_only": code_only,
+    }
+
+    findings: List[Dict[str, Any]] = []
+    triggered_rules: List[str] = []
+    severity = "error" if mode == "reject" else "warning"
+
+    for rule_id, surface_key, regex, desc in _COMPILED_PRESCAN_RULES:
+        target_text = surfaces[surface_key]
+        for match in regex.finditer(target_text):
+            line_no, col_no = _offset_to_line_col(lean_source, match.start())
+            snippet = (raw_lines[line_no - 1].strip() if 1 <= line_no <= len(raw_lines) else "")[:200]
+            findings.append(
+                {
+                    "rule_id": rule_id,
+                    "code": f"PG-PRESCAN-{rule_id}",
+                    "line": line_no,
+                    "col": col_no,
+                    "severity": severity,
+                    "message": desc,
+                    "snippet": snippet.replace(chr(36), "USD_"),
+                }
+            )
+            if rule_id not in triggered_rules:
+                triggered_rules.append(rule_id)
+
+    findings.sort(key=lambda item: (item["line"], item["col"], item["rule_id"]))
+    passed = len(findings) == 0
+    if passed:
+        verdict = "ACCEPT"
+        primary_code = "STATIC_PRESCAN_PASS"
+    elif mode == "warn":
+        verdict = "WARN"
+        primary_code = findings[0]["code"]
+    else:
+        verdict = "REJECT"
+        primary_code = findings[0]["code"]
+
+    violations = [f"PG-PRESCAN-{rid}" for rid in triggered_rules]
+    return {
+        "gate": "ProofGate.StaticPrescanGate",
+        "mode": mode,
+        "verdict": verdict,
+        "compile_blocked": (not passed) and (mode == "reject"),
+        "passed": passed,
+        "primary_code": primary_code,
+        "triggered_rules": triggered_rules,
+        "violations": violations,
+        "findings": findings,
+    }
+
+
+def run_meta_auditor_precompile_gate(
+    lean_path: pathlib.Path,
+    *,
+    prescan_mode: str = "reject",
+    fresh: bool = False,
+    require_toolchain: bool = False,
+    timeout_sec: Optional[int] = None,
+    trust_level: int = 0,
+    warning_as_error: bool = True,
+    python_companion_source: str = "",
+) -> Dict[str, Any]:
+    """Execute ProofGate meta-auditor static pre-scan gate BEFORE Lean 4.36.0 compilation.
+
+    Pipeline order:
+      1. Static pre-scan (INTERP_S_BANG, INTERP_F_BANG, DOUBLE_BRACE_ESCAPE,
+         LOCAL_SYNTAX_OVERRIDE, PRIORITY_HIGH_OVERRIDE, WAE_FALSE_OVERRIDE,
+         WARN_SORRY_FALSE, PROOF_AS_SORRY, GUARD_MSGS_DROP).
+         In 'reject' mode, any violation halts immediately without invoking Lean 4.36.0.
+      2. Meta-Auditor v2.1 static checks (MV21-D1..D6).
+         Any violation halts before invoking Lean 4.36.0.
+      3. Lean 4.36.0 --trust=0 compilation + C++ leanchecker replay (`replay_lean_kernel`).
+    """
+    if prescan_mode not in ("reject", "warn"):
+        raise ValueError(f"Unsupported prescan_mode: {prescan_mode!r}; expected 'reject' or 'warn'.")
+
+    src_path = pathlib.Path(lean_path)
+    if not src_path.is_file():
+        return {
+            "gate": "ProofGate.MetaAuditorPrecompileGate",
+            "verdict": "REJECT",
+            "pass": False,
+            "primary_code": "REJECT_LEAN_SOURCE_NOT_FOUND",
+            "stage_halted": "input_missing",
+            "compilation_invoked": False,
+            "violations": ["REJECT_LEAN_SOURCE_NOT_FOUND"],
+            "early_warnings": [],
+            "prescan": None,
+            "meta_audit": None,
+            "kernel_replay": None,
+        }
+
+    lean_source = src_path.read_text(encoding="utf-8")
+    prescan = static_prescan_lean_source(lean_source, mode=prescan_mode)
+    early_warnings = list(prescan["findings"]) if (prescan_mode == "warn" and not prescan["passed"]) else []
+
+    if prescan["compile_blocked"]:
+        return {
+            "gate": "ProofGate.MetaAuditorPrecompileGate",
+            "verdict": "REJECT",
+            "pass": False,
+            "primary_code": "REJECT_STATIC_PRESCAN",
+            "stage_halted": "static_prescan",
+            "compilation_invoked": False,
+            "violations": list(prescan["violations"]),
+            "early_warnings": early_warnings,
+            "prescan": prescan,
+            "meta_audit": None,
+            "kernel_replay": None,
+        }
+
+    from .meta_auditor_v21_gate import audit_lean_source_v21
+
+    meta_audit = audit_lean_source_v21(lean_source, python_companion_source)
+    if not meta_audit["pass"]:
+        mv_violations = [rv["ruleId"] for rv in meta_audit.get("rule_violations", [])]
+        return {
+            "gate": "ProofGate.MetaAuditorPrecompileGate",
+            "verdict": "REJECT",
+            "pass": False,
+            "primary_code": str(meta_audit.get("primary_code") or "META_AUDITOR_V21_REJECT"),
+            "stage_halted": "meta_auditor_v21",
+            "compilation_invoked": False,
+            "violations": mv_violations,
+            "early_warnings": early_warnings,
+            "prescan": prescan,
+            "meta_audit": meta_audit,
+            "kernel_replay": None,
+        }
+
+    from .leanchecker_bridge import replay_lean_kernel
+
+    kr = replay_lean_kernel(
+        src_path,
+        fresh=fresh,
+        require_toolchain=require_toolchain,
+        timeout_sec=timeout_sec,
+        trust_level=trust_level,
+        warning_as_error=warning_as_error,
+        static_prescan_mode="off",
+    )
+    kr_dict = kr.to_dict()
+    compilation_invoked = kr.lean_rc is not None
+    if kr.verdict == "ACCEPT":
+        stage_halted: Optional[str] = None
+    elif kr.verdict == "SKIPPED_NO_TOOLCHAIN":
+        stage_halted = "toolchain_unavailable"
+    else:
+        stage_halted = "lean_compile_or_replay"
+
+    return {
+        "gate": "ProofGate.MetaAuditorPrecompileGate",
+        "verdict": kr.verdict,
+        "pass": kr.verdict == "ACCEPT",
+        "primary_code": kr.primary_code,
+        "stage_halted": stage_halted,
+        "compilation_invoked": compilation_invoked,
+        "violations": list(kr.violations),
+        "early_warnings": early_warnings,
+        "prescan": prescan,
+        "meta_audit": meta_audit,
+        "kernel_replay": kr_dict,
+    }
