@@ -825,6 +825,10 @@ def _is_uninhabited_domain(type_expr: str) -> bool:
     norm = _normalize_prop(type_expr)
     if norm in UNINHABITED_DOMAIN_FORMS:
         return True
+    if re.match(r"^NeZero\s*\(?\s*(?:0|Nat\.zero|Int\.ofNat\s+0)\s*\)?\Z", norm):
+        return True
+    if re.match(r"^(?:Nonempty|Inhabited)\s*\(?\s*(?:Empty|PEmpty|False|Fin\s*\(?\s*(?:0|Nat\.zero)\s*\)?)\s*\)?\Z", norm):
+        return True
     if re.match(r"^Fin\s*(?:\(\s*(?:0|Nat\.zero|1\s*-\s*1|Nat\.pred\s+1)\s*\)|0|Nat\.zero)\Z", norm):
         return True
     if re.match(r"^(?:ULift|PLift)\s*\(?\s*(?:Empty|PEmpty|False|Fin\s*\(?\s*(?:0|Nat\.zero)\s*\)?)\s*\)?\Z", norm):
@@ -904,6 +908,103 @@ def _detect_tropical_dbm_negative_cycle(
     return False
 
 
+def _canonicalize_bool_rel_atom(atom: str) -> str:
+    """Canonicalize Pure-Init / decide boolean-reflection atoms into Prop relational form (PG-G30-V7)."""
+    s = _normalize_prop(atom)
+    for _ in range(4):
+        m_not_t = re.match(r"^!\s*\((.+)\)\s*=\s*(true|false)\Z", s)
+        if m_not_t:
+            flipped = "false" if m_not_t.group(2) == "true" else "true"
+            s = f"({m_not_t.group(1).strip()}) = {flipped}"
+            continue
+        m_dec = re.match(r"^decide\s*\((.+)\)\s*=\s*(true|false)\Z", s)
+        if m_dec:
+            inner = _normalize_prop(m_dec.group(1))
+            if m_dec.group(2) == "true":
+                return inner
+            m_rel = re.match(r"^(.+?)\s*(<=|>=|!=|<|>|=|≤|≥|≠)\s*(.+)\Z", inner)
+            if m_rel:
+                neg_map = {
+                    "=": "!=", "!=": "=", "\u2260": "=",
+                    "<": ">=", "<=": ">", "\u2264": ">",
+                    ">": "<=", ">=": "<", "\u2265": "<",
+                }
+                return f"{m_rel.group(1).strip()} {neg_map[m_rel.group(2)]} {m_rel.group(3).strip()}"
+            return f"Not ({inner})"
+        m_b = re.match(r"^\((.+?)\s*(==|!=|<|<=|>|>=|≤|≥)\s*(.+?)\)\s*=\s*(true|false)\Z", s)
+        if m_b:
+            lhs, bop, rhs, tf = m_b.group(1).strip(), m_b.group(2), m_b.group(3).strip(), m_b.group(4)
+            if tf == "true":
+                mapped = "=" if bop == "==" else bop
+                return f"{lhs} {mapped} {rhs}"
+            neg_bmap = {
+                "==": "!=", "!=": "=",
+                "<": ">=", "<=": ">", "\u2264": ">",
+                ">": "<=", ">=": "<", "\u2265": "<",
+            }
+            return f"{lhs} {neg_bmap[bop]} {rhs}"
+        m_fn = re.match(r"^(?:Nat|Int|BEq)\.(beq|ble|blt)\s+([A-Za-z0-9_']+)\s+([A-Za-z0-9_']+)\s*=\s*(true|false)\Z", s)
+        if m_fn:
+            fn, a1, a2, tf = m_fn.groups()
+            pos_op = {"beq": "=", "ble": "<=", "blt": "<"}[fn]
+            neg_op = {"beq": "!=", "ble": ">", "blt": ">="}[fn]
+            return f"{a1} {pos_op if tf == 'true' else neg_op} {a2}"
+        break
+    return s
+
+
+def _detect_relative_discrete_exhaustion(
+    nodes: Set[str],
+    edges: List[Tuple[str, str, int, bool]],
+    rel_ne: Mapping[Tuple[str, str], Set[int]],
+    discrete_vars: Set[str],
+) -> Optional[str]:
+    """All-pairs tropical DBM closure checking discrete difference-interval exhaustion x - y in [lo..hi]."""
+    if not rel_ne or not nodes:
+        return None
+    all_nodes = sorted(nodes)
+    inf_w = 10**15
+    dist: Dict[Tuple[str, str], Tuple[int, bool]] = {}
+    for u in all_nodes:
+        for v in all_nodes:
+            dist[(u, v)] = (0, False) if u == v else (inf_w, False)
+    for u, v, w, st in edges:
+        cur = dist[(u, v)]
+        if w < cur[0] or (w == cur[0] and st and not cur[1]):
+            dist[(u, v)] = (w, st)
+    for k in all_nodes:
+        for i in all_nodes:
+            dik = dist[(i, k)]
+            if dik[0] >= inf_w // 2:
+                continue
+            for j in all_nodes:
+                dkj = dist[(k, j)]
+                if dkj[0] >= inf_w // 2:
+                    continue
+                cw = dik[0] + dkj[0]
+                cst = dik[1] or dkj[1]
+                cur = dist[(i, j)]
+                if cw < cur[0] or (cw == cur[0] and cst and not cur[1]):
+                    dist[(i, j)] = (cw, cst)
+    for (x, y), offs in sorted(rel_ne.items()):
+        if not ((x == "0" or x in discrete_vars) and (y == "0" or y in discrete_vars)):
+            continue
+        if x not in nodes or y not in nodes:
+            continue
+        hi_w, hi_st = dist[(y, x)]
+        nlo_w, nlo_st = dist[(x, y)]
+        if hi_w >= inf_w // 4 or nlo_w >= inf_w // 4:
+            continue
+        eff_hi = hi_w - (1 if hi_st else 0)
+        eff_lo = -nlo_w + (1 if nlo_st else 0)
+        if eff_lo > eff_hi:
+            return f"empty discrete difference interval on '{x} - {y}' ([{eff_lo}..{eff_hi}])"
+        if 0 <= eff_hi - eff_lo <= 1024:
+            if all(d in offs for d in range(eff_lo, eff_hi + 1)):
+                return f"discrete difference interval on '{x} - {y}' ([{eff_lo}..{eff_hi}]) exhausted by inequalities"
+    return None
+
+
 def _detect_vacuous_hypotheses_atoms(
     raw_hyps: Sequence[str],
     nat_vars: Set[str],
@@ -921,6 +1022,7 @@ def _detect_vacuous_hypotheses_atoms(
     ne_pairs: Set[Tuple[str, str]] = set()
     dbm_nodes: Set[str] = {"0"}
     dbm_edges: List[Tuple[str, str, int, bool]] = []
+    rel_ne: Dict[Tuple[str, str], Set[int]] = defaultdict(set)
 
     def _var_bounds(v: str) -> Dict[str, Any]:
         return bounds.setdefault(v, {"low": None, "high": None, "eq": set(), "ne": set()})
@@ -972,7 +1074,7 @@ def _detect_vacuous_hypotheses_atoms(
             dbm_edges.append((u, v, w, strict))
 
     for raw_atom in atomic_hyps:
-        atom = _normalize_prop(raw_atom)
+        atom = _canonicalize_bool_rel_atom(raw_atom)
         if not atom or "→" in atom or "->" in atom:
             continue
 
@@ -1014,6 +1116,17 @@ def _detect_vacuous_hypotheses_atoms(
             op_b = m_bin.group(2)
             p_l = _parse_linear_var_offset(m_bin.group(1), int_vars)
             p_r = _parse_linear_var_offset(m_bin.group(3), int_vars)
+            if p_l is not None and p_r is not None and op_b in {"!=", "≠"}:
+                lv, lk = p_l
+                rv, rk = p_r
+                lu = lv if lv is not None else "0"
+                ru = rv if rv is not None else "0"
+                if lu == ru and lk == rk:
+                    return f"irreflexive linear self-inequality ({atom})"
+                dbm_nodes.add(lu)
+                dbm_nodes.add(ru)
+                rel_ne[(lu, ru)].add(rk - lk)
+                rel_ne[(ru, lu)].add(lk - rk)
             if p_l is not None and p_r is not None and op_b not in {"!=", "≠"}:
                 lv, lk = p_l
                 rv, rk = p_r
@@ -1124,6 +1237,9 @@ def _detect_vacuous_hypotheses_atoms(
         return f"contradictory equality '{p[0]} = {p[1]}' and '{p[0]} ≠ {p[1]}'"
     if _detect_tropical_dbm_negative_cycle(dbm_nodes, dbm_edges):
         return "unsatisfiable Bellman-Ford difference-constraint cycle"
+    rel_exh = _detect_relative_discrete_exhaustion(dbm_nodes, dbm_edges, rel_ne, discrete_vars)
+    if rel_exh is not None:
+        return rel_exh
     return None
 
 
@@ -1195,6 +1311,102 @@ def _detect_vacuous_hypotheses(
                     hyps.append(prem)
 
     return _detect_vacuous_hypotheses_atoms(hyps, nat_vars, int_vars, discrete_vars, depth=0)
+
+def classify_unsat_refutation_g30(
+    sig: str,
+    section_binders: Sequence[Tuple[str, str]] = (),
+) -> str:
+    """4-way ProofGate G30 classifier matching formal/ProofGateG30FalseRefutationSoundness.lean."""
+    s_sig = (sig or "").strip()
+    m_decl = re.match(
+        r"^(?:private\s+|protected\s+|noncomputable\s+)*(?:theorem|lemma|def|example)\s+[A-Za-z_][A-Za-z0-9_.']*(?:\.\{[^}]*\})?",
+        s_sig,
+    )
+    if m_decl:
+        s_sig = s_sig[m_decl.end() :].strip()
+    binders, ret_type = _extract_binder_groups(s_sig)
+    if section_binders:
+        binders = list(section_binders) + list(binders)
+    if ret_type:
+        fa_binders, ret_type = _unwrap_leading_foralls(ret_type)
+        if fa_binders:
+            binders = list(binders) + fa_binders
+
+    nat_vars: Set[str] = set()
+    int_vars: Set[str] = set()
+    discrete_vars: Set[str] = set()
+    raw_premises: List[str] = []
+
+    for _, inner in binders:
+        if ":" in inner:
+            lhs, rhs = inner.split(":", 1)
+            rhs_clean = rhs.strip()
+            if _is_uninhabited_domain(rhs_clean):
+                return "DEGENERATE_FALSE"
+            if rhs_clean in {"Nat", "\u2115"}:
+                for tok in lhs.split():
+                    if re.match(r"^[A-Za-z_][A-Za-z0-9_']*\Z", tok):
+                        nat_vars.add(tok)
+                        discrete_vars.add(tok)
+            elif rhs_clean in {"Int", "\u2124"}:
+                for tok in lhs.split():
+                    if re.match(r"^[A-Za-z_][A-Za-z0-9_']*\Z", tok):
+                        int_vars.add(tok)
+                        discrete_vars.add(tok)
+            else:
+                toks = [t for t in lhs.split() if re.match(r"^[A-Za-z_][A-Za-z0-9_']*\Z", t)]
+                count = max(1, len(toks))
+                for _ in range(count):
+                    raw_premises.append(rhs_clean)
+        elif inner:
+            if _is_uninhabited_domain(inner):
+                return "DEGENERATE_FALSE"
+            raw_premises.append(inner.strip())
+
+    final_goal = ""
+    if ret_type:
+        arrows = _split_top_level_arrows(ret_type)
+        final_goal = _normalize_prop(arrows[-1]) if arrows else ""
+        if len(arrows) > 1:
+            for prem in arrows[:-1]:
+                if ":" in prem and not any(op in prem.split(":", 1)[0] for op in ("<", ">", "=", "\u2264", "\u2265", "\u2260", "!=", "==")):
+                    lhs_p, rhs_p = prem.split(":", 1)
+                    rhs_p_clean = rhs_p.strip()
+                    if _is_uninhabited_domain(rhs_p_clean):
+                        return "DEGENERATE_FALSE"
+                    if rhs_p_clean in {"Nat", "\u2115"}:
+                        for tok in lhs_p.strip("() ").split():
+                            if re.match(r"^[A-Za-z_][A-Za-z0-9_']*\Z", tok):
+                                nat_vars.add(tok)
+                                discrete_vars.add(tok)
+                    elif rhs_p_clean in {"Int", "\u2124"}:
+                        for tok in lhs_p.strip("() ").split():
+                            if re.match(r"^[A-Za-z_][A-Za-z0-9_']*\Z", tok):
+                                int_vars.add(tok)
+                                discrete_vars.add(tok)
+                    else:
+                        raw_premises.append(rhs_p_clean)
+                else:
+                    if _is_uninhabited_domain(prem):
+                        return "DEGENERATE_FALSE"
+                    raw_premises.append(prem)
+
+    overall_unsat = _detect_vacuous_hypotheses_atoms(raw_premises, nat_vars, int_vars, discrete_vars, depth=0)
+    if overall_unsat is None:
+        return "CLEAN_SAT"
+    if final_goal != "False":
+        return "EX_FALSO_VACUITY"
+    if len(raw_premises) < 2:
+        return "DEGENERATE_FALSE"
+    for prem in raw_premises:
+        if _detect_vacuous_hypotheses_atoms([prem], nat_vars, int_vars, discrete_vars, depth=0) is not None:
+            return "DEGENERATE_FALSE"
+    for idx in range(len(raw_premises)):
+        sub = raw_premises[:idx] + raw_premises[idx + 1 :]
+        if _detect_vacuous_hypotheses_atoms(sub, nat_vars, int_vars, discrete_vars, depth=0) is not None:
+            return "EX_FALSO_VACUITY"
+    return "GENUINE_REFUTATION"
+
 
 
 def _g30_find_matching_delim(s: str, open_idx: int) -> int:
@@ -1401,7 +1613,7 @@ def _g30_check_dbm_conjunction(atoms: Sequence[str], types: Mapping[str, str], d
             add_diff_le(zero, v, 0, False, True, f"{v}:Nat>=0")
 
     for raw_atom in _g30_flatten_positive_conjuncts(atoms):
-        atom = _normalize_prop(raw_atom)
+        atom = _canonicalize_bool_rel_atom(raw_atom)
         if not atom:
             continue
         if atom == "False":
@@ -1618,7 +1830,13 @@ def _g30_make_witness(rule_id: str, decl: str, taint: int, line: int, kind: str,
     return InspectableWitness(rule_id, decl, taint, line, kind, span_h)
 
 
-def audit_lean_declaration_g30(decl_name: str, decl_src: str, start_line: int = 1) -> List[InspectableWitness]:
+def audit_lean_declaration_g30(
+    decl_name: str,
+    decl_src: str,
+    start_line: int = 1,
+    *,
+    allow_curried_refutation: bool = False,
+) -> List[InspectableWitness]:
     """Gate 3.0 declaration auditor: polarity-safe guards, type-conditioned integer DBM, scope-stack shadows, and junk-value contracts."""
     clean = lex_lean_source(decl_src)["code_only"]
     findings: List[InspectableWitness] = []
@@ -1631,9 +1849,19 @@ def audit_lean_declaration_g30(decl_name: str, decl_src: str, start_line: int = 
     types, hyps, _ = _g30_parse_header_structure(header)
     guards = _g30_extract_polarity_safe_guards(hyps, types)
 
-    dbm_wit = _g30_check_dbm_conjunction(hyps, types)
+    uninh_hit: Optional[str] = None
+    for b_ty in list(types.values()) + list(hyps):
+        if _is_uninhabited_domain(b_ty):
+            uninh_hit = f"UNINHABITED_DOMAIN({_normalize_prop(b_ty)})"
+            break
+    dbm_wit = uninh_hit or _g30_check_dbm_conjunction(hyps, types)
+    if dbm_wit is None:
+        hdr_vac = _detect_vacuous_hypotheses(header)
+        if hdr_vac is not None:
+            dbm_wit = f"HDR_UNSAT({hdr_vac})"
     if dbm_wit is not None:
-        findings.append(_g30_make_witness("PG-G30-DBM-VACUOUS", decl_name, TAINT_VACUOUS, start_line, "dbm_unsat", dbm_wit))
+        if not (allow_curried_refutation and classify_unsat_refutation_g30(header) == "GENUINE_REFUTATION"):
+            findings.append(_g30_make_witness("PG-G30-DBM-VACUOUS", decl_name, TAINT_VACUOUS, start_line, "dbm_unsat", dbm_wit))
 
     tracked = set(guards.keys()) | set(types.keys())
     shadows = _g30_collect_scoped_shadows(clean, tracked)
@@ -2010,6 +2238,7 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
                 "start_offset": line_starts[idx] + col_cursor + m_thm.start("kind"),
                 "end_offset": name_end,
                 "vacuity_reason": _detect_vacuous_hypotheses(sig, section_binders=(list(top_vars) + _cur_vars())) if sig else None,
+                "curried_refutation_class": classify_unsat_refutation_g30(sig, section_binders=(list(top_vars) + _cur_vars())) if sig else "CLEAN_SAT",
             })
 
     all_thms = {t["fqn"] for t in theorems}
@@ -2058,6 +2287,7 @@ def check_lean_source(
     require_all_print_axioms: bool = False,
     require_auto_implicit_false: bool = False,
     check_vacuity: bool = True,
+    allow_curried_refutation: bool = False,
     check_g30_junk_guards: bool = False,
     check_g30_polarity_junk: bool = False,
     check_g78_rounding_contracts: bool = False,
@@ -2294,7 +2524,11 @@ def check_lean_source(
                     thm["start_offset"],
                     thm["end_offset"],
                 )
-            if check_vacuity and thm["vacuity_reason"]:
+            is_allowed_refut = (
+                allow_curried_refutation
+                and thm.get("curried_refutation_class") == "GENUINE_REFUTATION"
+            )
+            if check_vacuity and thm["vacuity_reason"] and not is_allowed_refut:
                 vacuous_theorems.append(thm["fqn"])
                 _add_span(
                     "REJECT_VACUOUS_HYPOTHESIS",
@@ -2308,7 +2542,12 @@ def check_lean_source(
                 if m_next_decl is not None:
                     slice_end = m_next_decl.start()
                 decl_slice = code_only[thm["start_offset"] : slice_end]
-                for w in audit_lean_declaration_g30(thm["fqn"], decl_slice, start_line=thm["line"]):
+                for w in audit_lean_declaration_g30(
+                    thm["fqn"],
+                    decl_slice,
+                    start_line=thm["line"],
+                    allow_curried_refutation=allow_curried_refutation,
+                ):
                     if w.taint_level == TAINT_JUNK_VALUE:
                         _add_span(
                             "REJECT_G30_JUNK_VALUE",

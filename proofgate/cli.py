@@ -928,6 +928,11 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_lean.add_argument("--strict", action="store_true")
     p_lean.add_argument("--auto-implicit-false", action="store_true")
     p_lean.add_argument("--no-vacuity", action="store_true")
+    p_lean.add_argument(
+        "--allow-curried-refutation",
+        action="store_true",
+        help="Accept minimal |MUS|>=2 uninhabited-free curried `: False` refutations under G30 MUS audit",
+    )
     p_lean.add_argument("--g30-junk-guards", action="store_true", help="Enable G30 junk-value and DBM vacuity guards")
     p_lean.add_argument("--g30-polarity-junk", action="store_true", help="Enable G30 polarity-aware junk-value, DBM vacuity, and CompGuard guards")
     p_lean.add_argument("--no-v134-setoption", action="store_true", help="Disable ProofGate v13.4.2 fail-closed set_option CLI-override guard")
@@ -1064,6 +1069,11 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_kern.add_argument("--fresh", action="store_true", help="Pass --fresh to leanchecker (full stdlib replay, higher timeout)")
     p_kern.add_argument("--require-toolchain", action="store_true", help="Fail closed if lean/leanchecker binaries are unavailable")
     p_kern.add_argument("--also-static-gate", action="store_true", help="Run ProofGate static Lean faithfulness gate in addition to kernel replay")
+    p_kern.add_argument(
+        "--allow-curried-refutation",
+        action="store_true",
+        help="When combined with --also-static-gate, accept minimal |MUS|>=2 curried `: False` refutations",
+    )
     p_kern.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     p_pg34 = sub.add_parser(
@@ -1870,6 +1880,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             require_print_axioms=not args.no_print_axioms,
             require_auto_implicit_false=args.auto_implicit_false,
             check_vacuity=not args.no_vacuity,
+            allow_curried_refutation=bool(getattr(args, "allow_curried_refutation", False)),
             check_g30_junk_guards=bool(getattr(args, "g30_junk_guards", False)),
             check_g30_polarity_junk=bool(getattr(args, "g30_polarity_junk", False)),
             check_v134_setoption=not args.no_v134_setoption,
@@ -2317,6 +2328,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 require_print_axioms=True,
                 require_auto_implicit_false=True,
                 check_vacuity=True,
+                allow_curried_refutation=bool(getattr(args, "allow_curried_refutation", False)),
                 check_v134_setoption=True,
                 strict=True,
             ).to_dict()
