@@ -262,7 +262,7 @@ from .v210_sfdr_bose_bartroff_omnigate_auditor import (
     verify_sfdr_d1_d2_counterexamples,
 )
 
-__version__ = "2.1.0"
+__version__ = "2.9.0"
 
 __all__ = [
     "ASTGateResult",

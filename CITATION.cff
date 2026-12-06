@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 message: "If you use ProofGate in academic research, AI safety evaluations, or formal verification pipelines, please cite it below."
-title: "ProofGate v2.1.0: Six-Layer Formal Verification, Spec-Gaming Defense, and Multi-Step DIFC Trajectory Security for Autonomous AI Agents"
+title: "ProofGate v2.9.0: Six-Layer Formal Verification, Spec-Gaming Defense, and Multi-Step DIFC Trajectory Security for Autonomous AI Agents"
 authors:
   - family-names: "Albayrak"
     given-names: "Alp"

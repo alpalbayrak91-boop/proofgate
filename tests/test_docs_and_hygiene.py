@@ -16,14 +16,17 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 class TestDocsAndHygiene(unittest.TestCase):
     def test_package_version_and_pyproject_v1(self) -> None:
-        self.assertEqual(proofgate.__version__, "2.1.0")
+        expected = "2.9.0"
+        self.assertEqual(proofgate.__version__, expected)
         pyproj = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertIn('version = "2.1.0"', pyproj)
+        self.assertIn(f'version = "{expected}"', pyproj)
         cff = (REPO_ROOT / "CITATION.cff").read_text(encoding="utf-8")
-        self.assertIn('version: "2.1.0"', cff)
+        self.assertIn(f'version: "{expected}"', cff)
+        self.assertIn(f'title: "ProofGate v{expected}:', cff)
         self.assertIn("0009-0008-9737-4477", cff)
         zenodo = (REPO_ROOT / ".zenodo.json").read_text(encoding="utf-8")
-        self.assertIn('"version": "2.1.0"', zenodo)
+        self.assertIn(f'"version": "{expected}"', zenodo)
+        self.assertIn(f'"title": "ProofGate v{expected}:', zenodo)
         self.assertIn("0009-0008-9737-4477", zenodo)
 
     def test_repo_wide_zero_chr36_kural3_compliance(self) -> None:
