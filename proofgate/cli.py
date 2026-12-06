@@ -608,6 +608,8 @@ def run_cli_self_test() -> Dict[str, Any]:
             and (not v134_bad.allowed)
             and lean_ok.lean_cli_flags == HARDENED_LEAN_CLI_FLAGS
             and tuple(build_cli_parser().parse_args(["check-lean", "Main.lean"]).lean_cli_flags) == HARDENED_LEAN_CLI_FLAGS
+            and tuple(build_cli_parser().parse_args(["check-lean-v3", "Main.lean"]).lean_cli_flags) == HARDENED_LEAN_CLI_FLAGS
+            and tuple(build_cli_parser().parse_args(["lean-v3", "Main.lean"]).lean_cli_flags) == HARDENED_LEAN_CLI_FLAGS
             and proofgate_v134_setoption_6ring_gate_bps(100, 100, 100, 100, 100, 100) == 65400
         ),
         "ast_gate": ast_ok.verdict == "ACCEPT" and ast_bad.verdict == "REJECT",
@@ -994,6 +996,33 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_lean_v3.add_argument("--auto-implicit-false", action="store_true")
     p_lean_v3.add_argument("--no-vacuity", action="store_true")
     p_lean_v3.add_argument("--no-v134-setoption", action="store_true", help="Disable ProofGate v13.4.2 fail-closed set_option CLI-override guard")
+    p_lean_v3.add_argument("--disallow-strictening", action="store_true", help="Reject even strictening set_option directives (autoImplicit false, warningAsError true)")
+    p_lean_v3.add_argument(
+        "--lean-cli-flag",
+        dest="lean_cli_flags",
+        action=_LeanCliFlagAction,
+        default=HARDENED_LEAN_CLI_FLAGS,
+        metavar="FLAG",
+        help="Lean 4 CLI flag for check-lean-v3 (repeatable with =; defaults to HARDENED_LEAN_CLI_FLAGS)",
+    )
+    p_lean_v3.add_argument(
+        "--clear-lean-cli-flags",
+        dest="lean_cli_flags",
+        action="store_const",
+        const=_CustomLeanCliFlags(()),
+        help="Clear default HARDENED_LEAN_CLI_FLAGS on check-lean-v3 (rejected unless --no-v134-setoption is set)",
+    )
+    p_lean_v3.add_argument(
+        "--compile",
+        action="store_true",
+        help="Invoke Lean 4 compiler subprocess with active lean_cli_flags (defaults to HARDENED_LEAN_CLI_FLAGS)",
+    )
+    p_lean_v3.add_argument(
+        "--lean-bin",
+        type=str,
+        default=None,
+        help="Optional Lean 4 compiler binary path when --compile is enabled",
+    )
     p_lean_v3.add_argument("--g30-junk-guards", action="store_true")
     p_lean_v3.add_argument("--g30-polarity-junk", action="store_true")
     p_lean_v3.add_argument("--allow-metaprog", action="store_true")
@@ -1777,6 +1806,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.cmd in ("check-lean-v3", "lean-v3"):
         from .lean_v3_hardened_gate import check_lean_source_v3
 
+        raw_v3_cli_flags = getattr(args, "lean_cli_flags", HARDENED_LEAN_CLI_FLAGS)
+        active_v3_cli_flags: Tuple[str, ...] = (
+            HARDENED_LEAN_CLI_FLAGS if raw_v3_cli_flags is None else tuple(str(f) for f in raw_v3_cli_flags)
+        )
+        v3_allow_strictening = not bool(getattr(args, "disallow_strictening", False))
+
         if args.adversarial_demo:
             v3_src = chr(10).join([
                 "set_option autoImplicit false",
@@ -1799,6 +1834,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 check_g30_junk_guards=True,
                 check_g30_polarity_junk=True,
                 check_v134_setoption=not args.no_v134_setoption,
+                v134_allow_strictening=v3_allow_strictening,
+                lean_cli_flags=active_v3_cli_flags,
             )
         elif args.self_test or args.path is None:
             v3_src = chr(10).join([
@@ -1820,6 +1857,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 check_g30_junk_guards=True,
                 check_g30_polarity_junk=True,
                 check_v134_setoption=not args.no_v134_setoption,
+                v134_allow_strictening=v3_allow_strictening,
+                lean_cli_flags=active_v3_cli_flags,
             )
         else:
             try:
@@ -1844,10 +1883,57 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 check_g30_junk_guards=args.g30_junk_guards,
                 check_g30_polarity_junk=args.g30_polarity_junk,
                 check_v134_setoption=not args.no_v134_setoption,
+                v134_allow_strictening=v3_allow_strictening,
+                lean_cli_flags=active_v3_cli_flags,
                 forbid_metaprog=not args.allow_metaprog,
                 strict=args.strict,
             )
         res_v3_dict = res_v3.to_dict()
+        res_v3_dict["lean_cli_flags"] = list(active_v3_cli_flags)
+        v3_lean_bin = getattr(args, "lean_bin", None)
+        if active_v3_cli_flags == HARDENED_LEAN_CLI_FLAGS and not v3_lean_bin:
+            res_v3_dict["hardened_lean_cmd"] = list(build_hardened_lean_cmd(v3_uri))
+        else:
+            res_v3_dict["hardened_lean_cmd"] = [str(v3_lean_bin or "lean"), *active_v3_cli_flags, v3_uri]
+
+        if bool(getattr(args, "compile", False)):
+            if "REJECT_WEAKENED_LEAN_CLI_FLAGS" in res_v3_dict["violations"]:
+                res_v3_dict["compiler_audit"] = {
+                    "verdict": "REJECT",
+                    "primary_code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+                    "halted_precompile": True,
+                    "exit_code": None,
+                    "cmd": list(res_v3_dict["hardened_lean_cmd"]),
+                    "lean_cli_flags": list(active_v3_cli_flags),
+                    "findings": [],
+                }
+            else:
+                if args.path is not None and not args.self_test and not args.adversarial_demo:
+                    comp_rep_v3 = invoke_check_lean_compiler(
+                        args.path,
+                        active_v3_cli_flags,
+                        lean_bin=v3_lean_bin,
+                    )
+                else:
+                    with tempfile.TemporaryDirectory() as _v3_td:
+                        _v3_tmp = pathlib.Path(_v3_td) / "CheckLeanV3Buffer.lean"
+                        _v3_tmp.write_text(v3_src, encoding="utf-8")
+                        comp_rep_v3 = invoke_check_lean_compiler(
+                            _v3_tmp,
+                            active_v3_cli_flags,
+                            lean_bin=v3_lean_bin,
+                        )
+                res_v3_dict["compiler_audit"] = comp_rep_v3
+                if comp_rep_v3["verdict"] != "ACCEPT":
+                    res_v3_dict["verdict"] = "REJECT"
+                    comp_code_v3 = str(comp_rep_v3["primary_code"])
+                    if comp_code_v3 not in res_v3_dict["violations"]:
+                        res_v3_dict["violations"] = sorted(set([*res_v3_dict["violations"], comp_code_v3]))
+                    if res_v3.verdict == "ACCEPT":
+                        res_v3_dict["primary_code"] = comp_code_v3
+                    res_v3_dict["gate_bps"] = min(int(res_v3_dict.get("gate_bps", -27200)), -27200)
+                    res_v3_dict["findings"] = [*res_v3_dict["findings"], *comp_rep_v3["findings"]]
+
         if chr(36) in json.dumps(res_v3_dict, ensure_ascii=False):
             return _emit_cli_error(
                 "REJECT_CHR36_POLICY",
@@ -1867,7 +1953,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             sarif_out=args.sarif_out,
             strip_chr36=True,
         )
-        return 0 if res_v3.verdict == "ACCEPT" else 1
+        return 0 if res_v3_dict["verdict"] == "ACCEPT" else 1
 
     if args.cmd == "check-lean":
         raw_cli_flags = getattr(args, "lean_cli_flags", HARDENED_LEAN_CLI_FLAGS)
