@@ -33,8 +33,8 @@ inductive AxiomKind where
   | classicalChoice
   | quotSound
   | sorryPlaceholderAx
-  | ofReduceBool
-  | trustCompiler
+  | reduceBoolTag
+  | compilerTrustTag
   | nativeDecideAx
   | custom (id : Nat)
   deriving DecidableEq, Repr
@@ -57,8 +57,8 @@ def isAllowedAxiom : AxiomKind -> Bool
   | .classicalChoice => true
   | .quotSound => true
   | .sorryPlaceholderAx => false
-  | .ofReduceBool => false
-  | .trustCompiler => false
+  | .reduceBoolTag => false
+  | .compilerTrustTag => false
   | .nativeDecideAx => false
   | .custom _ => false
 
