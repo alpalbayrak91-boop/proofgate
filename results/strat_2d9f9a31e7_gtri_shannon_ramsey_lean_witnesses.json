@@ -1,0 +1,89 @@
+{
+  "schema_version": "1.0.0",
+  "package_code": "STRAT-2D9F9A31E7",
+  "topic": "KONU-4-ONCU-ARGE-VITRIN",
+  "account": "gugilokan7",
+  "currency": "USD",
+  "spent_usd": 0.0,
+  "lean_verification": {
+    "file": "github/erdos-kucuk-degerler/formal/G_tri_L_fifoK_universal_plateau.lean",
+    "sha256": "fd20dbbf8061eef0665be34ce3f125ee9803ef6116d971d8018016cce316983c",
+    "compiler": "hub_sandbox_lean (Lean 4.36.0, pure-Init)",
+    "job_id": "strat-2d9f9a31e7-gtri-fifok-plateau-r3",
+    "exit_code": 0,
+    "stderr": "",
+    "sorry_count": 0,
+    "decide_count": 0,
+    "theorems_verified": [
+      "G_tri_L_fifoK_universal_plateau.fifoK_g_tri_unique",
+      "G_tri_L_fifoK_universal_plateau.fifoK_g_tri_witness",
+      "G_tri_L_fifoK_universal_plateau.g_tri_fifoK_universal_plateau",
+      "G_tri_L_fifoK_universal_plateau.g_tri_fifoK_strict_paradox_hierarchy",
+      "G_tri_L_fifoK_universal_plateau.g_tri_fifoK_exists_all_k_L",
+      "G_tri_L_fifoK_universal_plateau.g_tri_5_n8_plateau_and_k4_drop"
+    ],
+    "axioms": [
+      "propext",
+      "Classical.choice",
+      "Quot.sound"
+    ]
+  },
+  "n8_connected_census": {
+    "total_connected_graphs": 11117,
+    "g6_sha256": "37010dfb9ca35c86bcbfd488c3e4cadcb3e918dc8c6acebd81ea966e79c35a84",
+    "delta_ge_2": 7442,
+    "biconnected": 7123,
+    "singular_systems": 0,
+    "H1_gt_H0": 1,
+    "H2_gt_H1": 263,
+    "H2_gt_H1_delta_ge_2": 68,
+    "H2_gt_H1_biconnected": 39,
+    "H2_gt_H0": 0,
+    "fifo3_on_263_H2_gt_H1": {
+      "H3_gt_H2_rise": 21,
+      "H3_eq_H2_plateau": 5,
+      "H3_lt_H2_drop": 237,
+      "H3_gt_H1": 40,
+      "H3_gt_H0": 0,
+      "max_H3_minus_H2_graph": {
+        "gid": 1113,
+        "g6": "G?`adW",
+        "u": 7,
+        "v": 0,
+        "delta": 0.591885653409
+      }
+    }
+  },
+  "gtri_exact_witnesses": {
+    "formula_domain": "all k >= 2, all L >= k + 2",
+    "H0_L": "(4*L + 14) / 3",
+    "H1_L": "(3*L + 12) / 4",
+    "Hk_L": "(24*L + 73) / 28",
+    "wrapping_drops": {
+      "L4_k3": "179/32",
+      "L5_k4": "787/122",
+      "L6_k5": "114997/15552"
+    },
+    "csv_L4_30_sha256": "f5e250ecbc32de2a637175fd57efb5baf4a0a75908159fc1880dcf55ddd57123",
+    "csv_n8_263_fifo3_sha256": "2282e6ebc0c3d3ce61ea680c4bfdc5be5af3a8ebeee45e42ebd5102bc29c4b4b"
+  },
+  "shannon_c7_5_v11": {
+    "file": "data/verified_witnesses/strat_2d9f9a31e7_shannon_c7_5_cpsat_results.json",
+    "sha256": "5be4c32e3b1136552e6c4caba6d63161e844cccc764812a6697f97bf3f39a808",
+    "best_size": 367,
+    "target_368_reached": false,
+    "rounds": 2489,
+    "optimal_rounds": 2484,
+    "distinct_367_states": 79,
+    "codewords_sha256": "67707473fe4625209a67f4d6ffe0431af3e4b0f7d7e9659fd27fa1db64895013"
+  },
+  "ramsey_r3_10_n40_v11": {
+    "file": "data/verified_witnesses/strat_2d9f9a31e7_ramsey_r3_10_n40_search_results.json",
+    "sha256": "e21c6755995e8ead490daef379ce0956bf44b111681f6aa25619c83556fb1a04",
+    "valid_r3_10_witness_found": false,
+    "exact_I10_evals": 113888,
+    "restarts": 163,
+    "best_general_exact_I10": 19,
+    "best_deg9_exact_I10": 21
+  }
+}
