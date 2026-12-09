@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate G6.14: Erdos #714 (OEIS A400308) n = 64..67 (k = 30..33 Coupled Multi-Apex 2Z_17:
 570, 583, 596, 609 Edges vs 12-Regular 2Z_32/2Z_33 Circulants + Integer KST Ceilings 667..719),
 Erdos #272 (H4 Case III, Szabo 1999) c = 17 (N = 131073, z = 65537, 105 Far Pairs, |G| <= 8590000022),

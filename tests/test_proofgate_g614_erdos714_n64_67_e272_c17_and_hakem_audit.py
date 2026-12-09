@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit tests for ProofGate G6.14: Erdos #714 n = 64..67, Erdos #272 c = 17,
 and Independent Referee Audits IS-BLG-E3E3EAF2 & KOMUTAN-HAKEM-BLG-A166CA8C.
 """

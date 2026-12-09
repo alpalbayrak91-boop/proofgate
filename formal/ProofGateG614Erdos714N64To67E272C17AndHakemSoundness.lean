@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 # ProofGate G6.14 — Erdos #714 (OEIS A400308) n = 64..67, Erdos #272 (H4 Case III) c = 17,
 # and Independent Referee Audits IS-BLG-E3E3EAF2 (Tournament Invasion Threshold) &
