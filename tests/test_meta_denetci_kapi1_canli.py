@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -10,10 +11,12 @@ import unittest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 META_DENETCI_DIR = REPO_ROOT / "formal" / "meta_denetci"
-if str(META_DENETCI_DIR) not in sys.path:
-    sys.path.insert(0, str(META_DENETCI_DIR))
-
-import meta_denetci_paketi as mdp  # noqa: E402
+_SPEC = importlib.util.spec_from_file_location("meta_denetci_paketi", META_DENETCI_DIR / "meta_denetci_paketi.py")
+if _SPEC is None or _SPEC.loader is None:
+    raise RuntimeError("meta_denetci_paketi yuklenemedi")
+mdp = importlib.util.module_from_spec(_SPEC)
+sys.modules["meta_denetci_paketi"] = mdp
+_SPEC.loader.exec_module(mdp)
 
 
 class TestMetaDenetciKapi1CanliBridge(unittest.TestCase):
