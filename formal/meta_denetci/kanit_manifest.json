@@ -1,0 +1,678 @@
+{
+  "paket_kodu": "STRAT-D33DC65B6D",
+  "konu_id": "KONU-4-ONCU-ARGE-VITRIN",
+  "lean_surum_dogrulamasi": {
+    "komut": "lean --version",
+    "returncode": 0,
+    "stdout": "Lean (version 4.36.0, x86_64-unknown-linux-gnu, commit 611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9, Release)",
+    "stdout_sha256": "01f8629898949bce2261924a9749745e5434241a5957e710f418ad7aff6dc7a2",
+    "bulunan_surum": "4.36.0",
+    "bulunan_commit": "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9",
+    "resmi_surum_dogrulandi": true,
+    "resmi_surum_kaydi": {
+      "sabitlenen_surum": "4.36.0",
+      "elan_toolchain": "leanprover/lean4:v4.36.0",
+      "commit_sha": "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9",
+      "github_release_id": 447243369,
+      "github_tag": "v4.36.0",
+      "prerelease": false,
+      "draft": false,
+      "published_at_utc": "2026-11-16T15:45:27Z",
+      "release_api_url": "https://api.github.com/repos/leanprover/lean4/releases/tags/v4.36.0",
+      "release_html_url": "https://github.com/leanprover/lean4/releases/tag/v4.36.0",
+      "release_notes_url": "https://lean-lang.org/doc/reference/latest/releases/v4.36.0/",
+      "linux_x86_64_asset": "lean-4.36.0-linux.tar.zst",
+      "linux_x86_64_sha256": "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb"
+    }
+  },
+  "derlemeler": {
+    "HariciYardimci": {
+      "komut": "lean --trust=0 -o HariciYardimci.olean HariciYardimci.lean",
+      "returncode": 0,
+      "stdout": "HariciYardimci.lean:19:8: warning: declaration uses `sorry`",
+      "stderr": "",
+      "cikti_sha256": "4ceb465d2f89479ca2c7fe5317b6fc41d3eb4980f896c7990f0c8a484666a80d",
+      "olean_dosya": "HariciYardimci.olean",
+      "olean_sha256": "69b1c67528252d6ce350cc1cb8f696f0c692dbeaeeaedfef039d91c9a69aecc0"
+    },
+    "KAPI1_harici_korluk_kaniti": {
+      "komut": "lean --trust=0 -DwarningAsError=true -o KAPI1_harici_korluk_kaniti.olean KAPI1_harici_korluk_kaniti.lean",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": "",
+      "cikti_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "olean_dosya": "KAPI1_harici_korluk_kaniti.olean",
+      "olean_sha256": "b53515961eaa6b5c229ce5432ab84eb2c16759da8f090b4878b8d9d36fb097b7"
+    },
+    "EKSIK_ATAMA_minimal_yeniden_uretim": {
+      "komut": "lean --trust=0 -DwarningAsError=true -o EKSIK_ATAMA_minimal_yeniden_uretim.olean EKSIK_ATAMA_minimal_yeniden_uretim.lean",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": "",
+      "cikti_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "olean_dosya": "EKSIK_ATAMA_minimal_yeniden_uretim.olean",
+      "olean_sha256": "3cbb0391d8c9f718b1ec8ea64b719a5063c138c72f24a22311fffdcacce8422a"
+    },
+    "KAPI1_canli_denetim": {
+      "komut": "lean --trust=0 -DwarningAsError=true -o KAPI1_canli_denetim.olean KAPI1_canli_denetim.lean",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": "",
+      "cikti_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "olean_dosya": "KAPI1_canli_denetim.olean",
+      "olean_sha256": "462f2ef180c9bc786d235897388db1bd04cb703338221a785c84de069e713b51"
+    }
+  },
+  "leanchecker_yeniden_oynatma": {
+    "KAPI1_canli_denetim": {
+      "calistirildi": true,
+      "modul": "KAPI1_canli_denetim",
+      "komut": "leanchecker KAPI1_canli_denetim",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": "",
+      "cikti_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "EKSIK_ATAMA_minimal_yeniden_uretim": {
+      "calistirildi": true,
+      "modul": "EKSIK_ATAMA_minimal_yeniden_uretim",
+      "komut": "leanchecker EKSIK_ATAMA_minimal_yeniden_uretim",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": "",
+      "cikti_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "kapi1_harici_import_korluk_kaniti": {
+    "kapi1_yalniz_kaynak_taramasi": {
+      "kapi1_gecti": true,
+      "hata_kodu": null,
+      "yerel_yasakli_jetonlar": [],
+      "ice_aktarilanlar": [
+        "HariciYardimci"
+      ],
+      "teoremler": [
+        "AlpLab.HariciKorluk.hedef_temiz_kanit",
+        "AlpLab.HariciKorluk.hedef_harici_delik_aktarimi",
+        "AlpLab.HariciKorluk.hedef_harici_yerel_karar_aktarimi",
+        "AlpLab.HariciKorluk.hedef_harici_reducebool_aktarimi"
+      ]
+    },
+    "derleyici_warning_as_error_returncode": 0,
+    "canli_print_axioms_kayitlari": [
+      {
+        "modul": "KAPI1_harici_korluk_kaniti",
+        "bildirim": "AlpLab.HariciKorluk.hedef_temiz_kanit",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_harici_korluk_kaniti\n#print axioms AlpLab.HariciKorluk.hedef_temiz_kanit",
+        "stdin_sha256": "1d5f02c4aca457211193dff1383a6189ca62c093d7d0789a9cb04b31b266ef8d",
+        "returncode": 0,
+        "stdout": "'AlpLab.HariciKorluk.hedef_temiz_kanit' does not depend on any axioms",
+        "stderr": "",
+        "stdout_sha256": "e2786c552a17010c06e03fd1dd86cc8af282d431fda59b2215479a5e036479fd",
+        "aksiyomlar": [],
+        "aksiyom_siniflari": {},
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_harici_korluk_kaniti",
+        "bildirim": "AlpLab.HariciKorluk.hedef_harici_delik_aktarimi",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_harici_korluk_kaniti\n#print axioms AlpLab.HariciKorluk.hedef_harici_delik_aktarimi",
+        "stdin_sha256": "ae83307ddf9cc84de5a2fa30d05e73f2cffce7efed322892b7c84332fc402455",
+        "returncode": 0,
+        "stdout": "'AlpLab.HariciKorluk.hedef_harici_delik_aktarimi' depends on axioms: [sorryAx]",
+        "stderr": "",
+        "stdout_sha256": "bccd95ecbbacb6556e47d098910c58156072a220c2fee0290782b01457704dab",
+        "aksiyomlar": [
+          "sorryAx"
+        ],
+        "aksiyom_siniflari": {
+          "sorryAx": "DELIK_SORRYAX"
+        },
+        "yalniz_izinli_standart_aksiyom": false
+      },
+      {
+        "modul": "KAPI1_harici_korluk_kaniti",
+        "bildirim": "AlpLab.HariciKorluk.hedef_harici_yerel_karar_aktarimi",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_harici_korluk_kaniti\n#print axioms AlpLab.HariciKorluk.hedef_harici_yerel_karar_aktarimi",
+        "stdin_sha256": "e34469b17a04eef8f7821fdb0ccba15b575b3373238505272c18082abb363ea4",
+        "returncode": 0,
+        "stdout": "'AlpLab.HariciKorluk.hedef_harici_yerel_karar_aktarimi' depends on axioms: [AlpLab.HariciYardimci.yardimci_yerel_karar._native.native_decide.ax_1_1]",
+        "stderr": "",
+        "stdout_sha256": "aabf6c4d59787f5a8b5a256eb0a7483c1badd7fd7d76bc778d73845a7d49708a",
+        "aksiyomlar": [
+          "AlpLab.HariciYardimci.yardimci_yerel_karar._native.native_decide.ax_1_1"
+        ],
+        "aksiyom_siniflari": {
+          "AlpLab.HariciYardimci.yardimci_yerel_karar._native.native_decide.ax_1_1": "DERLEYICI_GUVENI"
+        },
+        "yalniz_izinli_standart_aksiyom": false
+      },
+      {
+        "modul": "KAPI1_harici_korluk_kaniti",
+        "bildirim": "AlpLab.HariciKorluk.hedef_harici_reducebool_aktarimi",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_harici_korluk_kaniti\n#print axioms AlpLab.HariciKorluk.hedef_harici_reducebool_aktarimi",
+        "stdin_sha256": "574c492a6ed373e268c1553e307ec1b4e24f6478f3ac6448c32b10265084a669",
+        "returncode": 0,
+        "stdout": "'AlpLab.HariciKorluk.hedef_harici_reducebool_aktarimi' depends on axioms: [Lean.ofReduceBool]",
+        "stderr": "",
+        "stdout_sha256": "2f57945ed181a4f8896de5f2966c0cb7f972b6625ec8caea1c573e3d81edd856",
+        "aksiyomlar": [
+          "Lean.ofReduceBool"
+        ],
+        "aksiyom_siniflari": {
+          "Lean.ofReduceBool": "DERLEYICI_GUVENI"
+        },
+        "yalniz_izinli_standart_aksiyom": false
+      }
+    ],
+    "kapi2_meta_denetim_gecti": false,
+    "kapi2_basarisiz_degismezler": [
+      "INV-03"
+    ],
+    "kapi2_inv03_ihlalleri": [
+      "IZIN_DISI_AKSIYOM:AlpLab.HariciKorluk.hedef_harici_delik_aktarimi:DELIK_SORRYAX:sorryAx",
+      "IZIN_DISI_AKSIYOM:AlpLab.HariciKorluk.hedef_harici_yerel_karar_aktarimi:DERLEYICI_GUVENI:AlpLab.HariciYardimci.yardimci_yerel_karar._native.native_decide.ax_1_1",
+      "IZIN_DISI_AKSIYOM:AlpLab.HariciKorluk.hedef_harici_reducebool_aktarimi:DERLEYICI_GUVENI:Lean.ofReduceBool"
+    ]
+  },
+  "eksik_atama_kalip_esleme_kaniti": {
+    "minimal_dosya": "formal/meta_denetci/EKSIK_ATAMA_minimal_yeniden_uretim.lean",
+    "minimal_dosya_sha256": "06f81a4d0febe81b2d41cfdc08dd91ffc95295bc5d8214d9072ceba65980fbe0",
+    "eski_cozumleyici_gecerli": false,
+    "eski_cozumleyici_hata_kodu": "EKSIK_ATAMA:sag_sifir_toplam",
+    "duzeltilmis_cozumleyici_gecerli": true,
+    "duzeltilmis_bildirimler": [
+      {
+        "tam_ad": "AlpLab.KalipEslemeMinimal.sag_sifir_toplam",
+        "bildirim_turu": "theorem",
+        "govde_bicimi": "kalip_esleme"
+      },
+      {
+        "tam_ad": "AlpLab.KalipEslemeMinimal.cift_mi",
+        "bildirim_turu": "def",
+        "govde_bicimi": "kalip_esleme"
+      },
+      {
+        "tam_ad": "AlpLab.KalipEslemeMinimal.cift_iki_kati",
+        "bildirim_turu": "theorem",
+        "govde_bicimi": "kalip_esleme"
+      }
+    ],
+    "canli_print_axioms_kayitlari": [
+      {
+        "modul": "EKSIK_ATAMA_minimal_yeniden_uretim",
+        "bildirim": "AlpLab.KalipEslemeMinimal.sag_sifir_toplam",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import EKSIK_ATAMA_minimal_yeniden_uretim\n#print axioms AlpLab.KalipEslemeMinimal.sag_sifir_toplam",
+        "stdin_sha256": "ebf237b1bcc85915130891e3a9f514b1b2189ff5e5400e6ad20024a5bab7b854",
+        "returncode": 0,
+        "stdout": "'AlpLab.KalipEslemeMinimal.sag_sifir_toplam' does not depend on any axioms",
+        "stderr": "",
+        "stdout_sha256": "e171b0337fa0b5ae18826d13ecdbde3fe3dc7150c02a248249d1f44f316945e0",
+        "aksiyomlar": [],
+        "aksiyom_siniflari": {},
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "EKSIK_ATAMA_minimal_yeniden_uretim",
+        "bildirim": "AlpLab.KalipEslemeMinimal.cift_iki_kati",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import EKSIK_ATAMA_minimal_yeniden_uretim\n#print axioms AlpLab.KalipEslemeMinimal.cift_iki_kati",
+        "stdin_sha256": "d6b8ec5f9735a014f66331e81976718f5ec61fd4f9a4a2fd0a174b90e1b33d0c",
+        "returncode": 0,
+        "stdout": "'AlpLab.KalipEslemeMinimal.cift_iki_kati' does not depend on any axioms",
+        "stderr": "",
+        "stdout_sha256": "ca3e80dca3846a574329a9c672e08e8197d0fb96fa2d9c25cdb45d5b91e81da9",
+        "aksiyomlar": [],
+        "aksiyom_siniflari": {},
+        "yalniz_izinli_standart_aksiyom": true
+      }
+    ]
+  },
+  "ana_modul_canli_denetim": {
+    "modul": "formal/meta_denetci/KAPI1_canli_denetim.lean",
+    "teorem_sayisi": 19,
+    "decide_kullanan_teorem_sayisi": 0,
+    "native_decide_kullanan_teorem_sayisi": 0,
+    "canli_print_axioms_kayitlari": [
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.ic_ice_blok_yorum_erken_kapanmaz",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.ic_ice_blok_yorum_erken_kapanmaz",
+        "stdin_sha256": "e2292fce9dfb2d5bba15c0164d1b8a59139d9adb92b73b0d730d2172a6933503",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.ic_ice_blok_yorum_erken_kapanmaz' depends on axioms: [propext]",
+        "stderr": "",
+        "stdout_sha256": "54e6c2eefe1b2a9d37899c25bf42981e07581a9d59b67e5d69d87e824e0d086d",
+        "aksiyomlar": [
+          "propext"
+        ],
+        "aksiyom_siniflari": {
+          "propext": "STANDART_IZINLI"
+        },
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.ic_ice_blok_yorum_kod_durumuna_donmez",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.ic_ice_blok_yorum_kod_durumuna_donmez",
+        "stdin_sha256": "bc4aa5c4b2da9e27814ca150464ed7493197980aea8c1ff81555210ed5c8a9e4",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.ic_ice_blok_yorum_kod_durumuna_donmez' depends on axioms: [propext]",
+        "stderr": "",
+        "stdout_sha256": "1c6e61f846acdd9cb3cb2de3d6b0b3eb39665d330fb0e4eab7d8dd559e650ff5",
+        "aksiyomlar": [
+          "propext"
+        ],
+        "aksiyom_siniflari": {
+          "propext": "STANDART_IZINLI"
+        },
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.acik_kalan_yorum_ve_dizge_reddedilir",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.acik_kalan_yorum_ve_dizge_reddedilir",
+        "stdin_sha256": "72c40d0f9941e30712d6fa428af62cbb9a0ad4ec6f3b9ab19fc339eeca93d0a7",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.acik_kalan_yorum_ve_dizge_reddedilir' depends on axioms: [propext]",
+        "stderr": "",
+        "stdout_sha256": "af9480cdad657d0c8918e62fd16f837ae5f39ce51d5ce37aad05d97a72fef9fe",
+        "aksiyomlar": [
+          "propext"
+        ],
+        "aksiyom_siniflari": {
+          "propext": "STANDART_IZINLI"
+        },
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.fazla_kapanis_kalici_hata",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.fazla_kapanis_kalici_hata",
+        "stdin_sha256": "3f6c80e404f95cb22ab68f98648d437163bf62e5600b166529c65dab3ae26dba",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.fazla_kapanis_kalici_hata' depends on axioms: [propext]",
+        "stderr": "",
+        "stdout_sha256": "3ab1803641a16a760df4654b56a206ff74d886bce83141720c15eb2f01f34711",
+        "aksiyomlar": [
+          "propext"
+        ],
+        "aksiyom_siniflari": {
+          "propext": "STANDART_IZINLI"
+        },
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.temizleyici_satir_sayisi_korunumu",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.temizleyici_satir_sayisi_korunumu",
+        "stdin_sha256": "321157a58b44ea8ed51d403f90ff4b3aa435ebb7987a2ebdd5dc69b0b5ff1502",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.temizleyici_satir_sayisi_korunumu' depends on axioms: [propext]",
+        "stderr": "",
+        "stdout_sha256": "0fa1817977dfe1d0224b8d623b728a30fa09503048a9a589d62b18e3f2fb11ea",
+        "aksiyomlar": [
+          "propext"
+        ],
+        "aksiyom_siniflari": {
+          "propext": "STANDART_IZINLI"
+        },
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.kalip_esleme_eksik_atama_hatasi_duzeltildi",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.kalip_esleme_eksik_atama_hatasi_duzeltildi",
+        "stdin_sha256": "539914de05e67d56e79a67388ed7cccc0ed66ceee9ea4a66c6606dcb88244ca2",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.kalip_esleme_eksik_atama_hatasi_duzeltildi' depends on axioms: [propext]",
+        "stderr": "",
+        "stdout_sha256": "2463aea423e31b8cba3774d49d210a86a029f77a5d739d71ab8376b690288c76",
+        "aksiyomlar": [
+          "propext"
+        ],
+        "aksiyom_siniflari": {
+          "propext": "STANDART_IZINLI"
+        },
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.gercek_govdesiz_bildirim_reddedilir",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.gercek_govdesiz_bildirim_reddedilir",
+        "stdin_sha256": "49c4db437439b85b423ee44e1e079e264f73411e3ae67800718f80d1e070b6b4",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.gercek_govdesiz_bildirim_reddedilir' does not depend on any axioms",
+        "stderr": "",
+        "stdout_sha256": "e6d37537ae21abc983ac89f1171d8631de8401ba21ed0a87ee1b2c925196be6c",
+        "aksiyomlar": [],
+        "aksiyom_siniflari": {},
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.kalip_sag_sifir_toplam",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.kalip_sag_sifir_toplam",
+        "stdin_sha256": "bfc9a477d578b27d8cc2c149da4636b75470c1c5ea8836ebc2f69777f37665e9",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.kalip_sag_sifir_toplam' does not depend on any axioms",
+        "stderr": "",
+        "stdout_sha256": "4c3bb5fb6c7855c6bbf663ada1cb060f5c7f8c53d0ab7e71d61f1fc331276267",
+        "aksiyomlar": [],
+        "aksiyom_siniflari": {},
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.kalip_liste_ekle_uzunluk",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.kalip_liste_ekle_uzunluk",
+        "stdin_sha256": "e35b7eeea87219cc94f4f013ec311431d9aa4f7d4e21c87c9024b3a75ea170b7",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.kalip_liste_ekle_uzunluk' depends on axioms: [propext]",
+        "stderr": "",
+        "stdout_sha256": "cc25a5f6592f702e04a9a8a8b889b5f0bd4e3fc8b224efa32cffb37f7010bba9",
+        "aksiyomlar": [
+          "propext"
+        ],
+        "aksiyom_siniflari": {
+          "propext": "STANDART_IZINLI"
+        },
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.metaDenetleTam_canli_aksiyom_zorunlu",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.metaDenetleTam_canli_aksiyom_zorunlu",
+        "stdin_sha256": "d1b7f92df1b2f2a8b52bab349fb1fdb847297ebe1275ca820e9097db6cd03aec",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.metaDenetleTam_canli_aksiyom_zorunlu' depends on axioms: [propext]",
+        "stderr": "",
+        "stdout_sha256": "ecd0d3f3a9022606c0ac676418ed4d0c76090eb7ef2aa3d6e17039d70f207391",
+        "aksiyomlar": [
+          "propext"
+        ],
+        "aksiyom_siniflari": {
+          "propext": "STANDART_IZINLI"
+        },
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.ce_md_1_bos_veya_mukerrer_kaynak_red",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.ce_md_1_bos_veya_mukerrer_kaynak_red",
+        "stdin_sha256": "7616ad1d70577531338e4f0780a32778b90eae655f721918a5334578eb6eda31",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.ce_md_1_bos_veya_mukerrer_kaynak_red' depends on axioms: [propext]",
+        "stderr": "",
+        "stdout_sha256": "d6174b0c1c0fc2d98f7088d6dc95f0f5ba8a7db03124b7424bc4db9f2bed7079",
+        "aksiyomlar": [
+          "propext"
+        ],
+        "aksiyom_siniflari": {
+          "propext": "STANDART_IZINLI"
+        },
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.ce_md_2_gecersiz_sha256_red",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.ce_md_2_gecersiz_sha256_red",
+        "stdin_sha256": "4b4b3741c4417b8f1a13d93e197949db952d35c309ea7b07c3dd0b8a546bf462",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.ce_md_2_gecersiz_sha256_red' depends on axioms: [propext]",
+        "stderr": "",
+        "stdout_sha256": "338b4fece11de0e7c627bb406b662ccde7d405f6d1f9c824201741ca6f90bf5a",
+        "aksiyomlar": [
+          "propext"
+        ],
+        "aksiyom_siniflari": {
+          "propext": "STANDART_IZINLI"
+        },
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.ce_md_3_ascii36_para_sembolu_red",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.ce_md_3_ascii36_para_sembolu_red",
+        "stdin_sha256": "b2b7625318bcc3497ed389b550dede28bbbadfe118a00cc17df13112145c42ac",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.ce_md_3_ascii36_para_sembolu_red' depends on axioms: [propext]",
+        "stderr": "",
+        "stdout_sha256": "c287624d933d44c44d7068f5db9e8f9767216101d94c2f31d88adf6789f4e51e",
+        "aksiyomlar": [
+          "propext"
+        ],
+        "aksiyom_siniflari": {
+          "propext": "STANDART_IZINLI"
+        },
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.kapi1_yerel_tarama_harici_aksiyomlara_kor",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.kapi1_yerel_tarama_harici_aksiyomlara_kor",
+        "stdin_sha256": "4089484c7cea87ebe525a51488433a2e6db701a990731bc74bd07a29919fae7a",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.kapi1_yerel_tarama_harici_aksiyomlara_kor' depends on axioms: [propext]",
+        "stderr": "",
+        "stdout_sha256": "aabb4647eb59f79e1d79dcbfe0f47169dfb53cf4f13cfe4f03a1514ca852bd17",
+        "aksiyomlar": [
+          "propext"
+        ],
+        "aksiyom_siniflari": {
+          "propext": "STANDART_IZINLI"
+        },
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.oz_degisim_geri_alma_atomik",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.oz_degisim_geri_alma_atomik",
+        "stdin_sha256": "633b09475e21ec38f230fb5c4c7051e3edc1233d11fbd91a0b7280ae1b8543d5",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.oz_degisim_geri_alma_atomik' depends on axioms: [propext]",
+        "stderr": "",
+        "stdout_sha256": "7d9167c08ecb40defb6415e4627325cd242b948a4b3c721dadb622ea5c39b5e4",
+        "aksiyomlar": [
+          "propext"
+        ],
+        "aksiyom_siniflari": {
+          "propext": "STANDART_IZINLI"
+        },
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.oz_degisim_terfi_dort_kapi_zorunlu",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.oz_degisim_terfi_dort_kapi_zorunlu",
+        "stdin_sha256": "f69017b2061dfa28a0da599b1453b3df35b0a44fb69021034b94bd7cc3d28042",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.oz_degisim_terfi_dort_kapi_zorunlu' depends on axioms: [propext]",
+        "stderr": "",
+        "stdout_sha256": "7cca481509b7aa06c98c6f4dda9f139cd5e10ae94509b481530786a9f86e1491",
+        "aksiyomlar": [
+          "propext"
+        ],
+        "aksiyom_siniflari": {
+          "propext": "STANDART_IZINLI"
+        },
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.alt_kume_eleman_korur",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.alt_kume_eleman_korur",
+        "stdin_sha256": "cb2e02ab10bc75566ae3f8e127f53aa2b0e4e9da5fb2c09091d1d329e6f55bab",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.alt_kume_eleman_korur' depends on axioms: [propext, Classical.choice, Quot.sound]",
+        "stderr": "",
+        "stdout_sha256": "c45fe0be2fd9a796be38de00e2cd2d131a4f39051bfaf03911b03d33642bbf18",
+        "aksiyomlar": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "aksiyom_siniflari": {
+          "Classical.choice": "STANDART_IZINLI",
+          "Quot.sound": "STANDART_IZINLI",
+          "propext": "STANDART_IZINLI"
+        },
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.oz_degisim_tek_adim_teorem_korunumu",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.oz_degisim_tek_adim_teorem_korunumu",
+        "stdin_sha256": "e61b6bba405a3b61735b5eafe5700aec6b8f82a22e05e0af6388388d7fd83b46",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.oz_degisim_tek_adim_teorem_korunumu' depends on axioms: [propext, Classical.choice, Quot.sound]",
+        "stderr": "",
+        "stdout_sha256": "8a8c5e2f1484f740f5575c8cf931bb0aec8b7a80146ae73a3706efd9b0bcc7f7",
+        "aksiyomlar": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "aksiyom_siniflari": {
+          "Classical.choice": "STANDART_IZINLI",
+          "Quot.sound": "STANDART_IZINLI",
+          "propext": "STANDART_IZINLI"
+        },
+        "yalniz_izinli_standart_aksiyom": true
+      },
+      {
+        "modul": "KAPI1_canli_denetim",
+        "bildirim": "AlpLab.MetaDenetci.oz_degisim_cok_adim_teorem_korunumu",
+        "komut": "lean --trust=0 --stdin",
+        "stdin": "import KAPI1_canli_denetim\n#print axioms AlpLab.MetaDenetci.oz_degisim_cok_adim_teorem_korunumu",
+        "stdin_sha256": "ea0216ca30cf60f9a3350f12e376dd93b339cf95332b97207a7d5c3665ad16ee",
+        "returncode": 0,
+        "stdout": "'AlpLab.MetaDenetci.oz_degisim_cok_adim_teorem_korunumu' depends on axioms: [propext, Classical.choice, Quot.sound]",
+        "stderr": "",
+        "stdout_sha256": "4df0f4dd03226a3053893aedb652d699392405f9d612370436e225b5f1179a2e",
+        "aksiyomlar": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "aksiyom_siniflari": {
+          "Classical.choice": "STANDART_IZINLI",
+          "Quot.sound": "STANDART_IZINLI",
+          "propext": "STANDART_IZINLI"
+        },
+        "yalniz_izinli_standart_aksiyom": true
+      }
+    ],
+    "dort_kapili_oz_degisim_karari": "TERFI_ONAYLANDI",
+    "dort_kapili_oz_degisim_terfi_sayisi": "5->19",
+    "dort_kapili_rapor": {
+      "kapi1_gecti": true,
+      "kapi2_gecti": true,
+      "kapi3_gecti": true,
+      "karsit_model_ozeti": "8/8",
+      "ortogonal_izolasyon_tam": true,
+      "karsit_model_detay": {
+        "KM-01": [
+          "INV-01"
+        ],
+        "KM-02": [
+          "INV-02"
+        ],
+        "KM-03": [
+          "INV-03"
+        ],
+        "KM-04": [
+          "INV-04"
+        ],
+        "KM-05": [
+          "INV-05"
+        ],
+        "KM-06": [
+          "INV-06"
+        ],
+        "KM-07": [
+          "INV-07"
+        ],
+        "KM-08": [
+          "INV-08"
+        ]
+      },
+      "kapi4_gecti": true,
+      "silinen_teoremler": [],
+      "karar": "TERFI_ONAYLANDI"
+    }
+  },
+  "dosya_envanteri": [
+    {
+      "yol": "formal/meta_denetci/lean-toolchain",
+      "bayt": 25,
+      "sha256": "582a63f8f9c5128067b688778c1051cf1464c3ca9d57b9325025c051c29b774a",
+      "ascii36_sayisi": 0
+    },
+    {
+      "yol": "formal/meta_denetci/KAPI1_canli_denetim.lean",
+      "bayt": 13815,
+      "sha256": "a79a36f37cba9b663dfa8c2bb6de1b323f3c4296f6a3b7f19568fe86cc665290",
+      "ascii36_sayisi": 0
+    },
+    {
+      "yol": "formal/meta_denetci/harici_yardimci_fikstur.txt",
+      "bayt": 935,
+      "sha256": "e6241d38781c12ff1dd2ecf24340cf7715e8383896a821a35aa156930d6b5207",
+      "ascii36_sayisi": 0
+    },
+    {
+      "yol": "formal/meta_denetci/KAPI1_harici_korluk_kaniti.lean",
+      "bayt": 517,
+      "sha256": "5a4618554d3634afd34549a47cbc938b4e74c060fd786f224eeda5f2989b305b",
+      "ascii36_sayisi": 0
+    },
+    {
+      "yol": "formal/meta_denetci/EKSIK_ATAMA_minimal_yeniden_uretim.lean",
+      "bayt": 958,
+      "sha256": "06f81a4d0febe81b2d41cfdc08dd91ffc95295bc5d8214d9072ceba65980fbe0",
+      "ascii36_sayisi": 0
+    },
+    {
+      "yol": "formal/meta_denetci/meta_denetci_paketi.py",
+      "bayt": 59559,
+      "sha256": "5aac1dc93549d961ccb75732ad7bb1315e6a9f770ea52f5845e95298f1075c10",
+      "ascii36_sayisi": 0
+    },
+    {
+      "yol": "formal/meta_denetci/test_meta_denetci_paketi.py",
+      "bayt": 10231,
+      "sha256": "1e07d5df153e1cc8332e8afeaef85b8d41e775ce437190bf92d3b094f69198a6",
+      "ascii36_sayisi": 0
+    },
+    {
+      "yol": "formal/meta_denetci/calistir_denetim.sh",
+      "bayt": 335,
+      "sha256": "8838152b973f06134fbb89f48a123d886202ddd91cd33afbb14eaf87bcd13d4e",
+      "ascii36_sayisi": 0
+    }
+  ]
+}

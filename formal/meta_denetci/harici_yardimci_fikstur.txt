@@ -1,0 +1,28 @@
+-- SPDX-License-Identifier: MIT
+/-!
+# HariciYardimci Negatif Test Fiksturu
+Paket: STRAT-D33DC65B6D | Konu: KONU-4-ONCU-ARGE-VITRIN
+
+Bu negatif fikstur calisma aninda yalitilmis derleme dizininde `HariciYardimci.lean`
+olarak somutlastirilip `HariciYardimci.olean` ikilisine derlenir. Boylece KAPI-1
+kaynak taramasinin harici `.olean` modullerindeki uc farkli aksiyom sizintisini
+(`sorryAx`, `._native.native_decide.ax_1_1`, `Lean.ofReduceBool`) goremedigi canli
+olarak kanitlanirken, ana depo `formal/` agacina kasitli kirli `.lean` dosyasi birakilmaz.
+-/
+
+namespace Lean
+axiom ofReduceBool (a b : Bool) (h : a = b) : a = b
+end Lean
+
+namespace AlpLab.HariciYardimci
+
+theorem yardimci_delik (n : Nat) : n + 0 = n := by
+  sorry
+
+theorem yardimci_yerel_karar : (List.range 12).length = 12 := by
+  native_decide
+
+theorem yardimci_reduce_bool : Bool.true = Bool.true :=
+  Lean.ofReduceBool Bool.true Bool.true rfl
+
+end AlpLab.HariciYardimci
