@@ -1,3 +1,5 @@
+-- SPDX-FileCopyrightText: 2026 Mehmet Alp Albayrak & AlpLab Bulut v15 Research
+-- SPDX-License-Identifier: MIT
 /-
   ProofGateLsriCapMerkleLaw6849D5.lean
   Package : HIBRIT-KESIF-202612121036-6849D5
