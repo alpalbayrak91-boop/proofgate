@@ -4,7 +4,7 @@
 """
 test_lsri_cap_datasbom_chrono_law_gate.py
 Unit test suite for HIBRIT-KESIF-202612121036-6849D5 (KONU-4-ONCU-ARGE-VITRIN).
-Compatible with `python3 -B -O -W error -m unittest`.
+Compatible with `python3 -B -O -W error -m unittest` (uses `self.assert*`, never bare `assert`).
 """
 
 from __future__ import annotations
@@ -21,10 +21,7 @@ ROOT = HERE.parent if HERE.name == "tests" else HERE
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-try:
-    from proofgate import lsri_cap_datasbom_chrono_law_gate as gate
-except ImportError:
-    import lsri_cap_datasbom_chrono_law_gate as gate  # type: ignore
+from proofgate import lsri_cap_datasbom_chrono_law_gate as gate
 
 
 class TestLsriCapDatasbomChronoLawGate(unittest.TestCase):
