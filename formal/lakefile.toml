@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: MIT
 name = "ProofGateFormal"
-defaultTargets = ["ProofGateCoreV21Trilogy6Soundness"]
+defaultTargets = ["ProofGateCoreV21Trilogy6Soundness", "ProofGateExprDagMetaAuditorV1Soundness"]
 moreLeanArgs = ["--trust=0", "-DwarningAsError=true"]
 
 [[lean_lib]]
 name = "ProofGateCoreV21Trilogy6Soundness"
 srcDir = "."
 roots = ["ProofGateCoreV21Trilogy6Soundness"]
+
+[[lean_lib]]
+name = "ProofGateExprDagMetaAuditorV1Soundness"
+srcDir = "."
+roots = ["ProofGateExprDagMetaAuditorV1Soundness"]
