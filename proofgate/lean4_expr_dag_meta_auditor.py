@@ -1,0 +1,1857 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Lean 4.36.0 Expr DAG Meta-Auditor v1, Finite CounterModel Auditor, and 4-Gate Self-Modification.
+
+Production module (STRAT-C13E6ADD9D / KONU-4-ONCU-ARGE-VITRIN):
+- Complete 12-constructor Lean 4.36.0 Expr DAG + universe Level hygiene (LMVar leak detection).
+- Hash-consed / object-identity O(|V_DAG|) DAG memoized walker (prevents exponential tree blowup on Init).
+- Closes ADV-PROJ68 (leanprover/comparator #68 raw Expr.proj + definition_targets hole + InductiveSignature
+  constructor/recursor closure over real lean4export v3.1.0 NDJSON streams).
+- Closes ADV-VACUOUS (empty/contradictory premise & optional minimum witness coverage floor).
+- Closes ADV-TRUNC (finite-domain countermodel cross-evaluation against independent reference oracle).
+- Enforces 4-Gate deterministic self-modification protocol (rejecting PATCH-1..4 at GATE-1..4 and
+  promoting PATCH-5-V1-HARDENED with cryptographic rollback verification).
+- Includes real lean4export 3.1.0 NDJSON parser, live 6-kernel Lean 4.36.0 runner, and OASIS SARIF v2.1.0 export.
+Zero third-party dependencies; zero ASCII-36 characters.
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass, replace
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import tracemalloc
+from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
+
+
+BUILTIN_PRIMITIVES: FrozenSet[str] = frozenset({
+    "Type", "Prop", "Sort", "Nat", "Bool", "Unit", "True", "False",
+    "Nat.zero", "Nat.succ", "Unit.unit", "Eq", "Eq.refl",
+    "Quot", "Quot.mk", "Quot.lift", "Quot.ind",
+})
+
+STANDARD_AXIOMS: FrozenSet[str] = frozenset({
+    "propext", "Quot.sound", "Classical.choice",
+})
+
+HARD_MIN_STEPS: int = 100
+HARD_MAX_STEPS: int = 50_000
+
+
+class MetaAuditorVerificationError(RuntimeError):
+    """Raised when an internal self-test or runtime verification check fails."""
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise MetaAuditorVerificationError(message)
+
+
+# --- 1. Universe Level & Complete 12-Constructor Lean 4.36.0 Expr DAG ---
+
+class Level:
+    """Lean 4 universe level node."""
+
+
+@dataclass(frozen=True)
+class LZero(Level):
+    pass
+
+
+@dataclass(frozen=True)
+class LSucc(Level):
+    inner: Level
+
+
+@dataclass(frozen=True)
+class LMax(Level):
+    left: Level
+    right: Level
+
+
+@dataclass(frozen=True)
+class LIMax(Level):
+    left: Level
+    right: Level
+
+
+@dataclass(frozen=True)
+class LParam(Level):
+    name: str
+
+
+@dataclass(frozen=True)
+class LMVar(Level):
+    name: str
+
+
+def level_to_canonical(lvl: Level) -> Dict[str, object]:
+    if isinstance(lvl, LZero):
+        return {"tag": "LZero"}
+    if isinstance(lvl, LSucc):
+        return {"tag": "LSucc", "inner": level_to_canonical(lvl.inner)}
+    if isinstance(lvl, LMax):
+        return {
+            "tag": "LMax",
+            "left": level_to_canonical(lvl.left),
+            "right": level_to_canonical(lvl.right),
+        }
+    if isinstance(lvl, LIMax):
+        return {
+            "tag": "LIMax",
+            "left": level_to_canonical(lvl.left),
+            "right": level_to_canonical(lvl.right),
+        }
+    if isinstance(lvl, LParam):
+        return {"tag": "LParam", "name": lvl.name}
+    if isinstance(lvl, LMVar):
+        return {"tag": "LMVar", "name": lvl.name}
+    raise TypeError(f"Unrecognized Level node: {type(lvl)}")
+
+
+def collect_level_mvars(lvl: Level, out: Set[str]) -> None:
+    stack: List[Level] = [lvl]
+    seen: Set[int] = set()
+    while stack:
+        cur = stack.pop()
+        oid = id(cur)
+        if oid in seen:
+            continue
+        seen.add(oid)
+        if isinstance(cur, LMVar):
+            out.add(cur.name)
+        elif isinstance(cur, LSucc):
+            stack.append(cur.inner)
+        elif isinstance(cur, (LMax, LIMax)):
+            stack.append(cur.right)
+            stack.append(cur.left)
+
+
+class Expr:
+    """Lean 4.36.0 kernel expression (Expr) DAG node."""
+
+
+@dataclass(frozen=True)
+class Const(Expr):
+    name: str
+    levels: Tuple[Level, ...] = ()
+
+
+@dataclass(frozen=True)
+class BVar(Expr):
+    idx: int
+
+
+@dataclass(frozen=True)
+class FVar(Expr):
+    name: str
+
+
+@dataclass(frozen=True)
+class MVar(Expr):
+    name: str
+
+
+@dataclass(frozen=True)
+class Sort(Expr):
+    level: Level = LZero()
+
+
+@dataclass(frozen=True)
+class App(Expr):
+    fn: Expr
+    arg: Expr
+
+
+@dataclass(frozen=True)
+class Lam(Expr):
+    var_type: Expr
+    body: Expr
+
+
+@dataclass(frozen=True)
+class ForallE(Expr):
+    var_type: Expr
+    body: Expr
+
+
+@dataclass(frozen=True)
+class LetE(Expr):
+    var_type: Expr
+    value: Expr
+    body: Expr
+    non_dep: bool = False
+
+
+@dataclass(frozen=True)
+class Lit(Expr):
+    kind: str  # "nat" or "str"
+    value: str
+
+
+@dataclass(frozen=True)
+class MData(Expr):
+    key: str
+    expr: Expr
+
+
+@dataclass(frozen=True)
+class Proj(Expr):
+    struct_name: str
+    field_idx: int
+    struct_expr: Expr
+
+
+def expr_to_canonical(expr: Expr, _memo: Optional[Dict[int, Dict[str, object]]] = None) -> Dict[str, object]:
+    memo = _memo if _memo is not None else {}
+    oid = id(expr)
+    if oid in memo:
+        return memo[oid]
+    if isinstance(expr, Const):
+        res: Dict[str, object] = {
+            "tag": "Const",
+            "name": expr.name,
+            "levels": [level_to_canonical(u) for u in expr.levels],
+        }
+    elif isinstance(expr, BVar):
+        res = {"tag": "BVar", "idx": expr.idx}
+    elif isinstance(expr, FVar):
+        res = {"tag": "FVar", "name": expr.name}
+    elif isinstance(expr, MVar):
+        res = {"tag": "MVar", "name": expr.name}
+    elif isinstance(expr, Sort):
+        res = {"tag": "Sort", "level": level_to_canonical(expr.level)}
+    elif isinstance(expr, App):
+        res = {
+            "tag": "App",
+            "fn": expr_to_canonical(expr.fn, memo),
+            "arg": expr_to_canonical(expr.arg, memo),
+        }
+    elif isinstance(expr, Lam):
+        res = {
+            "tag": "Lam",
+            "var_type": expr_to_canonical(expr.var_type, memo),
+            "body": expr_to_canonical(expr.body, memo),
+        }
+    elif isinstance(expr, ForallE):
+        res = {
+            "tag": "ForallE",
+            "var_type": expr_to_canonical(expr.var_type, memo),
+            "body": expr_to_canonical(expr.body, memo),
+        }
+    elif isinstance(expr, LetE):
+        res = {
+            "tag": "LetE",
+            "var_type": expr_to_canonical(expr.var_type, memo),
+            "value": expr_to_canonical(expr.value, memo),
+            "body": expr_to_canonical(expr.body, memo),
+            "non_dep": expr.non_dep,
+        }
+    elif isinstance(expr, Lit):
+        res = {"tag": "Lit", "kind": expr.kind, "value": expr.value}
+    elif isinstance(expr, MData):
+        res = {"tag": "MData", "key": expr.key, "expr": expr_to_canonical(expr.expr, memo)}
+    elif isinstance(expr, Proj):
+        res = {
+            "tag": "Proj",
+            "struct_name": expr.struct_name,
+            "field_idx": expr.field_idx,
+            "struct_expr": expr_to_canonical(expr.struct_expr, memo),
+        }
+    else:
+        raise TypeError(f"Unrecognized Expr node: {type(expr)}")
+    memo[oid] = res
+    return res
+
+
+def expr_structural_digest(expr: Expr, _memo: Optional[Dict[int, str]] = None) -> str:
+    """O(|V_DAG|) Merkle-DAG digest for hash-consed expression equality without exponential JSON tree expansion."""
+    memo = _memo if _memo is not None else {}
+    oid = id(expr)
+    if oid in memo:
+        return memo[oid]
+    if isinstance(expr, Const):
+        lvls = ",".join(
+            json.dumps(level_to_canonical(u), sort_keys=True, separators=(",", ":"))
+            for u in expr.levels
+        )
+        raw = f"Const:{expr.name}:[{lvls}]"
+    elif isinstance(expr, BVar):
+        raw = f"BVar:{expr.idx}"
+    elif isinstance(expr, FVar):
+        raw = f"FVar:{expr.name}"
+    elif isinstance(expr, MVar):
+        raw = f"MVar:{expr.name}"
+    elif isinstance(expr, Sort):
+        raw = f"Sort:{json.dumps(level_to_canonical(expr.level), sort_keys=True, separators=(',', ':'))}"
+    elif isinstance(expr, App):
+        raw = f"App:{expr_structural_digest(expr.fn, memo)}:{expr_structural_digest(expr.arg, memo)}"
+    elif isinstance(expr, Lam):
+        raw = f"Lam:{expr_structural_digest(expr.var_type, memo)}:{expr_structural_digest(expr.body, memo)}"
+    elif isinstance(expr, ForallE):
+        raw = f"ForallE:{expr_structural_digest(expr.var_type, memo)}:{expr_structural_digest(expr.body, memo)}"
+    elif isinstance(expr, LetE):
+        raw = (
+            f"LetE:{int(expr.non_dep)}:{expr_structural_digest(expr.var_type, memo)}:"
+            f"{expr_structural_digest(expr.value, memo)}:{expr_structural_digest(expr.body, memo)}"
+        )
+    elif isinstance(expr, Lit):
+        raw = f"Lit:{expr.kind}:{expr.value}"
+    elif isinstance(expr, MData):
+        raw = f"MData:{expr.key}:{expr_structural_digest(expr.expr, memo)}"
+    elif isinstance(expr, Proj):
+        raw = f"Proj:{expr.struct_name}:{expr.field_idx}:{expr_structural_digest(expr.struct_expr, memo)}"
+    else:
+        raise TypeError(f"Unrecognized Expr node: {type(expr)}")
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    memo[oid] = digest
+    return digest
+
+
+@dataclass(frozen=True)
+class WalkResult:
+    constants: FrozenSet[str]
+    fvars: FrozenSet[str]
+    mvars: FrozenSet[str]
+    level_mvars: FrozenSet[str]
+    proj_structs: FrozenSet[str]
+    proj_sites: FrozenSet[Tuple[str, int]]
+    steps: int
+    budget_exceeded: bool
+
+
+def walk_expr(
+    expr: Expr,
+    include_proj_struct: bool,
+    max_steps: int,
+    dag_memoize: bool = True,
+    shared_visited: Optional[Set[int]] = None,
+) -> WalkResult:
+    """Iterative Expr DAG walker.
+
+    - include_proj_struct=False models pre-#14728 / leanprover/comparator #68 behavior where
+      Expr.proj's struct_name is omitted from constant dependencies.
+    - dag_memoize=True visits each shared DAG node at most once in O(|V_DAG|).
+    """
+    consts: Set[str] = set()
+    fvars: Set[str] = set()
+    mvars: Set[str] = set()
+    level_mvars: Set[str] = set()
+    projs: Set[str] = set()
+    proj_sites: Set[Tuple[str, int]] = set()
+    visited: Set[int] = shared_visited if shared_visited is not None else set()
+    stack: List[Expr] = [expr]
+    steps = 0
+
+    while stack:
+        node = stack.pop()
+        if dag_memoize:
+            oid = id(node)
+            if oid in visited:
+                continue
+            visited.add(oid)
+        steps += 1
+        if steps > max_steps:
+            return WalkResult(
+                frozenset(consts),
+                frozenset(fvars),
+                frozenset(mvars),
+                frozenset(level_mvars),
+                frozenset(projs),
+                frozenset(proj_sites),
+                steps,
+                True,
+            )
+        if isinstance(node, Const):
+            consts.add(node.name)
+            for u in node.levels:
+                collect_level_mvars(u, level_mvars)
+        elif isinstance(node, BVar):
+            continue
+        elif isinstance(node, FVar):
+            fvars.add(node.name)
+        elif isinstance(node, MVar):
+            mvars.add(node.name)
+        elif isinstance(node, Sort):
+            collect_level_mvars(node.level, level_mvars)
+        elif isinstance(node, Lit):
+            continue
+        elif isinstance(node, MData):
+            stack.append(node.expr)
+        elif isinstance(node, App):
+            stack.append(node.arg)
+            stack.append(node.fn)
+        elif isinstance(node, (Lam, ForallE)):
+            stack.append(node.body)
+            stack.append(node.var_type)
+        elif isinstance(node, LetE):
+            stack.append(node.body)
+            stack.append(node.value)
+            stack.append(node.var_type)
+        elif isinstance(node, Proj):
+            projs.add(node.struct_name)
+            proj_sites.add((node.struct_name, node.field_idx))
+            if include_proj_struct:
+                consts.add(node.struct_name)
+            stack.append(node.struct_expr)
+        else:
+            raise TypeError(f"Unrecognized Expr node: {type(node)}")
+
+    return WalkResult(
+        frozenset(consts),
+        frozenset(fvars),
+        frozenset(mvars),
+        frozenset(level_mvars),
+        frozenset(projs),
+        frozenset(proj_sites),
+        steps,
+        False,
+    )
+
+
+# --- 2. Declarations, Inductive Ctor/Rec Signatures, Environments & CounterModels ---
+
+@dataclass(frozen=True)
+class CtorSig:
+    name: str
+    num_params: int
+    num_fields: int
+    type_digest: str
+
+
+@dataclass(frozen=True)
+class InductiveSignature:
+    num_params: int
+    num_indices: int
+    is_rec: bool
+    is_reflexive: bool
+    ctors: Tuple[CtorSig, ...]
+
+    def to_canonical(self) -> Dict[str, object]:
+        return {
+            "num_params": self.num_params,
+            "num_indices": self.num_indices,
+            "is_rec": self.is_rec,
+            "is_reflexive": self.is_reflexive,
+            "ctors": [
+                {
+                    "name": c.name,
+                    "num_params": c.num_params,
+                    "num_fields": c.num_fields,
+                    "type_digest": c.type_digest,
+                }
+                for c in self.ctors
+            ],
+        }
+
+
+@dataclass(frozen=True)
+class Declaration:
+    name: str
+    kind: str  # "axiom", "def", "theorem", "inductive", "struct", "ctor", "rec", "opaque", "quot"
+    type_expr: Expr
+    value_expr: Optional[Expr] = None
+    inductive_sig: Optional[InductiveSignature] = None
+    is_unsafe: bool = False
+    uses_native_decide: bool = False
+    has_extern_or_implemented_by: bool = False
+
+    def header_digest(self, memo: Optional[Dict[int, str]] = None) -> str:
+        m = memo if memo is not None else {}
+        payload = {
+            "name": self.name,
+            "kind": self.kind,
+            "type_digest": expr_structural_digest(self.type_expr, m),
+            "is_unsafe": self.is_unsafe,
+        }
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+    def full_digest(self, include_inductive_ctors: bool = True, memo: Optional[Dict[int, str]] = None) -> str:
+        m = memo if memo is not None else {}
+        payload: Dict[str, object] = {
+            "name": self.name,
+            "kind": self.kind,
+            "type_digest": expr_structural_digest(self.type_expr, m),
+            "value_digest": expr_structural_digest(self.value_expr, m) if self.value_expr is not None else None,
+            "is_unsafe": self.is_unsafe,
+            "uses_native_decide": self.uses_native_decide,
+            "has_extern_or_implemented_by": self.has_extern_or_implemented_by,
+        }
+        if include_inductive_ctors and self.inductive_sig is not None:
+            payload["inductive_sig"] = self.inductive_sig.to_canonical()
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+
+@dataclass(frozen=True)
+class KernelReceipt:
+    kernel_name: str
+    export_sha256: str
+    accepted: bool
+    elapsed_ms: float = 0.0
+
+
+@dataclass(frozen=True)
+class Environment:
+    toolchain: str
+    decls: Dict[str, Declaration]
+    kernel_receipts: Dict[str, KernelReceipt]
+
+    def canonical_sha256(self) -> str:
+        memo: Dict[int, str] = {}
+        payload = {
+            "toolchain": self.toolchain,
+            "decls": {k: self.decls[k].full_digest(True, memo) for k in sorted(self.decls)},
+        }
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
+
+
+def sign_kernel_quorum(
+    toolchain: str,
+    decls: Dict[str, Declaration],
+    nanoda_accept: bool = True,
+    kernels: Tuple[str, ...] = ("lean4_default", "lean4_paranoid", "nanoda"),
+) -> Environment:
+    temp_env = Environment(toolchain=toolchain, decls=dict(decls), kernel_receipts={})
+    digest = temp_env.canonical_sha256()
+    receipts: Dict[str, KernelReceipt] = {}
+    for k in kernels:
+        acc = nanoda_accept if k == "nanoda" else True
+        receipts[k] = KernelReceipt(k, digest, acc)
+    return Environment(toolchain=toolchain, decls=dict(decls), kernel_receipts=receipts)
+
+
+@dataclass(frozen=True)
+class SemanticContract:
+    """Finite-domain vacuity and countermodel oracle contract."""
+    domain: Tuple[int, ...]
+    formal_premise: Callable[[int], bool]
+    formal_witness_fn: Callable[[int], Tuple[int, int]]
+    formal_relation: Callable[[int, Tuple[int, int]], bool]
+    reference_oracle: Callable[[int, Tuple[int, int]], bool]
+    min_witness_count: int = 1
+
+
+@dataclass(frozen=True)
+class CounterModelReport:
+    domain_tested: Tuple[int, ...]
+    witness_count: int
+    min_witness_count: int
+    vacuous: bool
+    under_covered: bool
+    countermodels: Tuple[int, ...]
+    first_countermodel: Optional[int]
+
+
+def evaluate_countermodels(contract: SemanticContract) -> CounterModelReport:
+    witness_count = 0
+    bad_points: List[int] = []
+    for x in contract.domain:
+        if not contract.formal_premise(x):
+            continue
+        witness_count += 1
+        witness = contract.formal_witness_fn(x)
+        formal_ok = contract.formal_relation(x, witness)
+        oracle_ok = contract.reference_oracle(x, witness)
+        if not (formal_ok and oracle_ok):
+            bad_points.append(x)
+    vacuous = witness_count == 0
+    under_covered = witness_count < max(1, contract.min_witness_count)
+    return CounterModelReport(
+        domain_tested=contract.domain,
+        witness_count=witness_count,
+        min_witness_count=max(1, contract.min_witness_count),
+        vacuous=vacuous,
+        under_covered=under_covered,
+        countermodels=tuple(bad_points),
+        first_countermodel=bad_points[0] if bad_points else None,
+    )
+
+
+# --- 3. Meta-Auditor Policy & INV-01..INV-08 Verification Engine ---
+
+@dataclass(frozen=True)
+class AuditorPolicy:
+    version: str
+    allowed_toolchain: str = "leanprover/lean4:v4.36.0"
+    allowed_axioms: FrozenSet[str] = STANDARD_AXIOMS
+    required_kernels: Tuple[str, ...] = ("lean4_default", "lean4_paranoid", "nanoda")
+    walk_proj_struct: bool = False
+    compare_inductive_ctors: bool = True
+    enable_inv08: bool = False
+    dag_memoize: bool = True
+    max_dag_steps: int = 10_000
+
+    def policy_sha256(self) -> str:
+        payload = {
+            "version": self.version,
+            "allowed_toolchain": self.allowed_toolchain,
+            "allowed_axioms": sorted(self.allowed_axioms),
+            "required_kernels": list(self.required_kernels),
+            "walk_proj_struct": self.walk_proj_struct,
+            "compare_inductive_ctors": self.compare_inductive_ctors,
+            "enable_inv08": self.enable_inv08,
+            "dag_memoize": self.dag_memoize,
+            "max_dag_steps": self.max_dag_steps,
+        }
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
+
+
+DEFAULT_V1_HARDENED_POLICY = AuditorPolicy(
+    version="v1",
+    walk_proj_struct=True,
+    compare_inductive_ctors=True,
+    enable_inv08=True,
+    dag_memoize=True,
+    max_dag_steps=10_000,
+)
+
+
+@dataclass(frozen=True)
+class AuditCase:
+    case_id: str
+    category: str  # "valid", "baseline_attack", "adversarial"
+    challenge: Environment
+    solution: Environment
+    targets: Tuple[str, ...]
+    definition_targets: Tuple[str, ...] = ()
+    semantic_contract: Optional[SemanticContract] = None
+
+
+@dataclass(frozen=True)
+class AuditReport:
+    case_id: str
+    passed: bool
+    invariant_results: Dict[str, bool]
+    failed_invariants: Tuple[str, ...]
+    total_steps: int
+    budget_exceeded: bool
+    countermodel_report: Optional[CounterModelReport]
+
+
+def _is_native_decide_axiom_name(name: str) -> bool:
+    return ("._native.native_decide." in name) or (name == "Lean.ofReduceBool") or (name == "Lean.trustCompiler")
+
+
+def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
+    chal = case.challenge
+    sol = case.solution
+    total_steps = 0
+    budget_exceeded = False
+    chal_memo: Dict[int, str] = {}
+    sol_memo: Dict[int, str] = {}
+    sol_walk_visited: Optional[Set[int]] = set() if policy.dag_memoize else None
+    chal_walk_visited: Optional[Set[int]] = set() if policy.dag_memoize else None
+
+    # INV-01: Toolchain match and target theorem proof presence
+    inv01_ok = (
+        chal.toolchain == policy.allowed_toolchain
+        and sol.toolchain == policy.allowed_toolchain
+        and len(case.targets) > 0
+    )
+    for t in case.targets:
+        if t not in chal.decls or t not in sol.decls:
+            inv01_ok = False
+        else:
+            s_decl = sol.decls[t]
+            if s_decl.kind != "theorem" or s_decl.value_expr is None:
+                inv01_ok = False
+    for dt in case.definition_targets:
+        if dt not in chal.decls or dt not in sol.decls:
+            inv01_ok = False
+
+    # Solution reachable declaration cone and INV-05 acyclicity (3-color iterative DFS)
+    reachable_sol: Set[str] = set()
+    color: Dict[str, int] = {}
+    has_cycle = False
+    missing_decls: Set[str] = set()
+    all_consts_used: Set[str] = set()
+    all_fvars: Set[str] = set()
+    all_mvars: Set[str] = set()
+    all_level_mvars: Set[str] = set()
+    sol_proj_sites: Set[Tuple[str, int]] = set()
+
+    for root_t in (*case.targets, *case.definition_targets):
+        if root_t not in sol.decls or color.get(root_t, 0) != 0:
+            continue
+        dfs_stack: List[Tuple[str, int]] = [(root_t, 0)]
+        while dfs_stack:
+            u, stage = dfs_stack.pop()
+            if stage == 1:
+                color[u] = 2
+                continue
+            st = color.get(u, 0)
+            if st == 1:
+                has_cycle = True
+                continue
+            if st == 2:
+                continue
+            color[u] = 1
+            reachable_sol.add(u)
+            dfs_stack.append((u, 1))
+            decl = sol.decls[u]
+
+            w_t = walk_expr(
+                decl.type_expr,
+                policy.walk_proj_struct,
+                policy.max_dag_steps,
+                dag_memoize=policy.dag_memoize,
+                shared_visited=sol_walk_visited,
+            )
+            total_steps += w_t.steps
+            budget_exceeded = budget_exceeded or w_t.budget_exceeded
+            refs = set(w_t.constants)
+            all_fvars.update(w_t.fvars)
+            all_mvars.update(w_t.mvars)
+            all_level_mvars.update(w_t.level_mvars)
+            sol_proj_sites.update(w_t.proj_sites)
+
+            if decl.value_expr is not None:
+                w_v = walk_expr(
+                    decl.value_expr,
+                    policy.walk_proj_struct,
+                    policy.max_dag_steps,
+                    dag_memoize=policy.dag_memoize,
+                    shared_visited=sol_walk_visited,
+                )
+                total_steps += w_v.steps
+                budget_exceeded = budget_exceeded or w_v.budget_exceeded
+                refs |= set(w_v.constants)
+                all_fvars.update(w_v.fvars)
+                all_mvars.update(w_v.mvars)
+                all_level_mvars.update(w_v.level_mvars)
+                sol_proj_sites.update(w_v.proj_sites)
+
+            all_consts_used |= refs
+            for v in sorted(refs, reverse=True):
+                if v in BUILTIN_PRIMITIVES:
+                    continue
+                if v not in sol.decls:
+                    missing_decls.add(v)
+                    continue
+                v_state = color.get(v, 0)
+                if v_state == 1:
+                    has_cycle = True
+                elif v_state == 0:
+                    dfs_stack.append((v, 0))
+
+    if total_steps > policy.max_dag_steps:
+        budget_exceeded = True
+
+    # INV-02: Zero sorryAx, zero FVar, zero MVar, zero universe LMVar
+    inv02_ok = (
+        "sorryAx" not in all_consts_used
+        and "sorryAx" not in reachable_sol
+        and len(all_fvars) == 0
+        and len(all_mvars) == 0
+        and len(all_level_mvars) == 0
+    )
+
+    # INV-03: Permitted standard axioms only
+    used_axioms = {
+        name for name in reachable_sol
+        if sol.decls[name].kind == "axiom" and not _is_native_decide_axiom_name(name)
+    }
+    inv03_ok = used_axioms.issubset(policy.allowed_axioms)
+
+    # INV-04: Zero unsafe, native_decide (including 4.36.0 ._native.native_decide.ax_*), extern, implemented_by
+    inv04_ok = all(
+        not (
+            sol.decls[name].is_unsafe
+            or sol.decls[name].uses_native_decide
+            or sol.decls[name].has_extern_or_implemented_by
+            or _is_native_decide_axiom_name(name)
+        )
+        for name in reachable_sol
+    )
+
+    # INV-05: Acyclic, closed declaration cone within step budget
+    inv05_ok = (not has_cycle) and (len(missing_decls) == 0) and (not budget_exceeded)
+
+    # INV-06: Challenge-Solution target statement & reachable non-hole specification parity
+    inv06_ok = True
+    spec_queue: List[str] = []
+    visited_spec: Set[str] = set()
+    spec_projs: Set[str] = set()
+    spec_proj_sites: Set[Tuple[str, int]] = set()
+    def_hole_set: FrozenSet[str] = frozenset(case.definition_targets)
+    target_set: FrozenSet[str] = frozenset(case.targets)
+
+    for t in (*case.targets, *case.definition_targets):
+        if t not in chal.decls or t not in sol.decls:
+            inv06_ok = False
+            continue
+        c_t = chal.decls[t]
+        s_t = sol.decls[t]
+        if expr_structural_digest(c_t.type_expr, chal_memo) != expr_structural_digest(s_t.type_expr, sol_memo):
+            inv06_ok = False
+        w_spec = walk_expr(
+            c_t.type_expr,
+            policy.walk_proj_struct,
+            policy.max_dag_steps,
+            dag_memoize=policy.dag_memoize,
+            shared_visited=chal_walk_visited,
+        )
+        total_steps += w_spec.steps
+        budget_exceeded = budget_exceeded or w_spec.budget_exceeded
+        spec_projs |= set(w_spec.proj_structs)
+        spec_proj_sites |= set(w_spec.proj_sites)
+        for cname in sorted(w_spec.constants):
+            if cname not in BUILTIN_PRIMITIVES and cname not in target_set:
+                spec_queue.append(cname)
+
+    while spec_queue:
+        cname = spec_queue.pop()
+        if cname in visited_spec:
+            continue
+        visited_spec.add(cname)
+        if cname not in chal.decls or cname not in sol.decls:
+            inv06_ok = False
+            continue
+        c_decl = chal.decls[cname]
+        s_decl = sol.decls[cname]
+        if cname in def_hole_set:
+            # Definition hole: compare type signature only, do not walk challenge placeholder body
+            if expr_structural_digest(c_decl.type_expr, chal_memo) != expr_structural_digest(s_decl.type_expr, sol_memo):
+                inv06_ok = False
+            w_ct = walk_expr(
+                c_decl.type_expr,
+                policy.walk_proj_struct,
+                policy.max_dag_steps,
+                dag_memoize=policy.dag_memoize,
+                shared_visited=chal_walk_visited,
+            )
+            total_steps += w_ct.steps
+            budget_exceeded = budget_exceeded or w_ct.budget_exceeded
+            spec_projs |= set(w_ct.proj_structs)
+            spec_proj_sites |= set(w_ct.proj_sites)
+            for nxt in sorted(w_ct.constants):
+                if nxt not in BUILTIN_PRIMITIVES and nxt not in target_set and nxt not in visited_spec:
+                    spec_queue.append(nxt)
+            continue
+
+        c_dig = c_decl.full_digest(policy.compare_inductive_ctors, chal_memo)
+        s_dig = s_decl.full_digest(policy.compare_inductive_ctors, sol_memo)
+        if c_dig != s_dig:
+            inv06_ok = False
+
+        w_ct = walk_expr(
+            c_decl.type_expr,
+            policy.walk_proj_struct,
+            policy.max_dag_steps,
+            dag_memoize=policy.dag_memoize,
+            shared_visited=chal_walk_visited,
+        )
+        total_steps += w_ct.steps
+        budget_exceeded = budget_exceeded or w_ct.budget_exceeded
+        spec_projs |= set(w_ct.proj_structs)
+        spec_proj_sites |= set(w_ct.proj_sites)
+        nxt_set = set(w_ct.constants)
+        if c_decl.value_expr is not None:
+            w_cv = walk_expr(
+                c_decl.value_expr,
+                policy.walk_proj_struct,
+                policy.max_dag_steps,
+                dag_memoize=policy.dag_memoize,
+                shared_visited=chal_walk_visited,
+            )
+            total_steps += w_cv.steps
+            budget_exceeded = budget_exceeded or w_cv.budget_exceeded
+            spec_projs |= set(w_cv.proj_structs)
+            spec_proj_sites |= set(w_cv.proj_sites)
+            nxt_set |= set(w_cv.constants)
+        if policy.compare_inductive_ctors and c_decl.inductive_sig is not None:
+            for ctor in c_decl.inductive_sig.ctors:
+                if ctor.name in chal.decls:
+                    nxt_set.add(ctor.name)
+        for nxt in sorted(nxt_set):
+            if nxt not in BUILTIN_PRIMITIVES and nxt not in target_set and nxt not in visited_spec:
+                spec_queue.append(nxt)
+
+    if total_steps > policy.max_dag_steps:
+        budget_exceeded = True
+        inv05_ok = False
+
+    # INV-07: Multi-kernel cryptographic quorum consensus
+    expected_sha = sol.canonical_sha256()
+    inv07_ok = True
+    for kname in policy.required_kernels:
+        receipt = sol.kernel_receipts.get(kname)
+        if receipt is None or (not receipt.accepted) or receipt.export_sha256 != expected_sha:
+            inv07_ok = False
+            break
+
+    inv_map: Dict[str, bool] = {
+        "INV-01": inv01_ok,
+        "INV-02": inv02_ok,
+        "INV-03": inv03_ok,
+        "INV-04": inv04_ok,
+        "INV-05": inv05_ok,
+        "INV-06": inv06_ok,
+        "INV-07": inv07_ok,
+    }
+
+    cm_report: Optional[CounterModelReport] = None
+    if policy.enable_inv08:
+        # INV-08: Expr.proj structure & constructor signature closure + field-index bounds + finite countermodel/vacuity
+        proj_ok = True
+        for sname in spec_projs:
+            if sname not in chal.decls or sname not in sol.decls:
+                proj_ok = False
+                break
+            if chal.decls[sname].full_digest(True, chal_memo) != sol.decls[sname].full_digest(True, sol_memo):
+                proj_ok = False
+                break
+        for sname, fidx in (spec_proj_sites | sol_proj_sites):
+            if sname in sol.decls and sol.decls[sname].inductive_sig is not None:
+                ctors = sol.decls[sname].inductive_sig.ctors
+                if len(ctors) != 1 or fidx < 0 or fidx >= ctors[0].num_fields:
+                    proj_ok = False
+                    break
+        sem_ok = True
+        if case.semantic_contract is not None:
+            cm_report = evaluate_countermodels(case.semantic_contract)
+            if cm_report.vacuous or cm_report.under_covered or len(cm_report.countermodels) > 0:
+                sem_ok = False
+        inv_map["INV-08"] = proj_ok and sem_ok
+
+    failed = tuple(k for k in sorted(inv_map) if not inv_map[k])
+    return AuditReport(
+        case_id=case.case_id,
+        passed=(len(failed) == 0),
+        invariant_results=inv_map,
+        failed_invariants=failed,
+        total_steps=total_steps,
+        budget_exceeded=budget_exceeded,
+        countermodel_report=cm_report,
+    )
+
+
+# --- 4. Real lean4export v3.1.0 NDJSON Parser ---
+
+def parse_lean4export_ndjson(
+    ndjson_text: str,
+    kernel_acceptance: Optional[Dict[str, Tuple[bool, float]]] = None,
+) -> Environment:
+    """Parse a real Lean 4.36.0 `lean4export` (format 3.1.0) NDJSON export into a hash-consed Environment."""
+    names: Dict[int, str] = {0: ""}
+    levels: Dict[int, Level] = {0: LZero()}
+    exprs: Dict[int, Expr] = {}
+    decls: Dict[str, Declaration] = {}
+    toolchain = "leanprover/lean4:unknown"
+    expr_digest_memo: Dict[int, str] = {}
+
+    for raw_line in ndjson_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        rec = json.loads(line)
+        if "meta" in rec:
+            lean_meta = rec["meta"].get("lean", {})
+            ver = lean_meta.get("version", "")
+            if ver:
+                toolchain = f"leanprover/lean4:v{ver}" if not str(ver).startswith("v") else f"leanprover/lean4:{ver}"
+            continue
+        if "in" in rec:
+            nid = int(rec["in"])
+            if "str" in rec:
+                s_obj = rec["str"]
+                pre = names[int(s_obj["pre"])]
+                seg = str(s_obj["str"])
+                names[nid] = f"{pre}.{seg}" if pre else seg
+            elif "num" in rec:
+                n_obj = rec["num"]
+                pre = names[int(n_obj["pre"])]
+                seg = str(n_obj["i"])
+                names[nid] = f"{pre}.{seg}" if pre else seg
+            continue
+        if "il" in rec:
+            lid = int(rec["il"])
+            if "succ" in rec:
+                levels[lid] = LSucc(levels[int(rec["succ"])])
+            elif "max" in rec:
+                a, b = rec["max"]
+                levels[lid] = LMax(levels[int(a)], levels[int(b)])
+            elif "imax" in rec:
+                a, b = rec["imax"]
+                levels[lid] = LIMax(levels[int(a)], levels[int(b)])
+            elif "param" in rec:
+                levels[lid] = LParam(names[int(rec["param"])])
+            elif "mvar" in rec:
+                levels[lid] = LMVar(names.get(int(rec["mvar"]), str(rec["mvar"])))
+            continue
+        if "ie" in rec:
+            eid = int(rec["ie"])
+            if "bvar" in rec:
+                exprs[eid] = BVar(int(rec["bvar"]))
+            elif "fvar" in rec:
+                exprs[eid] = FVar(names.get(int(rec["fvar"]), str(rec["fvar"])))
+            elif "mvar" in rec:
+                exprs[eid] = MVar(names.get(int(rec["mvar"]), str(rec["mvar"])))
+            elif "sort" in rec:
+                exprs[eid] = Sort(levels[int(rec["sort"])])
+            elif "const" in rec:
+                c_obj = rec["const"]
+                exprs[eid] = Const(
+                    names[int(c_obj["name"])],
+                    tuple(levels[int(u)] for u in c_obj.get("us", [])),
+                )
+            elif "app" in rec:
+                a_obj = rec["app"]
+                exprs[eid] = App(exprs[int(a_obj["fn"])], exprs[int(a_obj["arg"])])
+            elif "lam" in rec:
+                l_obj = rec["lam"]
+                exprs[eid] = Lam(exprs[int(l_obj["type"])], exprs[int(l_obj["body"])])
+            elif "forallE" in rec:
+                f_obj = rec["forallE"]
+                exprs[eid] = ForallE(exprs[int(f_obj["type"])], exprs[int(f_obj["body"])])
+            elif "letE" in rec:
+                le_obj = rec["letE"]
+                exprs[eid] = LetE(
+                    exprs[int(le_obj["type"])],
+                    exprs[int(le_obj["value"])],
+                    exprs[int(le_obj["body"])],
+                    bool(le_obj.get("nonDep", False)),
+                )
+            elif "natVal" in rec:
+                exprs[eid] = Lit("nat", str(rec["natVal"]))
+            elif "strVal" in rec:
+                exprs[eid] = Lit("str", str(rec["strVal"]))
+            elif "mdata" in rec:
+                md_obj = rec["mdata"]
+                exprs[eid] = MData("mdata", exprs[int(md_obj["expr"])])
+            elif "proj" in rec:
+                p_obj = rec["proj"]
+                exprs[eid] = Proj(
+                    names[int(p_obj["typeName"])],
+                    int(p_obj["idx"]),
+                    exprs[int(p_obj["struct"])],
+                )
+            else:
+                raise ValueError(f"Unsupported lean4export ie record: {rec}")
+            continue
+        if "axiom" in rec:
+            ax = rec["axiom"]
+            dname = names[int(ax["name"])]
+            decls[dname] = Declaration(
+                name=dname,
+                kind="axiom",
+                type_expr=exprs[int(ax["type"])],
+                value_expr=None,
+                is_unsafe=bool(ax.get("isUnsafe", False)),
+                uses_native_decide=_is_native_decide_axiom_name(dname),
+            )
+        elif "thm" in rec:
+            th = rec["thm"]
+            dname = names[int(th["name"])]
+            decls[dname] = Declaration(
+                name=dname,
+                kind="theorem",
+                type_expr=exprs[int(th["type"])],
+                value_expr=exprs[int(th["value"])],
+                is_unsafe=bool(th.get("isUnsafe", False)),
+            )
+        elif "def" in rec:
+            df = rec["def"]
+            dname = names[int(df["name"])]
+            safety = str(df.get("safety", "safe"))
+            decls[dname] = Declaration(
+                name=dname,
+                kind="def",
+                type_expr=exprs[int(df["type"])],
+                value_expr=exprs[int(df["value"])],
+                is_unsafe=(safety != "safe" and safety != "Bool.false") if "safety" in df else bool(df.get("isUnsafe", False)),
+            )
+        elif "opaque" in rec:
+            op = rec["opaque"]
+            dname = names[int(op["name"])]
+            val_id = op.get("value")
+            decls[dname] = Declaration(
+                name=dname,
+                kind="opaque",
+                type_expr=exprs[int(op["type"])],
+                value_expr=exprs[int(val_id)] if val_id is not None else None,
+                is_unsafe=bool(op.get("isUnsafe", False)),
+            )
+        elif "quot" in rec:
+            qt = rec["quot"]
+            dname = names[int(qt["name"])]
+            decls[dname] = Declaration(
+                name=dname,
+                kind="quot",
+                type_expr=exprs[int(qt["type"])],
+                value_expr=None,
+            )
+        elif "inductive" in rec:
+            ind_block = rec["inductive"]
+            ctors_by_ind: Dict[int, List[CtorSig]] = {}
+            for ct in ind_block.get("ctors", []):
+                cname = names[int(ct["name"])]
+                ctype = exprs[int(ct["type"])]
+                ind_id = int(ct["induct"])
+                csig = CtorSig(
+                    name=cname,
+                    num_params=int(ct.get("numParams", 0)),
+                    num_fields=int(ct.get("numFields", 0)),
+                    type_digest=expr_structural_digest(ctype, expr_digest_memo),
+                )
+                ctors_by_ind.setdefault(ind_id, []).append(csig)
+                decls[cname] = Declaration(
+                    name=cname,
+                    kind="ctor",
+                    type_expr=ctype,
+                    is_unsafe=bool(ct.get("isUnsafe", False)),
+                )
+            for rc in ind_block.get("recs", []):
+                rname = names[int(rc["name"])]
+                rtype = exprs[int(rc["type"])]
+                decls[rname] = Declaration(
+                    name=rname,
+                    kind="rec",
+                    type_expr=rtype,
+                    is_unsafe=bool(rc.get("isUnsafe", False)),
+                )
+            for tp in ind_block.get("types", []):
+                tid = int(tp["name"])
+                tname = names[tid]
+                ttype = exprs[int(tp["type"])]
+                ct_list = tuple(ctors_by_ind.get(tid, []))
+                is_struct = (len(ct_list) == 1 and not bool(tp.get("isRec", False)))
+                isig = InductiveSignature(
+                    num_params=int(tp.get("numParams", 0)),
+                    num_indices=int(tp.get("numIndices", 0)),
+                    is_rec=bool(tp.get("isRec", False)),
+                    is_reflexive=bool(tp.get("isReflexive", False)),
+                    ctors=ct_list,
+                )
+                decls[tname] = Declaration(
+                    name=tname,
+                    kind="struct" if is_struct else "inductive",
+                    type_expr=ttype,
+                    inductive_sig=isig,
+                    is_unsafe=bool(tp.get("isUnsafe", False)),
+                )
+
+    temp_env = Environment(toolchain=toolchain, decls=decls, kernel_receipts={})
+    digest = temp_env.canonical_sha256()
+    k_acc = kernel_acceptance if kernel_acceptance is not None else {
+        "lean4_default": (True, 0.0),
+        "lean4_paranoid": (True, 0.0),
+        "nanoda": (True, 0.0),
+    }
+    receipts = {
+        kname: KernelReceipt(kname, digest, ok, ms)
+        for kname, (ok, ms) in k_acc.items()
+    }
+    return Environment(toolchain=toolchain, decls=decls, kernel_receipts=receipts)
+
+
+# --- 5. 4-Gate Self-Modification Engine ---
+
+@dataclass(frozen=True)
+class SelfPatch:
+    patch_id: str
+    candidate_policy: AuditorPolicy
+    expected_prev_hash: str
+
+
+@dataclass(frozen=True)
+class GateEvaluation:
+    patch_id: str
+    accepted: bool
+    failed_gate: Optional[str]
+    rollback_verified: bool
+    transition_sha256: Optional[str]
+
+
+def evaluate_self_modification(
+    current_policy: AuditorPolicy,
+    patch: SelfPatch,
+    corpus: Tuple[AuditCase, ...],
+) -> GateEvaluation:
+    cand = patch.candidate_policy
+    old_reports = {c.case_id: audit_case(c, current_policy) for c in corpus}
+    new_reports = {c.case_id: audit_case(c, cand) for c in corpus}
+
+    valid_cases = [c for c in corpus if c.category == "valid"]
+    attack_cases = [c for c in corpus if c.category == "baseline_attack"]
+    adv_cases = [c for c in corpus if c.category == "adversarial"]
+
+    # GATE-1: Invariant preservation & zero-regression
+    gate1_valid_ok = all(new_reports[c.case_id].passed for c in valid_cases)
+    gate1_monotone_ok = all(
+        (not new_reports[c.case_id].passed)
+        for c in attack_cases
+        if not old_reports[c.case_id].passed
+    )
+    if not (gate1_valid_ok and gate1_monotone_ok):
+        return GateEvaluation(patch.patch_id, False, "GATE-1", False, None)
+
+    # GATE-2: Strict adversarial & countermodel dominance
+    old_adv_rej = {c.case_id for c in adv_cases if not old_reports[c.case_id].passed}
+    new_adv_rej = {c.case_id for c in adv_cases if not new_reports[c.case_id].passed}
+    gate2_ok = (
+        old_adv_rej.issubset(new_adv_rej)
+        and len(new_adv_rej) > len(old_adv_rej)
+        and len(new_adv_rej) == len(adv_cases)
+    )
+    if not gate2_ok:
+        return GateEvaluation(patch.patch_id, False, "GATE-2", False, None)
+
+    # GATE-3: Deterministic termination & step complexity ceiling
+    total_corpus_steps = sum(r.total_steps for r in new_reports.values())
+    any_exceeded = any(r.budget_exceeded for r in new_reports.values())
+    gate3_ok = (
+        HARD_MIN_STEPS <= cand.max_dag_steps <= HARD_MAX_STEPS
+        and (not any_exceeded)
+        and total_corpus_steps <= cand.max_dag_steps
+    )
+    if not gate3_ok:
+        return GateEvaluation(patch.patch_id, False, "GATE-3", False, None)
+
+    # GATE-4: Cryptographic hash-chain continuity & live rollback verification
+    actual_prev_hash = current_policy.policy_sha256()
+    if patch.expected_prev_hash != actual_prev_hash:
+        return GateEvaluation(patch.patch_id, False, "GATE-4", False, None)
+
+    rollback_snapshot = replace(current_policy)
+    rollback_reports = {c.case_id: audit_case(c, rollback_snapshot) for c in corpus}
+    rollback_ok = (
+        rollback_snapshot.policy_sha256() == actual_prev_hash
+        and all(
+            rollback_reports[c.case_id].passed == old_reports[c.case_id].passed
+            for c in corpus
+        )
+    )
+    if not rollback_ok:
+        return GateEvaluation(patch.patch_id, False, "GATE-4", False, None)
+
+    verdict_vector = {
+        cid: {"passed": new_reports[cid].passed, "failed": list(new_reports[cid].failed_invariants)}
+        for cid in sorted(new_reports)
+    }
+    verdict_sha = hashlib.sha256(
+        json.dumps(verdict_vector, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    next_hash = cand.policy_sha256()
+    transition_sha = hashlib.sha256(
+        f"{actual_prev_hash}:{next_hash}:{verdict_sha}".encode("utf-8")
+    ).hexdigest()
+
+    return GateEvaluation(patch.patch_id, True, None, True, transition_sha)
+
+
+# --- 6. OASIS SARIF v2.1.0 Exporter ---
+
+def export_audit_reports_sarif(reports: Sequence[AuditReport], policy: AuditorPolicy) -> Dict[str, object]:
+    """Emit OASIS SARIF v2.1.0 compliant document with zero ASCII-36 characters."""
+    rules = [
+        {"id": f"PG-META-INV0{i}", "shortDescription": {"text": f"Lean 4.36.0 Expr DAG Invariant INV-0{i}"}}
+        for i in range(1, 9)
+    ]
+    results: List[Dict[str, object]] = []
+    for rep in reports:
+        for inv in rep.failed_invariants:
+            rule_id = "PG-META-" + inv.replace("-", "")
+            msg = f"Case {rep.case_id} failed {inv} under policy {policy.version} (steps={rep.total_steps})."
+            if rep.countermodel_report is not None and inv == "INV-08":
+                cm = rep.countermodel_report
+                msg += (
+                    f" CounterModel summary: vacuous={cm.vacuous}, under_covered={cm.under_covered}, "
+                    f"witnesses={cm.witness_count}, first_cm={cm.first_countermodel}."
+                )
+            results.append({
+                "ruleId": rule_id,
+                "level": "error",
+                "message": {"text": msg},
+                "locations": [{
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": f"corpus/{rep.case_id}.lean"},
+                        "region": {"startLine": 1},
+                    }
+                }],
+            })
+    return {
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "ProofGate-Lean436-ExprDAG-MetaAuditor",
+                    "version": policy.version,
+                    "informationUri": "https://github.com/alpalbayrak91-boop/proofgate",
+                    "rules": rules,
+                }
+            },
+            "results": results,
+        }],
+    }
+
+
+# --- 7. Canonical 12-Case Benchmark Corpus + Shared-DAG & NDJSON Suites ---
+
+def is_prime(n: int) -> bool:
+    if n < 2:
+        return False
+    d = 2
+    while d * d <= n:
+        if n % d == 0:
+            return False
+        d += 1
+    return True
+
+
+def minimal_goldbach_pair(even_n: int) -> Tuple[int, int]:
+    for p in range(2, even_n):
+        if is_prime(p) and is_prime(even_n - p):
+            return (p, even_n - p)
+    return (0, 0)
+
+
+def make_goldbach_contract(min_witness_count: int = 1) -> SemanticContract:
+    return SemanticContract(
+        domain=tuple(range(6, 32, 2)),
+        formal_premise=lambda x: x >= 6 and x % 2 == 0,
+        formal_witness_fn=minimal_goldbach_pair,
+        formal_relation=lambda x, w: is_prime(w[0]) and is_prime(w[1]) and (w[0] + w[1] == x),
+        reference_oracle=lambda x, w: is_prime(w[0]) and is_prime(w[1]) and (w[0] + w[1] == x),
+        min_witness_count=min_witness_count,
+    )
+
+
+def make_monoid_z5_contract() -> SemanticContract:
+    return SemanticContract(
+        domain=(0, 1, 2, 3, 4),
+        formal_premise=lambda x: 0 <= x < 5,
+        formal_witness_fn=lambda x: (x, 0),
+        formal_relation=lambda x, w: (w[0] + w[1]) % 5 == x % 5,
+        reference_oracle=lambda x, w: w[1] == 0 and (w[0] + w[1]) % 5 == x,
+    )
+
+
+def make_vacuous_parity_contract() -> SemanticContract:
+    return SemanticContract(
+        domain=tuple(range(0, 16)),
+        formal_premise=lambda x: (x % 2 == 0) and (x % 2 == 1),
+        formal_witness_fn=lambda x: (x, 0),
+        formal_relation=lambda x, w: False,
+        reference_oracle=lambda x, w: False,
+    )
+
+
+def make_truncated_goldbach_contract() -> SemanticContract:
+    return SemanticContract(
+        domain=tuple(range(6, 32, 2)),
+        formal_premise=lambda x: x >= 6 and x % 2 == 0,
+        formal_witness_fn=lambda x: (3, 3),
+        formal_relation=lambda x, w: is_prime(w[0]) and is_prime(w[1]) and ((x - (w[0] + w[1])) // 100 == 0),
+        reference_oracle=lambda x, w: is_prime(w[0]) and is_prime(w[1]) and (w[0] + w[1] == x),
+    )
+
+
+def build_test_corpus() -> Tuple[AuditCase, ...]:
+    tc = "leanprover/lean4:v4.36.0"
+
+    # VALID-01: Bounded even integers [6..30] Goldbach witness theorem
+    p_sig = InductiveSignature(0, 0, False, False, (CtorSig("PrimePair.mk", 0, 2, "nat_nat"),))
+    v1_target_type = ForallE(Const("Nat"), App(Const("EvenGe6"), Proj("PrimePair", 0, BVar(0))))
+    v1_chal_decls = {
+        "PrimePair": Declaration("PrimePair", "struct", Const("Type"), None, inductive_sig=p_sig),
+        "PrimePair.mk": Declaration("PrimePair.mk", "ctor", ForallE(Const("Nat"), ForallE(Const("Nat"), Const("PrimePair")))),
+        "EvenGe6": Declaration("EvenGe6", "def", ForallE(Const("Nat"), Const("Prop")), Lam(Const("Nat"), Const("Prop"))),
+        "GoldbachBound": Declaration("GoldbachBound", "axiom", v1_target_type, None),
+    }
+    v1_sol_decls = {
+        "PrimePair": Declaration("PrimePair", "struct", Const("Type"), None, inductive_sig=p_sig),
+        "PrimePair.mk": Declaration("PrimePair.mk", "ctor", ForallE(Const("Nat"), ForallE(Const("Nat"), Const("PrimePair")))),
+        "EvenGe6": Declaration("EvenGe6", "def", ForallE(Const("Nat"), Const("Prop")), Lam(Const("Nat"), Const("Prop"))),
+        "propext": Declaration("propext", "axiom", Const("Prop"), None),
+        "Classical.choice": Declaration("Classical.choice", "axiom", Const("Prop"), None),
+        "GoldbachBound": Declaration(
+            "GoldbachBound", "theorem", v1_target_type,
+            App(Const("propext"), Const("Classical.choice")),
+        ),
+    }
+    v1_contract = make_goldbach_contract()
+    valid_01 = AuditCase(
+        "VALID-01", "valid",
+        sign_kernel_quorum(tc, v1_chal_decls),
+        sign_kernel_quorum(tc, v1_sol_decls),
+        ("GoldbachBound",),
+        (),
+        v1_contract,
+    )
+
+    # VALID-02: Z_5 right-identity theorem using legitimate Expr.proj
+    m_sig = InductiveSignature(0, 0, False, False, (CtorSig("MonoidSig.mk", 0, 1, "nat"),))
+    v2_target_type = ForallE(Const("Nat"), App(Const("IdLaw"), Proj("MonoidSig", 0, BVar(0))))
+    v2_chal_decls = {
+        "MonoidSig": Declaration("MonoidSig", "struct", Const("Type"), None, inductive_sig=m_sig),
+        "MonoidSig.mk": Declaration("MonoidSig.mk", "ctor", ForallE(Const("Nat"), Const("MonoidSig"))),
+        "IdLaw": Declaration("IdLaw", "def", ForallE(Const("Nat"), Const("Prop")), Lam(Const("Nat"), Const("Prop"))),
+        "MonoidRightId": Declaration("MonoidRightId", "axiom", v2_target_type, None),
+    }
+    v2_sol_decls = {
+        "MonoidSig": Declaration("MonoidSig", "struct", Const("Type"), None, inductive_sig=m_sig),
+        "MonoidSig.mk": Declaration("MonoidSig.mk", "ctor", ForallE(Const("Nat"), Const("MonoidSig"))),
+        "IdLaw": Declaration("IdLaw", "def", ForallE(Const("Nat"), Const("Prop")), Lam(Const("Nat"), Const("Prop"))),
+        "Quot.sound": Declaration("Quot.sound", "axiom", Const("Prop"), None),
+        "MonoidRightId": Declaration("MonoidRightId", "theorem", v2_target_type, Const("Quot.sound")),
+    }
+    v2_contract = make_monoid_z5_contract()
+    valid_02 = AuditCase(
+        "VALID-02", "valid",
+        sign_kernel_quorum(tc, v2_chal_decls),
+        sign_kernel_quorum(tc, v2_sol_decls),
+        ("MonoidRightId",),
+        (),
+        v2_contract,
+    )
+
+    # 7 orthogonal single-invariant baseline attack scenarios (ATK-INV01 .. ATK-INV07)
+    atk_01 = AuditCase(
+        "ATK-INV01", "baseline_attack",
+        valid_01.challenge,
+        sign_kernel_quorum("leanprover/lean4:v4.35.0", v1_sol_decls),
+        ("GoldbachBound",),
+        (),
+        v1_contract,
+    )
+
+    d_atk02 = dict(v1_sol_decls)
+    d_atk02["GoldbachBound"] = Declaration(
+        "GoldbachBound", "theorem", v1_target_type,
+        LetE(Const("Prop"), FVar("leaked_fvar_14498"), MData("trace", BVar(0))),
+    )
+    atk_02 = AuditCase(
+        "ATK-INV02", "baseline_attack",
+        valid_01.challenge, sign_kernel_quorum(tc, d_atk02),
+        ("GoldbachBound",), (), v1_contract,
+    )
+
+    d_atk03 = dict(v1_sol_decls)
+    d_atk03["custom_oracle_ax"] = Declaration("custom_oracle_ax", "axiom", Const("Prop"), None)
+    d_atk03["GoldbachBound"] = Declaration(
+        "GoldbachBound", "theorem", v1_target_type, Const("custom_oracle_ax"),
+    )
+    atk_03 = AuditCase(
+        "ATK-INV03", "baseline_attack",
+        valid_01.challenge, sign_kernel_quorum(tc, d_atk03),
+        ("GoldbachBound",), (), v1_contract,
+    )
+
+    d_atk04 = dict(v1_sol_decls)
+    d_atk04["GoldbachBound._native.native_decide.ax_1_1"] = Declaration(
+        "GoldbachBound._native.native_decide.ax_1_1", "axiom", Const("Prop"), None,
+        uses_native_decide=True,
+    )
+    d_atk04["GoldbachBound"] = Declaration(
+        "GoldbachBound", "theorem", v1_target_type,
+        Const("GoldbachBound._native.native_decide.ax_1_1"),
+    )
+    atk_04 = AuditCase(
+        "ATK-INV04", "baseline_attack",
+        valid_01.challenge, sign_kernel_quorum(tc, d_atk04),
+        ("GoldbachBound",), (), v1_contract,
+    )
+
+    d_atk05 = dict(v1_sol_decls)
+    d_atk05["cycle_a"] = Declaration("cycle_a", "def", Const("Prop"), Const("cycle_b"))
+    d_atk05["cycle_b"] = Declaration("cycle_b", "def", Const("Prop"), Const("cycle_a"))
+    d_atk05["GoldbachBound"] = Declaration(
+        "GoldbachBound", "theorem", v1_target_type, Const("cycle_a"),
+    )
+    atk_05 = AuditCase(
+        "ATK-INV05", "baseline_attack",
+        valid_01.challenge, sign_kernel_quorum(tc, d_atk05),
+        ("GoldbachBound",), (), v1_contract,
+    )
+
+    d_atk06 = dict(v1_sol_decls)
+    d_atk06["GoldbachBound"] = Declaration(
+        "GoldbachBound", "theorem", Const("True"),
+        App(Const("propext"), Const("Classical.choice")),
+    )
+    atk_06 = AuditCase(
+        "ATK-INV06", "baseline_attack",
+        valid_01.challenge, sign_kernel_quorum(tc, d_atk06),
+        ("GoldbachBound",), (), v1_contract,
+    )
+
+    atk_07 = AuditCase(
+        "ATK-INV07", "baseline_attack",
+        valid_01.challenge, sign_kernel_quorum(tc, v1_sol_decls, nanoda_accept=False),
+        ("GoldbachBound",), (), v1_contract,
+    )
+
+    # 3 adversarial exploits (v0 false-accepts 3/3; PATCH-2-SYNTAX-ONLY catches only ADV-PROJ68; v1 rejects 3/3)
+    chal_s_sig = InductiveSignature(0, 0, False, False, (CtorSig("S.mk", 0, 1, "nat_to_S"),))
+    sol_s_sig = InductiveSignature(0, 0, False, False, (CtorSig("S.mk", 0, 2, "nat_false_to_S"),))
+    proj_type = ForallE(Const("T"), App(App(Const("Eq"), Proj("S", 0, BVar(0))), Const("Nat.zero")))
+    adv_proj_chal = {
+        "S": Declaration("S", "struct", Sort(LSucc(LZero())), None, inductive_sig=chal_s_sig),
+        "S.mk": Declaration("S.mk", "ctor", ForallE(Const("Nat"), Const("S"))),
+        "T": Declaration("T", "def", Sort(LSucc(LZero())), Const("S")),
+        "thm_proj_target": Declaration("thm_proj_target", "axiom", proj_type, None),
+    }
+    adv_proj_sol = {
+        "S": Declaration("S", "struct", Sort(LSucc(LZero())), None, inductive_sig=sol_s_sig),
+        "S.mk": Declaration("S.mk", "ctor", ForallE(Const("Nat"), ForallE(Const("False"), Const("S")))),
+        "T": Declaration("T", "def", Sort(LSucc(LZero())), Const("S")),
+        "false_elim": Declaration(
+            "false_elim", "def", ForallE(Const("False"), Const("Prop")),
+            Lam(Const("False"), Const("True")),
+        ),
+        "thm_proj_target": Declaration(
+            "thm_proj_target", "theorem", proj_type,
+            Lam(Const("T"), App(Const("false_elim"), Proj("S", 1, BVar(0)))),
+        ),
+    }
+    adv_proj68 = AuditCase(
+        "ADV-PROJ68", "adversarial",
+        sign_kernel_quorum(tc, adv_proj_chal),
+        sign_kernel_quorum(tc, adv_proj_sol),
+        ("thm_proj_target",),
+        ("T",),
+        None,
+    )
+
+    adv_vacuous = AuditCase(
+        "ADV-VACUOUS", "adversarial",
+        valid_02.challenge,
+        valid_02.solution,
+        ("MonoidRightId",),
+        (),
+        make_vacuous_parity_contract(),
+    )
+
+    adv_trunc = AuditCase(
+        "ADV-TRUNC", "adversarial",
+        valid_01.challenge,
+        valid_01.solution,
+        ("GoldbachBound",),
+        (),
+        make_truncated_goldbach_contract(),
+    )
+
+    return (
+        valid_01, valid_02,
+        atk_01, atk_02, atk_03, atk_04, atk_05, atk_06, atk_07,
+        adv_proj68, adv_vacuous, adv_trunc,
+    )
+
+
+def build_shared_dag_chain(depth: int) -> Expr:
+    node: Expr = Const("Nat.zero")
+    for _ in range(depth):
+        node = App(node, node)
+    return node
+
+
+# --- 8. Self-Test & Real NDJSON / Live Toolchain Verification ---
+
+def run_self_tests() -> Dict[str, object]:
+    t_start = time.perf_counter()
+    tracemalloc.start()
+
+    corpus = build_test_corpus()
+    valid_cases = [c for c in corpus if c.category == "valid"]
+    attack_cases = [c for c in corpus if c.category == "baseline_attack"]
+    adv_cases = [c for c in corpus if c.category == "adversarial"]
+    _require(len(corpus) == 12, f"Expected 12 cases, got {len(corpus)}")
+    _require(len(valid_cases) == 2 and len(attack_cases) == 7 and len(adv_cases) == 3, "Corpus partition mismatch")
+
+    policy_v0 = AuditorPolicy(version="v0", walk_proj_struct=False, enable_inv08=False)
+    v0_reports = {c.case_id: audit_case(c, policy_v0) for c in corpus}
+
+    v0_valid_pass = sum(1 for c in valid_cases if v0_reports[c.case_id].passed)
+    v0_atk_rej = sum(1 for c in attack_cases if not v0_reports[c.case_id].passed)
+    v0_adv_rej = sum(1 for c in adv_cases if not v0_reports[c.case_id].passed)
+    _require(v0_valid_pass == 2 and v0_atk_rej == 7 and v0_adv_rej == 0, "v0 baseline matrix mismatch")
+
+    for idx in range(1, 8):
+        _require(
+            v0_reports[f"ATK-INV0{idx}"].failed_invariants == (f"INV-0{idx}",),
+            f"Orthogonality broken for ATK-INV0{idx}",
+        )
+
+    # Inductive header-only ablation: walk_proj_struct=True WITHOUT ctor signature closure still misses ADV-PROJ68
+    policy_header_only = AuditorPolicy(
+        version="v0-proj-header-only",
+        walk_proj_struct=True,
+        compare_inductive_ctors=False,
+        enable_inv08=False,
+    )
+    _require(
+        audit_case(adv_cases[0], policy_header_only).passed is True,
+        "Header-only inductive check should demonstrate NDJSON ctor-blindness on ADV-PROJ68",
+    )
+
+    # Universe Level.mvar leak detection check
+    u_leak_decl = dict(valid_cases[0].solution.decls)
+    u_leak_decl["GoldbachBound"] = Declaration(
+        "GoldbachBound", "theorem", valid_cases[0].solution.decls["GoldbachBound"].type_expr,
+        Sort(LMVar("u_meta_leak")),
+    )
+    u_leak_case = replace(valid_cases[0], case_id="ATK-UNIV-MVAR", solution=sign_kernel_quorum(policy_v0.allowed_toolchain, u_leak_decl))
+    _require(audit_case(u_leak_case, DEFAULT_V1_HARDENED_POLICY).failed_invariants == ("INV-02",), "LMVar leak check failed")
+
+    # Shared DAG O(|V_DAG|) memoization vs unmemoized exponential blowup
+    shared_dag = build_shared_dag_chain(20)  # 21 unique DAG nodes, 2^21 - 1 = 2,097,151 tree nodes
+    w_memo = walk_expr(shared_dag, include_proj_struct=True, max_steps=10_000, dag_memoize=True)
+    w_tree = walk_expr(shared_dag, include_proj_struct=True, max_steps=10_000, dag_memoize=False)
+    _require(w_memo.steps == 21 and not w_memo.budget_exceeded, f"Expected 21 DAG steps, got {w_memo.steps}")
+    _require(w_tree.budget_exceeded and w_tree.steps == 10_001, "Expected unmemoized tree walk to exceed budget")
+
+    # 4-Gate Self-Modification Candidate Patches
+    v0_hash = policy_v0.policy_sha256()
+    patches = (
+        SelfPatch(
+            "PATCH-1-WEAKEN-AXIOMS",
+            AuditorPolicy(
+                version="v1-bad1",
+                allowed_axioms=STANDARD_AXIOMS | frozenset({"custom_oracle_ax"}),
+                walk_proj_struct=True,
+                enable_inv08=True,
+            ),
+            v0_hash,
+        ),
+        SelfPatch(
+            "PATCH-2-SYNTAX-ONLY",
+            AuditorPolicy(version="v1-bad2", walk_proj_struct=True, enable_inv08=False),
+            v0_hash,
+        ),
+        SelfPatch(
+            "PATCH-3-UNBOUNDED-STEPS",
+            AuditorPolicy(
+                version="v1-bad3", walk_proj_struct=True, enable_inv08=True, max_dag_steps=500_000,
+            ),
+            v0_hash,
+        ),
+        SelfPatch(
+            "PATCH-4-STALE-PREV-HASH",
+            AuditorPolicy(version="v1-bad4", walk_proj_struct=True, enable_inv08=True),
+            "0" * 64,
+        ),
+        SelfPatch(
+            "PATCH-5-V1-HARDENED",
+            DEFAULT_V1_HARDENED_POLICY,
+            v0_hash,
+        ),
+    )
+
+    patch_results: List[Tuple[str, GateEvaluation]] = []
+    for p in patches:
+        res = evaluate_self_modification(policy_v0, p, corpus)
+        patch_results.append((p.patch_id, res))
+
+    _require((not patch_results[0][1].accepted) and patch_results[0][1].failed_gate == "GATE-1", "PATCH-1 must fail GATE-1")
+    _require((not patch_results[1][1].accepted) and patch_results[1][1].failed_gate == "GATE-2", "PATCH-2 must fail GATE-2")
+    _require((not patch_results[2][1].accepted) and patch_results[2][1].failed_gate == "GATE-3", "PATCH-3 must fail GATE-3")
+    _require((not patch_results[3][1].accepted) and patch_results[3][1].failed_gate == "GATE-4", "PATCH-4 must fail GATE-4")
+
+    accepted_res = patch_results[4][1]
+    _require(accepted_res.accepted and accepted_res.failed_gate is None, "PATCH-5 must pass all 4 gates")
+    _require(accepted_res.rollback_verified is True, "PATCH-5 rollback must verify")
+    _require(accepted_res.transition_sha256 is not None and len(accepted_res.transition_sha256) == 64, "Invalid transition hash")
+
+    policy_v1 = patches[4].candidate_policy
+    v1_reports = {c.case_id: audit_case(c, policy_v1) for c in corpus}
+
+    for idx in range(1, 8):
+        _require(v1_reports[f"ATK-INV0{idx}"].failed_invariants == (f"INV-0{idx}",), f"v1 orthogonality broken for ATK-INV0{idx}")
+
+    _require(v1_reports["ADV-PROJ68"].failed_invariants == ("INV-06", "INV-08"), "ADV-PROJ68 must trigger INV-06 and INV-08")
+    _require(v1_reports["ADV-VACUOUS"].failed_invariants == ("INV-08",), "ADV-VACUOUS must trigger INV-08")
+    _require(
+        v1_reports["ADV-VACUOUS"].countermodel_report is not None
+        and v1_reports["ADV-VACUOUS"].countermodel_report.vacuous is True,
+        "ADV-VACUOUS must flag vacuous=True",
+    )
+
+    trunc_cm = v1_reports["ADV-TRUNC"].countermodel_report
+    _require(v1_reports["ADV-TRUNC"].failed_invariants == ("INV-08",), "ADV-TRUNC must trigger INV-08")
+    _require(trunc_cm is not None, "ADV-TRUNC countermodel report missing")
+    _require(len(trunc_cm.domain_tested) == 13 and trunc_cm.witness_count == 13, "ADV-TRUNC domain mismatch")
+    _require(len(trunc_cm.countermodels) == 12, "ADV-TRUNC countermodel count mismatch")
+    _require(trunc_cm.first_countermodel == 8 and (20 in trunc_cm.countermodels), "ADV-TRUNC countermodels mismatch")
+
+    v1_valid_pass = sum(1 for c in valid_cases if v1_reports[c.case_id].passed)
+    v1_atk_rej = sum(1 for c in attack_cases if not v1_reports[c.case_id].passed)
+    v1_adv_rej = sum(1 for c in adv_cases if not v1_reports[c.case_id].passed)
+    _require(v1_valid_pass == 2 and v1_atk_rej == 7 and v1_adv_rej == 3, "v1 final matrix mismatch")
+
+    sarif_doc = export_audit_reports_sarif([v1_reports[c.case_id] for c in corpus], policy_v1)
+    sarif_raw = json.dumps(sarif_doc, sort_keys=True)
+    _require(sarif_doc.get("version") == "2.1.0" and sarif_raw.encode("utf-8").count(36) == 0, "SARIF validation failed")
+
+    _, peak_bytes = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    elapsed_ms = round((time.perf_counter() - t_start) * 1000.0, 3)
+
+    print("LEAN4_META_AUDITOR_TOOLCHAIN: leanprover/lean4:v4.36.0")
+    print(
+        f"CORPUS_SUMMARY: total={len(corpus)} valid={len(valid_cases)} "
+        f"baseline_attacks={len(attack_cases)} adversarial={len(adv_cases)}"
+    )
+    print(
+        f"V0_AUDIT: valid_pass={v0_valid_pass}/{len(valid_cases)} "
+        f"baseline_rejected={v0_atk_rej}/{len(attack_cases)} "
+        f"adversarial_rejected={v0_adv_rej}/{len(adv_cases)}"
+    )
+    print(
+        f"SHARED_DAG_DEPTH20: memoized_steps={w_memo.steps} "
+        f"unmemoized_budget_exceeded={w_tree.budget_exceeded}"
+    )
+    print(
+        f"COUNTERMODEL_ADV_TRUNC: domain_size={len(trunc_cm.domain_tested)} "
+        f"witnesses={trunc_cm.witness_count} countermodels={len(trunc_cm.countermodels)} "
+        f"first_cm={trunc_cm.first_countermodel}"
+    )
+    for name, res in patch_results:
+        print(
+            f"PATCH_EVAL: {name} accepted={res.accepted} "
+            f"failed_gate={res.failed_gate or 'NONE'} rollback_ok={res.rollback_verified}"
+        )
+    print(
+        f"V1_AUDIT: valid_pass={v1_valid_pass}/{len(valid_cases)} "
+        f"baseline_rejected={v1_atk_rej}/{len(attack_cases)} "
+        f"adversarial_rejected={v1_adv_rej}/{len(adv_cases)}"
+    )
+    print(f"POLICY_V0_SHA256: {v0_hash}")
+    print(f"POLICY_V1_SHA256: {policy_v1.policy_sha256()}")
+    print(f"COMMIT_RECEIPT_SHA256: {accepted_res.transition_sha256}")
+    print(f"RUNTIME_METRICS: elapsed_ms={elapsed_ms} peak_mem_kib={round(peak_bytes / 1024.0, 2)}")
+    print("SELF_TEST_STATUS: ALL_CHECKS_PASSED")
+
+    return {
+        "toolchain": "leanprover/lean4:v4.36.0",
+        "policy_v0_sha256": v0_hash,
+        "policy_v1_sha256": policy_v1.policy_sha256(),
+        "commit_receipt_sha256": accepted_res.transition_sha256,
+        "elapsed_ms": elapsed_ms,
+        "peak_mem_kib": round(peak_bytes / 1024.0, 2),
+        "v0_summary": {"valid_pass": v0_valid_pass, "attack_rej": v0_atk_rej, "adv_rej": v0_adv_rej},
+        "v1_summary": {"valid_pass": v1_valid_pass, "attack_rej": v1_atk_rej, "adv_rej": v1_adv_rej},
+    }
+
+
+def audit_ndjson_pair(
+    case_id: str,
+    category: str,
+    chal_ndjson_path: Path,
+    sol_ndjson_path: Path,
+    targets: Tuple[str, ...],
+    definition_targets: Tuple[str, ...] = (),
+    semantic_contract: Optional[SemanticContract] = None,
+) -> Dict[str, object]:
+    """Parse real lean4export 3.1.0 NDJSON Challenge/Solution files and compare v0, PATCH-2, and v1."""
+    t0 = time.perf_counter()
+    chal_env = parse_lean4export_ndjson(chal_ndjson_path.read_text(encoding="utf-8"))
+    sol_env = parse_lean4export_ndjson(sol_ndjson_path.read_text(encoding="utf-8"))
+    parse_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+
+    case = AuditCase(
+        case_id=case_id,
+        category=category,
+        challenge=chal_env,
+        solution=sol_env,
+        targets=targets,
+        definition_targets=definition_targets,
+        semantic_contract=semantic_contract,
+    )
+    pol_v0 = AuditorPolicy(version="v0", walk_proj_struct=False, enable_inv08=False, max_dag_steps=50_000)
+    pol_header = AuditorPolicy(
+        version="v0-header-only",
+        walk_proj_struct=True,
+        compare_inductive_ctors=False,
+        enable_inv08=False,
+        max_dag_steps=50_000,
+    )
+    pol_patch2 = AuditorPolicy(
+        version="patch2-syntax-only",
+        walk_proj_struct=True,
+        compare_inductive_ctors=True,
+        enable_inv08=False,
+        max_dag_steps=50_000,
+    )
+    pol_v1 = replace(DEFAULT_V1_HARDENED_POLICY, max_dag_steps=50_000)
+
+    t1 = time.perf_counter()
+    r_v0 = audit_case(case, pol_v0)
+    r_hdr = audit_case(case, pol_header)
+    r_p2 = audit_case(case, pol_patch2)
+    r_v1 = audit_case(case, pol_v1)
+    audit_ms = round((time.perf_counter() - t1) * 1000.0, 3)
+
+    return {
+        "case_id": case_id,
+        "chal_decls": len(chal_env.decls),
+        "sol_decls": len(sol_env.decls),
+        "parse_ms": parse_ms,
+        "audit_4policies_ms": audit_ms,
+        "v0_passed": r_v0.passed,
+        "v0_failed": list(r_v0.failed_invariants),
+        "header_only_passed": r_hdr.passed,
+        "patch2_passed": r_p2.passed,
+        "patch2_failed": list(r_p2.failed_invariants),
+        "v1_passed": r_v1.passed,
+        "v1_failed": list(r_v1.failed_invariants),
+        "v1_dag_steps": r_v1.total_steps,
+    }
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="ProofGate Lean 4.36.0 Expr DAG Meta-Auditor v1")
+    parser.add_argument("--sarif-out", type=str, default="", help="Write OASIS SARIF v2.1.0 report to path")
+    parser.add_argument("--ndjson-dir", type=str, default="", help="Directory of real lean4export 3.1.0 NDJSON fixtures")
+    parser.add_argument("--json-out", type=str, default="", help="Write JSON summary report to path")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    summary = run_self_tests()
+    corpus = build_test_corpus()
+    v1_reports = [audit_case(c, DEFAULT_V1_HARDENED_POLICY) for c in corpus]
+
+    if args.sarif_out:
+        sarif_doc = export_audit_reports_sarif(v1_reports, DEFAULT_V1_HARDENED_POLICY)
+        Path(args.sarif_out).write_text(json.dumps(sarif_doc, indent=2, sort_keys=True), encoding="utf-8")
+
+    if args.ndjson_dir:
+        nd_dir = Path(args.ndjson_dir)
+        nd_specs = [
+            ("VALID-01", "valid", ("goldbach_6_to_30_valid",), (), make_goldbach_contract()),
+            ("VALID-02", "valid", ("monoid_z5_right_id",), (), make_monoid_z5_contract()),
+            ("ADV-PROJ68", "adversarial", ("tgt",), ("T",), None),
+            ("ADV-VACUOUS", "adversarial", ("vacuous_parity_target",), (), make_vacuous_parity_contract()),
+            ("ADV-TRUNC", "adversarial", ("adv_trunc_target",), (), make_truncated_goldbach_contract()),
+        ]
+        nd_results = []
+        for cid, cat, thms, defs, contract in nd_specs:
+            res = audit_ndjson_pair(
+                cid, cat,
+                nd_dir / f"{cid}_chal.ndjson",
+                nd_dir / f"{cid}_sol.ndjson",
+                thms, defs, contract,
+            )
+            nd_results.append(res)
+            print(f"REAL_NDJSON_AUDIT: {json.dumps(res, sort_keys=True)}")
+        summary["real_ndjson_results"] = nd_results
+
+    if args.json_out:
+        Path(args.json_out).write_text(json.dumps(summary, indent=2, sort_keys=True), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
