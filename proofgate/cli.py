@@ -1529,6 +1529,21 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_mv21.add_argument("--receipt-out", type=pathlib.Path, default=None, help="Optional RFC 8785 JCS SHA-256 receipt output path")
     p_mv21.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_edag = sub.add_parser(
+        "check-expr-dag-meta",
+        aliases=["expr-dag-meta-audit", "expr-dag-meta"],
+        help="Audit Lean 4.36.0 lean4export v3.1.0 Expr DAG Challenge/Solution pairs via Meta-Auditor v1.2 (INV-01..08, finite countermodels & OASIS SARIF v2.1.0)",
+    )
+    p_edag.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional solution NDJSON path (when paired with --challenge-ndjson)")
+    p_edag.add_argument("--challenge-ndjson", type=pathlib.Path, default=None, help="Challenge lean4export v3.1.0 NDJSON file path")
+    p_edag.add_argument("--solution-ndjson", type=pathlib.Path, default=None, help="Solution lean4export v3.1.0 NDJSON file path")
+    p_edag.add_argument("--target", dest="edag_targets", action="append", default=[], help="Target theorem declaration name (repeatable)")
+    p_edag.add_argument("--def-target", dest="edag_def_targets", action="append", default=[], help="Optional definition hole declaration name (repeatable)")
+    p_edag.add_argument("--self-test", dest="edag_self_test", action="store_true", help="Run deterministic 12-case Expr DAG Meta-Auditor v1.2 self-test")
+    p_edag.add_argument("--adversarial-demo", dest="edag_adv_demo", action="store_true", help="Run 7-case v1.2 adversarial exploit suite returning exit code 1")
+    p_edag.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
+    p_edag.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     p_lds = sub.add_parser(
         "check-lean-deadend",
         aliases=["scan-lean-deadend", "lean-deadend"],
@@ -4335,6 +4350,128 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(mv21_rep, indent=2, ensure_ascii=False, allow_nan=False)))
         return 0 if mv21_rep.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-expr-dag-meta", "expr-dag-meta-audit", "expr-dag-meta"):
+        from dataclasses import replace as _edag_replace
+        from .lean4_expr_dag_meta_auditor import (
+            AuditCase as _EdagCase,
+            DEFAULT_V1_HARDENED_POLICY as _EDAG_V1_POLICY,
+            audit_case as _edag_audit_case,
+            build_test_corpus as _edag_build_corpus,
+            build_v12_adversarial_cases as _edag_build_v12_adv,
+            export_audit_reports_sarif as _edag_export_sarif,
+            parse_lean4export_ndjson as _edag_parse_ndjson,
+            run_self_tests as _edag_run_self_tests,
+        )
+        import io as _edag_io
+        from contextlib import redirect_stdout as _edag_redirect
+
+        sol_nd = args.solution_ndjson if args.solution_ndjson is not None else args.path
+        chal_nd = args.challenge_ndjson
+
+        if args.edag_adv_demo:
+            adv_cases = _edag_build_v12_adv()
+            adv_reps = [_edag_audit_case(c, _EDAG_V1_POLICY) for c in adv_cases]
+            all_rejected = all(not r.passed for r in adv_reps)
+            edag_payload = {
+                "verdict": "REJECT",
+                "engine": "ProofGate-Lean436-ExprDAG-MetaAuditor-v1.2",
+                "mode": "adversarial_demo",
+                "total_adversarial": len(adv_reps),
+                "rejected_count": sum(1 for r in adv_reps if not r.passed),
+                "all_exploits_blocked": all_rejected,
+                "cases": [
+                    {"case_id": r.case_id, "passed": r.passed, "failed_invariants": list(r.failed_invariants), "steps": r.total_steps}
+                    for r in adv_reps
+                ],
+            }
+            edag_sarif = _edag_export_sarif(adv_reps, _EDAG_V1_POLICY)
+            edag_rc = 1
+        elif args.edag_self_test or (chal_nd is None and sol_nd is None):
+            buf = _edag_io.StringIO()
+            with _edag_redirect(buf):
+                st_summary = _edag_run_self_tests()
+            corpus = _edag_build_corpus()
+            c_reps = [_edag_audit_case(c, _EDAG_V1_POLICY) for c in corpus]
+            v12_adv = _edag_build_v12_adv()
+            v12_adv_reps = [_edag_audit_case(c, _EDAG_V1_POLICY) for c in v12_adv]
+            v12_all_blocked = all(not r.passed for r in v12_adv_reps)
+            edag_ok = (
+                st_summary.get("v1_summary", {}).get("valid_pass") == 2
+                and st_summary.get("v1_summary", {}).get("attack_rej") == 7
+                and st_summary.get("v1_summary", {}).get("adv_rej") == 3
+                and v12_all_blocked
+            )
+            edag_payload = {
+                "verdict": "ACCEPT" if edag_ok else "REJECT",
+                "engine": "ProofGate-Lean436-ExprDAG-MetaAuditor-v1.2",
+                "mode": "self_test",
+                "v12_adversarial_blocked": sum(1 for r in v12_adv_reps if not r.passed),
+                "v12_adversarial_total": len(v12_adv_reps),
+                **st_summary,
+            }
+            edag_sarif = _edag_export_sarif(c_reps, _EDAG_V1_POLICY)
+            edag_rc = 0 if edag_ok else 1
+        else:
+            if chal_nd is None or sol_nd is None:
+                return _emit_cli_error(
+                    "REJECT_EXPR_DAG_META_MISSING_PAIR",
+                    "Both --challenge-ndjson and --solution-ndjson (or positional solution path) are required",
+                    fmt=args.format,
+                    artifact_uri=str(sol_nd or chal_nd or "ndjson"),
+                    suite_name="ProofGate.ExprDagMetaAuditorV12",
+                    sarif_out=args.sarif_out,
+                )
+            targets_tuple = tuple(args.edag_targets) if args.edag_targets else ("tgt",)
+            def_targets_tuple = tuple(args.edag_def_targets)
+            try:
+                c_env = _edag_parse_ndjson(chal_nd.read_text(encoding="utf-8"))
+                s_env = _edag_parse_ndjson(sol_nd.read_text(encoding="utf-8"))
+                pair_pol = _edag_replace(_EDAG_V1_POLICY, max_dag_steps=50_000)
+                pair_rep = _edag_audit_case(
+                    _EdagCase(
+                        case_id=sol_nd.stem,
+                        category="ndjson_pair",
+                        challenge=c_env,
+                        solution=s_env,
+                        targets=targets_tuple,
+                        definition_targets=def_targets_tuple,
+                    ),
+                    pair_pol,
+                )
+            except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_EXPR_DAG_META_INVALID_NDJSON",
+                    str(exc),
+                    fmt=args.format,
+                    artifact_uri=sol_nd.name,
+                    suite_name="ProofGate.ExprDagMetaAuditorV12",
+                    sarif_out=args.sarif_out,
+                )
+            edag_payload = {
+                "verdict": "ACCEPT" if pair_rep.passed else "REJECT",
+                "engine": "ProofGate-Lean436-ExprDAG-MetaAuditor-v1.2",
+                "case_id": pair_rep.case_id,
+                "passed": pair_rep.passed,
+                "failed_invariants": list(pair_rep.failed_invariants),
+                "invariant_results": dict(pair_rep.invariant_results),
+                "total_steps": pair_rep.total_steps,
+                "budget_exceeded": pair_rep.budget_exceeded,
+            }
+            edag_sarif = _edag_export_sarif([pair_rep], pair_pol)
+            edag_rc = 0 if pair_rep.passed else 1
+
+        edag_sarif_txt = _strip_chr36(json.dumps(edag_sarif, indent=2, ensure_ascii=False, allow_nan=False))
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(edag_sarif_txt + chr(10), encoding="utf-8")
+        if args.format == "sarif":
+            print(edag_sarif_txt)
+        elif args.format == "junit":
+            print(_strip_chr36(export_junit_xml(edag_payload, suite_name="ProofGate.ExprDagMetaAuditorV12")))
+        else:
+            print(_strip_chr36(json.dumps(edag_payload, indent=2, ensure_ascii=False, allow_nan=False)))
+        return edag_rc
 
     if args.cmd in ("check-lean-deadend", "scan-lean-deadend", "lean-deadend"):
         from .lean_deadend_scanner import (

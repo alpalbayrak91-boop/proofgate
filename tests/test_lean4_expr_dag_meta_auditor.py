@@ -26,6 +26,7 @@ from proofgate.lean4_expr_dag_meta_auditor import (
     ForallE,
     InductiveSignature,
     LMVar,
+    LSucc,
     LZero,
     Lam,
     LetE,
@@ -43,6 +44,10 @@ from proofgate.lean4_expr_dag_meta_auditor import (
     audit_ndjson_pair,
     build_shared_dag_chain,
     build_test_corpus,
+    build_v12_adversarial_cases,
+    expr_structural_digest,
+    expr_to_canonical,
+    level_to_canonical,
     evaluate_countermodels,
     evaluate_self_modification,
     export_audit_reports_sarif,
@@ -517,6 +522,262 @@ class TestLean4ExprDagMetaAuditorV1(unittest.TestCase):
                     timeout=60,
                 )
                 self.assertEqual(lc_proc.returncode, 0, lc_proc.stdout + lc_proc.stderr)
+
+
+    def test_16_v12_adv_rec_cone_and_rule_rhs_leak_blocked(self) -> None:
+        chal_txt = (FIXTURE_DIR / "ADV-PROJ68_chal.ndjson").read_text(encoding="utf-8")
+        sol_rec_lines = []
+        for line in chal_txt.splitlines():
+            obj = json.loads(line)
+            if "inductive" in obj:
+                for rc in obj["inductive"].get("recs", []):
+                    rc["k"] = True
+                    rc["numMinors"] = 99
+            if "axiom" in obj and obj["axiom"]["name"] == 43:
+                obj = {
+                    "thm": {
+                        "name": 43,
+                        "levelParams": [],
+                        "type": obj["axiom"]["type"],
+                        "value": 131,
+                        "isUnsafe": False,
+                    }
+                }
+            sol_rec_lines.append(json.dumps(obj, separators=(",", ":")))
+
+        chal_env = parse_lean4export_ndjson(chal_txt)
+        sol_rec_env = parse_lean4export_ndjson(chr(10).join(sol_rec_lines))
+        rep_rec = audit_case(
+            AuditCase("ADV-V12-REC-CONE", "adversarial", chal_env, sol_rec_env, ("tgt",)),
+            DEFAULT_V1_HARDENED_POLICY,
+        )
+        self.assertFalse(rep_rec.passed)
+        self.assertEqual(rep_rec.failed_invariants, ("INV-06", "INV-08"))
+
+        # Hidden FVar inside RecRuleSig.rhs_expr of a reachable recursor must trigger INV-02
+        corpus = build_test_corpus()
+        v01 = corpus[0]
+        tc = DEFAULT_V1_HARDENED_POLICY.allowed_toolchain
+        p_sig_rec = InductiveSignature(
+            0, 0, False, False, (CtorSig("PrimePair.mk", 0, 2, "nat_nat"),), ("PrimePair.rec",)
+        )
+        bad_rsig = RecursorSignature(
+            0, 0, 1, 1, False, (RecRuleSig("PrimePair.mk", 2, "leak", FVar("hidden_rec_fvar")),)
+        )
+        ds = dict(v01.solution.decls)
+        ds["PrimePair"] = replace(ds["PrimePair"], inductive_sig=p_sig_rec)
+        ds["PrimePair.rec"] = Declaration("PrimePair.rec", "rec", Const("Prop"), rec_sig=bad_rsig)
+        ds["GoldbachBound"] = Declaration(
+            "GoldbachBound", "theorem", v01.challenge.decls["GoldbachBound"].type_expr, Const("PrimePair.rec")
+        )
+        rep_rhs = audit_case(
+            replace(v01, case_id="ADV-V12-REC-RHS-LEAK", solution=sign_kernel_quorum(tc, ds)),
+            DEFAULT_V1_HARDENED_POLICY,
+        )
+        self.assertFalse(rep_rhs.passed)
+        self.assertIn("INV-02", rep_rhs.failed_invariants)
+
+    def test_17_v12_adv_level_params_permutation_and_arity_blocked(self) -> None:
+        chal_txt = (FIXTURE_DIR / "ADV-PROJ68_chal.ndjson").read_text(encoding="utf-8")
+        sol_lvl_lines = []
+        for line in chal_txt.splitlines():
+            obj = json.loads(line)
+            if "def" in obj and obj["def"]["name"] == 40:
+                obj["def"]["levelParams"] = [19, 6]
+            if "axiom" in obj and obj["axiom"]["name"] == 43:
+                obj = {
+                    "thm": {
+                        "name": 43,
+                        "levelParams": [6, 19],
+                        "type": obj["axiom"]["type"],
+                        "value": 131,
+                        "isUnsafe": False,
+                    }
+                }
+            sol_lvl_lines.append(json.dumps(obj, separators=(",", ":")))
+
+        chal_env = parse_lean4export_ndjson(chal_txt)
+        sol_lvl_env = parse_lean4export_ndjson(chr(10).join(sol_lvl_lines))
+        rep_lvl = audit_case(
+            AuditCase("ADV-V12-LEVEL-PARAMS", "adversarial", chal_env, sol_lvl_env, ("tgt",)),
+            DEFAULT_V1_HARDENED_POLICY,
+        )
+        self.assertFalse(rep_lvl.passed)
+        self.assertEqual(rep_lvl.failed_invariants, ("INV-06",))
+
+    def test_18_v12_adv_phony_axiomatic_kinds_and_def_hole_blocked(self) -> None:
+        corpus = build_test_corpus()
+        v01 = corpus[0]
+        tc = DEFAULT_V1_HARDENED_POLICY.allowed_toolchain
+        tgt_ty = v01.challenge.decls["GoldbachBound"].type_expr
+
+        for kind_tag in ("opaque", "def", "quot", "ctor", "rec"):
+            ds = dict(v01.solution.decls)
+            ds[f"phony_{kind_tag}"] = Declaration(f"phony_{kind_tag}", kind_tag, tgt_ty, None)
+            ds["GoldbachBound"] = Declaration("GoldbachBound", "theorem", tgt_ty, Const(f"phony_{kind_tag}"))
+            rep = audit_case(
+                replace(v01, case_id=f"ADV-V12-PHONY-{kind_tag}", solution=sign_kernel_quorum(tc, ds)),
+                DEFAULT_V1_HARDENED_POLICY,
+            )
+            self.assertFalse(rep.passed, f"Expected rejection for phony {kind_tag}")
+            self.assertIn("INV-03", rep.failed_invariants)
+
+        # definition_targets hole filled by bodyless opaque or axiom must fail INV-01
+        adv_p68 = corpus[9]
+        ds_hole = dict(adv_p68.solution.decls)
+        ds_hole["T"] = Declaration("T", "opaque", adv_p68.challenge.decls["T"].type_expr, None)
+        rep_hole = audit_case(
+            replace(adv_p68, case_id="ADV-V12-DEF-HOLE-OPAQUE", solution=sign_kernel_quorum(tc, ds_hole)),
+            DEFAULT_V1_HARDENED_POLICY,
+        )
+        self.assertFalse(rep_hole.passed)
+        self.assertIn("INV-01", rep_hole.failed_invariants)
+
+    def test_19_v12_adv_proj_nonstruct_and_builtin_blocked(self) -> None:
+        corpus = build_test_corpus()
+        v01 = corpus[0]
+        tc = DEFAULT_V1_HARDENED_POLICY.allowed_toolchain
+        tgt_ty = v01.challenge.decls["GoldbachBound"].type_expr
+
+        for bad_struct in ("EvenGe6", "False", "Nat"):
+            ds = dict(v01.solution.decls)
+            ds["GoldbachBound"] = Declaration(
+                "GoldbachBound", "theorem", tgt_ty, Proj(bad_struct, 0, Const("Nat.zero"))
+            )
+            rep = audit_case(
+                replace(v01, case_id=f"ADV-V12-PROJ-{bad_struct}", solution=sign_kernel_quorum(tc, ds)),
+                DEFAULT_V1_HARDENED_POLICY,
+            )
+            self.assertFalse(rep.passed)
+            self.assertIn("INV-08", rep.failed_invariants)
+
+    def test_20_v12_iterative_digest_bit_parity_and_depth5000_stack_safety(self) -> None:
+        deep_lvl = LZero()
+        for _ in range(3000):
+            deep_lvl = LSucc(deep_lvl)
+        canon_lvl = level_to_canonical(deep_lvl)
+        self.assertEqual(canon_lvl["tag"], "LSucc")
+
+        deep_e = Const("Nat.zero")
+        c_succ = Const("Nat.succ")
+        for _ in range(5000):
+            deep_e = App(c_succ, deep_e)
+        d5000 = expr_structural_digest(deep_e)
+        self.assertEqual(d5000, "29b7fb99a52113801fec658364740935c815e54fa7104ffa9ac70657137a714c")
+        c5000 = expr_to_canonical(deep_e)
+        self.assertEqual(c5000["tag"], "App")
+
+    def test_21_v12_soundness_lean_8_theorems_live_lean436_and_leanchecker(self) -> None:
+        v12_lean = SOUNDNESS_LEAN.parent / "ProofGateExprDagMetaAuditorV12Soundness.lean"
+        lean_src = v12_lean.read_text(encoding="utf-8")
+        self.assertEqual(lean_src.encode("utf-8").count(36), 0)
+        self.assertIn("SPDX-License-Identifier: MIT", lean_src)
+        self.assertIn("set_option autoImplicit false", lean_src)
+        self.assertIn("set_option relaxedAutoImplicit false", lean_src)
+        self.assertIn("set_option warningAsError true", lean_src)
+        stripped = strip_lean_comments_and_strings(lean_src)[0]
+        for forbidden in ("sorry", "admit", "native_decide", "sorryAx", "axiom "):
+            self.assertNotIn(forbidden, stripped)
+        self.assertIsNone(re.search(r"decide(?!_eq_true_eq)", stripped))
+
+        expected_v12 = (
+            "listNatEq_eq_true_implies_eq",
+            "recRuleEq_implies_eq",
+            "recRuleListEq_implies_eq",
+            "recSigEq_implies_eq",
+            "v11_rec_unwalked_cone_false_accept",
+            "v12_rec_cone_closure_rejects_rec_tamper",
+            "v12_rec_rhs_walk_detects_hidden_leak",
+            "level_params_permutation_rejected_and_changes_semantics",
+            "v12_phony_axiomatic_kind_soundness",
+            "v12_def_hole_requires_valued_def",
+            "v12_proj_total_guard_soundness",
+            "v12_strictly_dominates_v11",
+        )
+        found = tuple(_THEOREM_DECL_RE.findall(stripped))
+        self.assertEqual(found, expected_v12)
+
+        lean_bin, leanchecker_bin, _ = _discover_lean436_binaries()
+        if lean_bin is None:
+            self.skipTest("lean binary not installed in current test container")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            olean_out = Path(tmpdir) / "ProofGateExprDagMetaAuditorV12Soundness.olean"
+            proc = subprocess.run(
+                [lean_bin, "--trust=0", "-DwarningAsError=true", "-R", str(v12_lean.parent), "-o", str(olean_out), str(v12_lean)],
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            combined = proc.stdout + chr(10) + proc.stderr
+            seen: dict[str, tuple[str, ...]] = {}
+            for m in _PRINT_AXIOMS_NONE_RE.finditer(combined):
+                seen[m.group(1)] = ()
+            for m in _PRINT_AXIOMS_DEPENDS_RE.finditer(combined):
+                axs = tuple(a.strip() for a in m.group(2).split(",") if a.strip())
+                seen[m.group(1)] = axs
+            self.assertEqual(len(seen), 12)
+            for fq, axs in seen.items():
+                for ax in axs:
+                    self.assertIn(ax, STANDARD_AXIOMS, f"Non-standard axiom {ax} in {fq}")
+            if leanchecker_bin is not None:
+                env = dict(os.environ)
+                env["LEAN_PATH"] = str(Path(tmpdir))
+                lc_proc = subprocess.run(
+                    [leanchecker_bin, "ProofGateExprDagMetaAuditorV12Soundness"],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    timeout=60,
+                )
+                self.assertEqual(lc_proc.returncode, 0, lc_proc.stdout + lc_proc.stderr)
+
+    def test_22_cli_and_action_runner_check_expr_dag_meta_sarif(self) -> None:
+        from proofgate.cli import main as cli_main
+        from proofgate.action_runner import run_from_env
+
+        adv_suite = build_v12_adversarial_cases()
+        self.assertEqual(len(adv_suite), 7)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sarif_st = Path(tmpdir) / "edag_selftest.sarif.json"
+            rc_st = cli_main(["check-expr-dag-meta", "--self-test", "--sarif-out", str(sarif_st), "--format", "json"])
+            self.assertEqual(rc_st, 0)
+            self.assertTrue(sarif_st.is_file())
+            self.assertEqual(sarif_st.read_bytes().count(36), 0)
+            self.assertEqual(json.loads(sarif_st.read_text(encoding="utf-8"))["version"], "2.1.0")
+
+            sarif_adv = Path(tmpdir) / "edag_adv.sarif.json"
+            rc_adv = cli_main(["expr-dag-meta-audit", "--adversarial-demo", "--sarif-out", str(sarif_adv), "--format", "json"])
+            self.assertEqual(rc_adv, 1)
+            self.assertEqual(sarif_adv.read_bytes().count(36), 0)
+
+            chal_p = FIXTURE_DIR / "ADV-PROJ68_chal.ndjson"
+            sol_p = FIXTURE_DIR / "ADV-PROJ68_sol.ndjson"
+            rc_pair = cli_main([
+                "check-expr-dag-meta",
+                "--challenge-ndjson", str(chal_p),
+                "--solution-ndjson", str(sol_p),
+                "--target", "tgt",
+                "--def-target", "T",
+                "--format", "json",
+            ])
+            self.assertEqual(rc_pair, 1)
+
+            sarif_act = Path(tmpdir) / "action_edag.sarif.json"
+            old_env = dict(os.environ)
+            try:
+                os.environ["INPUT_MODE"] = "check-expr-dag-meta"
+                os.environ["INPUT_TARGET"] = "--self-test"
+                os.environ["INPUT_FORMAT"] = "json"
+                os.environ["INPUT_SARIF_OUT"] = str(sarif_act)
+                rc_act = run_from_env()
+                self.assertEqual(rc_act, 0)
+                self.assertTrue(sarif_act.is_file())
+                self.assertEqual(sarif_act.read_bytes().count(36), 0)
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
 
 
 if __name__ == "__main__":
