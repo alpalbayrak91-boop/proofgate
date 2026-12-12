@@ -327,19 +327,146 @@ class WalkResult:
     budget_exceeded: bool
 
 
+@dataclass(frozen=True)
+class _ExprWalkSummary:
+    constants: FrozenSet[str]
+    fvars: FrozenSet[str]
+    mvars: FrozenSet[str]
+    level_mvars: FrozenSet[str]
+    proj_structs: FrozenSet[str]
+    proj_sites: FrozenSet[Tuple[str, int]]
+
+
+def _expr_children(node: Expr) -> Tuple[Expr, ...]:
+    if isinstance(node, MData):
+        return (node.expr,)
+    if isinstance(node, App):
+        return (node.fn, node.arg)
+    if isinstance(node, (Lam, ForallE)):
+        return (node.var_type, node.body)
+    if isinstance(node, LetE):
+        return (node.var_type, node.value, node.body)
+    if isinstance(node, Proj):
+        return (node.struct_expr,)
+    if isinstance(node, (Const, BVar, FVar, MVar, Sort, Lit)):
+        return ()
+    raise TypeError(f"Unrecognized Expr node: {type(node)}")
+
+
 def walk_expr(
     expr: Expr,
     include_proj_struct: bool,
     max_steps: int,
     dag_memoize: bool = True,
     shared_visited: Optional[Set[int]] = None,
+    memo_cache: Optional[Dict[Tuple[int, bool], _ExprWalkSummary]] = None,
 ) -> WalkResult:
     """Iterative Expr DAG walker.
 
     - include_proj_struct=False models pre-#14728 / leanprover/comparator #68 behavior where
       Expr.proj's struct_name is omitted from constant dependencies.
     - dag_memoize=True visits each shared DAG node at most once in O(|V_DAG|).
+    - When memo_cache is supplied with dag_memoize=True, post-order subtree summary
+      memoization guarantees exact semantic equivalence to unmemoized tree walking across
+      declarations (closing ADV-MEMO-CYCLE where sharing a bare visited Set[int] drops
+      back-edges on hash-consed nodes).
     """
+    if dag_memoize and memo_cache is not None:
+        root_key = (id(expr), include_proj_struct)
+        cached_root = memo_cache.get(root_key)
+        if cached_root is not None:
+            steps = 1
+            if steps > max_steps:
+                return WalkResult(
+                    frozenset(), frozenset(), frozenset(), frozenset(),
+                    frozenset(), frozenset(), steps, True,
+                )
+            return WalkResult(
+                cached_root.constants,
+                cached_root.fvars,
+                cached_root.mvars,
+                cached_root.level_mvars,
+                cached_root.proj_structs,
+                cached_root.proj_sites,
+                steps,
+                False,
+            )
+        post_stack: List[Tuple[Expr, bool]] = [(expr, False)]
+        expanded_once: Set[Tuple[int, bool]] = set()
+        steps = 0
+        while post_stack:
+            node, post = post_stack.pop()
+            key = (id(node), include_proj_struct)
+            if not post:
+                if key in memo_cache or key in expanded_once:
+                    continue
+                expanded_once.add(key)
+                steps += 1
+                if steps > max_steps:
+                    return WalkResult(
+                        frozenset(), frozenset(), frozenset(), frozenset(),
+                        frozenset(), frozenset(), steps, True,
+                    )
+                post_stack.append((node, True))
+                for child in _expr_children(node):
+                    ckey = (id(child), include_proj_struct)
+                    if ckey not in memo_cache and ckey not in expanded_once:
+                        post_stack.append((child, False))
+            else:
+                if key in memo_cache:
+                    continue
+                c_set: Set[str] = set()
+                f_set: Set[str] = set()
+                m_set: Set[str] = set()
+                lm_set: Set[str] = set()
+                p_set: Set[str] = set()
+                ps_set: Set[Tuple[str, int]] = set()
+                if isinstance(node, Const):
+                    c_set.add(node.name)
+                    for u in node.levels:
+                        collect_level_mvars(u, lm_set)
+                elif isinstance(node, FVar):
+                    f_set.add(node.name)
+                elif isinstance(node, MVar):
+                    m_set.add(node.name)
+                elif isinstance(node, Sort):
+                    collect_level_mvars(node.level, lm_set)
+                elif isinstance(node, Proj):
+                    p_set.add(node.struct_name)
+                    ps_set.add((node.struct_name, node.field_idx))
+                    if include_proj_struct:
+                        c_set.add(node.struct_name)
+                elif not isinstance(node, (BVar, Lit, MData, App, Lam, ForallE, LetE)):
+                    raise TypeError(f"Unrecognized Expr node: {type(node)}")
+                for child in _expr_children(node):
+                    csum = memo_cache.get((id(child), include_proj_struct))
+                    if csum is not None:
+                        c_set |= csum.constants
+                        f_set |= csum.fvars
+                        m_set |= csum.mvars
+                        lm_set |= csum.level_mvars
+                        p_set |= csum.proj_structs
+                        ps_set |= csum.proj_sites
+                memo_cache[key] = _ExprWalkSummary(
+                    frozenset(c_set),
+                    frozenset(f_set),
+                    frozenset(m_set),
+                    frozenset(lm_set),
+                    frozenset(p_set),
+                    frozenset(ps_set),
+                )
+        res = memo_cache[root_key]
+        return WalkResult(
+            res.constants,
+            res.fvars,
+            res.mvars,
+            res.level_mvars,
+            res.proj_structs,
+            res.proj_sites,
+            steps,
+            False,
+        )
+
     consts: Set[str] = set()
     fvars: Set[str] = set()
     mvars: Set[str] = set()
@@ -453,12 +580,47 @@ class InductiveSignature:
 
 
 @dataclass(frozen=True)
+class RecRuleSig:
+    ctor: str
+    num_fields: int
+    rhs_digest: str
+
+    def to_canonical(self) -> Dict[str, object]:
+        return {
+            "ctor": self.ctor,
+            "num_fields": self.num_fields,
+            "rhs_digest": self.rhs_digest,
+        }
+
+
+@dataclass(frozen=True)
+class RecursorSignature:
+    num_params: int
+    num_indices: int
+    num_motives: int
+    num_minors: int
+    k: bool
+    rules: Tuple[RecRuleSig, ...]
+
+    def to_canonical(self) -> Dict[str, object]:
+        return {
+            "num_params": self.num_params,
+            "num_indices": self.num_indices,
+            "num_motives": self.num_motives,
+            "num_minors": self.num_minors,
+            "k": self.k,
+            "rules": [r.to_canonical() for r in self.rules],
+        }
+
+
+@dataclass(frozen=True)
 class Declaration:
     name: str
     kind: str  # "axiom", "def", "theorem", "inductive", "struct", "ctor", "rec", "opaque", "quot"
     type_expr: Expr
     value_expr: Optional[Expr] = None
     inductive_sig: Optional[InductiveSignature] = None
+    rec_sig: Optional[RecursorSignature] = None
     is_unsafe: bool = False
     uses_native_decide: bool = False
     has_extern_or_implemented_by: bool = False
@@ -488,6 +650,8 @@ class Declaration:
         }
         if include_inductive_ctors and self.inductive_sig is not None:
             payload["inductive_sig"] = self.inductive_sig.to_canonical()
+        if include_inductive_ctors and self.rec_sig is not None:
+            payload["rec_sig"] = self.rec_sig.to_canonical()
         return hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
@@ -652,8 +816,8 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
     budget_exceeded = False
     chal_memo: Dict[int, str] = {}
     sol_memo: Dict[int, str] = {}
-    sol_walk_visited: Optional[Set[int]] = set() if policy.dag_memoize else None
-    chal_walk_visited: Optional[Set[int]] = set() if policy.dag_memoize else None
+    sol_walk_cache: Optional[Dict[Tuple[int, bool], _ExprWalkSummary]] = {} if policy.dag_memoize else None
+    chal_walk_cache: Optional[Dict[Tuple[int, bool], _ExprWalkSummary]] = {} if policy.dag_memoize else None
 
     # INV-01: Toolchain match and target theorem proof presence
     inv01_ok = (
@@ -708,7 +872,7 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
                 policy.walk_proj_struct,
                 policy.max_dag_steps,
                 dag_memoize=policy.dag_memoize,
-                shared_visited=sol_walk_visited,
+                memo_cache=sol_walk_cache,
             )
             total_steps += w_t.steps
             budget_exceeded = budget_exceeded or w_t.budget_exceeded
@@ -724,7 +888,7 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
                     policy.walk_proj_struct,
                     policy.max_dag_steps,
                     dag_memoize=policy.dag_memoize,
-                    shared_visited=sol_walk_visited,
+                    memo_cache=sol_walk_cache,
                 )
                 total_steps += w_v.steps
                 budget_exceeded = budget_exceeded or w_v.budget_exceeded
@@ -802,7 +966,7 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
             policy.walk_proj_struct,
             policy.max_dag_steps,
             dag_memoize=policy.dag_memoize,
-            shared_visited=chal_walk_visited,
+            memo_cache=chal_walk_cache,
         )
         total_steps += w_spec.steps
         budget_exceeded = budget_exceeded or w_spec.budget_exceeded
@@ -831,7 +995,7 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
                 policy.walk_proj_struct,
                 policy.max_dag_steps,
                 dag_memoize=policy.dag_memoize,
-                shared_visited=chal_walk_visited,
+                memo_cache=chal_walk_cache,
             )
             total_steps += w_ct.steps
             budget_exceeded = budget_exceeded or w_ct.budget_exceeded
@@ -852,7 +1016,7 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
             policy.walk_proj_struct,
             policy.max_dag_steps,
             dag_memoize=policy.dag_memoize,
-            shared_visited=chal_walk_visited,
+            memo_cache=chal_walk_cache,
         )
         total_steps += w_ct.steps
         budget_exceeded = budget_exceeded or w_ct.budget_exceeded
@@ -865,7 +1029,7 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
                 policy.walk_proj_struct,
                 policy.max_dag_steps,
                 dag_memoize=policy.dag_memoize,
-                shared_visited=chal_walk_visited,
+                memo_cache=chal_walk_cache,
             )
             total_steps += w_cv.steps
             budget_exceeded = budget_exceeded or w_cv.budget_exceeded
@@ -1117,10 +1281,31 @@ def parse_lean4export_ndjson(
             for rc in ind_block.get("recs", []):
                 rname = names[int(rc["name"])]
                 rtype = exprs[int(rc["type"])]
+                rec_rules: List[RecRuleSig] = []
+                for rl in rc.get("rules", []):
+                    rl_ctor = names[int(rl["ctor"])]
+                    rl_nfields = int(rl.get("nfields", 0))
+                    rl_rhs = exprs[int(rl["rhs"])]
+                    rec_rules.append(
+                        RecRuleSig(
+                            ctor=rl_ctor,
+                            num_fields=rl_nfields,
+                            rhs_digest=expr_structural_digest(rl_rhs, expr_digest_memo),
+                        )
+                    )
+                rsig = RecursorSignature(
+                    num_params=int(rc.get("numParams", 0)),
+                    num_indices=int(rc.get("numIndices", 0)),
+                    num_motives=int(rc.get("numMotives", 0)),
+                    num_minors=int(rc.get("numMinors", 0)),
+                    k=bool(rc.get("k", False)),
+                    rules=tuple(rec_rules),
+                )
                 decls[rname] = Declaration(
                     name=rname,
                     kind="rec",
                     type_expr=rtype,
+                    rec_sig=rsig,
                     is_unsafe=bool(rc.get("isUnsafe", False)),
                 )
             for tp in ind_block.get("types", []):

@@ -33,6 +33,8 @@ from proofgate.lean4_expr_dag_meta_auditor import (
     MData,
     MVar,
     Proj,
+    RecRuleSig,
+    RecursorSignature,
     STANDARD_AXIOMS,
     SelfPatch,
     SemanticContract,
@@ -367,6 +369,148 @@ class TestLean4ExprDagMetaAuditorV1(unittest.TestCase):
                 env["LEAN_PATH"] = str(Path(tmpdir))
                 lc_proc = subprocess.run(
                     [leanchecker_bin, "ProofGateExprDagMetaAuditorV1Soundness"],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    timeout=60,
+                )
+                self.assertEqual(lc_proc.returncode, 0, lc_proc.stdout + lc_proc.stderr)
+
+
+    def test_12_adv_memo_cycle_blocked_by_summary_memo(self) -> None:
+        tc = "leanprover/lean4:v4.36.0"
+        shared_ref_b = Const("B")
+        decls_c = {
+            "A": Declaration("A", "def", Const("Prop"), App(shared_ref_b, Const("Nat"))),
+            "B": Declaration("B", "def", Const("Prop"), Const("C")),
+            "C": Declaration("C", "def", Const("Prop"), shared_ref_b),
+            "tgt": Declaration("tgt", "axiom", Const("A"), None),
+        }
+        decls_s = dict(decls_c)
+        decls_s["tgt"] = Declaration("tgt", "theorem", Const("A"), Const("A"))
+        case = AuditCase(
+            "ADV-MEMO-CYCLE",
+            "adversarial",
+            sign_kernel_quorum(tc, decls_c),
+            sign_kernel_quorum(tc, decls_s),
+            ("tgt",),
+        )
+        rep_memo = audit_case(case, DEFAULT_V1_HARDENED_POLICY)
+        rep_tree = audit_case(case, replace(DEFAULT_V1_HARDENED_POLICY, dag_memoize=False))
+        self.assertFalse(rep_memo.passed)
+        self.assertEqual(rep_memo.failed_invariants, ("INV-05",))
+        self.assertFalse(rep_tree.passed)
+        self.assertEqual(rep_tree.failed_invariants, ("INV-05",))
+
+    def test_13_adv_chal_memo_proj_preserved_across_decls(self) -> None:
+        tc = "leanprover/lean4:v4.36.0"
+        one_field_sig = InductiveSignature(0, 0, False, False, (CtorSig("Box1.mk", 0, 1, "nat"),))
+        shared_oob_proj = Proj("Box1", 2, BVar(0))
+        decls_c = {
+            "Box1": Declaration("Box1", "struct", Const("Type"), None, inductive_sig=one_field_sig),
+            "Box1.mk": Declaration("Box1.mk", "ctor", ForallE(Const("Nat"), Const("Box1"))),
+            "helper": Declaration("helper", "def", ForallE(Const("Box1"), shared_oob_proj), Const("Nat")),
+            "tgt": Declaration("tgt", "axiom", ForallE(Const("Box1"), App(Const("helper"), shared_oob_proj)), None),
+        }
+        decls_s = dict(decls_c)
+        decls_s["tgt"] = Declaration("tgt", "theorem", decls_c["tgt"].type_expr, Const("Eq.refl"))
+        case = AuditCase(
+            "ADV-CHAL-MEMO-PROJ",
+            "adversarial",
+            sign_kernel_quorum(tc, decls_c),
+            sign_kernel_quorum(tc, decls_s),
+            ("tgt",),
+        )
+        rep_memo = audit_case(case, DEFAULT_V1_HARDENED_POLICY)
+        rep_tree = audit_case(case, replace(DEFAULT_V1_HARDENED_POLICY, dag_memoize=False))
+        self.assertFalse(rep_memo.passed)
+        self.assertEqual(rep_memo.failed_invariants, ("INV-08",))
+        self.assertEqual(rep_memo.failed_invariants, rep_tree.failed_invariants)
+
+    def test_14_adv_rec_rule_tamper_detected_in_ndjson(self) -> None:
+        fixture = Path(__file__).resolve().parent / "fixtures" / "expr_dag_meta_auditor_v1" / "ADV-PROJ68_chal.ndjson"
+        orig_text = fixture.read_text(encoding="utf-8")
+        env_orig = parse_lean4export_ndjson(orig_text)
+        rec_names = [k for k, v in env_orig.decls.items() if v.kind == "rec" and v.rec_sig is not None]
+        self.assertGreater(len(rec_names), 0)
+        target_rec = rec_names[0]
+        orig_digest = env_orig.decls[target_rec].full_digest(True)
+        self.assertIsInstance(env_orig.decls[target_rec].rec_sig, RecursorSignature)
+        if env_orig.decls[target_rec].rec_sig.rules:
+            self.assertIsInstance(env_orig.decls[target_rec].rec_sig.rules[0], RecRuleSig)
+
+        lines = orig_text.splitlines()
+        mutated_k_lines = []
+        flipped = False
+        for line in lines:
+            obj = json.loads(line)
+            if "inductive" in obj and not flipped:
+                for rc in obj["inductive"].get("recs", []):
+                    if "k" in rc:
+                        rc["k"] = not bool(rc["k"])
+                        flipped = True
+                        break
+            mutated_k_lines.append(json.dumps(obj, separators=(",", ":")))
+        self.assertTrue(flipped)
+        env_k_tamp = parse_lean4export_ndjson(chr(10).join(mutated_k_lines) + chr(10))
+        self.assertNotEqual(env_orig.canonical_sha256(), env_k_tamp.canonical_sha256())
+        self.assertNotEqual(orig_digest, env_k_tamp.decls[target_rec].full_digest(True))
+
+        mutated_m_lines = []
+        mutated_m = False
+        for line in lines:
+            obj = json.loads(line)
+            if "inductive" in obj and not mutated_m:
+                for rc in obj["inductive"].get("recs", []):
+                    if "numMinors" in rc:
+                        rc["numMinors"] = int(rc["numMinors"]) + 1
+                        mutated_m = True
+                        break
+            mutated_m_lines.append(json.dumps(obj, separators=(",", ":")))
+        self.assertTrue(mutated_m)
+        env_m_tamp = parse_lean4export_ndjson(chr(10).join(mutated_m_lines) + chr(10))
+        self.assertNotEqual(env_orig.canonical_sha256(), env_m_tamp.canonical_sha256())
+
+    def test_15_v11_patch_soundness_6_theorems_live_lean436_and_leanchecker(self) -> None:
+        v11_lean = SOUNDNESS_LEAN.parent / "ProofGateExprDagMetaAuditorV11PatchSoundness.lean"
+        lean_src = v11_lean.read_text(encoding="utf-8")
+        self.assertEqual(lean_src.encode("utf-8").count(36), 0)
+        self.assertIn("SPDX-License-Identifier: MIT", lean_src)
+        self.assertIn("set_option autoImplicit false", lean_src)
+        self.assertIn("set_option warningAsError true", lean_src)
+        stripped = strip_lean_comments_and_strings(lean_src)[0]
+        for forbidden in ("sorry", "admit", "native_decide", "sorryAx", "axiom "):
+            self.assertNotIn(forbidden, stripped)
+        self.assertIsNone(re.search(r"decide(?!_eq_true_eq)", stripped))
+
+        expected_v11 = (
+            "summary_memo_eq_tree_walk",
+            "visited_set_sharing_drops_backedge",
+            "summary_memo_preserves_backedge",
+            "rec_sig_k_tamper_changes_canonical",
+            "rec_sig_rule_rhs_tamper_changes_canonical",
+            "v11_patch_strictly_dominates_v1",
+        )
+        found = tuple(_THEOREM_DECL_RE.findall(stripped))
+        self.assertEqual(found, expected_v11)
+
+        lean_bin, leanchecker_bin, _ = _discover_lean436_binaries()
+        if lean_bin is None:
+            self.skipTest("lean binary not installed in current test container")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            olean_out = Path(tmpdir) / "ProofGateExprDagMetaAuditorV11PatchSoundness.olean"
+            proc = subprocess.run(
+                [lean_bin, "--trust=0", "-DwarningAsError=true", "-R", str(v11_lean.parent), "-o", str(olean_out), str(v11_lean)],
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            if leanchecker_bin is not None:
+                env = dict(os.environ)
+                env["LEAN_PATH"] = str(Path(tmpdir))
+                lc_proc = subprocess.run(
+                    [leanchecker_bin, "ProofGateExprDagMetaAuditorV11PatchSoundness"],
                     capture_output=True,
                     text=True,
                     env=env,
