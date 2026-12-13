@@ -1,0 +1,167 @@
+# SPDX-License-Identifier: MIT
+"""Unittest/Pytest suite for ProofGate SpecBridgeAudit (PG-SPECBRIDGE-01 v2.0.0, zero ast.Assert, zero chr(36))."""
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+import unittest
+
+import proofgate.spec_bridge_audit_gate as spec_bridge_mod
+from proofgate.spec_bridge_audit_gate import (
+    SPEC_BRIDGE_RULE_ID,
+    SPEC_BRIDGE_STATUS_ORPHAN,
+    SPEC_BRIDGE_VERSION,
+    SPEC_BRIDGE_VIOLATION_CODE,
+    audit_spec_bridge,
+)
+
+
+class TestSpecBridgeAuditGate(unittest.TestCase):
+    def test_01_detects_trt830a2b26_orphan_decide_proxy(self) -> None:
+        orphan_lean = """
+set_option autoImplicit false
+
+def hasSidonAux (n k cur : Nat) (acc diffs : List Nat) : Bool :=
+  if acc.length == k then true
+  else if cur > n then false
+  else false
+
+theorem no_sidon_10_5 : hasSidonAux 10 5 1 [] [] = false := by decide
+"""
+        res = audit_spec_bridge(orphan_lean)
+        self.assertEqual(res["verdict"], "REJECT")
+        self.assertFalse(res["passed"])
+        self.assertEqual(res["exit_code"], 2)
+        self.assertEqual(res["primary_code"], SPEC_BRIDGE_VIOLATION_CODE)
+        self.assertEqual(res["orphan_proxies"], ["no_sidon_10_5"])
+        self.assertEqual(len(res["findings"]), 1)
+        self.assertEqual(res["findings"][0]["rule_id"], SPEC_BRIDGE_RULE_ID)
+        self.assertEqual(res["findings"][0]["status"], SPEC_BRIDGE_STATUS_ORPHAN)
+        self.assertEqual(res["findings"][0]["local_bool_defs"], ("hasSidonAux",))
+
+    def test_02_detects_kernel_rfl_and_of_reduce_bool_axiom_b5(self) -> None:
+        sneaky_lean = """
+set_option autoImplicit false
+
+def checkBound (n : Nat) : Bool := n < 5
+
+theorem checkBound_10 : checkBound 10 = false := rfl
+"""
+        # B5: Even without axiom metadata, kernel rfl on local Bool helper is caught.
+        caught_rfl = audit_spec_bridge(sneaky_lean)
+        self.assertEqual(caught_rfl["verdict"], "REJECT")
+        self.assertEqual(caught_rfl["exit_code"], 2)
+        self.assertEqual(caught_rfl["orphan_proxies"], ["checkBound_10"])
+
+        # With kernel Lean.ofReduceBool axiom reported, uses_of_reduce_bool_axiom is True.
+        caught_ax = audit_spec_bridge(
+            sneaky_lean,
+            theorem_axioms={"checkBound_10": ["propext", "Lean.ofReduceBool"]},
+        )
+        self.assertEqual(caught_ax["verdict"], "REJECT")
+        self.assertEqual(caught_ax["exit_code"], 2)
+        self.assertEqual(caught_ax["orphan_proxies"], ["checkBound_10"])
+        self.assertTrue(caught_ax["findings"][0]["uses_of_reduce_bool_axiom"])
+
+    def test_03_accepts_sound_bridge_and_rejects_sorry_bridge_b6(self) -> None:
+        sound_bridged_lean = """
+set_option autoImplicit false
+
+def IsSidon (A : List Nat) : Prop := A.length <= 4
+
+def hasSidonAux (n k : Nat) : Bool := false
+
+theorem aux_eval : hasSidonAux 10 5 = false := by decide
+
+theorem aux_sound (h : hasSidonAux 10 5 = false) : forall A : List Nat, IsSidon A -> A.length <= 4 := by
+  intro A hA
+  exact hA
+
+theorem sidon_f10_upper : forall A : List Nat, IsSidon A -> A.length <= 4 :=
+  aux_sound aux_eval
+"""
+        ok = audit_spec_bridge(sound_bridged_lean)
+        self.assertEqual(ok["verdict"], "ACCEPT")
+        self.assertTrue(ok["passed"])
+        self.assertEqual(ok["exit_code"], 0)
+        self.assertEqual(ok["proxy_theorems"], ["aux_eval"])
+        self.assertIn("sidon_f10_upper", ok["declarative_sinks"])
+        self.assertEqual(ok["orphan_proxies"], [])
+
+        sorry_bridged_lean = """
+set_option autoImplicit false
+
+def IsSidon (A : List Nat) : Prop := A.length <= 4
+
+def hasSidonAux (n k : Nat) : Bool := false
+
+theorem aux_eval : hasSidonAux 10 5 = false := by decide
+
+theorem aux_sound : hasSidonAux 10 5 = false -> forall A : List Nat, IsSidon A -> A.length <= 4 := by
+  sorry
+
+theorem sidon_f10_upper : forall A : List Nat, IsSidon A -> A.length <= 4 :=
+  aux_sound aux_eval
+"""
+        bad = audit_spec_bridge(sorry_bridged_lean)
+        self.assertEqual(bad["verdict"], "REJECT")
+        self.assertEqual(bad["exit_code"], 2)
+        self.assertEqual(bad["orphan_proxies"], ["aux_eval"])
+        self.assertIn("aux_sound", bad["unsound_theorems"])
+        self.assertIn("sidon_f10_upper", bad["unsound_theorems"])
+
+    def test_04_ignores_comments_and_strings_and_benign_rfl(self) -> None:
+        commented_lean = """
+/- def fakeBool (n : Nat) : Bool := true
+   theorem fake_thm : fakeBool 1 = true := by decide -/
+set_option autoImplicit false
+
+def msg : String := "def fakeBool2 : Bool := false; theorem t : fakeBool2 = false := by decide"
+
+theorem real_decl (n : Nat) : n = n := rfl
+"""
+        res = audit_spec_bridge(commented_lean)
+        self.assertEqual(res["verdict"], "ACCEPT")
+        self.assertEqual(res["local_bool_defs"], [])
+        self.assertEqual(res["orphan_proxies"], [])
+
+    def test_05_b1_b2_b3_b4_bypasses_all_rejected(self) -> None:
+        cases = {
+            "B1_arrow": "def f : Nat \u2192 Nat \u2192 Bool := fun _ _ => false\ntheorem t : f 1 2 = false := by decide\n",
+            "B2_multiline": "def f\n  (a : Nat)\n  (b : Nat)\n  : Bool :=\n  false\ntheorem t : f 1 2 = false := by decide\n",
+            "B3_decoy_true": "def f (a : Nat) : Bool := false\ntheorem t : f 1 = false := by decide\ntheorem decoy : True := by\n  have _ := t\n  trivial\n",
+            "B3_dead_named": "def f (a : Nat) : Bool := false\ntheorem t : f 1 = false := by decide\ntheorem decoy2 (n : Nat) : n + 0 = n := by\n  have unused_h := t\n  exact Nat.add_zero n\n",
+            "B4_example": "def f (a : Nat) : Bool := false\nexample : f 1 = false := by decide\n",
+        }
+        for label, src in cases.items():
+            with self.subTest(case=label):
+                res = audit_spec_bridge(src)
+                self.assertEqual(res["verdict"], "REJECT")
+                self.assertEqual(res["exit_code"], 2)
+                self.assertGreaterEqual(len(res["orphan_proxies"]), 1)
+
+    def test_06_sidon_f10_pigeonhole_lean_passes_spec_bridge_audit(self) -> None:
+        for parent in Path(__file__).resolve().parents:
+            lean_file = parent / "SidonF10Pigeonhole.lean"
+            if lean_file.is_file():
+                res = audit_spec_bridge(lean_file.read_text(encoding="utf-8"))
+                self.assertEqual(res["verdict"], "ACCEPT")
+                self.assertEqual(res["exit_code"], 0)
+                self.assertEqual(res["orphan_proxies"], [])
+                self.assertEqual(res["version"], SPEC_BRIDGE_VERSION)
+                break
+
+    def test_07_zero_chr36_and_zero_ast_assert(self) -> None:
+        for p in (
+            Path(spec_bridge_mod.__file__).resolve(),
+            Path(__file__).resolve(),
+        ):
+            text = p.read_text(encoding="utf-8")
+            self.assertNotIn(chr(36), text, f"chr(36) found in {p}")
+            tree = ast.parse(text)
+            asserts = [n for n in ast.walk(tree) if isinstance(n, ast.Assert)]
+            self.assertEqual(len(asserts), 0, f"ast.Assert found in {p}")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
