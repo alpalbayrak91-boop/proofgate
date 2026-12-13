@@ -41,6 +41,10 @@ STANDARD_AXIOMS: FrozenSet[str] = frozenset({
     "propext", "Quot.sound", "Classical.choice",
 })
 
+STANDARD_QUOT_PRIMITIVES: FrozenSet[str] = frozenset({
+    "Quot", "Quot.mk", "Quot.lift", "Quot.ind",
+})
+
 HARD_MIN_STEPS: int = 100
 HARD_MAX_STEPS: int = 50_000
 
@@ -93,27 +97,45 @@ class LMVar(Level):
 
 
 def level_to_canonical(lvl: Level) -> Dict[str, object]:
-    if isinstance(lvl, LZero):
-        return {"tag": "LZero"}
-    if isinstance(lvl, LSucc):
-        return {"tag": "LSucc", "inner": level_to_canonical(lvl.inner)}
-    if isinstance(lvl, LMax):
-        return {
-            "tag": "LMax",
-            "left": level_to_canonical(lvl.left),
-            "right": level_to_canonical(lvl.right),
-        }
-    if isinstance(lvl, LIMax):
-        return {
-            "tag": "LIMax",
-            "left": level_to_canonical(lvl.left),
-            "right": level_to_canonical(lvl.right),
-        }
-    if isinstance(lvl, LParam):
-        return {"tag": "LParam", "name": lvl.name}
-    if isinstance(lvl, LMVar):
-        return {"tag": "LMVar", "name": lvl.name}
-    raise TypeError(f"Unrecognized Level node: {type(lvl)}")
+    memo: Dict[int, Dict[str, object]] = {}
+    root_id = id(lvl)
+    stack: List[Tuple[Level, bool]] = [(lvl, False)]
+    expanded: Set[int] = set()
+    while stack:
+        cur, post = stack.pop()
+        oid = id(cur)
+        if oid in memo:
+            continue
+        if not post:
+            if oid in expanded:
+                continue
+            expanded.add(oid)
+            stack.append((cur, True))
+            if isinstance(cur, LSucc):
+                if id(cur.inner) not in memo and id(cur.inner) not in expanded:
+                    stack.append((cur.inner, False))
+            elif isinstance(cur, (LMax, LIMax)):
+                for ch in (cur.right, cur.left):
+                    if id(ch) not in memo and id(ch) not in expanded:
+                        stack.append((ch, False))
+            elif not isinstance(cur, (LZero, LParam, LMVar)):
+                raise TypeError(f"Unrecognized Level node: {type(cur)}")
+        else:
+            if isinstance(cur, LZero):
+                memo[oid] = {"tag": "LZero"}
+            elif isinstance(cur, LSucc):
+                memo[oid] = {"tag": "LSucc", "inner": memo[id(cur.inner)]}
+            elif isinstance(cur, LMax):
+                memo[oid] = {"tag": "LMax", "left": memo[id(cur.left)], "right": memo[id(cur.right)]}
+            elif isinstance(cur, LIMax):
+                memo[oid] = {"tag": "LIMax", "left": memo[id(cur.left)], "right": memo[id(cur.right)]}
+            elif isinstance(cur, LParam):
+                memo[oid] = {"tag": "LParam", "name": cur.name}
+            elif isinstance(cur, LMVar):
+                memo[oid] = {"tag": "LMVar", "name": cur.name}
+            else:
+                raise TypeError(f"Unrecognized Level node: {type(cur)}")
+    return memo[root_id]
 
 
 def collect_level_mvars(lvl: Level, out: Set[str]) -> None:
@@ -126,6 +148,24 @@ def collect_level_mvars(lvl: Level, out: Set[str]) -> None:
             continue
         seen.add(oid)
         if isinstance(cur, LMVar):
+            out.add(cur.name)
+        elif isinstance(cur, LSucc):
+            stack.append(cur.inner)
+        elif isinstance(cur, (LMax, LIMax)):
+            stack.append(cur.right)
+            stack.append(cur.left)
+
+
+def collect_level_params(lvl: Level, out: Set[str]) -> None:
+    stack: List[Level] = [lvl]
+    seen: Set[int] = set()
+    while stack:
+        cur = stack.pop()
+        oid = id(cur)
+        if oid in seen:
+            continue
+        seen.add(oid)
+        if isinstance(cur, LParam):
             out.add(cur.name)
         elif isinstance(cur, LSucc):
             stack.append(cur.inner)
@@ -211,108 +251,129 @@ class Proj(Expr):
 
 def expr_to_canonical(expr: Expr, _memo: Optional[Dict[int, Dict[str, object]]] = None) -> Dict[str, object]:
     memo = _memo if _memo is not None else {}
-    oid = id(expr)
-    if oid in memo:
-        return memo[oid]
-    if isinstance(expr, Const):
-        res: Dict[str, object] = {
-            "tag": "Const",
-            "name": expr.name,
-            "levels": [level_to_canonical(u) for u in expr.levels],
-        }
-    elif isinstance(expr, BVar):
-        res = {"tag": "BVar", "idx": expr.idx}
-    elif isinstance(expr, FVar):
-        res = {"tag": "FVar", "name": expr.name}
-    elif isinstance(expr, MVar):
-        res = {"tag": "MVar", "name": expr.name}
-    elif isinstance(expr, Sort):
-        res = {"tag": "Sort", "level": level_to_canonical(expr.level)}
-    elif isinstance(expr, App):
-        res = {
-            "tag": "App",
-            "fn": expr_to_canonical(expr.fn, memo),
-            "arg": expr_to_canonical(expr.arg, memo),
-        }
-    elif isinstance(expr, Lam):
-        res = {
-            "tag": "Lam",
-            "var_type": expr_to_canonical(expr.var_type, memo),
-            "body": expr_to_canonical(expr.body, memo),
-        }
-    elif isinstance(expr, ForallE):
-        res = {
-            "tag": "ForallE",
-            "var_type": expr_to_canonical(expr.var_type, memo),
-            "body": expr_to_canonical(expr.body, memo),
-        }
-    elif isinstance(expr, LetE):
-        res = {
-            "tag": "LetE",
-            "var_type": expr_to_canonical(expr.var_type, memo),
-            "value": expr_to_canonical(expr.value, memo),
-            "body": expr_to_canonical(expr.body, memo),
-            "non_dep": expr.non_dep,
-        }
-    elif isinstance(expr, Lit):
-        res = {"tag": "Lit", "kind": expr.kind, "value": expr.value}
-    elif isinstance(expr, MData):
-        res = {"tag": "MData", "key": expr.key, "expr": expr_to_canonical(expr.expr, memo)}
-    elif isinstance(expr, Proj):
-        res = {
-            "tag": "Proj",
-            "struct_name": expr.struct_name,
-            "field_idx": expr.field_idx,
-            "struct_expr": expr_to_canonical(expr.struct_expr, memo),
-        }
-    else:
-        raise TypeError(f"Unrecognized Expr node: {type(expr)}")
-    memo[oid] = res
-    return res
+    root_id = id(expr)
+    if root_id in memo:
+        return memo[root_id]
+    stack: List[Tuple[Expr, bool]] = [(expr, False)]
+    expanded: Set[int] = set()
+    while stack:
+        cur, post = stack.pop()
+        oid = id(cur)
+        if oid in memo:
+            continue
+        if not post:
+            if oid in expanded:
+                continue
+            expanded.add(oid)
+            stack.append((cur, True))
+            for child in reversed(_expr_children(cur)):
+                cid = id(child)
+                if cid not in memo and cid not in expanded:
+                    stack.append((child, False))
+        else:
+            if isinstance(cur, Const):
+                res: Dict[str, object] = {
+                    "tag": "Const",
+                    "name": cur.name,
+                    "levels": [level_to_canonical(u) for u in cur.levels],
+                }
+            elif isinstance(cur, BVar):
+                res = {"tag": "BVar", "idx": cur.idx}
+            elif isinstance(cur, FVar):
+                res = {"tag": "FVar", "name": cur.name}
+            elif isinstance(cur, MVar):
+                res = {"tag": "MVar", "name": cur.name}
+            elif isinstance(cur, Sort):
+                res = {"tag": "Sort", "level": level_to_canonical(cur.level)}
+            elif isinstance(cur, App):
+                res = {"tag": "App", "fn": memo[id(cur.fn)], "arg": memo[id(cur.arg)]}
+            elif isinstance(cur, Lam):
+                res = {"tag": "Lam", "var_type": memo[id(cur.var_type)], "body": memo[id(cur.body)]}
+            elif isinstance(cur, ForallE):
+                res = {"tag": "ForallE", "var_type": memo[id(cur.var_type)], "body": memo[id(cur.body)]}
+            elif isinstance(cur, LetE):
+                res = {
+                    "tag": "LetE",
+                    "var_type": memo[id(cur.var_type)],
+                    "value": memo[id(cur.value)],
+                    "body": memo[id(cur.body)],
+                    "non_dep": cur.non_dep,
+                }
+            elif isinstance(cur, Lit):
+                res = {"tag": "Lit", "kind": cur.kind, "value": cur.value}
+            elif isinstance(cur, MData):
+                res = {"tag": "MData", "key": cur.key, "expr": memo[id(cur.expr)]}
+            elif isinstance(cur, Proj):
+                res = {
+                    "tag": "Proj",
+                    "struct_name": cur.struct_name,
+                    "field_idx": cur.field_idx,
+                    "struct_expr": memo[id(cur.struct_expr)],
+                }
+            else:
+                raise TypeError(f"Unrecognized Expr node: {type(cur)}")
+            memo[oid] = res
+    return memo[root_id]
 
 
 def expr_structural_digest(expr: Expr, _memo: Optional[Dict[int, str]] = None) -> str:
-    """O(|V_DAG|) Merkle-DAG digest for hash-consed expression equality without exponential JSON tree expansion."""
+    """Iterative post-order O(|V_DAG|) Merkle-DAG digest (bit-identical to recursive SHA-256, zero RecursionError)."""
     memo = _memo if _memo is not None else {}
-    oid = id(expr)
-    if oid in memo:
-        return memo[oid]
-    if isinstance(expr, Const):
-        lvls = ",".join(
-            json.dumps(level_to_canonical(u), sort_keys=True, separators=(",", ":"))
-            for u in expr.levels
-        )
-        raw = f"Const:{expr.name}:[{lvls}]"
-    elif isinstance(expr, BVar):
-        raw = f"BVar:{expr.idx}"
-    elif isinstance(expr, FVar):
-        raw = f"FVar:{expr.name}"
-    elif isinstance(expr, MVar):
-        raw = f"MVar:{expr.name}"
-    elif isinstance(expr, Sort):
-        raw = f"Sort:{json.dumps(level_to_canonical(expr.level), sort_keys=True, separators=(',', ':'))}"
-    elif isinstance(expr, App):
-        raw = f"App:{expr_structural_digest(expr.fn, memo)}:{expr_structural_digest(expr.arg, memo)}"
-    elif isinstance(expr, Lam):
-        raw = f"Lam:{expr_structural_digest(expr.var_type, memo)}:{expr_structural_digest(expr.body, memo)}"
-    elif isinstance(expr, ForallE):
-        raw = f"ForallE:{expr_structural_digest(expr.var_type, memo)}:{expr_structural_digest(expr.body, memo)}"
-    elif isinstance(expr, LetE):
-        raw = (
-            f"LetE:{int(expr.non_dep)}:{expr_structural_digest(expr.var_type, memo)}:"
-            f"{expr_structural_digest(expr.value, memo)}:{expr_structural_digest(expr.body, memo)}"
-        )
-    elif isinstance(expr, Lit):
-        raw = f"Lit:{expr.kind}:{expr.value}"
-    elif isinstance(expr, MData):
-        raw = f"MData:{expr.key}:{expr_structural_digest(expr.expr, memo)}"
-    elif isinstance(expr, Proj):
-        raw = f"Proj:{expr.struct_name}:{expr.field_idx}:{expr_structural_digest(expr.struct_expr, memo)}"
-    else:
-        raise TypeError(f"Unrecognized Expr node: {type(expr)}")
-    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-    memo[oid] = digest
-    return digest
+    root_id = id(expr)
+    if root_id in memo:
+        return memo[root_id]
+    stack: List[Tuple[Expr, bool]] = [(expr, False)]
+    expanded: Set[int] = set()
+    while stack:
+        cur, post = stack.pop()
+        oid = id(cur)
+        if oid in memo:
+            continue
+        if not post:
+            if oid in expanded:
+                continue
+            expanded.add(oid)
+            stack.append((cur, True))
+            for child in reversed(_expr_children(cur)):
+                cid = id(child)
+                if cid not in memo and cid not in expanded:
+                    stack.append((child, False))
+        else:
+            if isinstance(cur, Const):
+                lvls = ",".join(
+                    json.dumps(level_to_canonical(u), sort_keys=True, separators=(",", ":"))
+                    for u in cur.levels
+                )
+                raw = f"Const:{cur.name}:[{lvls}]"
+            elif isinstance(cur, BVar):
+                raw = f"BVar:{cur.idx}"
+            elif isinstance(cur, FVar):
+                raw = f"FVar:{cur.name}"
+            elif isinstance(cur, MVar):
+                raw = f"MVar:{cur.name}"
+            elif isinstance(cur, Sort):
+                raw = f"Sort:{json.dumps(level_to_canonical(cur.level), sort_keys=True, separators=(',', ':'))}"
+            elif isinstance(cur, App):
+                raw = f"App:{memo[id(cur.fn)]}:{memo[id(cur.arg)]}"
+            elif isinstance(cur, Lam):
+                raw = f"Lam:{memo[id(cur.var_type)]}:{memo[id(cur.body)]}"
+            elif isinstance(cur, ForallE):
+                raw = f"ForallE:{memo[id(cur.var_type)]}:{memo[id(cur.body)]}"
+            elif isinstance(cur, LetE):
+                raw = (
+                    f"LetE:{int(cur.non_dep)}:{memo[id(cur.var_type)]}:"
+                    f"{memo[id(cur.value)]}:{memo[id(cur.body)]}"
+                )
+            elif isinstance(cur, Lit):
+                raw = f"Lit:{cur.kind}:{cur.value}"
+            elif isinstance(cur, MData):
+                raw = f"MData:{cur.key}:{memo[id(cur.expr)]}"
+            elif isinstance(cur, Proj):
+                raw = f"Proj:{cur.struct_name}:{cur.field_idx}:{memo[id(cur.struct_expr)]}"
+            else:
+                raise TypeError(f"Unrecognized Expr node: {type(cur)}")
+            memo[oid] = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return memo[root_id]
 
 
 @dataclass(frozen=True)
@@ -325,6 +386,38 @@ class WalkResult:
     proj_sites: FrozenSet[Tuple[str, int]]
     steps: int
     budget_exceeded: bool
+    level_params: FrozenSet[str] = frozenset()
+    loose_bvar_range: int = 0
+    has_negative_bvar: bool = False
+
+
+@dataclass(frozen=True)
+class _ExprWalkSummary:
+    constants: FrozenSet[str]
+    fvars: FrozenSet[str]
+    mvars: FrozenSet[str]
+    level_mvars: FrozenSet[str]
+    proj_structs: FrozenSet[str]
+    proj_sites: FrozenSet[Tuple[str, int]]
+    level_params: FrozenSet[str] = frozenset()
+    loose_bvar_range: int = 0
+    has_negative_bvar: bool = False
+
+
+def _expr_children(node: Expr) -> Tuple[Expr, ...]:
+    if isinstance(node, MData):
+        return (node.expr,)
+    if isinstance(node, App):
+        return (node.fn, node.arg)
+    if isinstance(node, (Lam, ForallE)):
+        return (node.var_type, node.body)
+    if isinstance(node, LetE):
+        return (node.var_type, node.value, node.body)
+    if isinstance(node, Proj):
+        return (node.struct_expr,)
+    if isinstance(node, (Const, BVar, FVar, MVar, Sort, Lit)):
+        return ()
+    raise TypeError(f"Unrecognized Expr node: {type(node)}")
 
 
 def walk_expr(
@@ -333,25 +426,173 @@ def walk_expr(
     max_steps: int,
     dag_memoize: bool = True,
     shared_visited: Optional[Set[int]] = None,
+    memo_cache: Optional[Dict[Tuple[int, bool], _ExprWalkSummary]] = None,
 ) -> WalkResult:
-    """Iterative Expr DAG walker.
+    """Iterative Expr DAG walker (v1.3).
 
     - include_proj_struct=False models pre-#14728 / leanprover/comparator #68 behavior where
       Expr.proj's struct_name is omitted from constant dependencies.
     - dag_memoize=True visits each shared DAG node at most once in O(|V_DAG|).
+    - Computes exact bottom-up O(|V_DAG|) loose_bvar_range, has_negative_bvar, and
+      universe level_params across all 12 Expr constructors (closing ADV-V13-03 & ADV-V13-04).
     """
+    if dag_memoize and shared_visited is None:
+        active_cache: Dict[Tuple[int, bool], _ExprWalkSummary] = (
+            memo_cache if memo_cache is not None else {}
+        )
+        root_key = (id(expr), include_proj_struct)
+        cached_root = active_cache.get(root_key)
+        if cached_root is not None:
+            steps = 1
+            if steps > max_steps:
+                return WalkResult(
+                    frozenset(), frozenset(), frozenset(), frozenset(),
+                    frozenset(), frozenset(), steps, True,
+                )
+            return WalkResult(
+                cached_root.constants,
+                cached_root.fvars,
+                cached_root.mvars,
+                cached_root.level_mvars,
+                cached_root.proj_structs,
+                cached_root.proj_sites,
+                steps,
+                False,
+                cached_root.level_params,
+                cached_root.loose_bvar_range,
+                cached_root.has_negative_bvar,
+            )
+        post_stack: List[Tuple[Expr, bool]] = [(expr, False)]
+        expanded_once: Set[Tuple[int, bool]] = set()
+        steps = 0
+        while post_stack:
+            node, post = post_stack.pop()
+            key = (id(node), include_proj_struct)
+            if not post:
+                if key in active_cache or key in expanded_once:
+                    continue
+                expanded_once.add(key)
+                steps += 1
+                if steps > max_steps:
+                    return WalkResult(
+                        frozenset(), frozenset(), frozenset(), frozenset(),
+                        frozenset(), frozenset(), steps, True,
+                    )
+                post_stack.append((node, True))
+                for child in _expr_children(node):
+                    ckey = (id(child), include_proj_struct)
+                    if ckey not in active_cache and ckey not in expanded_once:
+                        post_stack.append((child, False))
+            else:
+                if key in active_cache:
+                    continue
+                c_set: Set[str] = set()
+                f_set: Set[str] = set()
+                m_set: Set[str] = set()
+                lm_set: Set[str] = set()
+                lp_set: Set[str] = set()
+                p_set: Set[str] = set()
+                ps_set: Set[Tuple[str, int]] = set()
+                lbr = 0
+                neg_bv = False
+                if isinstance(node, Const):
+                    c_set.add(node.name)
+                    for u in node.levels:
+                        collect_level_mvars(u, lm_set)
+                        collect_level_params(u, lp_set)
+                elif isinstance(node, BVar):
+                    if node.idx < 0:
+                        neg_bv = True
+                        lbr = 0
+                    else:
+                        lbr = node.idx + 1
+                elif isinstance(node, FVar):
+                    f_set.add(node.name)
+                elif isinstance(node, MVar):
+                    m_set.add(node.name)
+                elif isinstance(node, Sort):
+                    collect_level_mvars(node.level, lm_set)
+                    collect_level_params(node.level, lp_set)
+                elif isinstance(node, Proj):
+                    p_set.add(node.struct_name)
+                    ps_set.add((node.struct_name, node.field_idx))
+                    if include_proj_struct:
+                        c_set.add(node.struct_name)
+                elif not isinstance(node, (Lit, MData, App, Lam, ForallE, LetE)):
+                    raise TypeError(f"Unrecognized Expr node: {type(node)}")
+                for child in _expr_children(node):
+                    csum = active_cache.get((id(child), include_proj_struct))
+                    if csum is not None:
+                        c_set |= csum.constants
+                        f_set |= csum.fvars
+                        m_set |= csum.mvars
+                        lm_set |= csum.level_mvars
+                        lp_set |= csum.level_params
+                        p_set |= csum.proj_structs
+                        ps_set |= csum.proj_sites
+                        neg_bv = neg_bv or csum.has_negative_bvar
+                if isinstance(node, (MData, Proj)):
+                    ch = node.expr if isinstance(node, MData) else node.struct_expr
+                    csum = active_cache.get((id(ch), include_proj_struct))
+                    lbr = csum.loose_bvar_range if csum is not None else 0
+                elif isinstance(node, App):
+                    s_fn = active_cache.get((id(node.fn), include_proj_struct))
+                    s_arg = active_cache.get((id(node.arg), include_proj_struct))
+                    lbr = max(s_fn.loose_bvar_range if s_fn else 0, s_arg.loose_bvar_range if s_arg else 0)
+                elif isinstance(node, (Lam, ForallE)):
+                    s_vt = active_cache.get((id(node.var_type), include_proj_struct))
+                    s_bd = active_cache.get((id(node.body), include_proj_struct))
+                    lbr = max(s_vt.loose_bvar_range if s_vt else 0, max(0, (s_bd.loose_bvar_range if s_bd else 0) - 1))
+                elif isinstance(node, LetE):
+                    s_vt = active_cache.get((id(node.var_type), include_proj_struct))
+                    s_vl = active_cache.get((id(node.value), include_proj_struct))
+                    s_bd = active_cache.get((id(node.body), include_proj_struct))
+                    lbr = max(
+                        s_vt.loose_bvar_range if s_vt else 0,
+                        s_vl.loose_bvar_range if s_vl else 0,
+                        max(0, (s_bd.loose_bvar_range if s_bd else 0) - 1),
+                    )
+                active_cache[key] = _ExprWalkSummary(
+                    frozenset(c_set),
+                    frozenset(f_set),
+                    frozenset(m_set),
+                    frozenset(lm_set),
+                    frozenset(p_set),
+                    frozenset(ps_set),
+                    frozenset(lp_set),
+                    lbr,
+                    neg_bv,
+                )
+        res = active_cache[root_key]
+        return WalkResult(
+            res.constants,
+            res.fvars,
+            res.mvars,
+            res.level_mvars,
+            res.proj_structs,
+            res.proj_sites,
+            steps,
+            False,
+            res.level_params,
+            res.loose_bvar_range,
+            res.has_negative_bvar,
+        )
+
     consts: Set[str] = set()
     fvars: Set[str] = set()
     mvars: Set[str] = set()
     level_mvars: Set[str] = set()
+    level_params: Set[str] = set()
     projs: Set[str] = set()
     proj_sites: Set[Tuple[str, int]] = set()
+    loose_bvar_range = 0
+    has_negative_bvar = False
     visited: Set[int] = shared_visited if shared_visited is not None else set()
-    stack: List[Expr] = [expr]
+    stack: List[Tuple[Expr, int]] = [(expr, 0)]
     steps = 0
 
     while stack:
-        node = stack.pop()
+        node, depth = stack.pop()
         if dag_memoize:
             oid = id(node)
             if oid in visited:
@@ -368,39 +609,47 @@ def walk_expr(
                 frozenset(proj_sites),
                 steps,
                 True,
+                frozenset(level_params),
+                loose_bvar_range,
+                has_negative_bvar,
             )
         if isinstance(node, Const):
             consts.add(node.name)
             for u in node.levels:
                 collect_level_mvars(u, level_mvars)
+                collect_level_params(u, level_params)
         elif isinstance(node, BVar):
-            continue
+            if node.idx < 0:
+                has_negative_bvar = True
+            elif node.idx >= depth:
+                loose_bvar_range = max(loose_bvar_range, node.idx - depth + 1)
         elif isinstance(node, FVar):
             fvars.add(node.name)
         elif isinstance(node, MVar):
             mvars.add(node.name)
         elif isinstance(node, Sort):
             collect_level_mvars(node.level, level_mvars)
+            collect_level_params(node.level, level_params)
         elif isinstance(node, Lit):
             continue
         elif isinstance(node, MData):
-            stack.append(node.expr)
+            stack.append((node.expr, depth))
         elif isinstance(node, App):
-            stack.append(node.arg)
-            stack.append(node.fn)
+            stack.append((node.arg, depth))
+            stack.append((node.fn, depth))
         elif isinstance(node, (Lam, ForallE)):
-            stack.append(node.body)
-            stack.append(node.var_type)
+            stack.append((node.body, depth + 1))
+            stack.append((node.var_type, depth))
         elif isinstance(node, LetE):
-            stack.append(node.body)
-            stack.append(node.value)
-            stack.append(node.var_type)
+            stack.append((node.body, depth + 1))
+            stack.append((node.value, depth))
+            stack.append((node.var_type, depth))
         elif isinstance(node, Proj):
             projs.add(node.struct_name)
             proj_sites.add((node.struct_name, node.field_idx))
             if include_proj_struct:
                 consts.add(node.struct_name)
-            stack.append(node.struct_expr)
+            stack.append((node.struct_expr, depth))
         else:
             raise TypeError(f"Unrecognized Expr node: {type(node)}")
 
@@ -413,6 +662,9 @@ def walk_expr(
         frozenset(proj_sites),
         steps,
         False,
+        frozenset(level_params),
+        loose_bvar_range,
+        has_negative_bvar,
     )
 
 
@@ -433,9 +685,10 @@ class InductiveSignature:
     is_rec: bool
     is_reflexive: bool
     ctors: Tuple[CtorSig, ...]
+    recs: Tuple[str, ...] = ()
 
     def to_canonical(self) -> Dict[str, object]:
-        return {
+        out: Dict[str, object] = {
             "num_params": self.num_params,
             "num_indices": self.num_indices,
             "is_rec": self.is_rec,
@@ -450,6 +703,44 @@ class InductiveSignature:
                 for c in self.ctors
             ],
         }
+        if self.recs:
+            out["recs"] = list(self.recs)
+        return out
+
+
+@dataclass(frozen=True)
+class RecRuleSig:
+    ctor: str
+    num_fields: int
+    rhs_digest: str
+    rhs_expr: Optional[Expr] = None
+
+    def to_canonical(self) -> Dict[str, object]:
+        return {
+            "ctor": self.ctor,
+            "num_fields": self.num_fields,
+            "rhs_digest": self.rhs_digest,
+        }
+
+
+@dataclass(frozen=True)
+class RecursorSignature:
+    num_params: int
+    num_indices: int
+    num_motives: int
+    num_minors: int
+    k: bool
+    rules: Tuple[RecRuleSig, ...]
+
+    def to_canonical(self) -> Dict[str, object]:
+        return {
+            "num_params": self.num_params,
+            "num_indices": self.num_indices,
+            "num_motives": self.num_motives,
+            "num_minors": self.num_minors,
+            "k": self.k,
+            "rules": [r.to_canonical() for r in self.rules],
+        }
 
 
 @dataclass(frozen=True)
@@ -459,18 +750,22 @@ class Declaration:
     type_expr: Expr
     value_expr: Optional[Expr] = None
     inductive_sig: Optional[InductiveSignature] = None
+    rec_sig: Optional[RecursorSignature] = None
     is_unsafe: bool = False
     uses_native_decide: bool = False
     has_extern_or_implemented_by: bool = False
+    level_params: Tuple[str, ...] = ()
 
     def header_digest(self, memo: Optional[Dict[int, str]] = None) -> str:
         m = memo if memo is not None else {}
-        payload = {
+        payload: Dict[str, object] = {
             "name": self.name,
             "kind": self.kind,
             "type_digest": expr_structural_digest(self.type_expr, m),
             "is_unsafe": self.is_unsafe,
         }
+        if self.level_params:
+            payload["level_params"] = list(self.level_params)
         return hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
@@ -486,8 +781,12 @@ class Declaration:
             "uses_native_decide": self.uses_native_decide,
             "has_extern_or_implemented_by": self.has_extern_or_implemented_by,
         }
+        if self.level_params:
+            payload["level_params"] = list(self.level_params)
         if include_inductive_ctors and self.inductive_sig is not None:
             payload["inductive_sig"] = self.inductive_sig.to_canonical()
+        if include_inductive_ctors and self.rec_sig is not None:
+            payload["rec_sig"] = self.rec_sig.to_canonical()
         return hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
@@ -652,8 +951,8 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
     budget_exceeded = False
     chal_memo: Dict[int, str] = {}
     sol_memo: Dict[int, str] = {}
-    sol_walk_visited: Optional[Set[int]] = set() if policy.dag_memoize else None
-    chal_walk_visited: Optional[Set[int]] = set() if policy.dag_memoize else None
+    sol_walk_cache: Optional[Dict[Tuple[int, bool], _ExprWalkSummary]] = {} if policy.dag_memoize else None
+    chal_walk_cache: Optional[Dict[Tuple[int, bool], _ExprWalkSummary]] = {} if policy.dag_memoize else None
 
     # INV-01: Toolchain match and target theorem proof presence
     inv01_ok = (
@@ -671,11 +970,35 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
     for dt in case.definition_targets:
         if dt not in chal.decls or dt not in sol.decls:
             inv01_ok = False
+        else:
+            sdt_decl = sol.decls[dt]
+            if sdt_decl.kind != "def" or sdt_decl.value_expr is None:
+                inv01_ok = False
+
+    # Precompute inductive constructor & recursor ownership table in solution environment
+    ctor_owner: Dict[str, str] = {}
+    rec_owner: Dict[str, str] = {}
+    ind_owner: Dict[str, str] = {}
+    for iname, idecl in sol.decls.items():
+        if idecl.kind in ("inductive", "struct") and idecl.inductive_sig is not None:
+            ind_owner[iname] = iname
+            for ct_sig in idecl.inductive_sig.ctors:
+                ctor_owner[ct_sig.name] = iname
+                ind_owner[ct_sig.name] = iname
+            for rc_name in idecl.inductive_sig.recs:
+                rec_owner[rc_name] = iname
+                ind_owner[rc_name] = iname
+            default_rec_name = f"{iname}.rec"
+            if default_rec_name in sol.decls and sol.decls[default_rec_name].kind == "rec":
+                rec_owner.setdefault(default_rec_name, iname)
+                ind_owner.setdefault(default_rec_name, iname)
 
     # Solution reachable declaration cone and INV-05 acyclicity (3-color iterative DFS)
     reachable_sol: Set[str] = set()
     color: Dict[str, int] = {}
     has_cycle = False
+    has_lparam_violation = False
+    has_loose_bvar_violation = False
     missing_decls: Set[str] = set()
     all_consts_used: Set[str] = set()
     all_fvars: Set[str] = set()
@@ -708,7 +1031,7 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
                 policy.walk_proj_struct,
                 policy.max_dag_steps,
                 dag_memoize=policy.dag_memoize,
-                shared_visited=sol_walk_visited,
+                memo_cache=sol_walk_cache,
             )
             total_steps += w_t.steps
             budget_exceeded = budget_exceeded or w_t.budget_exceeded
@@ -724,7 +1047,7 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
                     policy.walk_proj_struct,
                     policy.max_dag_steps,
                     dag_memoize=policy.dag_memoize,
-                    shared_visited=sol_walk_visited,
+                    memo_cache=sol_walk_cache,
                 )
                 total_steps += w_v.steps
                 budget_exceeded = budget_exceeded or w_v.budget_exceeded
@@ -733,6 +1056,68 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
                 all_mvars.update(w_v.mvars)
                 all_level_mvars.update(w_v.level_mvars)
                 sol_proj_sites.update(w_v.proj_sites)
+
+            if decl.rec_sig is not None:
+                for rl in decl.rec_sig.rules:
+                    if rl.ctor and rl.ctor not in BUILTIN_PRIMITIVES:
+                        refs.add(rl.ctor)
+                    if rl.rhs_expr is not None:
+                        w_rhs = walk_expr(
+                            rl.rhs_expr,
+                            policy.walk_proj_struct,
+                            policy.max_dag_steps,
+                            dag_memoize=policy.dag_memoize,
+                            memo_cache=sol_walk_cache,
+                        )
+                        total_steps += w_rhs.steps
+                        budget_exceeded = budget_exceeded or w_rhs.budget_exceeded
+                        refs |= set(w_rhs.constants)
+                        all_fvars.update(w_rhs.fvars)
+                        all_mvars.update(w_rhs.mvars)
+                        all_level_mvars.update(w_rhs.level_mvars)
+                        sol_proj_sites.update(w_rhs.proj_sites)
+            # ADV-V13-03 & ADV-V13-04: per-declaration level_params & closedness hygiene
+            decl_lp_set = set(decl.level_params)
+            if len(decl_lp_set) != len(decl.level_params):
+                has_lparam_violation = True
+            used_lps = set(w_t.level_params)
+            if w_t.loose_bvar_range > 0 or w_t.has_negative_bvar:
+                has_loose_bvar_violation = True
+            if decl.value_expr is not None:
+                used_lps |= set(w_v.level_params)
+                if w_v.loose_bvar_range > 0 or w_v.has_negative_bvar:
+                    has_loose_bvar_violation = True
+            if decl.rec_sig is not None:
+                for rl in decl.rec_sig.rules:
+                    if rl.rhs_expr is not None:
+                        w_rhs_chk = walk_expr(
+                            rl.rhs_expr,
+                            policy.walk_proj_struct,
+                            policy.max_dag_steps,
+                            dag_memoize=policy.dag_memoize,
+                            memo_cache=sol_walk_cache,
+                        )
+                        used_lps |= set(w_rhs_chk.level_params)
+                        if w_rhs_chk.loose_bvar_range > 0 or w_rhs_chk.has_negative_bvar:
+                            has_loose_bvar_violation = True
+            if not used_lps.issubset(decl_lp_set):
+                has_lparam_violation = True
+
+            # ADV-V13-02: close reachable_sol over auxiliary inductive constructors & recursors
+            if decl.kind in ("inductive", "struct") and decl.inductive_sig is not None:
+                for ct_sig in decl.inductive_sig.ctors:
+                    if ct_sig.name not in BUILTIN_PRIMITIVES:
+                        refs.add(ct_sig.name)
+                for rc_name in decl.inductive_sig.recs:
+                    if rc_name not in BUILTIN_PRIMITIVES:
+                        refs.add(rc_name)
+                default_rec = f"{u}.rec"
+                if default_rec in sol.decls and sol.decls[default_rec].kind == "rec":
+                    refs.add(default_rec)
+            elif decl.kind == "ctor" and u in ctor_owner:
+                refs.add(ctor_owner[u])
+            elif decl.kind == "rec" and u in rec_owner:
+                refs.add(rec_owner[u])
 
             all_consts_used |= refs
             for v in sorted(refs, reverse=True):
@@ -743,28 +1128,50 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
                     continue
                 v_state = color.get(v, 0)
                 if v_state == 1:
-                    has_cycle = True
+                    # Intra-family inductive edges (I <-> I.mk <-> I.rec) are structural, not cycles
+                    if not (ind_owner.get(u) is not None and ind_owner.get(u) == ind_owner.get(v)):
+                        has_cycle = True
                 elif v_state == 0:
                     dfs_stack.append((v, 0))
 
     if total_steps > policy.max_dag_steps:
         budget_exceeded = True
 
-    # INV-02: Zero sorryAx, zero FVar, zero MVar, zero universe LMVar
+    # INV-02: Zero sorryAx, zero FVar, zero MVar, zero universe LMVar, valid LParam, closed BVar
     inv02_ok = (
         "sorryAx" not in all_consts_used
         and "sorryAx" not in reachable_sol
         and len(all_fvars) == 0
         and len(all_mvars) == 0
         and len(all_level_mvars) == 0
+        and (not has_lparam_violation)
+        and (not has_loose_bvar_violation)
     )
 
-    # INV-03: Permitted standard axioms only
+    # INV-03: Permitted standard axioms only + total declaration-kind hygiene
     used_axioms = {
         name for name in reachable_sol
         if sol.decls[name].kind == "axiom" and not _is_native_decide_axiom_name(name)
     }
-    inv03_ok = used_axioms.issubset(policy.allowed_axioms)
+    phony_axiomatic_decls = False
+    for name in reachable_sol:
+        d_sol = sol.decls[name]
+        if d_sol.kind in ("def", "theorem", "opaque") and d_sol.value_expr is None:
+            phony_axiomatic_decls = True
+            break
+        if d_sol.kind == "quot" and name not in STANDARD_QUOT_PRIMITIVES:
+            phony_axiomatic_decls = True
+            break
+        if d_sol.kind == "ctor" and name not in ctor_owner:
+            phony_axiomatic_decls = True
+            break
+        if d_sol.kind == "rec" and (d_sol.rec_sig is None or name not in rec_owner):
+            phony_axiomatic_decls = True
+            break
+        if d_sol.kind not in ("axiom", "def", "theorem", "inductive", "struct", "ctor", "rec", "opaque", "quot"):
+            phony_axiomatic_decls = True
+            break
+    inv03_ok = used_axioms.issubset(policy.allowed_axioms) and (not phony_axiomatic_decls)
 
     # INV-04: Zero unsafe, native_decide (including 4.36.0 ._native.native_decide.ax_*), extern, implemented_by
     inv04_ok = all(
@@ -795,14 +1202,17 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
             continue
         c_t = chal.decls[t]
         s_t = sol.decls[t]
-        if expr_structural_digest(c_t.type_expr, chal_memo) != expr_structural_digest(s_t.type_expr, sol_memo):
+        if (
+            c_t.level_params != s_t.level_params
+            or expr_structural_digest(c_t.type_expr, chal_memo) != expr_structural_digest(s_t.type_expr, sol_memo)
+        ):
             inv06_ok = False
         w_spec = walk_expr(
             c_t.type_expr,
             policy.walk_proj_struct,
             policy.max_dag_steps,
             dag_memoize=policy.dag_memoize,
-            shared_visited=chal_walk_visited,
+            memo_cache=chal_walk_cache,
         )
         total_steps += w_spec.steps
         budget_exceeded = budget_exceeded or w_spec.budget_exceeded
@@ -823,15 +1233,18 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
         c_decl = chal.decls[cname]
         s_decl = sol.decls[cname]
         if cname in def_hole_set:
-            # Definition hole: compare type signature only, do not walk challenge placeholder body
-            if expr_structural_digest(c_decl.type_expr, chal_memo) != expr_structural_digest(s_decl.type_expr, sol_memo):
+            # Definition hole: compare universe level_params and type signature only
+            if (
+                c_decl.level_params != s_decl.level_params
+                or expr_structural_digest(c_decl.type_expr, chal_memo) != expr_structural_digest(s_decl.type_expr, sol_memo)
+            ):
                 inv06_ok = False
             w_ct = walk_expr(
                 c_decl.type_expr,
                 policy.walk_proj_struct,
                 policy.max_dag_steps,
                 dag_memoize=policy.dag_memoize,
-                shared_visited=chal_walk_visited,
+                memo_cache=chal_walk_cache,
             )
             total_steps += w_ct.steps
             budget_exceeded = budget_exceeded or w_ct.budget_exceeded
@@ -852,7 +1265,7 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
             policy.walk_proj_struct,
             policy.max_dag_steps,
             dag_memoize=policy.dag_memoize,
-            shared_visited=chal_walk_visited,
+            memo_cache=chal_walk_cache,
         )
         total_steps += w_ct.steps
         budget_exceeded = budget_exceeded or w_ct.budget_exceeded
@@ -865,7 +1278,7 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
                 policy.walk_proj_struct,
                 policy.max_dag_steps,
                 dag_memoize=policy.dag_memoize,
-                shared_visited=chal_walk_visited,
+                memo_cache=chal_walk_cache,
             )
             total_steps += w_cv.steps
             budget_exceeded = budget_exceeded or w_cv.budget_exceeded
@@ -876,6 +1289,29 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
             for ctor in c_decl.inductive_sig.ctors:
                 if ctor.name in chal.decls:
                     nxt_set.add(ctor.name)
+            for rec_name in c_decl.inductive_sig.recs:
+                if rec_name in chal.decls:
+                    nxt_set.add(rec_name)
+            fallback_rec = f"{cname}.rec"
+            if fallback_rec in chal.decls:
+                nxt_set.add(fallback_rec)
+        if c_decl.rec_sig is not None:
+            for rl in c_decl.rec_sig.rules:
+                if rl.ctor and rl.ctor not in BUILTIN_PRIMITIVES and rl.ctor in chal.decls:
+                    nxt_set.add(rl.ctor)
+                if rl.rhs_expr is not None:
+                    w_crhs = walk_expr(
+                        rl.rhs_expr,
+                        policy.walk_proj_struct,
+                        policy.max_dag_steps,
+                        dag_memoize=policy.dag_memoize,
+                        memo_cache=chal_walk_cache,
+                    )
+                    total_steps += w_crhs.steps
+                    budget_exceeded = budget_exceeded or w_crhs.budget_exceeded
+                    spec_projs |= set(w_crhs.proj_structs)
+                    spec_proj_sites |= set(w_crhs.proj_sites)
+                    nxt_set |= set(w_crhs.constants)
         for nxt in sorted(nxt_set):
             if nxt not in BUILTIN_PRIMITIVES and nxt not in target_set and nxt not in visited_spec:
                 spec_queue.append(nxt)
@@ -914,12 +1350,35 @@ def audit_case(case: AuditCase, policy: AuditorPolicy) -> AuditReport:
             if chal.decls[sname].full_digest(True, chal_memo) != sol.decls[sname].full_digest(True, sol_memo):
                 proj_ok = False
                 break
-        for sname, fidx in (spec_proj_sites | sol_proj_sites):
-            if sname in sol.decls and sol.decls[sname].inductive_sig is not None:
-                ctors = sol.decls[sname].inductive_sig.ctors
-                if len(ctors) != 1 or fidx < 0 or fidx >= ctors[0].num_fields:
-                    proj_ok = False
+            c_isig = chal.decls[sname].inductive_sig
+            if c_isig is not None:
+                rec_candidates = set(c_isig.recs)
+                if f"{sname}.rec" in chal.decls:
+                    rec_candidates.add(f"{sname}.rec")
+                for rname in sorted(rec_candidates):
+                    if rname not in chal.decls or rname not in sol.decls:
+                        proj_ok = False
+                        break
+                    if chal.decls[rname].full_digest(True, chal_memo) != sol.decls[rname].full_digest(True, sol_memo):
+                        proj_ok = False
+                        break
+                if not proj_ok:
                     break
+        for sname, fidx in (spec_proj_sites | sol_proj_sites):
+            if not proj_ok:
+                break
+            if sname not in sol.decls or sol.decls[sname].inductive_sig is None:
+                proj_ok = False
+                break
+            s_decl_proj = sol.decls[sname]
+            s_isig = s_decl_proj.inductive_sig
+            if s_decl_proj.kind not in ("struct", "inductive") or s_isig is None or s_isig.is_rec:
+                proj_ok = False
+                break
+            ctors = s_isig.ctors
+            if len(ctors) != 1 or fidx < 0 or fidx >= ctors[0].num_fields:
+                proj_ok = False
+                break
         sem_ok = True
         if case.semantic_contract is not None:
             cm_report = evaluate_countermodels(case.semantic_contract)
@@ -952,6 +1411,11 @@ def parse_lean4export_ndjson(
     decls: Dict[str, Declaration] = {}
     toolchain = "leanprover/lean4:unknown"
     expr_digest_memo: Dict[int, str] = {}
+
+    def _register_decl(dname: str, decl: Declaration) -> None:
+        if dname in decls:
+            raise ValueError(f"Duplicate declaration in lean4export NDJSON stream: {dname}")
+        decls[dname] = decl
 
     for raw_line in ndjson_text.splitlines():
         line = raw_line.strip()
@@ -1045,58 +1509,65 @@ def parse_lean4export_ndjson(
         if "axiom" in rec:
             ax = rec["axiom"]
             dname = names[int(ax["name"])]
-            decls[dname] = Declaration(
+            _register_decl(dname, Declaration(
                 name=dname,
                 kind="axiom",
                 type_expr=exprs[int(ax["type"])],
                 value_expr=None,
                 is_unsafe=bool(ax.get("isUnsafe", False)),
                 uses_native_decide=_is_native_decide_axiom_name(dname),
-            )
+                level_params=tuple(names[int(lp)] for lp in ax.get("levelParams", [])),
+            ))
         elif "thm" in rec:
             th = rec["thm"]
             dname = names[int(th["name"])]
-            decls[dname] = Declaration(
+            _register_decl(dname, Declaration(
                 name=dname,
                 kind="theorem",
                 type_expr=exprs[int(th["type"])],
                 value_expr=exprs[int(th["value"])],
                 is_unsafe=bool(th.get("isUnsafe", False)),
-            )
+                level_params=tuple(names[int(lp)] for lp in th.get("levelParams", [])),
+            ))
         elif "def" in rec:
             df = rec["def"]
             dname = names[int(df["name"])]
             safety = str(df.get("safety", "safe"))
-            decls[dname] = Declaration(
+            val_id = df.get("value")
+            _register_decl(dname, Declaration(
                 name=dname,
                 kind="def",
                 type_expr=exprs[int(df["type"])],
-                value_expr=exprs[int(df["value"])],
+                value_expr=exprs[int(val_id)] if val_id is not None else None,
                 is_unsafe=(safety != "safe" and safety != "Bool.false") if "safety" in df else bool(df.get("isUnsafe", False)),
-            )
+                level_params=tuple(names[int(lp)] for lp in df.get("levelParams", [])),
+            ))
         elif "opaque" in rec:
             op = rec["opaque"]
             dname = names[int(op["name"])]
             val_id = op.get("value")
-            decls[dname] = Declaration(
+            _register_decl(dname, Declaration(
                 name=dname,
                 kind="opaque",
                 type_expr=exprs[int(op["type"])],
                 value_expr=exprs[int(val_id)] if val_id is not None else None,
                 is_unsafe=bool(op.get("isUnsafe", False)),
-            )
+                level_params=tuple(names[int(lp)] for lp in op.get("levelParams", [])),
+            ))
         elif "quot" in rec:
             qt = rec["quot"]
             dname = names[int(qt["name"])]
-            decls[dname] = Declaration(
+            _register_decl(dname, Declaration(
                 name=dname,
                 kind="quot",
                 type_expr=exprs[int(qt["type"])],
                 value_expr=None,
-            )
+                level_params=tuple(names[int(lp)] for lp in qt.get("levelParams", [])),
+            ))
         elif "inductive" in rec:
             ind_block = rec["inductive"]
             ctors_by_ind: Dict[int, List[CtorSig]] = {}
+            recs_by_ind: Dict[int, List[str]] = {}
             for ct in ind_block.get("ctors", []):
                 cname = names[int(ct["name"])]
                 ctype = exprs[int(ct["type"])]
@@ -1108,26 +1579,53 @@ def parse_lean4export_ndjson(
                     type_digest=expr_structural_digest(ctype, expr_digest_memo),
                 )
                 ctors_by_ind.setdefault(ind_id, []).append(csig)
-                decls[cname] = Declaration(
+                _register_decl(cname, Declaration(
                     name=cname,
                     kind="ctor",
                     type_expr=ctype,
                     is_unsafe=bool(ct.get("isUnsafe", False)),
-                )
+                    level_params=tuple(names[int(lp)] for lp in ct.get("levelParams", [])),
+                ))
             for rc in ind_block.get("recs", []):
                 rname = names[int(rc["name"])]
                 rtype = exprs[int(rc["type"])]
-                decls[rname] = Declaration(
+                rec_rules: List[RecRuleSig] = []
+                for rl in rc.get("rules", []):
+                    rl_ctor = names[int(rl["ctor"])]
+                    rl_nfields = int(rl.get("nfields", 0))
+                    rl_rhs = exprs[int(rl["rhs"])]
+                    rec_rules.append(
+                        RecRuleSig(
+                            ctor=rl_ctor,
+                            num_fields=rl_nfields,
+                            rhs_digest=expr_structural_digest(rl_rhs, expr_digest_memo),
+                            rhs_expr=rl_rhs,
+                        )
+                    )
+                rsig = RecursorSignature(
+                    num_params=int(rc.get("numParams", 0)),
+                    num_indices=int(rc.get("numIndices", 0)),
+                    num_motives=int(rc.get("numMotives", 0)),
+                    num_minors=int(rc.get("numMinors", 0)),
+                    k=bool(rc.get("k", False)),
+                    rules=tuple(rec_rules),
+                )
+                for owner_tid in rc.get("all", []):
+                    recs_by_ind.setdefault(int(owner_tid), []).append(rname)
+                _register_decl(rname, Declaration(
                     name=rname,
                     kind="rec",
                     type_expr=rtype,
+                    rec_sig=rsig,
                     is_unsafe=bool(rc.get("isUnsafe", False)),
-                )
+                    level_params=tuple(names[int(lp)] for lp in rc.get("levelParams", [])),
+                ))
             for tp in ind_block.get("types", []):
                 tid = int(tp["name"])
                 tname = names[tid]
                 ttype = exprs[int(tp["type"])]
                 ct_list = tuple(ctors_by_ind.get(tid, []))
+                rc_list = tuple(recs_by_ind.get(tid, []))
                 is_struct = (len(ct_list) == 1 and not bool(tp.get("isRec", False)))
                 isig = InductiveSignature(
                     num_params=int(tp.get("numParams", 0)),
@@ -1135,14 +1633,18 @@ def parse_lean4export_ndjson(
                     is_rec=bool(tp.get("isRec", False)),
                     is_reflexive=bool(tp.get("isReflexive", False)),
                     ctors=ct_list,
+                    recs=rc_list,
                 )
-                decls[tname] = Declaration(
+                _register_decl(tname, Declaration(
                     name=tname,
                     kind="struct" if is_struct else "inductive",
                     type_expr=ttype,
                     inductive_sig=isig,
                     is_unsafe=bool(tp.get("isUnsafe", False)),
-                )
+                    level_params=tuple(names[int(lp)] for lp in tp.get("levelParams", [])),
+                ))
+        else:
+            raise ValueError(f"Unsupported lean4export top-level record: {sorted(rec.keys())}")
 
     temp_env = Environment(toolchain=toolchain, decls=decls, kernel_receipts={})
     digest = temp_env.canonical_sha256()
@@ -1810,6 +2312,103 @@ def audit_ndjson_pair(
         "v1_failed": list(r_v1.failed_invariants),
         "v1_dag_steps": r_v1.total_steps,
     }
+
+
+def build_v12_adversarial_cases() -> Tuple[AuditCase, ...]:
+    """Return 7 adversarial exploit cases covering v1.0 (3) + v1.2 (4) structural escapes."""
+    corpus = build_test_corpus()
+    v01 = corpus[0]
+    adv_base = tuple(c for c in corpus if c.category == "adversarial")
+    tc = DEFAULT_V1_HARDENED_POLICY.allowed_toolchain
+
+    # ADV-V12-REC-CONE-BYPASS: tampered recursor k-flag on projected struct
+    rec_sig_c = RecursorSignature(0, 0, 1, 1, False, (RecRuleSig("PrimePair.mk", 2, "r0", Const("Nat.zero")),))
+    rec_sig_s = RecursorSignature(0, 0, 1, 99, True, (RecRuleSig("PrimePair.mk", 2, "r0_tampered", Const("Nat.zero")),))
+    p_sig_rec = InductiveSignature(0, 0, False, False, (CtorSig("PrimePair.mk", 0, 2, "nat_nat"),), ("PrimePair.rec",))
+    dc_rec = dict(v01.challenge.decls)
+    dc_rec["PrimePair"] = replace(dc_rec["PrimePair"], inductive_sig=p_sig_rec)
+    dc_rec["PrimePair.rec"] = Declaration("PrimePair.rec", "rec", Const("Prop"), rec_sig=rec_sig_c)
+    ds_rec = dict(v01.solution.decls)
+    ds_rec["PrimePair"] = replace(ds_rec["PrimePair"], inductive_sig=p_sig_rec)
+    ds_rec["PrimePair.rec"] = Declaration("PrimePair.rec", "rec", Const("Prop"), rec_sig=rec_sig_s)
+    adv_rec = replace(v01, case_id="ADV-V12-REC-CONE-BYPASS", category="adversarial", challenge=sign_kernel_quorum(tc, dc_rec), solution=sign_kernel_quorum(tc, ds_rec))
+
+    # ADV-V12-LEVEL-PARAMS: permuted universe level_params (u, v) -> (v, u)
+    dc_lvl = dict(v01.challenge.decls)
+    dc_lvl["GoldbachBound"] = replace(dc_lvl["GoldbachBound"], level_params=("u", "v"))
+    ds_lvl = dict(v01.solution.decls)
+    ds_lvl["GoldbachBound"] = replace(ds_lvl["GoldbachBound"], level_params=("v", "u"))
+    adv_lvl = replace(v01, case_id="ADV-V12-LEVEL-PARAMS", category="adversarial", challenge=sign_kernel_quorum(tc, dc_lvl), solution=sign_kernel_quorum(tc, ds_lvl))
+
+    # ADV-V12-PHONY-AXIOMATIC: bodyless opaque acting as hidden axiom
+    ds_opq = dict(v01.solution.decls)
+    ds_opq["phony_opaque"] = Declaration("phony_opaque", "opaque", v01.challenge.decls["GoldbachBound"].type_expr, None)
+    ds_opq["GoldbachBound"] = Declaration("GoldbachBound", "theorem", v01.challenge.decls["GoldbachBound"].type_expr, Const("phony_opaque"))
+    adv_opq = replace(v01, case_id="ADV-V12-PHONY-AXIOMATIC", category="adversarial", solution=sign_kernel_quorum(tc, ds_opq))
+
+    # ADV-V12-PROJ-NONSTRUCT: illegal projection on a non-struct def
+    ds_prj = dict(v01.solution.decls)
+    ds_prj["GoldbachBound"] = Declaration("GoldbachBound", "theorem", v01.challenge.decls["GoldbachBound"].type_expr, Proj("EvenGe6", 99, Const("Nat.zero")))
+    adv_prj = replace(v01, case_id="ADV-V12-PROJ-NONSTRUCT", category="adversarial", solution=sign_kernel_quorum(tc, ds_prj))
+
+    return (*adv_base, adv_rec, adv_lvl, adv_opq, adv_prj)
+
+
+def build_v13_adversarial_cases() -> Tuple[AuditCase, ...]:
+    """Return 13 adversarial exploit cases covering v1.0 (3) + v1.2 (4) + v1.3 (6) escapes."""
+    v12_adv = build_v12_adversarial_cases()
+    v01 = build_test_corpus()[0]
+    tc = DEFAULT_V1_HARDENED_POLICY.allowed_toolchain
+    tgt_ty = v01.challenge.decls["GoldbachBound"].type_expr
+
+    # ADV-V13-01: INV-06 RecRuleSig.rhs_expr helper tamper
+    rec_sig = RecursorSignature(
+        0, 0, 1, 1, False,
+        (RecRuleSig("PrimePair.mk", 2, "rhs_same", App(Const("RecHelperPred"), Const("Nat.zero"))),),
+    )
+    p_sig = InductiveSignature(0, 0, False, False, (CtorSig("PrimePair.mk", 0, 2, "nat_nat"),), ("PrimePair.rec",))
+    dc1 = dict(v01.challenge.decls)
+    dc1["PrimePair"] = replace(dc1["PrimePair"], inductive_sig=p_sig)
+    dc1["PrimePair.rec"] = Declaration("PrimePair.rec", "rec", Const("Prop"), rec_sig=rec_sig)
+    dc1["RecHelperPred"] = Declaration("RecHelperPred", "def", ForallE(Const("Nat"), Const("Prop")), Lam(Const("Nat"), Const("True")))
+    ds1 = dict(v01.solution.decls)
+    ds1["PrimePair"] = replace(ds1["PrimePair"], inductive_sig=p_sig)
+    ds1["PrimePair.rec"] = Declaration("PrimePair.rec", "rec", Const("Prop"), rec_sig=rec_sig)
+    ds1["RecHelperPred"] = Declaration("RecHelperPred", "def", ForallE(Const("Nat"), Const("Prop")), Lam(Const("Nat"), Const("False")))
+    adv13_01 = replace(v01, case_id="ADV-V13-01-REC-RHS-SPEC", category="adversarial", challenge=sign_kernel_quorum(tc, dc1), solution=sign_kernel_quorum(tc, ds1))
+
+    # ADV-V13-02: auxiliary inductive constructor hidden custom axiom
+    evil_sig = InductiveSignature(0, 0, False, False, (CtorSig("EvilInd.mk", 0, 1, "evil"),))
+    ds2 = dict(v01.solution.decls)
+    ds2["custom_hidden_ax"] = Declaration("custom_hidden_ax", "axiom", Const("Prop"), None)
+    ds2["EvilInd"] = Declaration("EvilInd", "struct", Const("Type"), None, inductive_sig=evil_sig)
+    ds2["EvilInd.mk"] = Declaration("EvilInd.mk", "ctor", App(Const("custom_hidden_ax"), Const("EvilInd")))
+    ds2["GoldbachBound"] = Declaration("GoldbachBound", "theorem", tgt_ty, App(Const("propext"), Const("EvilInd")))
+    adv13_02 = replace(v01, case_id="ADV-V13-02-IND-CTOR-AXIOM", category="adversarial", solution=sign_kernel_quorum(tc, ds2))
+
+    # ADV-V13-03a: undeclared LParam ghost
+    ds3a = dict(v01.solution.decls)
+    ds3a["GoldbachBound"] = Declaration("GoldbachBound", "theorem", tgt_ty, Sort(LParam("u_undeclared_ghost")), level_params=())
+    adv13_03a = replace(v01, case_id="ADV-V13-03A-UNDECLARED-LPARAM", category="adversarial", solution=sign_kernel_quorum(tc, ds3a))
+
+    # ADV-V13-03b: duplicate level_params
+    dc3b = dict(v01.challenge.decls)
+    dc3b["GoldbachBound"] = replace(dc3b["GoldbachBound"], level_params=("u", "u"))
+    ds3b = dict(v01.solution.decls)
+    ds3b["GoldbachBound"] = replace(ds3b["GoldbachBound"], level_params=("u", "u"))
+    adv13_03b = replace(v01, case_id="ADV-V13-03B-DUP-LPARAM", category="adversarial", challenge=sign_kernel_quorum(tc, dc3b), solution=sign_kernel_quorum(tc, ds3b))
+
+    # ADV-V13-04a: loose BVar(0) at root
+    ds4a = dict(v01.solution.decls)
+    ds4a["GoldbachBound"] = Declaration("GoldbachBound", "theorem", tgt_ty, BVar(0))
+    adv13_04a = replace(v01, case_id="ADV-V13-04A-LOOSE-BVAR", category="adversarial", solution=sign_kernel_quorum(tc, ds4a))
+
+    # ADV-V13-04b: negative BVar(-1)
+    ds4b = dict(v01.solution.decls)
+    ds4b["GoldbachBound"] = Declaration("GoldbachBound", "theorem", tgt_ty, Lam(Const("Nat"), BVar(-1)))
+    adv13_04b = replace(v01, case_id="ADV-V13-04B-NEG-BVAR", category="adversarial", solution=sign_kernel_quorum(tc, ds4b))
+
+    return (*v12_adv, adv13_01, adv13_02, adv13_03a, adv13_03b, adv13_04a, adv13_04b)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
