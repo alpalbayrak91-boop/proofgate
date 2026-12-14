@@ -1,9 +1,40 @@
 # SPDX-License-Identifier: MIT
 name = "ProofGateFormal"
-defaultTargets = ["ProofGateCoreV21Trilogy6Soundness"]
+defaultTargets = [
+  "ProofGateCoreV21Trilogy6Soundness",
+  "ProofGateExprDagMetaAuditorV1Soundness",
+  "ProofGateExprDagMetaAuditorV11PatchSoundness",
+  "ProofGateExprDagMetaAuditorV12Soundness",
+  "ProofGateExprDagMetaAuditorV13Soundness", "MetaDenetci"
+]
 moreLeanArgs = ["--trust=0", "-DwarningAsError=true"]
 
 [[lean_lib]]
 name = "ProofGateCoreV21Trilogy6Soundness"
 srcDir = "."
 roots = ["ProofGateCoreV21Trilogy6Soundness"]
+
+[[lean_lib]]
+name = "ProofGateExprDagMetaAuditorV1Soundness"
+srcDir = "."
+roots = ["ProofGateExprDagMetaAuditorV1Soundness"]
+
+[[lean_lib]]
+name = "ProofGateExprDagMetaAuditorV11PatchSoundness"
+srcDir = "."
+roots = ["ProofGateExprDagMetaAuditorV11PatchSoundness"]
+
+[[lean_lib]]
+name = "ProofGateExprDagMetaAuditorV12Soundness"
+srcDir = "."
+roots = ["ProofGateExprDagMetaAuditorV12Soundness"]
+
+[[lean_lib]]
+name = "ProofGateExprDagMetaAuditorV13Soundness"
+srcDir = "."
+roots = ["ProofGateExprDagMetaAuditorV13Soundness"]
+
+[[lean_lib]]
+name = "MetaDenetci"
+srcDir = "."
+roots = ["MetaDenetci"]
