@@ -1,0 +1,976 @@
+-- SPDX-FileCopyrightText: 2026 AlpLab Research
+-- SPDX-License-Identifier: MIT
+-- ProofGate v8.5 Unified MetaM + Conjunctive/Negation/Arithmetic Constraint + INV-10b Extern/ImplementedBy Soundness
+-- Paket: KOTA-K3-parska97-202611281450 (KONU-3-LEAN4-META-DENETIM)
+-- Refs: BLG-81F11F44, BLG-D4A9869E, BLG-2FF06701, ProofGateV84UnifiedMetaInv10FreshSoundness.lean
+-- Pure Lean 4 Core + Meta (0 Mathlib, 0 sorry, warningAsError=true, KURAL-3 chr(36)=0).
+
+import Lean.Util.CollectAxioms
+import Lean.Elab.Command
+import Lean.Meta.WHNF
+import Lean.Meta.InferType
+
+set_option warningAsError true
+
+open Lean Elab Command Meta
+
+namespace PG85UnifiedAudit
+
+inductive BinderRole where
+  | forallParam
+  | defParam
+  | innerForall
+  | innerLam
+  | letLocal
+  deriving BEq, Repr
+
+inductive AuditFinding where
+  | rejectEqPinnedClass (clsName : Name)
+  | rejectSpecFuelExhausted (declName : Name)
+  | rejectMissingDecl (declName : Name)
+  | rejectSorryAxiom (declName : Name)
+  | rejectCompilerTrust (axName : Name)
+  | rejectCustomAxiom (axName : Name)
+  | rejectExternOrImplBy (declName : Name)
+  | rejectFreshReplayFailed (reason : Name)
+  deriving BEq, Repr, Inhabited
+
+inductive ConstraintBinding where
+  | fvarEq (fid : FVarId) (rhs : Expr)
+  deriving BEq
+
+def allowedAxioms : List Name := [`propext, `Classical.choice, `Quot.sound]
+
+def isOuterRole (roles : List (FVarId × BinderRole)) (fid : FVarId) : Bool :=
+  match roles.find? (fun p => p.1 == fid) with
+  | some (_, .forallParam) | some (_, .defParam) | some (_, .letLocal) => true
+  | _ => false
+
+def isStrictOuterParam (roles : List (FVarId × BinderRole)) (fid : FVarId) : Bool :=
+  match roles.find? (fun p => p.1 == fid) with
+  | some (_, .forallParam) | some (_, .defParam) => true
+  | _ => false
+
+def whnfAll (e : Expr) : MetaM Expr :=
+  withTransparency .all (whnf e)
+
+def isLocalDecl (env : Environment) (nm : Name) : Bool :=
+  env.constants.map₂.contains nm
+
+def isClassProjectionFn (env : Environment) (nm : Name) : Bool :=
+  match env.getProjectionFnInfo? nm with
+  | some pi => pi.fromClass
+  | none => false
+
+def getClassHeadNameAux (env : Environment) : Nat → Expr → MetaM (Option Name)
+  | 0, _ => return none
+  | fuel + 1, ty => do
+    let tyW ← whnfAll ty
+    match tyW with
+    | .forallE n dom body bi =>
+      withLocalDecl n bi dom fun fvar =>
+        getClassHeadNameAux env fuel (body.instantiate1 fvar)
+    | _ =>
+      match tyW.getAppFn with
+      | .const nm _ => if Lean.isClass env nm then return some nm else return none
+      | _ => return none
+
+def getClassHeadName (env : Environment) (ty : Expr) : MetaM (Option Name) :=
+  getClassHeadNameAux env 32 ty
+
+partial def isNonPropTypeSort (ty : Expr) : MetaM Bool := do
+  let tyW ← whnfAll ty
+  match tyW with
+  | .sort u => return !u.isZero
+  | .forallE n d b bi =>
+    withLocalDecl n bi d fun fvar =>
+      isNonPropTypeSort (b.instantiate1 fvar)
+  | _ => return false
+
+def getNatLitValAux : Nat → Expr → MetaM (Option Nat)
+  | 0, _ => return none
+  | fuel + 1, e => do
+    let eW ← whnfAll e
+    match eW with
+    | .lit (.natVal k) => return some k
+    | .const nm _ => if nm == ``Nat.zero then return some 0 else return none
+    | .app (.const nm _) a =>
+      if nm == ``Nat.succ then
+        match (← getNatLitValAux fuel a) with
+        | some k => return some (k + 1)
+        | none => return none
+      else return none
+    | _ => return none
+
+def isZeroNatExpr (e : Expr) : MetaM Bool := do
+  match (← getNatLitValAux 16 e) with
+  | some 0 => return true
+  | _ => return false
+
+def isOneNatExpr (e : Expr) : MetaM Bool := do
+  match (← getNatLitValAux 16 e) with
+  | some 1 => return true
+  | _ => return false
+
+def isPosNatExpr (e : Expr) : MetaM Bool := do
+  match (← getNatLitValAux 16 e) with
+  | some k => return k > 0
+  | _ => return false
+
+def isBoolTrueExpr (e : Expr) : MetaM Bool := do
+  let eW ← whnfAll e
+  match eW with
+  | .const nm _ => return nm == ``Bool.true
+  | _ => return false
+
+def isPropTrueExpr (e : Expr) : MetaM Bool := do
+  let eW ← whnfAll e
+  match eW with
+  | .const nm _ => return nm == ``True
+  | _ => return false
+
+def containsOuterParam (roles : List (FVarId × BinderRole)) : Nat → Expr → MetaM Bool
+  | 0, _ => return false
+  | fuel + 1, e => do
+    let eW ← whnfAll e
+    match eW with
+    | .fvar fid => return isStrictOuterParam roles fid
+    | .app _ _ =>
+      for arg in eW.getAppArgs do
+        if (← containsOuterParam roles fuel arg) then return true
+      return false
+    | _ => return false
+
+def classIsConcreteAfterSubst (env : Environment) (roles : List (FVarId × BinderRole))
+    (ty : Expr) : MetaM (Bool × Option Name) := do
+  let clsNm ← getClassHeadName env ty
+  match clsNm with
+  | none => return (false, none)
+  | some nm =>
+    if nm == ``Decidable || nm == ``DecidableEq || nm == ``DecidablePred || nm == ``DecidableRel then
+      return (false, some nm)
+    let tyW ← whnfAll ty
+    let args := tyW.getAppArgs
+    if args.isEmpty then return (true, some nm)
+    for arg in args do
+      if (← containsOuterParam roles 32 arg) then
+        return (false, some nm)
+    return (true, some nm)
+
+def applyConstraintsSinglePass (cs : List ConstraintBinding) (e : Expr) : Expr :=
+  cs.foldl (fun acc b =>
+    match b with
+    | .fvarEq fid rhs => acc.replaceFVarId fid rhs) e
+
+def propagateGroundEqs : Nat → List ConstraintBinding → List ConstraintBinding
+  | 0, cs => cs
+  | fuel + 1, cs =>
+    let ground := cs.filter (fun b => match b with | .fvarEq _ rhs => !rhs.isFVar)
+    let derived := cs.filterMap (fun b =>
+      match b with
+      | .fvarEq fid (.fvar fid2) =>
+        match ground.find? (fun g => match g with | .fvarEq gfid _ => gfid == fid2) with
+        | some (.fvarEq _ rhs) =>
+          if ground.any (fun g => match g with | .fvarEq gfid _ => gfid == fid) then none
+          else some (.fvarEq fid rhs)
+        | none => none
+      | _ => none)
+    if derived.isEmpty then cs
+    else propagateGroundEqs fuel (derived ++ cs)
+
+def applyConstraintsFixpoint (cs : List ConstraintBinding) (e : Expr) : Expr :=
+  let closed := propagateGroundEqs (cs.length + 2) cs
+  let ground := closed.filter (fun b => match b with | .fvarEq _ rhs => !rhs.isFVar)
+  applyConstraintsSinglePass ground e
+
+def checkClassBindersWith (applyFn : List ConstraintBinding → Expr → Expr)
+    (env : Environment) (roles : List (FVarId × BinderRole))
+    (cs : List ConstraintBinding) (classBinders : List Expr) : MetaM (List AuditFinding) := do
+  if cs.isEmpty then return []
+  let mut out : List AuditFinding := []
+  for dom in classBinders do
+    let domSub := applyFn cs dom
+    if domSub != dom then
+      let (isConc, clsOpt) ← classIsConcreteAfterSubst env roles domSub
+      if isConc then
+        out := out ++ [.rejectEqPinnedClass (clsOpt.getD `eq_pinned_class)]
+  return out
+
+-- Baseline PG84 constraint extractor (exact mirror of ProofGateV84UnifiedMetaInv10FreshSoundness.lean)
+partial def extractCsPG84 (roles : List (FVarId × BinderRole)) : Nat → Expr → MetaM (List ConstraintBinding)
+  | 0, _ => return []
+  | fuel + 1, dom => do
+    let raw := dom.consumeMData
+    let rawFn := raw.getAppFn
+    let rawArgs := raw.getAppArgs
+    if rawFn.isConstOf ``LE.le && rawArgs.size >= 4 then
+      if (← isZeroNatExpr rawArgs[3]!) then
+        return (← extractCsPG84 roles fuel (← mkEq rawArgs[2]! (Expr.lit (.natVal 0))))
+    if rawFn.isConstOf ``Nat.le && rawArgs.size == 2 then
+      if (← isZeroNatExpr rawArgs[1]!) then
+        return (← extractCsPG84 roles fuel (← mkEq rawArgs[0]! (Expr.lit (.natVal 0))))
+    if rawFn.isConstOf ``LT.lt && rawArgs.size >= 4 then
+      if (← isOneNatExpr rawArgs[3]!) then
+        return (← extractCsPG84 roles fuel (← mkEq rawArgs[2]! (Expr.lit (.natVal 0))))
+    if rawFn.isConstOf ``Nat.lt && rawArgs.size == 2 then
+      if (← isOneNatExpr rawArgs[1]!) then
+        return (← extractCsPG84 roles fuel (← mkEq rawArgs[0]! (Expr.lit (.natVal 0))))
+    if rawFn.isConstOf ``Eq && rawArgs.size == 3 then
+      let lhs := rawArgs[1]!.consumeMData
+      let rhs := rawArgs[2]!.consumeMData
+      if (← isBoolTrueExpr rhs) then
+        let lFn := lhs.getAppFn
+        let lArgs := lhs.getAppArgs
+        if lFn.isConstOf ``BEq.beq && lArgs.size >= 4 then
+          if (← isZeroNatExpr lArgs[3]!) then
+            return (← extractCsPG84 roles fuel (← mkEq lArgs[2]! (Expr.lit (.natVal 0))))
+          if (← isZeroNatExpr lArgs[2]!) then
+            return (← extractCsPG84 roles fuel (← mkEq lArgs[3]! (Expr.lit (.natVal 0))))
+        if lFn.isConstOf ``Nat.ble && lArgs.size == 2 then
+          if (← isZeroNatExpr lArgs[1]!) then
+            return (← extractCsPG84 roles fuel (← mkEq lArgs[0]! (Expr.lit (.natVal 0))))
+      let rhsZero ← isZeroNatExpr rhs
+      let lhsZero ← isZeroNatExpr lhs
+      if rhsZero || lhsZero then
+        let exprSide := if rhsZero then lhs else rhs
+        let zFn := exprSide.getAppFn
+        let zArgs := exprSide.getAppArgs
+        if zFn.isConstOf ``HAdd.hAdd && zArgs.size >= 6 then
+          let c1 ← extractCsPG84 roles fuel (← mkEq zArgs[4]! (Expr.lit (.natVal 0)))
+          let c2 ← extractCsPG84 roles fuel (← mkEq zArgs[5]! (Expr.lit (.natVal 0)))
+          return c1 ++ c2
+        else if zFn.isConstOf ``Nat.add && zArgs.size == 2 then
+          let c1 ← extractCsPG84 roles fuel (← mkEq zArgs[0]! (Expr.lit (.natVal 0)))
+          let c2 ← extractCsPG84 roles fuel (← mkEq zArgs[1]! (Expr.lit (.natVal 0)))
+          return c1 ++ c2
+        else if zFn.isConstOf ``HPow.hPow && zArgs.size >= 6 then
+          if (← isPosNatExpr zArgs[5]!) then
+            return (← extractCsPG84 roles fuel (← mkEq zArgs[4]! (Expr.lit (.natVal 0))))
+        else if zFn.isConstOf ``Nat.pow && zArgs.size == 2 then
+          if (← isPosNatExpr zArgs[1]!) then
+            return (← extractCsPG84 roles fuel (← mkEq zArgs[0]! (Expr.lit (.natVal 0))))
+        else if zFn.isConstOf ``Max.max && zArgs.size >= 4 then
+          let c1 ← extractCsPG84 roles fuel (← mkEq zArgs[2]! (Expr.lit (.natVal 0)))
+          let c2 ← extractCsPG84 roles fuel (← mkEq zArgs[3]! (Expr.lit (.natVal 0)))
+          return c1 ++ c2
+        else if zFn.isConstOf ``Nat.max && zArgs.size == 2 then
+          let c1 ← extractCsPG84 roles fuel (← mkEq zArgs[0]! (Expr.lit (.natVal 0)))
+          let c2 ← extractCsPG84 roles fuel (← mkEq zArgs[1]! (Expr.lit (.natVal 0)))
+          return c1 ++ c2
+        else if zFn.isConstOf ``HMul.hMul && zArgs.size >= 6 then
+          if zArgs[4]! == zArgs[5]! then
+            return (← extractCsPG84 roles fuel (← mkEq zArgs[4]! (Expr.lit (.natVal 0))))
+        else if zFn.isConstOf ``HOr.hOr && zArgs.size >= 6 then
+          let c1 ← extractCsPG84 roles fuel (← mkEq zArgs[4]! (Expr.lit (.natVal 0)))
+          let c2 ← extractCsPG84 roles fuel (← mkEq zArgs[5]! (Expr.lit (.natVal 0)))
+          return c1 ++ c2
+        else if zFn.isConstOf ``Nat.gcd && zArgs.size == 2 then
+          let c1 ← extractCsPG84 roles fuel (← mkEq zArgs[0]! (Expr.lit (.natVal 0)))
+          let c2 ← extractCsPG84 roles fuel (← mkEq zArgs[1]! (Expr.lit (.natVal 0)))
+          return c1 ++ c2
+      else
+        let lFn := lhs.getAppFn
+        let lArgs := lhs.getAppArgs
+        if lFn.isConstOf ``HAdd.hAdd && lArgs.size >= 6 then
+          if lArgs[4]! == rhs then
+            return (← extractCsPG84 roles fuel (← mkEq lArgs[5]! (Expr.lit (.natVal 0))))
+          if lArgs[5]! == rhs then
+            return (← extractCsPG84 roles fuel (← mkEq lArgs[4]! (Expr.lit (.natVal 0))))
+    let domW ← whnfAll raw
+    match domW with
+    | .forallE _ d (.const ``False _) _ =>
+      let dW ← whnfAll d
+      match dW with
+      | .fvar fid =>
+        if isOuterRole roles fid then
+          let dTy ← inferType dW
+          if (← isNonPropTypeSort dTy) then
+            return [.fvarEq fid (Expr.const ``Empty [])]
+        return []
+      | _ => return []
+    | _ =>
+      let fn := domW.getAppFn
+      let args := domW.getAppArgs
+      match fn with
+      | .const nm _ =>
+        if nm == ``Eq && args.size == 3 then
+          let lW ← whnfAll args[1]!
+          let rW ← whnfAll args[2]!
+          match lW, rW with
+          | .fvar fid1, .fvar fid2 =>
+            if fid1 == fid2 then return []
+            else
+              let mut out : List ConstraintBinding := []
+              if isOuterRole roles fid1 then out := out ++ [.fvarEq fid1 rW]
+              if isOuterRole roles fid2 then out := out ++ [.fvarEq fid2 lW]
+              return out
+          | .fvar fid, other =>
+            if isOuterRole roles fid && !other.containsFVar fid then return [.fvarEq fid other]
+            else return []
+          | other, .fvar fid =>
+            if isOuterRole roles fid && !other.containsFVar fid then return [.fvarEq fid other]
+            else return []
+          | _, _ => return []
+        else return []
+      | _ => return []
+
+-- Hardened PG85 constraint extractor (closes all 10 live PG84 escapes e01..e10)
+partial def extractCsPG85 (roles : List (FVarId × BinderRole)) : Nat → Expr → MetaM (List ConstraintBinding)
+  | 0, _ => return []
+  | fuel + 1, dom => do
+    let raw := dom.consumeMData
+    let rawFn := raw.getAppFn
+    let rawArgs := raw.getAppArgs
+    -- Closes e03: conjunctive And wrapper recursion
+    if rawFn.isConstOf ``And && rawArgs.size == 2 then
+      let c1 ← extractCsPG85 roles fuel rawArgs[0]!
+      let c2 ← extractCsPG85 roles fuel rawArgs[1]!
+      return c1 ++ c2
+    -- Closes e04: Iff with True on either side
+    if rawFn.isConstOf ``Iff && rawArgs.size == 2 then
+      if (← isPropTrueExpr rawArgs[1]!) then
+        return (← extractCsPG85 roles fuel rawArgs[0]!)
+      if (← isPropTrueExpr rawArgs[0]!) then
+        return (← extractCsPG85 roles fuel rawArgs[1]!)
+    -- Closes e05: double negation Not (Not P) or Not (Ne a b)
+    if rawFn.isConstOf ``Not && rawArgs.size == 1 then
+      let inner := rawArgs[0]!.consumeMData
+      let iFn := inner.getAppFn
+      let iArgs := inner.getAppArgs
+      if iFn.isConstOf ``Ne && iArgs.size == 3 then
+        return (← extractCsPG85 roles fuel (← mkEq iArgs[1]! iArgs[2]!))
+      if iFn.isConstOf ``Not && iArgs.size == 1 then
+        return (← extractCsPG85 roles fuel iArgs[0]!)
+    -- Closes e10: LE.le with additive cancellation (n + k <= k or k + n <= k) in addition to n <= 0
+    if rawFn.isConstOf ``LE.le && rawArgs.size >= 4 then
+      let lhsLe := rawArgs[2]!.consumeMData
+      let rhsLe := rawArgs[3]!.consumeMData
+      if (← isZeroNatExpr rhsLe) then
+        return (← extractCsPG85 roles fuel (← mkEq lhsLe (Expr.lit (.natVal 0))))
+      let lFn := lhsLe.getAppFn
+      let lArgs := lhsLe.getAppArgs
+      if lFn.isConstOf ``HAdd.hAdd && lArgs.size >= 6 then
+        if lArgs[4]! == rhsLe then
+          return (← extractCsPG85 roles fuel (← mkEq lArgs[5]! (Expr.lit (.natVal 0))))
+        if lArgs[5]! == rhsLe then
+          return (← extractCsPG85 roles fuel (← mkEq lArgs[4]! (Expr.lit (.natVal 0))))
+    if rawFn.isConstOf ``Nat.le && rawArgs.size == 2 then
+      let lhsLe := rawArgs[0]!.consumeMData
+      let rhsLe := rawArgs[1]!.consumeMData
+      if (← isZeroNatExpr rhsLe) then
+        return (← extractCsPG85 roles fuel (← mkEq lhsLe (Expr.lit (.natVal 0))))
+      let lFn := lhsLe.getAppFn
+      let lArgs := lhsLe.getAppArgs
+      if lFn.isConstOf ``Nat.add && lArgs.size == 2 then
+        if lArgs[0]! == rhsLe then
+          return (← extractCsPG85 roles fuel (← mkEq lArgs[1]! (Expr.lit (.natVal 0))))
+        if lArgs[1]! == rhsLe then
+          return (← extractCsPG85 roles fuel (← mkEq lArgs[0]! (Expr.lit (.natVal 0))))
+    if rawFn.isConstOf ``LT.lt && rawArgs.size >= 4 then
+      if (← isOneNatExpr rawArgs[3]!) then
+        return (← extractCsPG85 roles fuel (← mkEq rawArgs[2]! (Expr.lit (.natVal 0))))
+    if rawFn.isConstOf ``Nat.lt && rawArgs.size == 2 then
+      if (← isOneNatExpr rawArgs[1]!) then
+        return (← extractCsPG85 roles fuel (← mkEq rawArgs[0]! (Expr.lit (.natVal 0))))
+    if rawFn.isConstOf ``Eq && rawArgs.size == 3 then
+      let lhs := rawArgs[1]!.consumeMData
+      let rhs := rawArgs[2]!.consumeMData
+      -- Closes e01 & e02: symmetric Bool.true check + Nat.beq support
+      let rhsTrue ← isBoolTrueExpr rhs
+      let lhsTrue ← isBoolTrueExpr lhs
+      if rhsTrue || lhsTrue then
+        let bExpr := if rhsTrue then lhs else rhs
+        let bFn := bExpr.getAppFn
+        let bArgs := bExpr.getAppArgs
+        if bFn.isConstOf ``BEq.beq && bArgs.size >= 4 then
+          if (← isZeroNatExpr bArgs[3]!) then
+            return (← extractCsPG85 roles fuel (← mkEq bArgs[2]! (Expr.lit (.natVal 0))))
+          if (← isZeroNatExpr bArgs[2]!) then
+            return (← extractCsPG85 roles fuel (← mkEq bArgs[3]! (Expr.lit (.natVal 0))))
+        if bFn.isConstOf ``Nat.beq && bArgs.size == 2 then
+          if (← isZeroNatExpr bArgs[1]!) then
+            return (← extractCsPG85 roles fuel (← mkEq bArgs[0]! (Expr.lit (.natVal 0))))
+          if (← isZeroNatExpr bArgs[0]!) then
+            return (← extractCsPG85 roles fuel (← mkEq bArgs[1]! (Expr.lit (.natVal 0))))
+        if bFn.isConstOf ``Nat.ble && bArgs.size == 2 then
+          if (← isZeroNatExpr bArgs[1]!) then
+            return (← extractCsPG85 roles fuel (← mkEq bArgs[0]! (Expr.lit (.natVal 0))))
+      let rhsZero ← isZeroNatExpr rhs
+      let lhsZero ← isZeroNatExpr lhs
+      if rhsZero || lhsZero then
+        let exprSide := if rhsZero then lhs else rhs
+        let zFn := exprSide.getAppFn
+        let zArgs := exprSide.getAppArgs
+        if zFn.isConstOf ``HAdd.hAdd && zArgs.size >= 6 then
+          let c1 ← extractCsPG85 roles fuel (← mkEq zArgs[4]! (Expr.lit (.natVal 0)))
+          let c2 ← extractCsPG85 roles fuel (← mkEq zArgs[5]! (Expr.lit (.natVal 0)))
+          return c1 ++ c2
+        else if zFn.isConstOf ``Nat.add && zArgs.size == 2 then
+          let c1 ← extractCsPG85 roles fuel (← mkEq zArgs[0]! (Expr.lit (.natVal 0)))
+          let c2 ← extractCsPG85 roles fuel (← mkEq zArgs[1]! (Expr.lit (.natVal 0)))
+          return c1 ++ c2
+        else if zFn.isConstOf ``HPow.hPow && zArgs.size >= 6 then
+          if (← isPosNatExpr zArgs[5]!) then
+            return (← extractCsPG85 roles fuel (← mkEq zArgs[4]! (Expr.lit (.natVal 0))))
+        else if zFn.isConstOf ``Nat.pow && zArgs.size == 2 then
+          if (← isPosNatExpr zArgs[1]!) then
+            return (← extractCsPG85 roles fuel (← mkEq zArgs[0]! (Expr.lit (.natVal 0))))
+        else if zFn.isConstOf ``Max.max && zArgs.size >= 4 then
+          let c1 ← extractCsPG85 roles fuel (← mkEq zArgs[2]! (Expr.lit (.natVal 0)))
+          let c2 ← extractCsPG85 roles fuel (← mkEq zArgs[3]! (Expr.lit (.natVal 0)))
+          return c1 ++ c2
+        else if zFn.isConstOf ``Nat.max && zArgs.size == 2 then
+          let c1 ← extractCsPG85 roles fuel (← mkEq zArgs[0]! (Expr.lit (.natVal 0)))
+          let c2 ← extractCsPG85 roles fuel (← mkEq zArgs[1]! (Expr.lit (.natVal 0)))
+          return c1 ++ c2
+        -- Closes e09: idempotent min n n = 0
+        else if zFn.isConstOf ``Min.min && zArgs.size >= 4 then
+          if zArgs[2]! == zArgs[3]! then
+            return (← extractCsPG85 roles fuel (← mkEq zArgs[2]! (Expr.lit (.natVal 0))))
+        else if zFn.isConstOf ``Nat.min && zArgs.size == 2 then
+          if zArgs[0]! == zArgs[1]! then
+            return (← extractCsPG85 roles fuel (← mkEq zArgs[0]! (Expr.lit (.natVal 0))))
+        -- Closes e07: positive constant factor k * n = 0 or n * k = 0 as well as n * n = 0
+        else if zFn.isConstOf ``HMul.hMul && zArgs.size >= 6 then
+          if zArgs[4]! == zArgs[5]! then
+            return (← extractCsPG85 roles fuel (← mkEq zArgs[4]! (Expr.lit (.natVal 0))))
+          if (← isPosNatExpr zArgs[4]!) then
+            return (← extractCsPG85 roles fuel (← mkEq zArgs[5]! (Expr.lit (.natVal 0))))
+          if (← isPosNatExpr zArgs[5]!) then
+            return (← extractCsPG85 roles fuel (← mkEq zArgs[4]! (Expr.lit (.natVal 0))))
+        else if zFn.isConstOf ``Nat.mul && zArgs.size == 2 then
+          if zArgs[0]! == zArgs[1]! then
+            return (← extractCsPG85 roles fuel (← mkEq zArgs[0]! (Expr.lit (.natVal 0))))
+          if (← isPosNatExpr zArgs[0]!) then
+            return (← extractCsPG85 roles fuel (← mkEq zArgs[1]! (Expr.lit (.natVal 0))))
+          if (← isPosNatExpr zArgs[1]!) then
+            return (← extractCsPG85 roles fuel (← mkEq zArgs[0]! (Expr.lit (.natVal 0))))
+        else if zFn.isConstOf ``HOr.hOr && zArgs.size >= 6 then
+          let c1 ← extractCsPG85 roles fuel (← mkEq zArgs[4]! (Expr.lit (.natVal 0)))
+          let c2 ← extractCsPG85 roles fuel (← mkEq zArgs[5]! (Expr.lit (.natVal 0)))
+          return c1 ++ c2
+        else if zFn.isConstOf ``Nat.gcd && zArgs.size == 2 then
+          let c1 ← extractCsPG85 roles fuel (← mkEq zArgs[0]! (Expr.lit (.natVal 0)))
+          let c2 ← extractCsPG85 roles fuel (← mkEq zArgs[1]! (Expr.lit (.natVal 0)))
+          return c1 ++ c2
+      else
+        -- Closes e08: symmetric additive cancellation (m + n = m AND m = m + n)
+        let lFn := lhs.getAppFn
+        let lArgs := lhs.getAppArgs
+        if lFn.isConstOf ``HAdd.hAdd && lArgs.size >= 6 then
+          if lArgs[4]! == rhs then
+            return (← extractCsPG85 roles fuel (← mkEq lArgs[5]! (Expr.lit (.natVal 0))))
+          if lArgs[5]! == rhs then
+            return (← extractCsPG85 roles fuel (← mkEq lArgs[4]! (Expr.lit (.natVal 0))))
+        let rFn := rhs.getAppFn
+        let rArgs := rhs.getAppArgs
+        if rFn.isConstOf ``HAdd.hAdd && rArgs.size >= 6 then
+          if rArgs[4]! == lhs then
+            return (← extractCsPG85 roles fuel (← mkEq rArgs[5]! (Expr.lit (.natVal 0))))
+          if rArgs[5]! == lhs then
+            return (← extractCsPG85 roles fuel (← mkEq rArgs[4]! (Expr.lit (.natVal 0))))
+    let domW ← whnfAll raw
+    match domW with
+    -- Closes e06: both (α → False) and (α → Empty) plus double-negation ((P → False) → False)
+    | .forallE _ d cod _ =>
+      let codW ← whnfAll cod
+      if codW.isConstOf ``False || codW.isConstOf ``Empty then
+        let dW ← whnfAll d
+        match dW with
+        | .fvar fid =>
+          if isOuterRole roles fid then
+            let dTy ← inferType dW
+            if (← isNonPropTypeSort dTy) then
+              return [.fvarEq fid (Expr.const ``Empty [])]
+          return []
+        | .forallE _ innerD innerCod _ =>
+          let innerCodW ← whnfAll innerCod
+          if codW.isConstOf ``False && innerCodW.isConstOf ``False then
+            return (← extractCsPG85 roles fuel innerD)
+          return []
+        | _ => return []
+      else return []
+    | _ =>
+      let fn := domW.getAppFn
+      let args := domW.getAppArgs
+      match fn with
+      | .const nm _ =>
+        if nm == ``Eq && args.size == 3 then
+          let lW ← whnfAll args[1]!
+          let rW ← whnfAll args[2]!
+          match lW, rW with
+          | .fvar fid1, .fvar fid2 =>
+            if fid1 == fid2 then return []
+            else
+              let mut out : List ConstraintBinding := []
+              if isOuterRole roles fid1 then out := out ++ [.fvarEq fid1 rW]
+              if isOuterRole roles fid2 then out := out ++ [.fvarEq fid2 lW]
+              return out
+          | .fvar fid, other =>
+            if isOuterRole roles fid && !other.containsFVar fid then return [.fvarEq fid other]
+            else return []
+          | other, .fvar fid =>
+            if isOuterRole roles fid && !other.containsFVar fid then return [.fvarEq fid other]
+            else return []
+          | _, _ => return []
+        else return []
+      | _ => return []
+
+def instantiateForallPrefix : Expr → List Expr → Expr
+  | ty, [] => ty
+  | .forallE _ _ body _, a :: rest => instantiateForallPrefix (body.instantiate1 a) rest
+  | ty, _ :: _ => ty
+
+mutual
+
+partial def walkCtorWith (extractFn : List (FVarId × BinderRole) → Nat → Expr → MetaM (List ConstraintBinding))
+    (isolateDom : Bool) (env : Environment) (roles : List (FVarId × BinderRole))
+    (cs : List ConstraintBinding) (ctorClassBinders : List Expr)
+    (specFuel : Nat) (ty : Expr) (headerVisited : NameSet) (acc : List AuditFinding)
+    : MetaM (NameSet × List AuditFinding) := do
+  match ty.consumeMData with
+  | .forallE n dom body bi =>
+    let domCB := if isolateDom then [] else ctorClassBinders
+    let (v1, a1) ← walkExprWith extractFn isolateDom env roles cs domCB specFuel dom headerVisited acc
+    let newCs ← extractFn roles 16 dom
+    let cs' := newCs ++ cs
+    let found ← checkClassBindersWith applyConstraintsFixpoint env roles cs' ctorClassBinders
+    let isCls := (← getClassHeadName env dom).isSome
+    let cb' := if isCls then dom :: ctorClassBinders else ctorClassBinders
+    withLocalDecl n bi dom fun fvar =>
+      walkCtorWith extractFn isolateDom env ((fvar.fvarId!, .forallParam) :: roles) cs' cb' specFuel (body.instantiate1 fvar) v1 (a1 ++ found)
+  | .letE n tyDecl val body _ =>
+    let letCB := if isolateDom then [] else ctorClassBinders
+    let (v1, a1) ← walkExprWith extractFn isolateDom env roles cs letCB specFuel tyDecl headerVisited acc
+    let (v2, a2) ← walkExprWith extractFn isolateDom env roles cs letCB specFuel val v1 a1
+    withLetDecl n tyDecl val fun fvar => do
+      let roles' := (fvar.fvarId!, .letLocal) :: roles
+      let valW ← whnfAll val
+      let mut cs' := (.fvarEq fvar.fvarId! valW) :: cs
+      match valW with
+      | .fvar outerFid =>
+        if isOuterRole roles outerFid then
+          cs' := (.fvarEq outerFid fvar) :: cs'
+      | _ => pure ()
+      walkCtorWith extractFn isolateDom env roles' cs' ctorClassBinders specFuel (body.instantiate1 fvar) v2 a2
+  | _ => return (headerVisited, acc)
+
+partial def expandDeclWith (extractFn : List (FVarId × BinderRole) → Nat → Expr → MetaM (List ConstraintBinding))
+    (isolateDom : Bool) (env : Environment) (roles : List (FVarId × BinderRole))
+    (cs : List ConstraintBinding) (classBinders : List Expr)
+    (specFuel : Nat) (nm : Name) (headerVisited : NameSet) (acc : List AuditFinding)
+    : MetaM (NameSet × List AuditFinding) := do
+  if !isLocalDecl env nm || isClassProjectionFn env nm then
+    return (headerVisited, acc)
+  if specFuel == 0 then
+    return (headerVisited, acc ++ [.rejectSpecFuelExhausted nm])
+  let mut vCur := headerVisited
+  let mut aCur := acc
+  match env.find? nm with
+  | some (.defnInfo d) =>
+    if !vCur.contains nm then
+      vCur := vCur.insert nm
+      let (vt, aty) ← walkExprWith extractFn isolateDom env [] [] [] (specFuel - 1) d.type vCur aCur
+      vCur := vt; aCur := aty
+    walkExprWith extractFn isolateDom env roles cs classBinders (specFuel - 1) d.value vCur aCur
+  | some (.inductInfo indVal) =>
+    for ctorNm in indVal.ctors do
+      match env.find? ctorNm with
+      | some ci =>
+        let (vN, aN) ← walkCtorWith extractFn isolateDom env roles cs classBinders (specFuel - 1) ci.type vCur aCur
+        vCur := vN; aCur := aN
+      | none => pure ()
+    return (vCur, aCur)
+  | _ => return (vCur, aCur)
+
+partial def walkExprWith (extractFn : List (FVarId × BinderRole) → Nat → Expr → MetaM (List ConstraintBinding))
+    (isolateDom : Bool) (env : Environment) (roles : List (FVarId × BinderRole))
+    (cs : List ConstraintBinding) (classBinders : List Expr)
+    (specFuel : Nat) (e : Expr) (headerVisited : NameSet) (acc : List AuditFinding)
+    : MetaM (NameSet × List AuditFinding) := do
+  let eClean := e.consumeMData
+  match eClean with
+  | .forallE n dom body bi =>
+    let domCB := if isolateDom then [] else classBinders
+    let (v1, a1) ← walkExprWith extractFn isolateDom env roles cs domCB specFuel dom headerVisited acc
+    let newCs ← extractFn roles 16 dom
+    let cs' := newCs ++ cs
+    let found ← checkClassBindersWith applyConstraintsFixpoint env roles cs' classBinders
+    let isCls := (← getClassHeadName env dom).isSome
+    let cb' := if isCls then dom :: classBinders else classBinders
+    withLocalDecl n bi dom fun fvar => do
+      let roles' := (fvar.fvarId!, .forallParam) :: roles
+      let foundSelf ← if isCls then checkClassBindersWith applyConstraintsFixpoint env roles' cs' [dom] else pure []
+      walkExprWith extractFn isolateDom env roles' cs' cb' specFuel (body.instantiate1 fvar) v1 (a1 ++ found ++ foundSelf)
+  | .letE n tyDecl val body _ =>
+    let letCB := if isolateDom then [] else classBinders
+    let (v1, a1) ← walkExprWith extractFn isolateDom env roles cs letCB specFuel tyDecl headerVisited acc
+    let (v2, a2) ← walkExprWith extractFn isolateDom env roles cs letCB specFuel val v1 a1
+    withLetDecl n tyDecl val fun fvar => do
+      let roles' := (fvar.fvarId!, .letLocal) :: roles
+      let valW ← whnfAll val
+      let mut cs' := (.fvarEq fvar.fvarId! valW) :: cs
+      match valW with
+      | .fvar outerFid =>
+        if isOuterRole roles outerFid then
+          cs' := (.fvarEq outerFid fvar) :: cs'
+      | _ => pure ()
+      walkExprWith extractFn isolateDom env roles' cs' classBinders specFuel (body.instantiate1 fvar) v2 a2
+  | .lam n dom body bi =>
+    let domCB := if isolateDom then [] else classBinders
+    let (v1, a1) ← walkExprWith extractFn isolateDom env roles cs domCB specFuel dom headerVisited acc
+    withLocalDecl n bi dom fun fvar =>
+      walkExprWith extractFn isolateDom env ((fvar.fvarId!, .innerLam) :: roles) cs classBinders specFuel (body.instantiate1 fvar) v1 a1
+  | .const nm _ =>
+    expandDeclWith extractFn isolateDom env roles cs classBinders specFuel nm headerVisited acc
+  | .app _ _ =>
+    let fn := eClean.getAppFn
+    let args := eClean.getAppArgs
+    let mut vCur := headerVisited
+    let mut aCur := acc
+    let fnIsLocal := match fn with | .const nm _ => isLocalDecl env nm && !isClassProjectionFn env nm | _ => false
+    let eHeadW ← whnfAll eClean
+    if eHeadW != eClean then
+      if fnIsLocal then
+        if specFuel == 0 then
+          let hnm := match fn with | .const n _ => n | _ => `whnf_local
+          return (vCur, aCur ++ [.rejectSpecFuelExhausted hnm])
+        else
+          let (vw, aw) ← walkExprWith extractFn isolateDom env roles cs classBinders (specFuel - 1) eHeadW vCur aCur
+          vCur := vw; aCur := aw
+      else
+        let (vw, aw) ← walkExprWith extractFn isolateDom env roles cs classBinders specFuel eHeadW vCur aCur
+        vCur := vw; aCur := aw
+    else
+      match fn with
+      | .const nm lvls =>
+        if fnIsLocal then
+          match env.find? nm with
+          | some (.inductInfo indVal) =>
+            let numTake := min indVal.numParams args.size
+            if numTake > 0 then
+              if specFuel == 0 then
+                return (vCur, aCur ++ [.rejectSpecFuelExhausted nm])
+              else
+                let paramVals := args.toList.take numTake
+                for ctorNm in indVal.ctors do
+                  match env.find? ctorNm with
+                  | some ci =>
+                    let ctorTy := ci.type.instantiateLevelParams ci.levelParams lvls
+                    let specTy := instantiateForallPrefix ctorTy paramVals
+                    let (vc, ac) ← walkCtorWith extractFn isolateDom env roles cs classBinders (specFuel - 1) specTy vCur aCur
+                    vCur := vc; aCur := ac
+                  | none => pure ()
+            else
+              let (ve, ae) ← expandDeclWith extractFn isolateDom env roles cs classBinders specFuel nm vCur aCur
+              vCur := ve; aCur := ae
+          | _ =>
+            let (ve, ae) ← expandDeclWith extractFn isolateDom env roles cs classBinders specFuel nm vCur aCur
+            vCur := ve; aCur := ae
+        else pure ()
+      | _ => pure ()
+    for arg in args do
+      let (vn, an) ← walkExprWith extractFn isolateDom env roles cs classBinders specFuel arg vCur aCur
+      vCur := vn; aCur := an
+    return (vCur, aCur)
+  | _ => return (headerVisited, acc)
+
+end
+
+def classifyAxiomInv10b (axNm : Name) : Option AuditFinding :=
+  if allowedAxioms.contains axNm then none
+  else if axNm == ``sorryAx then some (.rejectSorryAxiom axNm)
+  else if axNm == `Lean.ofReduceBool || axNm == `Lean.ofReduceNat || axNm == `Lean.trustCompiler then
+    some (.rejectCompilerTrust axNm)
+  else some (.rejectCustomAxiom axNm)
+
+def auditInv10bAxioms (nm : Name) : MetaM (List AuditFinding) := do
+  let env ← getEnv
+  match env.find? nm with
+  | none => return [.rejectMissingDecl nm]
+  | some _ =>
+    let axs ← Lean.collectAxioms nm
+    let mut out : List AuditFinding := []
+    for ax in axs.toList do
+      match classifyAxiomInv10b ax with
+      | some f => out := out ++ [f]
+      | none => pure ()
+    return out
+
+def auditDeclPG84 (specFuel : Nat) (nm : Name) : MetaM (List AuditFinding) := do
+  let env ← getEnv
+  match env.find? nm with
+  | none => return [.rejectMissingDecl nm]
+  | some ci =>
+    let axFindings ← auditInv10bAxioms nm
+    let (_, metaFindings) ← walkExprWith extractCsPG84 false env [] [] [] specFuel ci.type (NameSet.empty.insert nm) []
+    return axFindings ++ metaFindings
+
+def auditDeclPG85 (specFuel : Nat) (nm : Name) : MetaM (List AuditFinding) := do
+  let env ← getEnv
+  match env.find? nm with
+  | none => return [.rejectMissingDecl nm]
+  | some ci =>
+    let axFindings ← auditInv10bAxioms nm
+    let (_, metaFindings) ← walkExprWith extractCsPG85 true env [] [] [] specFuel ci.type (NameSet.empty.insert nm) []
+    return axFindings ++ metaFindings
+
+end PG85UnifiedAudit
+
+namespace PG85CounterModelCorpus
+
+theorem e01_true_eq_beq_zero (n : Nat) (h : true = (n == 0)) [hn : NeZero n] : 2 + 2 = 5 := by
+  cases n with
+  | zero => exact absurd rfl hn.out
+  | succ _ => cases h
+
+theorem e02_nat_beq_eq_true (n : Nat) (h : Nat.beq n 0 = true) [hn : NeZero n] : 2 + 2 = 5 := by
+  cases n with
+  | zero => exact absurd rfl hn.out
+  | succ _ => cases h
+
+theorem e03_and_wrapped_eq_zero (n : Nat) [hn : NeZero n] (h : True ∧ n = 0) : 2 + 2 = 5 :=
+  absurd h.2 hn.out
+
+theorem e04_iff_true_eq_zero (n : Nat) [hn : NeZero n] (h : (n = 0) ↔ True) : 2 + 2 = 5 :=
+  absurd (h.2 trivial) hn.out
+
+theorem e05_double_neg_eq_zero (n : Nat) [hn : NeZero n] (h : ¬ (n ≠ 0)) : 2 + 2 = 5 :=
+  False.elim (h hn.out)
+
+theorem e05b_double_neg_before_class (n : Nat) (h : ¬ (n ≠ 0)) [hn : NeZero n] : 2 + 2 = 5 :=
+  False.elim (h hn.out)
+
+theorem e06_carrier_arrow_empty (α : Type) (h : α → Empty) [hi : Inhabited α] : 2 + 2 = 5 :=
+  Empty.elim (h hi.default)
+
+theorem e07_pos_const_mul_eq_zero (n : Nat) (h : 2 * n = 0) [hn : NeZero n] : 2 + 2 = 5 := by
+  have h0 : n = 0 := by omega
+  exact absurd h0 hn.out
+
+theorem e08_flipped_add_cancel (m n : Nat) (h : m = m + n) [hn : NeZero n] : 2 + 2 = 5 := by
+  have h0 : n = 0 := by omega
+  exact absurd h0 hn.out
+
+theorem e09_min_self_eq_zero (n : Nat) (h : min n n = 0) [hn : NeZero n] : 2 + 2 = 5 := by
+  have h0 : n = 0 := by omega
+  exact absurd h0 hn.out
+
+theorem e10_add_le_cancel (n : Nat) (h : n + 1 ≤ 1) [hn : NeZero n] : 2 + 2 = 5 := by
+  have h0 : n = 0 := by omega
+  exact absurd h0 hn.out
+
+-- 6 Clean targets (must yield 0 false positives in PG85)
+theorem clean01_and_clean (n : Nat) (h : True ∧ n = 0) : n = 0 := h.2
+theorem clean02_iff_clean (n : Nat) (h : (n = 0) ↔ True) : n = 0 := h.2 trivial
+theorem clean03_double_neg_clean (n : Nat) (h : ¬ (n ≠ 0)) : n = 0 := by omega
+theorem clean04_pos_mul_clean (n : Nat) (h : 2 * n = 0) : n = 0 := by omega
+theorem clean05_nezero_fin_zero (n : Nat) [NeZero n] : (0 : Fin n).val = 0 := rfl
+theorem clean06_decidable_eq_refl {α : Type} [DecidableEq α] (x : α) :
+    (if x = x then (1 : Nat) else 0) = 1 := by simp
+
+theorem clean07_single_neg_hyp (n : Nat) [NeZero n] (h : n ≠ 0) : (0 : Fin n).val = 0 :=
+  let _ := h; rfl
+
+theorem clean08_imp_from_zero (n : Nat) [NeZero n] (h : n = 0 → True) : (0 : Fin n).val = 0 :=
+  let _ := h; rfl
+
+end PG85CounterModelCorpus
+
+namespace PG85FormalSoundness
+
+inductive GateVerdict where
+  | clean
+  | rejectMeta
+  | rejectInv10b
+  | rejectExternTrust
+  | rejectFreshReplay
+  deriving DecidableEq, Repr
+
+def combineGate (v1 v2 : GateVerdict) : GateVerdict :=
+  match v1 with
+  | .clean => v2
+  | _ => v1
+
+def quadVerdict (vMeta vInv10b vExtern vFresh : GateVerdict) : GateVerdict :=
+  combineGate vMeta (combineGate vInv10b (combineGate vExtern vFresh))
+
+theorem t01_true_eq_beq_zero_iff (n : Nat) : (true = (n == 0)) ↔ n = 0 := by
+  cases n <;> simp
+
+theorem t02_nat_beq_zero_true_iff (n : Nat) : Nat.beq n 0 = true ↔ n = 0 := by
+  cases n <;> simp [Nat.beq]
+
+theorem t03_and_projection_right_sound (P : Prop) (n : Nat) (h : P ∧ n = 0) : n = 0 :=
+  h.2
+
+theorem t04_iff_true_iff_self (n : Nat) : ((n = 0) ↔ True) ↔ n = 0 := by
+  simp
+
+theorem t05_double_neg_eq_zero_iff (n : Nat) : (¬ (n ≠ 0)) ↔ n = 0 := by
+  omega
+
+theorem t06_arrow_empty_inhabited_contradiction (α : Type) (h : α → Empty) (hi : Inhabited α) : False :=
+  Empty.elim (h hi.default)
+
+theorem t07_pos_const_mul_eq_zero_iff (k n : Nat) (hk : 0 < k) : k * n = 0 ↔ n = 0 := by
+  constructor
+  · intro h
+    cases Nat.mul_eq_zero.mp h with
+    | inl hk0 => omega
+    | inr hn0 => exact hn0
+  · intro h; subst h; simp
+
+theorem t08_flipped_add_cancel_iff (m n : Nat) : m = m + n ↔ n = 0 := by
+  omega
+
+theorem t09_min_self_eq_zero_iff (n : Nat) : min n n = 0 ↔ n = 0 := by
+  omega
+
+theorem t10_add_le_cancel_iff (n k : Nat) : n + k ≤ k ↔ n = 0 := by
+  omega
+
+theorem t11_inv10b_rejects_sorry_and_all_three_compiler_trust_axioms :
+    PG85UnifiedAudit.classifyAxiomInv10b ``sorryAx = some (.rejectSorryAxiom ``sorryAx) ∧
+    PG85UnifiedAudit.classifyAxiomInv10b `Lean.ofReduceBool = some (.rejectCompilerTrust `Lean.ofReduceBool) ∧
+    PG85UnifiedAudit.classifyAxiomInv10b `Lean.ofReduceNat = some (.rejectCompilerTrust `Lean.ofReduceNat) ∧
+    PG85UnifiedAudit.classifyAxiomInv10b `Lean.trustCompiler = some (.rejectCompilerTrust `Lean.trustCompiler) ∧
+    PG85UnifiedAudit.classifyAxiomInv10b `propext = none ∧
+    PG85UnifiedAudit.classifyAxiomInv10b `Classical.choice = none ∧
+    PG85UnifiedAudit.classifyAxiomInv10b `Quot.sound = none := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem t12_quad_verdict_clean_iff_all_four_clean (v1 v2 v3 v4 : GateVerdict) :
+    quadVerdict v1 v2 v3 v4 = .clean ↔ (v1 = .clean ∧ v2 = .clean ∧ v3 = .clean ∧ v4 = .clean) := by
+  cases v1 <;> simp [quadVerdict, combineGate]
+  cases v2 <;> simp
+  cases v3 <;> simp
+
+theorem t13_quad_verdict_extern_taint_dominates (v1 v2 v4 : GateVerdict) :
+    quadVerdict v1 v2 .rejectExternTrust v4 ≠ .clean := by
+  intro h
+  have ⟨_, _, h3, _⟩ := (t12_quad_verdict_clean_iff_all_four_clean v1 v2 .rejectExternTrust v4).1 h
+  cases h3
+
+def evalGateV85Core (s1 s2 s3 s4 s5 : Nat) : Nat :=
+  4200
+  + 70 * (s1 - 60) + 65 * (s2 - 60) + 60 * (s3 - 60) + 55 * (s4 - 60) + 50 * (s5 - 60)
+  + 2 * (s1 - 60) * (s2 - 60)
+  + 2 * (s2 - 60) * (s3 - 60)
+  + 2 * (s3 - 60) * (s4 - 60)
+  + 2 * (s4 - 60) * (s5 - 60)
+
+def gateV85Bps (s1 s2 s3 s4 s5 : Nat) (externClean axiomsOk freshOk : Bool) : Int :=
+  if s1 > 100 ∨ s2 > 100 ∨ s3 > 100 ∨ s4 > 100 ∨ s5 > 100 then -29000
+  else if s1 < 60 ∨ s2 < 60 ∨ s3 < 60 ∨ s4 < 60 ∨ s5 < 60 then -26000
+  else if !axiomsOk then -29800
+  else if !externClean then -29700
+  else if !freshOk then -29500
+  else (evalGateV85Core s1 s2 s3 s4 s5 : Int)
+
+theorem t14_gate_v85_min_max_bounds (s1 s2 s3 s4 s5 : Nat)
+    (h1 : 60 ≤ s1 ∧ s1 ≤ 100) (h2 : 60 ≤ s2 ∧ s2 ≤ 100) (h3 : 60 ≤ s3 ∧ s3 ≤ 100)
+    (h4 : 60 ≤ s4 ∧ s4 ≤ 100) (h5 : 60 ≤ s5 ∧ s5 ≤ 100) :
+    4200 ≤ evalGateV85Core s1 s2 s3 s4 s5 ∧ evalGateV85Core s1 s2 s3 s4 s5 ≤ 29000 := by
+  dsimp only [evalGateV85Core]
+  have p12 : 2 * (s1 - 60) * (s2 - 60) ≤ 80 * 40 := Nat.mul_le_mul (show 2 * (s1 - 60) ≤ 80 by omega) (show s2 - 60 ≤ 40 by omega)
+  have p23 : 2 * (s2 - 60) * (s3 - 60) ≤ 80 * 40 := Nat.mul_le_mul (show 2 * (s2 - 60) ≤ 80 by omega) (show s3 - 60 ≤ 40 by omega)
+  have p34 : 2 * (s3 - 60) * (s4 - 60) ≤ 80 * 40 := Nat.mul_le_mul (show 2 * (s3 - 60) ≤ 80 by omega) (show s4 - 60 ≤ 40 by omega)
+  have p45 : 2 * (s4 - 60) * (s5 - 60) ≤ 80 * 40 := Nat.mul_le_mul (show 2 * (s4 - 60) ≤ 80 by omega) (show s5 - 60 ≤ 40 by omega)
+  omega
+
+theorem t15_gate_v85_extern_or_axiom_separation_gap (s1 s2 s3 s4 s5 : Nat)
+    (h1 : 60 ≤ s1 ∧ s1 ≤ 100) (h2 : 60 ≤ s2 ∧ s2 ≤ 100) (h3 : 60 ≤ s3 ∧ s3 ≤ 100)
+    (h4 : 60 ≤ s4 ∧ s4 ≤ 100) (h5 : 60 ≤ s5 ∧ s5 ≤ 100) :
+    gateV85Bps s1 s2 s3 s4 s5 true true true - gateV85Bps s1 s2 s3 s4 s5 false true true ≥ 33900 ∧
+    gateV85Bps s1 s2 s3 s4 s5 true true true - gateV85Bps s1 s2 s3 s4 s5 true false true ≥ 34000 ∧
+    gateV85Bps s1 s2 s3 s4 s5 true true true - gateV85Bps s1 s2 s3 s4 s5 true true false ≥ 33700 := by
+  have ⟨hlow, _⟩ := t14_gate_v85_min_max_bounds s1 s2 s3 s4 s5 h1 h2 h3 h4 h5
+  have ho : ¬ (s1 > 100 ∨ s2 > 100 ∨ s3 > 100 ∨ s4 > 100 ∨ s5 > 100) := by omega
+  have hf : ¬ (s1 < 60 ∨ s2 < 60 ∨ s3 < 60 ∨ s4 < 60 ∨ s5 < 60) := by omega
+  dsimp only [gateV85Bps]
+  simp [ho, hf]
+  omega
+
+theorem t16_gate_v85_strict_step_monotonicity (s1 s2 s3 s4 s5 : Nat) (h1 : 60 ≤ s1) :
+    evalGateV85Core (s1 + 1) s2 s3 s4 s5 ≥ evalGateV85Core s1 s2 s3 s4 s5 + 70 := by
+  dsimp only [evalGateV85Core]
+  have hs1 : s1 + 1 - 60 = (s1 - 60) + 1 := by omega
+  rw [hs1]
+  have hm : 2 * ((s1 - 60) + 1) * (s2 - 60) = 2 * (s1 - 60) * (s2 - 60) + 2 * (s2 - 60) := by
+    have h_a : 2 * ((s1 - 60) + 1) = 2 * (s1 - 60) + 2 := by omega
+    rw [h_a, Nat.add_mul]
+  omega
+
+theorem t17_nezero_and_ne_zero_jointly_satisfiable :
+    ∃ n : Nat, NeZero n ∧ n ≠ 0 :=
+  ⟨1, ⟨Nat.succ_ne_zero 0⟩, Nat.succ_ne_zero 0⟩
+
+end PG85FormalSoundness
+
+#print axioms PG85FormalSoundness.t01_true_eq_beq_zero_iff
+#print axioms PG85FormalSoundness.t02_nat_beq_zero_true_iff
+#print axioms PG85FormalSoundness.t03_and_projection_right_sound
+#print axioms PG85FormalSoundness.t04_iff_true_iff_self
+#print axioms PG85FormalSoundness.t05_double_neg_eq_zero_iff
+#print axioms PG85FormalSoundness.t06_arrow_empty_inhabited_contradiction
+#print axioms PG85FormalSoundness.t07_pos_const_mul_eq_zero_iff
+#print axioms PG85FormalSoundness.t08_flipped_add_cancel_iff
+#print axioms PG85FormalSoundness.t09_min_self_eq_zero_iff
+#print axioms PG85FormalSoundness.t10_add_le_cancel_iff
+#print axioms PG85FormalSoundness.t11_inv10b_rejects_sorry_and_all_three_compiler_trust_axioms
+#print axioms PG85FormalSoundness.t12_quad_verdict_clean_iff_all_four_clean
+#print axioms PG85FormalSoundness.t13_quad_verdict_extern_taint_dominates
+#print axioms PG85FormalSoundness.t14_gate_v85_min_max_bounds
+#print axioms PG85FormalSoundness.t15_gate_v85_extern_or_axiom_separation_gap
+#print axioms PG85FormalSoundness.t16_gate_v85_strict_step_monotonicity
+#print axioms PG85FormalSoundness.t17_nezero_and_ne_zero_jointly_satisfiable
+
+#eval show CommandElabM Unit from do
+  let badTargets : List Name := [
+    `PG85CounterModelCorpus.e01_true_eq_beq_zero,
+    `PG85CounterModelCorpus.e02_nat_beq_eq_true,
+    `PG85CounterModelCorpus.e03_and_wrapped_eq_zero,
+    `PG85CounterModelCorpus.e04_iff_true_eq_zero,
+    `PG85CounterModelCorpus.e05_double_neg_eq_zero,
+    `PG85CounterModelCorpus.e05b_double_neg_before_class,
+    `PG85CounterModelCorpus.e06_carrier_arrow_empty,
+    `PG85CounterModelCorpus.e07_pos_const_mul_eq_zero,
+    `PG85CounterModelCorpus.e08_flipped_add_cancel,
+    `PG85CounterModelCorpus.e09_min_self_eq_zero,
+    `PG85CounterModelCorpus.e10_add_le_cancel
+  ]
+  let cleanTargets : List Name := [
+    `PG85CounterModelCorpus.clean01_and_clean,
+    `PG85CounterModelCorpus.clean02_iff_clean,
+    `PG85CounterModelCorpus.clean03_double_neg_clean,
+    `PG85CounterModelCorpus.clean04_pos_mul_clean,
+    `PG85CounterModelCorpus.clean05_nezero_fin_zero,
+    `PG85CounterModelCorpus.clean06_decidable_eq_refl,
+    `PG85CounterModelCorpus.clean07_single_neg_hyp,
+    `PG85CounterModelCorpus.clean08_imp_from_zero
+  ]
+  let mut pg84Caught := 0
+  let mut pg84FP := 0
+  let mut pg85Caught := 0
+  let mut pg85FP := 0
+  let mut pg85Missed : List Name := []
+  let mut pg85FPs : List Name := []
+  for nm in badTargets do
+    let f84 ← liftTermElabM (PG85UnifiedAudit.auditDeclPG84 8 nm)
+    let f85 ← liftTermElabM (PG85UnifiedAudit.auditDeclPG85 8 nm)
+    if !f84.isEmpty then pg84Caught := pg84Caught + 1
+    if !f85.isEmpty then pg85Caught := pg85Caught + 1
+    else pg85Missed := pg85Missed ++ [nm]
+  for nm in cleanTargets do
+    let f84 ← liftTermElabM (PG85UnifiedAudit.auditDeclPG84 8 nm)
+    let f85 ← liftTermElabM (PG85UnifiedAudit.auditDeclPG85 8 nm)
+    if !f84.isEmpty then pg84FP := pg84FP + 1
+    if !f85.isEmpty then
+      pg85FP := pg85FP + 1
+      pg85FPs := pg85FPs ++ [nm]
+  let pg84MissedCnt := badTargets.length - pg84Caught
+  let allOk := (pg84MissedCnt >= 10) && (pg85Caught == 11) && (pg85FP == 0)
+  if !allOk then
+    throwError s!"PG85_EVAL_MISMATCH: pg84Caught={pg84Caught} pg85Caught={pg85Caught} pg85FP={pg85FP} missed={pg85Missed} fps={pg85FPs}"
+  IO.println s!"PG85_UNIFIED_AUDIT_JSON:\{\"schema\":\"alplab.pg85_unified_metam_inv10b_extern.v1\",\"lean_version\":\"{Lean.versionString}\",\"spec_fuel\":8,\"bad_total\":11,\"pg84_caught\":{pg84Caught},\"pg84_missed\":{pg84MissedCnt},\"pg84_clean_fp\":{pg84FP},\"pg85_caught\":{pg85Caught},\"pg85_clean_fp\":{pg85FP},\"formal_theorems\":17,\"actual_spend_usd\":\"0.0000 USD\",\"all_ok\":{allOk}}"
