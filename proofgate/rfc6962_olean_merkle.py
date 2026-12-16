@@ -69,6 +69,10 @@ ED25519_L: int = _L
 ED25519_COFACTOR: int = 8
 ED25519_L_MOD_8: int = _L % 8
 ED25519_L_INV_MOD_8: int = 5
+WEIGHT_BITS: int = 128
+WEIGHT_MIN: int = 1
+WEIGHT_MAX_EXCLUSIVE: int = 1 << WEIGHT_BITS
+WEIGHT_MAX_INCLUSIVE: int = WEIGHT_MAX_EXCLUSIVE - 1
 
 ED25519_TORSION8_HEX: Tuple[str, ...] = (
     "0100000000000000000000000000000000000000000000000000000000000000",
@@ -102,8 +106,10 @@ def _recover_x(y: int, sign: int) -> Optional[int]:
     return x
 
 
-_BX = _recover_x(_BY, 0)
-assert _BX is not None
+_BX_OPT = _recover_x(_BY, 0)
+if _BX_OPT is None:
+    raise RuntimeError("Failed to initialize Ed25519 base point X coordinate")
+_BX: int = _BX_OPT
 _BASE_POINT: Tuple[int, int, int, int] = (_BX, _BY, 1, (_BX * _BY) % _P)
 _NEUTRAL_POINT: Tuple[int, int, int, int] = (0, 1, 1, 0)
 
@@ -151,10 +157,31 @@ def _scalar_mult(
     return acc
 
 
+def validate_128bit_weight(weight: Any, require_odd: bool = False) -> Tuple[bool, int]:
+    """Validate that weight is a strict integer in [1, 2^128 - 1] (and odd if required)."""
+    if isinstance(weight, bool) or not isinstance(weight, int):
+        return False, 0
+    if weight < WEIGHT_MIN or weight >= WEIGHT_MAX_EXCLUSIVE:
+        return False, 0
+    if require_odd and (weight & 1) == 0:
+        return False, 0
+    return True, weight
+
+
 def pippenger_msm_128(
     points: Sequence[Tuple[int, int, int, int]], scalars128: Sequence[int]
 ) -> Tuple[int, int, int, int]:
-    """4-bit windowed Pippenger multi-scalar multiplication for 128-bit batch weights."""
+    """4-bit windowed Pippenger MSM enforcing strict [1, 2^128 - 1] scalar bounds."""
+    if len(points) != len(scalars128):
+        raise ValueError("points and scalars128 must have equal length")
+    if not points:
+        return _NEUTRAL_POINT
+    for idx, sc in enumerate(scalars128):
+        ok, _ = validate_128bit_weight(sc, require_odd=False)
+        if not ok:
+            raise ValueError(
+                "Scalar at index " + str(idx) + " violates strict 128-bit bound [1, 2^128 - 1]"
+            )
     total = _NEUTRAL_POINT
     for win in range(31, -1, -1):
         if win < 31:
@@ -355,6 +382,16 @@ def verify_prime_subgroup_key(public_key: bytes) -> bool:
     return ok
 
 
+def verify_prime_subgroup_r(r_bytes: bytes) -> bool:
+    """Certify commitment point R in G_L via [L]R == O (blocks paired T_2 R-cancellation)."""
+    if not isinstance(r_bytes, (bytes, bytearray)) or len(r_bytes) != 32:
+        return False
+    pt = _decode_point_strict(bytes(r_bytes))
+    if pt is None:
+        return False
+    return _is_identity(_scalar_mult(_L, pt))
+
+
 def ed25519_generate_seed() -> bytes:
     """Generate a cryptographically random 32-byte Ed25519 private seed."""
     return secrets.token_bytes(32)
@@ -483,6 +520,8 @@ def verify_subgroup_odd_scalar_batch(
     use_cofactor_8: bool = False,
     *,
     use_cofactor8: Optional[bool] = None,
+    enforce_subgroup_r: bool = True,
+    enforce_128bit_bound: bool = True,
 ) -> bool:
     """OP-K4-ODD-BATCH-SUBGROUP-STREAM-MERKLE-V71 subgroup-certified cofactorless batch verifier.
 
@@ -497,6 +536,8 @@ def verify_subgroup_odd_scalar_batch(
         return True
     norm = _normalize_batch_items(items)
     if norm is None:
+        return False
+    if custom_weights is not None and len(custom_weights) != len(norm):
         return False
     transcript_digest = compute_batch_transcript_digest(norm)
     lhs_scalar = 0
@@ -513,6 +554,8 @@ def verify_subgroup_odd_scalar_batch(
         r_pt = _decode_point(r_bytes)
         if r_pt is None:
             return False
+        if enforce_subgroup_r and not _is_identity(_scalar_mult(_L, r_pt)):
+            return False
         entry = key_acc.get(pub32)
         if entry is None:
             if enforce_subgroup_key and not verify_prime_subgroup_key(pub32):
@@ -523,12 +566,20 @@ def verify_subgroup_odd_scalar_batch(
             entry = [a_pt, 0]
             key_acc[pub32] = entry
         k = int.from_bytes(hashlib.sha512(r_bytes + pub32 + msg).digest(), "little") % _L
-        if custom_weights is not None and idx < len(custom_weights):
-            z = int(custom_weights[idx])
-            if enforce_odd_weights:
-                z |= 1
-            elif z == 0:
-                z = 1
+        if custom_weights is not None:
+            raw_w = custom_weights[idx]
+            if enforce_128bit_bound:
+                ok_w, z = validate_128bit_weight(raw_w, require_odd=enforce_odd_weights)
+                if not ok_w:
+                    return False
+            else:
+                if isinstance(raw_w, bool) or not isinstance(raw_w, int):
+                    return False
+                z = int(raw_w)
+                if enforce_odd_weights:
+                    z |= 1
+                elif z == 0:
+                    z = 1
         else:
             z = derive_fiat_shamir_odd_weight(
                 transcript_digest,
