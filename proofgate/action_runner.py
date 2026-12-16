@@ -48,6 +48,8 @@ ALLOWED_ACTION_MODES = frozenset({
     "check-spec-bridge",
     "check-olean-policy",
     "olean-policy",
+    "check-g61-dbm",
+    "g61-dbm",
     "spec-bridge",
     "check-trajectory",
     "check-g77",

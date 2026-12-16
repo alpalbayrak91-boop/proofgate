@@ -938,6 +938,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_lean.add_argument("--g30-junk-guards", action="store_true", help="Enable G30 junk-value and DBM vacuity guards")
     p_lean.add_argument("--g30-polarity-junk", action="store_true", help="Enable G30 polarity-aware junk-value, DBM vacuity, and CompGuard guards")
     p_lean.add_argument("--spec-bridge", action="store_true", help="Enable PG-SPECBRIDGE-01 orphan computational proxy gate (closes B1-B6 bypasses)")
+    p_lean.add_argument("--g61-dbm", action="store_true", help="Enable PG-G61 attribute-shadowing, De Bruijn scope, and exact Nat/Int DBM gate")
     p_lean.add_argument("--no-v134-setoption", action="store_true", help="Disable ProofGate v13.4.2 fail-closed set_option CLI-override guard")
     p_lean.add_argument("--disallow-strictening", action="store_true", help="Reject even strictening set_option directives (autoImplicit false, warningAsError true)")
     p_lean.add_argument(
@@ -982,6 +983,15 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_op.add_argument("--trusted-root", action="append", default=[], help="Additional allowlisted trusted .olean root path")
     p_op.add_argument("--sarif-out", type=pathlib.Path, default=None)
     p_op.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_g61 = sub.add_parser(
+        "check-g61-dbm",
+        aliases=["g61-dbm"],
+        help="Audit Lean 4 proof source with PG-G61 attribute-shadowing, De Bruijn scope, and exact Nat/Int DBM gate",
+    )
+    p_g61.add_argument("path", type=pathlib.Path, help="Target Lean file")
+    p_g61.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    p_g61.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     p_sb = sub.add_parser(
         "check-spec-bridge",
@@ -2008,6 +2018,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 0 if op_payload.get("verdict") == "ACCEPT" else 1
 
+    if args.cmd in ("check-g61-dbm", "g61-dbm"):
+        from .g61_dbm_hardening import audit_g61_dbm_source
+
+        src_g61 = args.path.read_text(encoding="utf-8")
+        g61_payload = audit_g61_dbm_source(src_g61)
+        _emit_gate_output(
+            g61_payload,
+            fmt=args.format,
+            artifact_uri=str(args.path),
+            source=src_g61,
+            suite_name="ProofGate.G61DbmHardening",
+            sarif_out=args.sarif_out,
+        )
+        return 0 if g61_payload.get("verdict") == "ACCEPT" else 1
+
     if args.cmd in ("check-spec-bridge", "spec-bridge"):
         from .spec_bridge_audit_gate import audit_spec_bridge
 
@@ -2043,6 +2068,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             check_g30_junk_guards=bool(getattr(args, "g30_junk_guards", False)),
             check_g30_polarity_junk=bool(getattr(args, "g30_polarity_junk", False)),
             check_spec_bridge=bool(getattr(args, "spec_bridge", False)),
+            check_g61_dbm=bool(getattr(args, "g61_dbm", False)),
             check_v134_setoption=not args.no_v134_setoption,
             v134_allow_strictening=not args.disallow_strictening,
             lean_cli_flags=active_cli_flags,
