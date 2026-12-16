@@ -2291,6 +2291,8 @@ def check_lean_source(
     check_g30_junk_guards: bool = False,
     check_g30_polarity_junk: bool = False,
     check_g78_rounding_contracts: bool = False,
+    check_spec_bridge: bool = False,
+    theorem_axioms: Optional[Mapping[str, Iterable[str]]] = None,
     check_v134_setoption: bool = False,
     v134_allow_strictening: bool = True,
     lean_cli_flags: Sequence[str] = HARDENED_LEAN_CLI_FLAGS,
@@ -2596,6 +2598,26 @@ def check_lean_source(
                 g78_item["start_offset"],
                 g78_item["end_offset"],
             )
+
+    if check_spec_bridge:
+        from .spec_bridge_audit_gate import audit_spec_bridge
+
+        sb_res = audit_spec_bridge(src, theorem_axioms=theorem_axioms)
+        if sb_res.get("verdict") != "ACCEPT":
+            for sb_f in sb_res.get("findings", []):
+                sb_code = str(sb_f.get("code", "REJECT_SPEC_BRIDGE_ORPHAN_PROXY"))
+                violations.append(sb_code)
+                findings.append(
+                    {
+                        "code": sb_code,
+                        "rule_id": str(sb_f.get("rule_id", "PG-SPECBRIDGE-01")),
+                        "message": str(sb_f.get("message", "Orphan computational proxy detected")),
+                        "line": int(sb_f.get("line", 1)),
+                        "col": 1,
+                        "theorem": str(sb_f.get("theorem", "")),
+                        "local_bool_defs": list(sb_f.get("local_bool_defs", ())),
+                    }
+                )
 
     unique_v = sorted(set(violations))
     if unique_v:
