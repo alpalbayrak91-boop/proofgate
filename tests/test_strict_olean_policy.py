@@ -139,6 +139,57 @@ class TestStrictOleanPolicyV21Unit(unittest.TestCase):
             self.assertEqual(len(assert_nodes), 0, f"ast.Assert found in {p.name}")
 
 
+    def test_10b_coi0_fail_open_empty_protocol_traversal_unsealed_rejected(self) -> None:
+        from unittest.mock import patch
+        from proofgate.strict_olean_policy import audit_and_seal_olean_project
+
+        dec_empty = evaluate_strict_olean_policy_v2(
+            "PG_POLICY_OK|0\n",
+            policy=StrictOleanAuditPolicyV2.zero_axiom(),
+        )
+        self.assertEqual(dec_empty.verdict, "REJECT")
+        self.assertIn("REJECT_EMPTY_OLEAN_AUDIT", dec_empty.violations)
+
+        dec_unrec = evaluate_strict_olean_policy_v2(
+            "PG_POLICY_FATAL|CORRUPT\nPG_POLICY_OK|1\n",
+            policy=StrictOleanAuditPolicyV2.zero_axiom(),
+        )
+        self.assertEqual(dec_unrec.verdict, "REJECT")
+        self.assertIn("REJECT_POLICY_AUDIT_ERROR", dec_unrec.violations)
+
+        with self.assertRaises(ValueError):
+            pol_trav = StrictOleanAuditPolicyV2(trusted_olean_roots=("/usr/lib/lean/../../../tmp/evil",))
+            build_strict_olean_audit_runner_v2("CleanMod", pol_trav)
+
+        class _FakeProc:
+            returncode = 0
+            stdout = "PG_POLICY_OK|2\n"
+            stderr = ""
+
+        with tempfile.TemporaryDirectory() as td:
+            proj = pathlib.Path(td)
+            with patch("proofgate.strict_olean_policy._discover_lean_binary", return_value="/usr/bin/lean"), \
+                 patch("proofgate.strict_olean_policy.subprocess.run", return_value=_FakeProc()):
+                res_unsealed = audit_and_seal_olean_project(
+                    proj,
+                    "GhostMod",
+                    policy=StrictOleanAuditPolicyV2.zero_axiom(),
+                    compile_sources=False,
+                    seal_olean=True,
+                )
+            self.assertEqual(res_unsealed["verdict"], "REJECT")
+            self.assertFalse(res_unsealed["passed"])
+            self.assertFalse(res_unsealed["sealed"])
+            self.assertIn("REJECT_UNSEALED_OLEAN_ARTIFACT", res_unsealed["violations"])
+
+        dec_clean = evaluate_strict_olean_policy_v2(
+            "PG_POLICY_OK|3\n",
+            policy=StrictOleanAuditPolicyV2.zero_axiom(),
+        )
+        self.assertEqual(dec_clean.verdict, "ACCEPT")
+        self.assertEqual(dec_clean.checked_const_count, 3)
+
+
 @unittest.skipUnless(LEAN_BIN is not None and RUN_LIVE_LEAN, "live Lean 4.36.0 .olean tests require lean + PROOFGATE_REQUIRE_LEAN_TESTS=1")
 class TestStrictOleanPolicyV21LiveLean(unittest.TestCase):
     _lib_tmp: tempfile.TemporaryDirectory[str]
