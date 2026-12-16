@@ -2292,6 +2292,7 @@ def check_lean_source(
     check_g30_polarity_junk: bool = False,
     check_g78_rounding_contracts: bool = False,
     check_spec_bridge: bool = False,
+    check_g61_dbm: bool = False,
     theorem_axioms: Optional[Mapping[str, Iterable[str]]] = None,
     check_v134_setoption: bool = False,
     v134_allow_strictening: bool = True,
@@ -2616,6 +2617,25 @@ def check_lean_source(
                         "col": 1,
                         "theorem": str(sb_f.get("theorem", "")),
                         "local_bool_defs": list(sb_f.get("local_bool_defs", ())),
+                    }
+                )
+
+    if check_g61_dbm:
+        from .g61_dbm_hardening import audit_g61_dbm_source
+
+        g61_res = audit_g61_dbm_source(src)
+        if g61_res.get("verdict") != "ACCEPT":
+            for g61_f in g61_res.get("findings", []):
+                g61_code = str(g61_f.get("code", "REJECT_G61_DBM"))
+                violations.append(g61_code)
+                findings.append(
+                    {
+                        "code": g61_code,
+                        "rule_id": str(g61_f.get("rule_id", "PG-G61-DBM")),
+                        "message": str(g61_f.get("message", "G6.1 attribute-shadowing/DBM violation")),
+                        "line": int(g61_f.get("line", 1)),
+                        "col": 1,
+                        "decl_name": str(g61_f.get("decl_name", "")),
                     }
                 )
 
