@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Alp Albayrak
+# SPDX-License-Identifier: MIT
 """
 OP-K4 Odd-Batch Merkle & Ed25519 Subgroup-R Hardened Verifier Test Suite.
 
