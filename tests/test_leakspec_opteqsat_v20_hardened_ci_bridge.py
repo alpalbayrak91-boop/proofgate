@@ -154,7 +154,7 @@ class TestLeakSpecOptEqSatV20HardenedCIBridge(unittest.TestCase):
 
     def test_d8_formal_soundness_22_theorems_live_lean436_trust0(self) -> None:
         import pathlib, shutil, subprocess, tempfile
-        lean_bin = shutil.which("lean") or "/home/alp/.elan/bin/lean"
+        lean_bin = shutil.which("lean") or str(pathlib.Path.home() / ".elan" / "bin" / "lean")
         if not pathlib.Path(lean_bin).exists():
             self.skipTest("lean binary not available in this runner")
         formal_dir = pathlib.Path(__file__).resolve().parent.parent / "formal"
