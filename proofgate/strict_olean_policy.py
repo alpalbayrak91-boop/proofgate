@@ -101,8 +101,11 @@ def pgRootName : Name -> Name
   | .num p _ => pgRootName p
   | .anonymous => .anonymous
 
+def pgHasTraversalSegment (s : String) : Bool :=
+  (s.splitOn "/").any (fun seg => seg == "..") || s.any (fun c => c == Char.ofNat 92)
+
 def pgHasPathPrefix (pathStr : String) (rootStr : String) : Bool :=
-  if rootStr.isEmpty then false
+  if rootStr.isEmpty || pgHasTraversalSegment pathStr || pgHasTraversalSegment rootStr then false
   else
     let normRoot := if rootStr.endsWith "/" then rootStr else rootStr ++ "/"
     pathStr.startsWith normRoot
@@ -307,7 +310,14 @@ def _validate_lean_name(name: str, *, label: str) -> str:
 
 def _validate_root_path(root: str) -> str:
     cleaned = root.strip()
-    if not cleaned or "\n" in cleaned or "\r" in cleaned or '"' in cleaned or "\\" in cleaned:
+    if (
+        not cleaned
+        or "\n" in cleaned
+        or "\r" in cleaned
+        or '"' in cleaned
+        or "\\" in cleaned
+        or ".." in cleaned.split("/")
+    ):
         raise ValueError(f"Invalid trusted olean root path: {root!r}")
     return cleaned
 
@@ -553,6 +563,9 @@ def parse_strict_olean_audit_output_v2(stdout_text: str) -> StrictOleanAuditPars
             else:
                 malformed.append(line)
             continue
+        if line.startswith("PG_POLICY_"):
+            malformed.append(line)
+            continue
 
     return StrictOleanAuditParseResultV2(
         saw_ok_sentinel=saw_ok,
@@ -673,6 +686,8 @@ def evaluate_strict_olean_policy_v2(
         _add("REJECT_POLICY_AUDIT_ERROR", f"Duplicate PG_POLICY_OK sentinel lines ({parsed.ok_sentinel_count}) detected (fail-closed).")
     if parsed.saw_ok_sentinel and violation_codes:
         _add("REJECT_POLICY_AUDIT_ERROR", "Contradictory PG_POLICY_OK sentinel emitted alongside policy violations (fail-closed).")
+    if parsed.saw_ok_sentinel and parsed.checked_const_count == 0:
+        _add("REJECT_EMPTY_OLEAN_AUDIT", "Lean .olean policy auditor reported PG_POLICY_OK|0 with zero audited declarations (fail-closed).")
 
     if returncode != 0:
         err_excerpt = (stderr_text or stdout_text or "non-zero exit status").strip()[:300]
@@ -867,6 +882,24 @@ def audit_and_seal_olean_project(
     payload["sealed"] = False
     payload["merkle_root_sha256"] = None
     payload["olean_artifacts"] = []
+
+    if passed and seal_olean and not compiled_oleans:
+        payload["verdict"] = "REJECT"
+        payload["passed"] = False
+        payload["primary_code"] = "REJECT_UNSEALED_OLEAN_ARTIFACT"
+        payload["violations"] = ["REJECT_UNSEALED_OLEAN_ARTIFACT"]
+        payload["findings"] = [
+            {
+                "code": "REJECT_UNSEALED_OLEAN_ARTIFACT",
+                "kind": "UNSEALED_OLEAN_ARTIFACT",
+                "decl": target_module,
+                "detail": "seal_olean=True requested but no .olean artifacts were available to seal",
+                "message": f"[UNSEALED_OLEAN_ARTIFACT] {target_module}: seal_olean=True requested but no .olean artifacts were available to seal",
+                "line": 1,
+                "col": 1,
+            }
+        ]
+        return payload
 
     if passed and seal_olean and compiled_oleans:
         from .rfc6962_olean_merkle import RFC6962MerkleTree, hash_olean_file
