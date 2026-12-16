@@ -937,6 +937,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     )
     p_lean.add_argument("--g30-junk-guards", action="store_true", help="Enable G30 junk-value and DBM vacuity guards")
     p_lean.add_argument("--g30-polarity-junk", action="store_true", help="Enable G30 polarity-aware junk-value, DBM vacuity, and CompGuard guards")
+    p_lean.add_argument("--spec-bridge", action="store_true", help="Enable PG-SPECBRIDGE-01 orphan computational proxy gate (closes B1-B6 bypasses)")
     p_lean.add_argument("--no-v134-setoption", action="store_true", help="Disable ProofGate v13.4.2 fail-closed set_option CLI-override guard")
     p_lean.add_argument("--disallow-strictening", action="store_true", help="Reject even strictening set_option directives (autoImplicit false, warningAsError true)")
     p_lean.add_argument(
@@ -967,6 +968,16 @@ def build_cli_parser() -> argparse.ArgumentParser:
     )
     p_lean.add_argument("--sarif-out", type=pathlib.Path, default=None)
     p_lean.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_sb = sub.add_parser(
+        "check-spec-bridge",
+        aliases=["spec-bridge"],
+        help="Audit Lean 4 source via PG-SPECBRIDGE-01 orphan computational proxy gate (closes B1-B6 bypasses)",
+    )
+    p_sb.add_argument("path", type=pathlib.Path)
+    p_sb.add_argument("--axioms-json", type=pathlib.Path, default=None, help="Optional JSON map of theorem -> axiom list")
+    p_sb.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    p_sb.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     p_v134 = sub.add_parser(
         "check-setoption-v134",
@@ -1955,6 +1966,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 0 if res_v3_dict["verdict"] == "ACCEPT" else 1
 
+    if args.cmd in ("check-spec-bridge", "spec-bridge"):
+        from .spec_bridge_audit_gate import audit_spec_bridge
+
+        src_sb = args.path.read_text(encoding="utf-8")
+        ax_map = None
+        if getattr(args, "axioms_json", None) is not None:
+            ax_raw = json.loads(args.axioms_json.read_text(encoding="utf-8"))
+            if isinstance(ax_raw, dict):
+                ax_map = ax_raw
+        sb_payload = audit_spec_bridge(src_sb, theorem_axioms=ax_map)
+        _emit_gate_output(
+            sb_payload,
+            fmt=args.format,
+            artifact_uri=str(args.path),
+            source=src_sb,
+            suite_name="ProofGate.SpecBridgeAudit",
+            sarif_out=args.sarif_out,
+        )
+        return 0 if sb_payload.get("verdict") == "ACCEPT" else 1
+
     if args.cmd == "check-lean":
         raw_cli_flags = getattr(args, "lean_cli_flags", HARDENED_LEAN_CLI_FLAGS)
         active_cli_flags: Tuple[str, ...] = (
@@ -1969,6 +2000,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             allow_curried_refutation=bool(getattr(args, "allow_curried_refutation", False)),
             check_g30_junk_guards=bool(getattr(args, "g30_junk_guards", False)),
             check_g30_polarity_junk=bool(getattr(args, "g30_polarity_junk", False)),
+            check_spec_bridge=bool(getattr(args, "spec_bridge", False)),
             check_v134_setoption=not args.no_v134_setoption,
             v134_allow_strictening=not args.disallow_strictening,
             lean_cli_flags=active_cli_flags,

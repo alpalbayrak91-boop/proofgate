@@ -45,6 +45,8 @@ ALLOWED_ACTION_MODES = frozenset({
     "agent-eval-v3",
     "check-kernel",
     "check-substance",
+    "check-spec-bridge",
+    "spec-bridge",
     "check-trajectory",
     "check-g77",
     "check-harness-rpc-durable",
@@ -332,6 +334,10 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
     if allow_net is None:
         return _reject_json("REJECT_INVALID_BOOLEAN_FLAG", net_err or "Invalid INPUT_ALLOW_NETWORK_IMPORTS")
 
+    spec_bridge, sb_err = _parse_strict_bool(_get_in("INPUT_SPEC_BRIDGE"), default=False)
+    if spec_bridge is None:
+        return _reject_json("REJECT_INVALID_BOOLEAN_FLAG", sb_err or "Invalid INPUT_SPEC_BRIDGE")
+
     raw_timeout = (_get_in("INPUT_LEAN_TIMEOUT_S") or "").strip()
     lean_timeout_val: Optional[float] = None
     if raw_timeout:
@@ -456,6 +462,8 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         args.append("--ast-v3")
     if norm_mode in ("check-lean", "check-lean-v3") and strict:
         args.append("--strict")
+    if norm_mode == "check-lean" and spec_bridge:
+        args.append("--spec-bridge")
     if norm_mode == "check-kernel":
         if fresh:
             args.append("--fresh")
