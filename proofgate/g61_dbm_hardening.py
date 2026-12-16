@@ -297,8 +297,8 @@ def split_lean4_declarations_g61(clean_src: str) -> List[LeanDeclG61]:
     """Closes G60-D1 (part 1): attribute-prefix-aware (@[simp], @[inline, ...])
     and `abbrev`-aware Lean 4 declaration splitter with section/namespace stack."""
     top_re = re.compile(
-        rf"(?m)^[ \t]*((?:@\[[^\]]*\]\s+)*)"
-        rf"(?:(?:private|protected|noncomputable|unsafe|partial|local|scoped)\s+)*"
+        rf"(?m)^[ \t]*((?:@\[(?:[^\[\]]|\[[^\]]*\])*\]\s+)*)"
+        rf"(?:(?:private|protected|public|noncomputable|unsafe|partial|local|scoped|meta)\s+)*"
         rf"(section|namespace|end|variable|variables|theorem|lemma|def|abbrev|example)\b([^\n]*)",
         re.UNICODE,
     )
@@ -311,7 +311,7 @@ def split_lean4_declarations_g61(clean_src: str) -> List[LeanDeclG61]:
 
     for idx, m in enumerate(matches):
         attr_raw = m.group(1) or ""
-        attrs = tuple(re.findall(r"@\[([^\]]*)\]", attr_raw))
+        attrs = tuple(re.findall(r"@\[((?:[^\[\]]|\[[^\]]*\])*)\]", attr_raw))
         kw = m.group(2)
         start = m.start()
         end = matches[idx + 1].start() if idx + 1 < len(matches) else len(clean_src)
@@ -525,6 +525,15 @@ def _collect_let_fun_shadows_g61(expr: str) -> Set[str]:
     shadows: Set[str] = set()
     for m in re.finditer(rf"\blet\s+({_U_IDENT})\b", expr, re.UNICODE):
         shadows.add(m.group(1))
+    for m in re.finditer(r"(?:\bfun\b|λ)\s*([^=,\n]+?)\s*(?:=>|↦)", expr, re.UNICODE):
+        header = m.group(1)
+        grouped_names, _, _ = _extract_bound_names_and_types(header)
+        shadows.update(grouped_names)
+        stripped = re.sub(r"\([^)]*\)|\{[^}]*\}|\[[^\]]*\]", " ", header)
+        for bm in re.finditer(rf"\b({_U_IDENT})\b", stripped, re.UNICODE):
+            cand = bm.group(1)
+            if cand not in {"fun", "let", "in", "_"}:
+                shadows.add(cand)
     for m in re.finditer(rf"(?:\bfun\b|λ)\s*(?:\(\s*)?({_U_IDENT})\b", expr, re.UNICODE):
         shadows.add(m.group(1))
     return shadows
@@ -628,11 +637,14 @@ def detect_exact_int_dbm_vacuity_g61(
         _add_edge(ZERO, nv, Fraction(0), 0)
 
     op_split = re.compile(r"(<=|>=|≤|≥|!=|≠|<|>|=)")
+    expanded_pairs: List[Tuple[str, str, str, str]] = []
     for atom in positive_atoms:
         parts = op_split.split(atom)
-        if len(parts) != 3:
+        if len(parts) < 3 or len(parts) % 2 == 0:
             continue
-        lhs_s, op, rhs_s = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        for k in range((len(parts) - 1) // 2):
+            expanded_pairs.append((atom, parts[2 * k].strip(), parts[2 * k + 1].strip(), parts[2 * k + 2].strip()))
+    for atom, lhs_s, op, rhs_s in expanded_pairs:
         lp = _parse_linear_side(lhs_s)
         rp = _parse_linear_side(rhs_s)
         if lp is None or rp is None:

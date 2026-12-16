@@ -208,6 +208,48 @@ class TestG61DbmHardeningUnit(unittest.TestCase):
             self.assertEqual(cli.main(["check-lean", "--g61-dbm", str(p_good)]), 0)
 
 
+    def test_08_nested_attr_multibinder_shadow_and_chained_dbm_rejected(self) -> None:
+        bypasses = {
+            "G61_same_line_nested_attr": (
+                "@[simp [foo]] theorem bad_same_line_attr (x : Int) (h1 : x < 0) (h2 : 0 < x) : x = 1 := by omega\n"
+            ),
+            "G61_multibinder_fun_shadow": (
+                "section\n"
+                "variable (y : Nat) (hy : y > 0)\n"
+                "theorem bad_shadow_y : (fun (x : Nat) (y : Nat) => 1 / y) = (fun x y => 1 / y) := rfl\n"
+                "end\n"
+            ),
+            "G61_chained_dbm_ineq": (
+                "theorem bad_chained_dbm (x : Int) (h : 0 < x < 1) : x = 2 := by omega\n"
+            ),
+        }
+        for label, src in bypasses.items():
+            with self.subTest(bypass=label):
+                res = g61.audit_g61_dbm_source(src)
+                self.assertEqual(res["verdict"], "REJECT", f"{label} bypassed G6.1 with ACCEPT")
+                self.assertGreaterEqual(len(res["findings"]), 1)
+
+        clean_controls = {
+            "G61_clean_nested_attr_guarded": (
+                "@[simp [foo]] theorem ok_nested_attr (x : Int) (h : 0 < x) : x = x := rfl\n"
+            ),
+            "G61_clean_multibinder_unshadowed": (
+                "section\n"
+                "variable (y : Nat) (hy : y > 0)\n"
+                "theorem ok_unshadowed_y : (fun (x : Nat) => x + 1 / y) = (fun x => x + 1 / y) := rfl\n"
+                "end\n"
+            ),
+            "G61_clean_satisfiable_chained_dbm": (
+                "theorem ok_chained_dbm (x : Int) (h : 0 < x < 2) : x = 1 := by omega\n"
+            ),
+        }
+        for label, src in clean_controls.items():
+            with self.subTest(control=label):
+                res = g61.audit_g61_dbm_source(src)
+                self.assertEqual(res["verdict"], "ACCEPT", f"{label} caused false rejection: {res['findings']}")
+                self.assertEqual(len(res["findings"]), 0)
+
+
 class TestG61DbmHardeningLiveLean(unittest.TestCase):
     def test_07_live_lean436_compile_and_g61_reject_vs_accept(self) -> None:
         if not LEAN_BIN:
