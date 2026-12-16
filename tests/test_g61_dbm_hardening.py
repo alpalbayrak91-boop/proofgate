@@ -250,6 +250,74 @@ class TestG61DbmHardeningUnit(unittest.TestCase):
                 self.assertEqual(len(res["findings"]), 0)
 
 
+    def test_09_deep_nested_attr_multiline_tuple_match_shadow_rejected(self) -> None:
+        bypasses = {
+            "G61_deep_nested_attr": (
+                "@[simp [foo [bar]]] theorem bad_deep_attr (x : Int) (h1 : x < 0) (h2 : 0 < x) : x = 1 := by omega\n"
+            ),
+            "G61_multiline_fun_shadow": (
+                "section\n"
+                "variable (y : Nat) (hy : y > 0)\n"
+                "theorem bad_ml_fun : (fun (x : Nat)\n"
+                "    (y : Nat) => 1 / y) 1 0 = 0 := rfl\n"
+                "end\n"
+            ),
+            "G61_tuple_fun_shadow": (
+                "section\n"
+                "variable (y : Nat) (hy : y > 0)\n"
+                "theorem bad_tuple_fun : (fun (x, y) => 1 / y) (1, 0) = 0 := rfl\n"
+                "end\n"
+            ),
+            "G61_match_arm_shadow": (
+                "section\n"
+                "variable (y : Nat) (hy : y > 0)\n"
+                "theorem bad_match : (match (0 : Nat) with | y => 1 / y) = 0 := rfl\n"
+                "end\n"
+            ),
+            "G61_match_ctor_shadow": (
+                "section\n"
+                "variable (y : Nat) (hy : y > 0)\n"
+                "theorem bad_match_ctor : (match (1 : Nat) with | 0 => 0 | Nat.succ y => 1 / y) = 0 := rfl\n"
+                "end\n"
+            ),
+        }
+        for label, body in bypasses.items():
+            with self.subTest(bypass=label):
+                res = g61.audit_g61_dbm_source(body)
+                self.assertEqual(res["verdict"], "REJECT", f"{label} bypassed G6.1 with ACCEPT")
+                self.assertGreaterEqual(len(res["findings"]), 1)
+
+        clean_controls = {
+            "G61_clean_deep_nested_attr": (
+                "@[simp [foo [bar]]] theorem ok_deep_attr (x : Int) (h : 0 < x) : x = x := rfl\n"
+            ),
+            "G61_clean_multiline_fun_unshadowed": (
+                "section\n"
+                "variable (y : Nat) (hy : y > 0)\n"
+                "theorem ok_ml_fun : (fun (x : Nat)\n"
+                "    (z : Nat) => x + z + 1 / y) 1 2 = 3 + 1 / y := rfl\n"
+                "end\n"
+            ),
+            "G61_clean_tuple_fun_unshadowed": (
+                "section\n"
+                "variable (y : Nat) (hy : y > 0)\n"
+                "theorem ok_tuple_fun : (fun (x, z) => x + z + 1 / y) (1, 2) = 3 + 1 / y := rfl\n"
+                "end\n"
+            ),
+            "G61_clean_match_unshadowed": (
+                "section\n"
+                "variable (y : Nat) (hy : y > 0)\n"
+                "theorem ok_match : (match (1 : Nat) with | 0 => 1 / y | Nat.succ z => z + 1 / y) = 1 / y := by simp\n"
+                "end\n"
+            ),
+        }
+        for label, body in clean_controls.items():
+            with self.subTest(control=label):
+                res = g61.audit_g61_dbm_source(body)
+                self.assertEqual(res["verdict"], "ACCEPT", f"{label} caused false rejection: {res['findings']}")
+                self.assertEqual(len(res["findings"]), 0)
+
+
 class TestG61DbmHardeningLiveLean(unittest.TestCase):
     def test_07_live_lean436_compile_and_g61_reject_vs_accept(self) -> None:
         if not LEAN_BIN:

@@ -293,28 +293,82 @@ def _find_depth0_colon(text: str) -> int:
     return -1
 
 
+_MOD_KW_RE_G61 = re.compile(
+    r"(?:(?:private|protected|public|noncomputable|unsafe|partial|local|scoped|meta)\s+)*"
+    r"(section|namespace|end|variable|variables|theorem|lemma|def|abbrev|example)\b([^\n]*)",
+    re.UNICODE,
+)
+
+
+def _scan_balanced_attrs_g61(src: str, pos: int) -> Tuple[int, Tuple[str, ...]]:
+    """Consumes zero or more arbitrarily nested @[...] attribute blocks at pos."""
+    n = len(src)
+    attrs: List[str] = []
+    cur = pos
+    while cur < n:
+        j = cur
+        while j < n and src[j] in " \t":
+            j += 1
+        if j + 1 >= n or src[j] != "@" or src[j + 1] != "[":
+            break
+        depth = 0
+        k = j + 1
+        while k < n:
+            ch = src[k]
+            if ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth == 0:
+                    break
+            k += 1
+        if depth != 0:
+            break
+        attrs.append(src[j + 2 : k])
+        k += 1
+        if k < n and src[k].isspace():
+            while k < n and src[k].isspace():
+                k += 1
+            cur = k
+        else:
+            break
+    return cur, tuple(attrs)
+
+
+def _find_top_level_decls_g61(clean_src: str) -> List[Tuple[int, int, Tuple[str, ...], str, str]]:
+    """Single-pass line-start scanner handling arbitrarily nested @[...] attributes."""
+    hits: List[Tuple[int, int, Tuple[str, ...], str, str]] = []
+    n = len(clean_src)
+    pos = 0
+    while pos < n:
+        line_start = pos
+        cur = line_start
+        while cur < n and clean_src[cur] in " \t":
+            cur += 1
+        after_attrs, attrs = _scan_balanced_attrs_g61(clean_src, cur)
+        m = _MOD_KW_RE_G61.match(clean_src, after_attrs)
+        if m:
+            hits.append((line_start, after_attrs - line_start, attrs, m.group(1), m.group(2)))
+            nl = clean_src.find("\n", m.end())
+            pos = n if nl < 0 else nl + 1
+        else:
+            nl = clean_src.find("\n", line_start)
+            pos = n if nl < 0 else nl + 1
+    return hits
+
+
 def split_lean4_declarations_g61(clean_src: str) -> List[LeanDeclG61]:
     """Closes G60-D1 (part 1): attribute-prefix-aware (@[simp], @[inline, ...])
     and `abbrev`-aware Lean 4 declaration splitter with section/namespace stack."""
-    top_re = re.compile(
-        rf"(?m)^[ \t]*((?:@\[(?:[^\[\]]|\[[^\]]*\])*\]\s+)*)"
-        rf"(?:(?:private|protected|public|noncomputable|unsafe|partial|local|scoped|meta)\s+)*"
-        rf"(section|namespace|end|variable|variables|theorem|lemma|def|abbrev|example)\b([^\n]*)",
-        re.UNICODE,
-    )
-    matches = list(top_re.finditer(clean_src))
+    matches = _find_top_level_decls_g61(clean_src)
     if not matches:
         return []
     offsets = _build_line_offsets(clean_src)
     scope_stack: List[List[str]] = [[]]
     decls: List[LeanDeclG61] = []
 
-    for idx, m in enumerate(matches):
-        attr_raw = m.group(1) or ""
-        attrs = tuple(re.findall(r"@\[((?:[^\[\]]|\[[^\]]*\])*)\]", attr_raw))
-        kw = m.group(2)
-        start = m.start()
-        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(clean_src)
+    for idx, (start, attr_len, attrs, kw, raw_rest) in enumerate(matches):
+        end = matches[idx + 1][0] if idx + 1 < len(matches) else len(clean_src)
         chunk = clean_src[start:end]
 
         if kw in {"section", "namespace"}:
@@ -330,11 +384,11 @@ def split_lean4_declarations_g61(clean_src: str) -> List[LeanDeclG61]:
             scope_stack[-1].append(binder_text)
             continue
 
-        rest = m.group(3).strip()
+        rest = raw_rest.strip()
         m_name = re.match(rf"(«[^»]+»|{_U_IDENT})", rest, re.UNICODE)
         name = m_name.group(1) if m_name else f"{kw}_L{_offset_to_line(offsets, 1, start)}"
 
-        sig_chunk = chunk[len(attr_raw) :] if attr_raw else chunk
+        sig_chunk = chunk[attr_len:] if attr_len else chunk
         assign_idx = _find_depth0_assign_g61(sig_chunk)
         if assign_idx >= 0:
             sig = sig_chunk[:assign_idx]
@@ -523,16 +577,30 @@ def _unwrap_leading_foralls(goal: str) -> Tuple[Set[str], Set[str], Set[str], st
 
 def _collect_let_fun_shadows_g61(expr: str) -> Set[str]:
     shadows: Set[str] = set()
+    _kw_skip = {"fun", "let", "in", "match", "with", "_"}
     for m in re.finditer(rf"\blet\s+({_U_IDENT})\b", expr, re.UNICODE):
         shadows.add(m.group(1))
-    for m in re.finditer(r"(?:\bfun\b|λ)\s*([^=,\n]+?)\s*(?:=>|↦)", expr, re.UNICODE):
+    for m in re.finditer(r"(?:\bfun\b|λ)\s*([^=;]+?)\s*(?:=>|↦)", expr, re.UNICODE):
         header = m.group(1)
+        if ":=" in header:
+            continue
         grouped_names, _, _ = _extract_bound_names_and_types(header)
         shadows.update(grouped_names)
+        for tm in re.finditer(r"\(([^():]+)\)", header, re.UNICODE):
+            for bm in re.finditer(rf"\b({_U_IDENT})\b", tm.group(1), re.UNICODE):
+                cand = bm.group(1)
+                if cand not in _kw_skip and not cand[0].isupper():
+                    shadows.add(cand)
         stripped = re.sub(r"\([^)]*\)|\{[^}]*\}|\[[^\]]*\]", " ", header)
         for bm in re.finditer(rf"\b({_U_IDENT})\b", stripped, re.UNICODE):
             cand = bm.group(1)
-            if cand not in {"fun", "let", "in", "_"}:
+            if cand not in _kw_skip and not cand[0].isupper():
+                shadows.add(cand)
+    for m in re.finditer(r"\|\s*([^|\n:=]+?)\s*(?:=>|↦)", expr, re.UNICODE):
+        pat = re.sub(r"\b[A-Z][A-Za-z0-9_']*(?:\.[A-Za-z0-9_']+)*\b", " ", m.group(1))
+        for bm in re.finditer(rf"\b({_U_IDENT})\b", pat, re.UNICODE):
+            cand = bm.group(1)
+            if cand not in _kw_skip and not cand[0].isupper():
                 shadows.add(cand)
     for m in re.finditer(rf"(?:\bfun\b|λ)\s*(?:\(\s*)?({_U_IDENT})\b", expr, re.UNICODE):
         shadows.add(m.group(1))
