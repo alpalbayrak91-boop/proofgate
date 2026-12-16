@@ -46,6 +46,8 @@ ALLOWED_ACTION_MODES = frozenset({
     "check-kernel",
     "check-substance",
     "check-spec-bridge",
+    "check-olean-policy",
+    "olean-policy",
     "spec-bridge",
     "check-trajectory",
     "check-g77",

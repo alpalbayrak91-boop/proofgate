@@ -969,6 +969,20 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_lean.add_argument("--sarif-out", type=pathlib.Path, default=None)
     p_lean.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
+    p_op = sub.add_parser(
+        "check-olean-policy",
+        aliases=["olean-policy"],
+        help="Compile/audit Lean 4.36.0 .olean artifacts with PG-STRICT-OLEAN-V2 (K1-K6) and seal RFC-6962 Merkle root",
+    )
+    p_op.add_argument("path", type=pathlib.Path, help="Target Lean file or project root")
+    p_op.add_argument("--module", type=str, default=None, help="Target Lean module name (defaults to stem/relative path)")
+    p_op.add_argument("--root", type=pathlib.Path, default=None, help="Project root directory (defaults to path.parent)")
+    p_op.add_argument("--no-compile", action="store_true", help="Audit existing .olean files without recompiling")
+    p_op.add_argument("--no-seal", action="store_true", help="Skip RFC-6962 Merkle sealing")
+    p_op.add_argument("--trusted-root", action="append", default=[], help="Additional allowlisted trusted .olean root path")
+    p_op.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    p_op.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
     p_sb = sub.add_parser(
         "check-spec-bridge",
         aliases=["spec-bridge"],
@@ -1965,6 +1979,34 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             strip_chr36=True,
         )
         return 0 if res_v3_dict["verdict"] == "ACCEPT" else 1
+
+    if args.cmd in ("check-olean-policy", "olean-policy"):
+        from .strict_olean_policy import StrictOleanAuditPolicyV2, audit_and_seal_olean_project
+
+        target_p = args.path.resolve()
+        proj_root = args.root.resolve() if args.root else (target_p if target_p.is_dir() else target_p.parent)
+        mod_name = args.module
+        if not mod_name:
+            rel = target_p.relative_to(proj_root)
+            mod_name = ".".join(rel.with_suffix("").parts) if rel.parts else target_p.stem
+        from dataclasses import replace as _dc_replace
+        pol_cfg = _dc_replace(StrictOleanAuditPolicyV2.zero_axiom(), trusted_olean_roots=tuple(args.trusted_root or ()))
+        op_payload = audit_and_seal_olean_project(
+            proj_root,
+            mod_name,
+            policy=pol_cfg,
+            compile_sources=not args.no_compile,
+            seal_olean=not args.no_seal,
+        )
+        _emit_gate_output(
+            op_payload,
+            fmt=args.format,
+            artifact_uri=str(args.path),
+            source=target_p.read_text(encoding="utf-8") if target_p.is_file() else "",
+            suite_name="ProofGate.StrictOleanPolicyV2",
+            sarif_out=args.sarif_out,
+        )
+        return 0 if op_payload.get("verdict") == "ACCEPT" else 1
 
     if args.cmd in ("check-spec-bridge", "spec-bridge"):
         from .spec_bridge_audit_gate import audit_spec_bridge
