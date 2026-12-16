@@ -33,12 +33,18 @@ import hmac
 import json
 import math
 import random
+import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 try:
     from .parsegap_v20_hardened_single_interp_gate import compile_lean_spec_plan_v2
 except ImportError:
     compile_lean_spec_plan_v2 = None  # type: ignore[assignment]
+
+try:
+    from .g61_dbm_hardening import audit_g61_dbm_source
+except ImportError:
+    audit_g61_dbm_source = None  # type: ignore[assignment]
 
 MODULE_VERSION = "2.0.0"
 COST_USD = "0.0000 USD"
@@ -466,6 +472,15 @@ def compute_orthogonal_ast_dual_vendi_v2(
 ) -> Dict[str, Any]:
     """Fail-closed Dual-Vendi + Sybil clone detector (closes LSCI-V2-D4)."""
     findings: List[Dict[str, Any]] = []
+    if not isinstance(snippets, (list, tuple)):
+        findings.append({
+            "rule_id": "LS-VENDI-001",
+            "code": "REJECT_INVALID_AST_CANDIDATES",
+            "level": "error",
+            "line": 1,
+            "message": "AST candidates must be a non-empty list or tuple.",
+        })
+        return {"verdict": "REJECT", "n_candidates": 0, "vs1": 0.0, "vs2": 0.0, "vas2": 0.0, "min_vns2": 0.0, "max_off_diag": 1.0, "findings": findings}
     n = len(snippets)
     if n < 2:
         findings.append({
@@ -817,19 +832,98 @@ def export_joint_multi_run_sarif_v210_v2(
     }
 
 
+def _strip_lean_comments_v2(src: str) -> str:
+    out: List[str] = []
+    i = 0
+    n = len(src)
+    block_depth = 0
+    in_str = False
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if block_depth > 0:
+            if ch == "/" and nxt == "-":
+                block_depth += 1
+                i += 2
+            elif ch == "-" and nxt == "/":
+                block_depth -= 1
+                i += 2
+            elif ch == chr(10):
+                out.append(chr(10))
+                i += 1
+            else:
+                i += 1
+            continue
+        if in_str:
+            out.append(ch)
+            if ch == chr(92) and i + 1 < n:
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+        elif ch == "/" and nxt == "-":
+            block_depth = 1
+            i += 2
+        elif ch == "-" and nxt == "-":
+            while i < n and src[i] != chr(10):
+                i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+_FORBIDDEN_LEAN_PATTERNS_V2: Tuple[Tuple[str, str], ...] = (
+    ("sorry", r"\bsorry\b"),
+    ("sorryAx", r"\bsorryAx\b"),
+    ("admit", r"\badmit\b"),
+    ("axiom", r"\baxiom\b"),
+    ("native_decide", r"\bnative_decide\b"),
+    ("unsafe", r"\bunsafe\b"),
+    ("Lean.ofReduceBool", r"Lean\.ofReduceBool\b"),
+    ("Lean.trustCompiler", r"Lean\.trustCompiler\b"),
+    ("implemented_by", r"\bimplemented_by\b"),
+    ("extern", r"@\[\s*extern\b"),
+    ("skipKernelTC", r"skipKernelTC"),
+    ("import_all", r"\bimport\s+all\b"),
+)
+
+
 def _audit_lean_hardened(lean_src: str) -> Dict[str, Any]:
     if not isinstance(lean_src, str) or not lean_src.strip():
         return {"verdict": "REJECT", "violations": ["REJECT_EMPTY_LEAN_SOURCE"]}
+    viols: List[str] = []
     if compile_lean_spec_plan_v2 is not None:
         ir = compile_lean_spec_plan_v2(lean_src)
-        viols = (
-            list(ir.escape_violations)
-            + list(ir.hijack_violations)
-            + [f"REJECT_PARSEGAP_VACUOUS:{v}" for v in ir.vacuous_included_theorems]
-        )
-        return {"verdict": "ACCEPT" if not viols else "REJECT", "violations": sorted(set(viols))}
-    bad = [tok for tok in ("sorry", "admit", "axiom ", "@[extern", "@[implemented_by", "skipKernelTC", "import all") if tok in lean_src]
-    return {"verdict": "ACCEPT" if not bad else "REJECT", "violations": [f"REJECT_LEAN_TOKEN:{b.strip()}" for b in bad]}
+        viols.extend(list(ir.escape_violations))
+        viols.extend(list(ir.hijack_violations))
+        viols.extend([f"REJECT_PARSEGAP_VACUOUS:{v}" for v in ir.vacuous_included_theorems])
+    code_no_comments = _strip_lean_comments_v2(lean_src)
+    for label, pat in _FORBIDDEN_LEAN_PATTERNS_V2:
+        if re.search(pat, code_no_comments):
+            viols.append(f"REJECT_LEAN_TOKEN:{label}")
+    if not re.search(r"\b(?:theorem|lemma)\s+", code_no_comments):
+        viols.append("REJECT_NO_THEOREM_DECL")
+    if audit_g61_dbm_source is not None:
+        g61_res = audit_g61_dbm_source(lean_src)
+        g61_d = g61_res if isinstance(g61_res, dict) else g61_res.__dict__
+        g61_metrics = g61_d.get("metrics") or {}
+        if (
+            g61_metrics.get("div_inv_zpow_hits", 0) > 0
+            or g61_metrics.get("dbm_vacuity_hits", 0) > 0
+            or g61_metrics.get("vacuous_goal_hits", 0) > 0
+        ):
+            for vc in g61_d.get("violations", ["G61_DBM_REJECT"]):
+                viols.append(f"REJECT_G61_DBM:{vc}")
+    uniq = sorted(set(viols))
+    return {"verdict": "ACCEPT" if not uniq else "REJECT", "violations": uniq}
 
 
 def run_joint_leakspec_opteqsat_v20_pipeline(
@@ -837,9 +931,11 @@ def run_joint_leakspec_opteqsat_v20_pipeline(
     *,
     hmac_key: Optional[bytes] = None,
     require_explicit_key: bool = False,
+    allow_selftest_defaults: bool = False,
 ) -> Dict[str, Any]:
     """Execute hardened ProofGate + LeakSpec v2.0.0 joint CI pipeline (closes LSCI-V2-D1..D6)."""
-    cfg = dict(bundle or {})
+    empty_or_missing_bundle = (not isinstance(bundle, Mapping)) or (len(bundle) == 0)
+    cfg = dict(bundle) if isinstance(bundle, Mapping) else {}
     default_lean = (
         "set_option autoImplicit false\n"
         "theorem clean_purge (i h s : Nat) (hp : i + h < s) : i < s := by omega\n"
@@ -866,6 +962,14 @@ def run_joint_leakspec_opteqsat_v20_pipeline(
     pg_findings: List[Dict[str, Any]] = []
     ls_findings: List[Dict[str, Any]] = []
 
+    if empty_or_missing_bundle and not allow_selftest_defaults:
+        pg_findings.append({
+            "rule_id": "PG-BUNDLE-001",
+            "level": "error",
+            "line": 1,
+            "message": "Empty or missing bundle rejected (fail-closed; pass allow_selftest_defaults=True for fixture selftest).",
+        })
+
     lean_res = _audit_lean_hardened(lean_src)
     for v in lean_res["violations"]:
         pg_findings.append({"rule_id": "PG-LEAN-001", "level": "error", "line": 1, "message": v})
@@ -877,7 +981,7 @@ def run_joint_leakspec_opteqsat_v20_pipeline(
 
     mart_findings: List[Dict[str, Any]] = []
     mart_res: Dict[str, Any]
-    if not mart_obs_bps:
+    if not isinstance(mart_obs_bps, (list, tuple)) or not mart_obs_bps:
         mart_findings.append({"rule_id": "LS-SAVI-001", "level": "error", "line": 1, "message": "Empty martingale_obs_bps stream."})
         mart_res = {"verdict": "VILLE_INVALID_REJECT", "anytime_alarm": True, "steps": 0, "peak_wealth": 0.0}
     else:
@@ -920,9 +1024,9 @@ def run_joint_leakspec_opteqsat_v20_pipeline(
     input_hashes = {
         "lean_source_sha256": _sha256_bytes(str(lean_src).encode("utf-8")),
         "splits_sha256": _sha256_bytes(rfc8785_canonical_bytes_v2(splits)),
-        "martingale_obs_sha256": _sha256_bytes(rfc8785_canonical_bytes_v2(list(mart_obs_bps))),
-        "alpess_rows_sha256": _sha256_bytes(rfc8785_canonical_bytes_v2(list(alpess_rows))),
-        "ast_candidates_sha256": _sha256_bytes(rfc8785_canonical_bytes_v2(list(ast_candidates))),
+        "martingale_obs_sha256": _sha256_bytes(rfc8785_canonical_bytes_v2(list(mart_obs_bps) if isinstance(mart_obs_bps, (list, tuple)) else mart_obs_bps)),
+        "alpess_rows_sha256": _sha256_bytes(rfc8785_canonical_bytes_v2(list(alpess_rows) if isinstance(alpess_rows, (list, tuple)) else alpess_rows)),
+        "ast_candidates_sha256": _sha256_bytes(rfc8785_canonical_bytes_v2(list(ast_candidates) if isinstance(ast_candidates, (list, tuple)) else ast_candidates)),
     }
     leaves_obj = [
         {"stage": "lean_parsegap_v20", "input_sha256": input_hashes["lean_source_sha256"], "verdict": lean_res["verdict"]},
@@ -946,7 +1050,7 @@ def run_joint_leakspec_opteqsat_v20_pipeline(
     sig_mac = hmac.new(eff_key if len(eff_key) >= 16 else b"fallback-invalid-key", merkle.root_hex.encode("utf-8"), hashlib.sha256).hexdigest()
     pg_findings.extend(crypto_findings)
 
-    x1 = 99 if lean_res["verdict"] == "ACCEPT" else 20
+    x1 = 99 if (lean_res["verdict"] == "ACCEPT" and not (empty_or_missing_bundle and not allow_selftest_defaults)) else 20
     x2 = 98 if wf_res["verdict"] == "ACCEPT" else 20
     x3 = 99 if (not mart_res["anytime_alarm"] and alpess_res["verdict"] == "ACCEPT") else 20
     x4 = min(100, max(60, int(round(60 + min(40.0, vendi_res["vas2"] * 6.6))))) if vendi_res["verdict"] == "ACCEPT" else 20

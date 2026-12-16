@@ -118,5 +118,60 @@ class TestLeakSpecOptEqSatV20HardenedCIBridge(unittest.TestCase):
                 self.assertEqual(fn(*xij) - fn(*xi) - fn(*xj) + g0, 2)
 
 
+    def test_d7_fail_open_empty_none_bundle_and_lean_escape_bypass_rejected(self) -> None:
+        key = b"0123456789abcdef0123456789abcdef"
+        for bad_bundle in (None, {}, {"splits": None}, {"alpess_rows": None}, {"ast_candidates": None}, {"martingale_obs_bps": None}):
+            r = run_joint_leakspec_opteqsat_v20_pipeline(bad_bundle, hmac_key=key, require_explicit_key=True)
+            self.assertEqual(r["verdict"], "REJECT", f"Expected REJECT for {bad_bundle!r}")
+            self.assertGreaterEqual(len(r["proofgate_findings"]) + len(r["leakspec_findings"]), 1)
+            sarif = export_joint_multi_run_sarif_v210_v2(r)
+            total_sarif = len(sarif["runs"][0]["results"]) + len(sarif["runs"][1]["results"])
+            self.assertGreaterEqual(total_sarif, 1)
+
+        bypass_lean_cases = {
+            "native_decide": "set_option autoImplicit false" + chr(10) + "theorem bad_nd : 1 = 1 := by native_decide" + chr(10),
+            "axiom_tab": "axiom" + chr(9) + "cheat : False" + chr(10) + "theorem bad_ax : False := cheat" + chr(10),
+            "unsafe_def": "unsafe def u : Nat := 0" + chr(10) + "theorem bad_u : 1 = 1 := rfl" + chr(10),
+            "ofReduceBool": "theorem bad_rb : True := by have _ := @Lean.ofReduceBool; trivial" + chr(10),
+            "comment_only": "-- no theorem declaration at all" + chr(10),
+            "g61_divzero": "set_option autoImplicit false" + chr(10) + "theorem bad_div (n : Nat) : n / 0 = 0 := by rfl" + chr(10),
+        }
+        for label, lean_code in bypass_lean_cases.items():
+            r = run_joint_leakspec_opteqsat_v20_pipeline({"lean_source": lean_code}, hmac_key=key, require_explicit_key=True)
+            self.assertEqual(r["verdict"], "REJECT", f"Expected REJECT for Lean bypass {label}")
+            self.assertEqual(r["lean_gate"]["verdict"], "REJECT", f"Expected lean_gate REJECT for {label}")
+
+        import pathlib
+        formal_src = (pathlib.Path(__file__).resolve().parent.parent / "formal" / "ProofGateLeakSpecOptEqSatV20Soundness.lean").read_text(encoding="utf-8")
+        clean_lean_cases = {
+            "clean_rfl": "set_option autoImplicit false" + chr(10) + "theorem ok_rfl (n : Nat) : n = n := rfl" + chr(10),
+            "clean_comment_with_word_sorry": "-- comment mentioning sorry and native_decide" + chr(10) + "theorem ok_add (x : Nat) : x + 0 = x := Nat.add_zero x" + chr(10),
+            "formal_22_theorems": formal_src,
+        }
+        for label, lean_code in clean_lean_cases.items():
+            r = run_joint_leakspec_opteqsat_v20_pipeline({"lean_source": lean_code}, hmac_key=key, require_explicit_key=True)
+            self.assertEqual(r["verdict"], "ACCEPT", f"Expected ACCEPT for clean control {label}: {r['lean_gate']}")
+
+    def test_d8_formal_soundness_22_theorems_live_lean436_trust0(self) -> None:
+        import pathlib, shutil, subprocess, tempfile
+        lean_bin = shutil.which("lean") or "/home/alp/.elan/bin/lean"
+        if not pathlib.Path(lean_bin).exists():
+            self.skipTest("lean binary not available in this runner")
+        formal_dir = pathlib.Path(__file__).resolve().parent.parent / "formal"
+        formal_file = formal_dir / "ProofGateLeakSpecOptEqSatV20Soundness.lean"
+        with tempfile.TemporaryDirectory() as td:
+            olean_out = pathlib.Path(td) / "ProofGateLeakSpecOptEqSatV20Soundness.olean"
+            proc = subprocess.run(
+                [lean_bin, "--trust=0", "-DwarningAsError=true", "-R", str(formal_dir), "-o", str(olean_out), str(formal_file)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"Lean failed: {proc.stdout} {proc.stderr}")
+            self.assertTrue(olean_out.exists() and olean_out.stat().st_size > 0)
+            self.assertNotIn("sorryAx", proc.stdout + proc.stderr)
+            axiom_lines = [ln for ln in proc.stdout.splitlines() if "ProofGateLeakSpecOptEqSatV20." in ln]
+            self.assertEqual(len(axiom_lines), 22)
+
 if __name__ == "__main__":
     unittest.main()
