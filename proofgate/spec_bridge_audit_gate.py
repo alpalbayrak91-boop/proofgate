@@ -59,12 +59,15 @@ _UNSOUND_PROOF_RE = re.compile(
 _TRIVIAL_GOAL_RE = re.compile(
     r"\A(?:True|PUnit|Unit|\(\s*\)|PUnit\.unit|Unit\.unit|(?P<lhs>[A-Za-z0-9_.']+)\s*=\s*(?P=lhs))\Z"
 )
-_DEAD_WILDCARD_BINDING_RE = re.compile(
-    r"(?<![A-Za-z0-9_'])(?:have|let)\s+_\b[^;\n]*"
+_AXIOM_HEADER_RE = re.compile(
+    r"(?m)^\s*(?:@\[[^\]]*\]\s*)*"
+    r"(?:(?:private|protected|public|noncomputable|meta|scoped|local)\s+)*"
+    r"axiom\s+(?P<name>[A-Za-z_][A-Za-z0-9_.']*)\b"
 )
-_NAMED_BINDING_RE = re.compile(
-    r"(?<![A-Za-z0-9_'])(?:have|let)\s+(?P<var>[A-Za-z_][A-Za-z0-9_']*)\b(?P<rest>[^;\n]*)"
-)
+_BINDING_START_RE = re.compile(r"^(?P<indent>[ \t]*)(?:have|let)(?:\b|\s*:)")
+_WILDCARD_BINDING_START_RE = re.compile(r"^\s*(?:have|let)\s+_\b")
+_ANON_HAVE_START_RE = re.compile(r"^\s*have\s*:")
+_NAMED_BINDING_START_RE = re.compile(r"^\s*(?:have|let)\s+(?P<var>[A-Za-z_][A-Za-z0-9_']*)\b")
 
 _REDUCE_BOOL_AXIOMS: frozenset[str] = frozenset(
     {"Lean.ofReduceBool", "Lean.trustCompiler", "Lean.ofReduceNat"}
@@ -215,20 +218,97 @@ def _is_trivial_sink_sig(sig: str) -> bool:
     return bool(_TRIVIAL_GOAL_RE.match(goal))
 
 
+def _extract_local_axioms(code_only: str) -> List[str]:
+    """Extract local `axiom` names (full and short) for transitive B6 unsoundness propagation."""
+    found: Set[str] = set()
+    for m in _AXIOM_HEADER_RE.finditer(code_only):
+        name = m.group("name")
+        found.add(name)
+        found.add(name.rsplit(".", 1)[-1])
+    return sorted(found)
+
+
+def _split_body_chunks(body: str) -> List[str]:
+    """Split tactic/proof body into logical statements, preserving multiline `have`/`let` blocks."""
+    lines = body.splitlines()
+    chunks: List[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        m = _BINDING_START_RE.match(line)
+        if m:
+            base_indent = len(m.group("indent").expandtabs(2))
+            block = [line]
+            i += 1
+            while i < n:
+                nxt = lines[i]
+                if not nxt.strip():
+                    j = i + 1
+                    while j < n and not lines[j].strip():
+                        j += 1
+                    if j < n:
+                        nxt_ind = len(lines[j][: len(lines[j]) - len(lines[j].lstrip(" \t"))].expandtabs(2))
+                        if nxt_ind > base_indent:
+                            block.append(nxt)
+                            i += 1
+                            continue
+                    break
+                nxt_ind = len(nxt[: len(nxt) - len(nxt.lstrip(" \t"))].expandtabs(2))
+                if nxt_ind > base_indent:
+                    block.append(nxt)
+                    i += 1
+                else:
+                    break
+            if len(block) == 1 and ";" in block[0]:
+                chunks.extend(seg for seg in block[0].split(";") if seg.strip())
+            else:
+                chunks.append("\n".join(block))
+        else:
+            if ";" in line:
+                chunks.extend(seg for seg in line.split(";") if seg.strip())
+            else:
+                chunks.append(line)
+            i += 1
+    return chunks
+
+
 def _strip_dead_bindings(body: str) -> str:
-    """Remove wildcard and unused local bindings so decoy `have _ := proxy` cannot bridge (B3)."""
-    cleaned = _DEAD_WILDCARD_BINDING_RE.sub("", body)
+    """Remove wildcard, anonymous unused `have :`, multiline and chained dead bindings (B3)."""
+    chunks = _split_body_chunks(body)
+    classified: List[Tuple[Optional[str], str]] = []
+    for ch in chunks:
+        if _WILDCARD_BINDING_START_RE.match(ch):
+            continue
+        if _ANON_HAVE_START_RE.match(ch):
+            classified.append(("this", ch))
+            continue
+        nm = _NAMED_BINDING_START_RE.match(ch)
+        if nm:
+            var = nm.group("var")
+            if var == "_":
+                continue
+            classified.append((var, ch))
+            continue
+        classified.append((None, ch))
 
-    def _drop_unused(match: re.Match[str]) -> str:
-        var = match.group("var")
-        if var == "_":
-            return ""
-        occurrences = re.findall(rf"(?<![A-Za-z0-9_']){re.escape(var)}(?![A-Za-z0-9_'])", cleaned)
-        if len(occurrences) <= 1:
-            return ""
-        return match.group(0)
+    changed = True
+    while changed:
+        changed = False
+        next_list: List[Tuple[Optional[str], str]] = []
+        for idx, (var, ch) in enumerate(classified):
+            if var is None:
+                next_list.append((var, ch))
+                continue
+            other_text = "\n".join(c for j, (_, c) in enumerate(classified) if j != idx)
+            pat = re.compile(rf"(?<![A-Za-z0-9_']){re.escape(var)}(?![A-Za-z0-9_'])")
+            if pat.search(other_text):
+                next_list.append((var, ch))
+            else:
+                changed = True
+        classified = next_list
 
-    return _NAMED_BINDING_RE.sub(_drop_unused, cleaned)
+    return "\n".join(ch for _, ch in classified)
 
 
 def _extract_theorems(code_only: str, decl_starts: List[int]) -> List[Dict[str, Any]]:
@@ -335,12 +415,17 @@ def audit_spec_bridge(
             if pat1.search(t2["live_body"]):
                 live_adj[n1].append(n2)
 
-    # Transitive unsoundness closure (B6).
+    # Transitive unsoundness closure (B6), including references to local `axiom` declarations.
+    local_axiom_patterns = [
+        re.compile(rf"(?<![A-Za-z0-9_']){re.escape(ax)}(?![A-Za-z0-9_'])")
+        for ax in _extract_local_axioms(code_only)
+    ]
     unsound_theorems: Set[str] = set()
     for t in theorems:
         name = t["name"]
         t_axioms = ax_map.get(name, set()) | ax_map.get(t["short_name"], set())
-        if t["has_unsound_direct"] or bool(t_axioms & _UNSOUND_AXIOMS):
+        uses_local_axiom = any(pat.search(t["body"]) for pat in local_axiom_patterns)
+        if t["has_unsound_direct"] or uses_local_axiom or bool(t_axioms & _UNSOUND_AXIOMS):
             unsound_theorems.add(name)
 
     changed = True
