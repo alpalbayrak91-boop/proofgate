@@ -260,5 +260,83 @@ theorem real_decl (n : Nat) : n = n := rfl
                 self.assertEqual(rc_ar2, 1)
                 self.assertIn(SPEC_BRIDGE_VIOLATION_CODE, buf_ar2.getvalue())
 
+    def test_09_b3_multiline_anon_chained_and_b6_local_axiom_bypasses_rejected(self) -> None:
+        bypasses = {
+            "B3_multiline_wildcard": (
+                "def checkBound (n : Nat) : Bool := n < 5\n"
+                "theorem proxy_ok : checkBound 10 = false := by decide\n"
+                "theorem decoy_sink : 1 + 1 = 2 := by\n"
+                "  have _ :=\n"
+                "    proxy_ok\n"
+                "  omega\n"
+            ),
+            "B3_anon_have_this_unused": (
+                "def checkBound (n : Nat) : Bool := n < 5\n"
+                "theorem proxy_ok : checkBound 10 = false := by decide\n"
+                "theorem decoy_sink : 1 + 1 = 2 := by\n"
+                "  have : checkBound 10 = false := proxy_ok\n"
+                "  omega\n"
+            ),
+            "B3_chained_unused_bindings": (
+                "def checkBound (n : Nat) : Bool := n < 5\n"
+                "theorem proxy_ok : checkBound 10 = false := by decide\n"
+                "theorem decoy_sink : 1 + 1 = 2 := by\n"
+                "  have h1 := proxy_ok\n"
+                "  have h2 := h1\n"
+                "  omega\n"
+            ),
+            "B6_local_axiom_bridge": (
+                "def MyProp : Prop := 1 + 1 = 2\n"
+                "def checkBound (n : Nat) : Bool := n < 5\n"
+                "theorem proxy_ok : checkBound 10 = false := by decide\n"
+                "axiom fake_bridge : checkBound 10 = false -> MyProp\n"
+                "theorem sink : MyProp := fake_bridge proxy_ok\n"
+            ),
+        }
+        for label, src in bypasses.items():
+            with self.subTest(bypass=label):
+                res = audit_spec_bridge(src)
+                self.assertEqual(res["verdict"], "REJECT", f"{label} bypassed gate with ACCEPT")
+                self.assertEqual(res["exit_code"], 2)
+                self.assertIn("proxy_ok", res["orphan_proxies"])
+
+        sound_controls = {
+            "sound_multiline_used_binding": (
+                "def MyProp : Prop := 1 + 1 = 2\n"
+                "def checkBound (n : Nat) : Bool := n < 5\n"
+                "theorem proxy_ok : checkBound 10 = false := by decide\n"
+                "theorem sound_bridge (h : checkBound 10 = false) : MyProp := rfl\n"
+                "theorem real_sink : MyProp := by\n"
+                "  have h :=\n"
+                "    proxy_ok\n"
+                "  exact sound_bridge h\n"
+            ),
+            "sound_anon_have_this_used": (
+                "def MyProp : Prop := 1 + 1 = 2\n"
+                "def checkBound (n : Nat) : Bool := n < 5\n"
+                "theorem proxy_ok : checkBound 10 = false := by decide\n"
+                "theorem sound_bridge (h : checkBound 10 = false) : MyProp := rfl\n"
+                "theorem real_sink : MyProp := by\n"
+                "  have : checkBound 10 = false := proxy_ok\n"
+                "  exact sound_bridge this\n"
+            ),
+            "sound_chained_used_bindings": (
+                "def MyProp : Prop := 1 + 1 = 2\n"
+                "def checkBound (n : Nat) : Bool := n < 5\n"
+                "theorem proxy_ok : checkBound 10 = false := by decide\n"
+                "theorem sound_bridge (h : checkBound 10 = false) : MyProp := rfl\n"
+                "theorem real_sink : MyProp := by\n"
+                "  have h1 := proxy_ok\n"
+                "  have h2 := h1\n"
+                "  exact sound_bridge h2\n"
+            ),
+        }
+        for label, src in sound_controls.items():
+            with self.subTest(control=label):
+                res = audit_spec_bridge(src)
+                self.assertEqual(res["verdict"], "ACCEPT", f"{label} caused false rejection")
+                self.assertEqual(res["exit_code"], 0)
+                self.assertEqual(res["orphan_proxies"], [])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
