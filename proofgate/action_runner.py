@@ -26,6 +26,7 @@ ALLOWED_ACTION_MODES = frozenset({
     "check-reporeuse",
     "check-clique-unroll",
     "check-g77",
+    "check-g77-v2",
     "check-sfdr-v210",
     "check-pg34-ci-v2",
     "diff-lean",
@@ -53,6 +54,7 @@ ALLOWED_ACTION_MODES = frozenset({
     "spec-bridge",
     "check-trajectory",
     "check-g77",
+    "check-g77-v2",
     "check-harness-rpc-durable",
     "check-g46-guardaware",
     "check-v270-bartleby",
@@ -111,6 +113,7 @@ SARIF_OUT_MODES = frozenset({
     "check-ast-v3",
     "check-reporeuse",
     "check-g77",
+    "check-g77-v2",
     "check-sfdr-v210",
     "check-pg34-ci-v2",
     "diff-lean",
@@ -391,6 +394,12 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         if sarif_out:
             g77_st_args.extend(["--sarif-out", sarif_out])
         return _invoke_cli_safe(g77_st_args)
+
+    if mode == "check-g77-v2" and target in ("", "--self-test"):
+        g77v2_st_args: List[str] = ["check-g77-v2", "--self-test", "--format", fmt]
+        if sarif_out:
+            g77v2_st_args.extend(["--sarif-out", sarif_out])
+        return _invoke_cli_safe(g77v2_st_args)
 
     if mode == "check-sfdr-v210" and target in ("", "--self-test"):
         sfdr_st_args: List[str] = ["check-sfdr-v210", "--self-test", "--format", fmt]

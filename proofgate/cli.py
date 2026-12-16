@@ -1223,15 +1223,17 @@ def build_cli_parser() -> argparse.ArgumentParser:
 
     p_g77 = sub.add_parser(
         "check-g77",
-        aliases=["g77"],
+        aliases=["g77", "check-g77-v2"],
         help="Audit Lean 4 SemantEq, Entailment-Graph, AuXSpec & Dyadic/qVS_2 Vendi bundles (v0.77.0 & v2.0.0 Hardened)",
     )
     p_g77.add_argument("path", nargs="?", default=None, type=pathlib.Path)
     p_g77.add_argument("--v2", action="store_true", help="Use G77 v2.0.0 Hardened 6-ring supermodular gate")
+    p_g77.add_argument("--engine", choices=("auto", "v077", "v2"), default="auto", help="Select G77 engine backend (auto, v077, or v2 standalone core)")
     p_g77.add_argument("--self-test", action="store_true", help="Run canonical clean G77 self-test bundle")
     p_g77.add_argument("--adversarial-demo", action="store_true", help="Run canonical adversarial G77 demo bundle")
     p_g77.add_argument("--showcase-benchmark", action="store_true", help="Run deterministic 4-pillar G77 benchmark")
     p_g77.add_argument("--v2-comparative-audit", action="store_true", help="Run v0.77.0 vs v2.0.0 comparative + PBT audit")
+    p_g77.add_argument("--comparative-audit", action="store_true", help="Run G77 v2.0.0 core comparative + PBT audit")
     p_g77.add_argument("--creativedc-qvs-showcase", action="store_true", help="Run 8-operator CreativeDC + IaI Pure-AST qVS_2 showcase")
     p_g77.add_argument("--pbt-trials", type=int, default=1000, help="Number of PBT trials for --v2-comparative-audit")
     p_g77.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
@@ -3254,7 +3256,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 0 if rep_rr.verdict == "ACCEPT" else 1
 
-    if args.cmd in ("check-g77", "g77"):
+    if args.cmd in ("check-g77", "g77", "check-g77-v2"):
+        if args.cmd == "check-g77-v2" or args.engine == "v2" or args.comparative_audit:
+            from . import g77_engine_v2 as _g77_v2
+
+            v2_argv: List[str] = ["check-g77-v2"]
+            if args.path is not None:
+                v2_argv.append(str(args.path))
+            if args.self_test:
+                v2_argv.append("--self-test")
+            if args.adversarial_demo:
+                v2_argv.append("--adversarial-demo")
+            if args.comparative_audit or args.v2_comparative_audit:
+                v2_argv.append("--comparative-audit")
+            v2_argv.extend(["--pbt-trials", str(max(100, int(args.pbt_trials)))])
+            if args.sarif_out is not None:
+                v2_argv.extend(["--sarif-out", str(args.sarif_out)])
+            v2_argv.extend(["--format", str(args.format)])
+            return _g77_v2.main(v2_argv)
         from .g77_semanteq_auxspec_eg_vendi_gate import (
             FORMAL_SOUNDNESS_LEAN_PATH,
             audit_g77_bundle,
