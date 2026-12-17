@@ -229,8 +229,18 @@ class TestCosetTorsionConsensusSplitClosure(unittest.TestCase):
 
         # Single cofactorless check rejects it (R' = [r]B + T2 != [r]B)
         self.assertFalse(_PG.ed25519_verify(self.pub0, msg, forged_sig))
-        # Even batch weight z=2 erroneously ACCEPTS it because 2*T2 = O!
+        # Legacy mode (enforce_subgroup_r=False) with even weight z=2 erroneously ACCEPTS because 2*T2 = O!
         self.assertTrue(
+            _PG.verify_subgroup_odd_scalar_batch(
+                [(self.pub0, msg, forged_sig)],
+                custom_weights=[2],
+                enforce_odd_weights=False,
+                enforce_subgroup_key=True,
+                enforce_subgroup_r=False,
+            )
+        )
+        # Default OP-K4 V73 fail-closed mode (enforce_subgroup_r=True) REJECTS even with z=2!
+        self.assertFalse(
             _PG.verify_subgroup_odd_scalar_batch(
                 [(self.pub0, msg, forged_sig)],
                 custom_weights=[2],

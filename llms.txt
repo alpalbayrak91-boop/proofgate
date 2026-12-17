@@ -1,0 +1,48 @@
+# ProofGate
+
+> Zero-dependency MIT formal verification and AI agent trajectory security toolkit (v2.9.0) uniting six deterministic layers: Lean 4 kernel/faithfulness/vacuity/substance gates, specification-diff reward-hacking defense, Python AST sandboxing, RFC 8785 JCS + RFC 6962 Merkle + in-toto SLSA v1.0 DSSE provenance, non-compensatory fleet evaluation, and multi-step DIFC + HMAC-SHA256 Macaroon trajectory security.
+
+## Metadata & Citation
+- Author: Alp Albayrak (Independent researcher, Istanbul, Turkiye)
+- ORCID: https://orcid.org/0009-0008-9737-4477
+- License: MIT
+- Version: 2.9.0 (Release: https://github.com/alpalbayrak91-boop/proofgate/releases/tag/v2.9.0)
+- Repository: https://github.com/alpalbayrak91-boop/proofgate
+- Citation metadata: [CITATION.cff](CITATION.cff) and [.zenodo.json](.zenodo.json) (no minted ProofGate Zenodo DOI yet; verified against Zenodo API).
+
+## Core Documentation
+- [README.md](README.md): Six-layer architecture, CLI/MCP entrypoints, AgentTrajectoryBench-120 (60/60 TPR, 0/60 FPR), and SpecGaming-Lean v0 (N=1,440 rollouts) benchmark results.
+- [docs/PROOFGATE_PAPER.md](docs/PROOFGATE_PAPER.md): Technical paper and forensic telemetry analysis.
+- [docs/VERIFIABLE_AGENT_STACK_ARCHITECTURE.md](docs/VERIFIABLE_AGENT_STACK_ARCHITECTURE.md): End-to-end 5-layer verifiable agent stack architecture.
+- [pyproject.toml](pyproject.toml): Package metadata and console scripts (`proofgate`, `proofgate-demo`, `proofgate-mcp`, `proofgate-goose-mcp`).
+- [CITATION.cff](CITATION.cff): CFF 1.2.0 software citation record.
+
+## Key Source Modules
+- [proofgate/cli.py](proofgate/cli.py): Unified CLI entrypoint (`python3 -m proofgate.cli`).
+- [proofgate/lean_gate.py](proofgate/lean_gate.py): Deterministic Lean 4 lexer, spec-faithfulness, vacuity, and hygiene gate (`PG-LEAN-001..018`).
+- [proofgate/leanchecker_bridge.py](proofgate/leanchecker_bridge.py): Lean 4 `--trust=0` + C++ `leanchecker` replay and axiom/extern verifier.
+- [proofgate/substance_linter.py](proofgate/substance_linter.py): Proof substance and triviality linter.
+- [proofgate/diff_gate.py](proofgate/diff_gate.py) and [proofgate/spec_diff_reward_hack_gate.py](proofgate/spec_diff_reward_hack_gate.py): Specification-diff and reward-hacking defense (`PG-DIFF-001..003`).
+- [proofgate/ast_gate.py](proofgate/ast_gate.py): Static Python AST sandbox verifier (`PG-AST-001..007`).
+- [proofgate/trajectory_difc_gate.py](proofgate/trajectory_difc_gate.py): Multi-step DIFC secrecy/Biba integrity lattice, HMAC-SHA256 Macaroons, and MCP schema epoch firewall (`PG-TRAJ-001..005`).
+- [proofgate/muhur_rfc6962.py](proofgate/muhur_rfc6962.py), [proofgate/rfc6962_olean_merkle.py](proofgate/rfc6962_olean_merkle.py), [proofgate/opk4_merkle_hardened.py](proofgate/opk4_merkle_hardened.py): RFC 8785 JCS and RFC 6962 SHA-256 Merkle inclusion/consistency receipts and odd-batch hardening.
+- [proofgate/strict_olean_policy.py](proofgate/strict_olean_policy.py): Strict `.olean` sealing and project audit policy.
+- [proofgate/g61_dbm_hardening.py](proofgate/g61_dbm_hardening.py) and [proofgate/g77_engine_v2.py](proofgate/g77_engine_v2.py): G6.1 attribute-shadowing/DBM parser hardening and G77 v2.0.0 SemantEq/AuxSpec core engine.
+- [proofgate/spec_bridge_audit_gate.py](proofgate/spec_bridge_audit_gate.py): Specification-bridge orphan proxy audit gate.
+- [proofgate/slsa_provenance.py](proofgate/slsa_provenance.py) and [proofgate/sarif_export.py](proofgate/sarif_export.py): in-toto SLSA v1.0 DSSEv1 attestations and OASIS SARIF v2.1.0 export.
+- [proofgate/agent_eval.py](proofgate/agent_eval.py): Non-compensatory lexicographic fleet evaluator with Wilson 95% CI and Page CUSUM.
+- [proofgate/mcp_server.py](proofgate/mcp_server.py) and [proofgate/goose_mcp_stdio.py](proofgate/goose_mcp_stdio.py): MCP stdio server integrations.
+
+## Formal Proofs, Benchmarks & Examples
+- [formal/lean-toolchain](formal/lean-toolchain): Pinned Lean 4 toolchain (`leanprover/lean4:v4.36.0`) with Pure-Init soundness proofs in `formal/`.
+- [bench/trajectory_difc_v0](bench/trajectory_difc_v0): AgentTrajectoryBench-120 deterministic multi-step benchmark.
+- [bench/specgaming_lean_v0](bench/specgaming_lean_v0): SpecGaming-Lean v0 prover reward-hacking benchmark.
+- [examples/verifiable_agent_stack_e2e.py](examples/verifiable_agent_stack_e2e.py): End-to-end verifiable agent stack demo and self-test.
+
+## Verification Commands
+- Full Python test suite: `python3 -W error::DeprecationWarning -m unittest discover -s tests -v`
+- End-to-end stack self-test: `python3 examples/verifiable_agent_stack_e2e.py --selftest`
+- G77 v2.0.0 engine self-test: `python3 -m proofgate.cli check-g77-v2 --self-test --format json`
+- Static Lean gate & substance check: `python3 -m proofgate.cli check-lean <file.lean>` and `python3 -m proofgate.cli check-substance <file.lean> --format json`
+- Kernel replay check: `python3 -m proofgate.cli check-kernel formal/ProofGateSakaguchiDriftGuardSoundness.lean --also-static-gate --require-toolchain --format json`
+- Pure-Init Lean 4.36.0 zero-trust compilation: `lean --trust=0 -DwarningAsError=true formal/ProofGateCoreV21Trilogy6Soundness.lean`

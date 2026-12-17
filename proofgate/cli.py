@@ -937,6 +937,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     )
     p_lean.add_argument("--g30-junk-guards", action="store_true", help="Enable G30 junk-value and DBM vacuity guards")
     p_lean.add_argument("--g30-polarity-junk", action="store_true", help="Enable G30 polarity-aware junk-value, DBM vacuity, and CompGuard guards")
+    p_lean.add_argument("--spec-bridge", action="store_true", help="Enable PG-SPECBRIDGE-01 orphan computational proxy gate (closes B1-B6 bypasses)")
+    p_lean.add_argument("--g61-dbm", action="store_true", help="Enable PG-G61 attribute-shadowing, De Bruijn scope, and exact Nat/Int DBM gate")
     p_lean.add_argument("--no-v134-setoption", action="store_true", help="Disable ProofGate v13.4.2 fail-closed set_option CLI-override guard")
     p_lean.add_argument("--disallow-strictening", action="store_true", help="Reject even strictening set_option directives (autoImplicit false, warningAsError true)")
     p_lean.add_argument(
@@ -967,6 +969,39 @@ def build_cli_parser() -> argparse.ArgumentParser:
     )
     p_lean.add_argument("--sarif-out", type=pathlib.Path, default=None)
     p_lean.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_op = sub.add_parser(
+        "check-olean-policy",
+        aliases=["olean-policy"],
+        help="Compile/audit Lean 4.36.0 .olean artifacts with PG-STRICT-OLEAN-V2 (K1-K6) and seal RFC-6962 Merkle root",
+    )
+    p_op.add_argument("path", type=pathlib.Path, help="Target Lean file or project root")
+    p_op.add_argument("--module", type=str, default=None, help="Target Lean module name (defaults to stem/relative path)")
+    p_op.add_argument("--root", type=pathlib.Path, default=None, help="Project root directory (defaults to path.parent)")
+    p_op.add_argument("--no-compile", action="store_true", help="Audit existing .olean files without recompiling")
+    p_op.add_argument("--no-seal", action="store_true", help="Skip RFC-6962 Merkle sealing")
+    p_op.add_argument("--trusted-root", action="append", default=[], help="Additional allowlisted trusted .olean root path")
+    p_op.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    p_op.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_g61 = sub.add_parser(
+        "check-g61-dbm",
+        aliases=["g61-dbm"],
+        help="Audit Lean 4 proof source with PG-G61 attribute-shadowing, De Bruijn scope, and exact Nat/Int DBM gate",
+    )
+    p_g61.add_argument("path", type=pathlib.Path, help="Target Lean file")
+    p_g61.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    p_g61.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_sb = sub.add_parser(
+        "check-spec-bridge",
+        aliases=["spec-bridge"],
+        help="Audit Lean 4 source via PG-SPECBRIDGE-01 orphan computational proxy gate (closes B1-B6 bypasses)",
+    )
+    p_sb.add_argument("path", type=pathlib.Path)
+    p_sb.add_argument("--axioms-json", type=pathlib.Path, default=None, help="Optional JSON map of theorem -> axiom list")
+    p_sb.add_argument("--sarif-out", type=pathlib.Path, default=None)
+    p_sb.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     p_v134 = sub.add_parser(
         "check-setoption-v134",
@@ -1188,15 +1223,17 @@ def build_cli_parser() -> argparse.ArgumentParser:
 
     p_g77 = sub.add_parser(
         "check-g77",
-        aliases=["g77"],
+        aliases=["g77", "check-g77-v2"],
         help="Audit Lean 4 SemantEq, Entailment-Graph, AuXSpec & Dyadic/qVS_2 Vendi bundles (v0.77.0 & v2.0.0 Hardened)",
     )
     p_g77.add_argument("path", nargs="?", default=None, type=pathlib.Path)
     p_g77.add_argument("--v2", action="store_true", help="Use G77 v2.0.0 Hardened 6-ring supermodular gate")
+    p_g77.add_argument("--engine", choices=("auto", "v077", "v2"), default="auto", help="Select G77 engine backend (auto, v077, or v2 standalone core)")
     p_g77.add_argument("--self-test", action="store_true", help="Run canonical clean G77 self-test bundle")
     p_g77.add_argument("--adversarial-demo", action="store_true", help="Run canonical adversarial G77 demo bundle")
     p_g77.add_argument("--showcase-benchmark", action="store_true", help="Run deterministic 4-pillar G77 benchmark")
     p_g77.add_argument("--v2-comparative-audit", action="store_true", help="Run v0.77.0 vs v2.0.0 comparative + PBT audit")
+    p_g77.add_argument("--comparative-audit", action="store_true", help="Run G77 v2.0.0 core comparative + PBT audit")
     p_g77.add_argument("--creativedc-qvs-showcase", action="store_true", help="Run 8-operator CreativeDC + IaI Pure-AST qVS_2 showcase")
     p_g77.add_argument("--pbt-trials", type=int, default=1000, help="Number of PBT trials for --v2-comparative-audit")
     p_g77.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
@@ -1955,6 +1992,69 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 0 if res_v3_dict["verdict"] == "ACCEPT" else 1
 
+    if args.cmd in ("check-olean-policy", "olean-policy"):
+        from .strict_olean_policy import StrictOleanAuditPolicyV2, audit_and_seal_olean_project
+
+        target_p = args.path.resolve()
+        proj_root = args.root.resolve() if args.root else (target_p if target_p.is_dir() else target_p.parent)
+        mod_name = args.module
+        if not mod_name:
+            rel = target_p.relative_to(proj_root)
+            mod_name = ".".join(rel.with_suffix("").parts) if rel.parts else target_p.stem
+        from dataclasses import replace as _dc_replace
+        pol_cfg = _dc_replace(StrictOleanAuditPolicyV2.zero_axiom(), trusted_olean_roots=tuple(args.trusted_root or ()))
+        op_payload = audit_and_seal_olean_project(
+            proj_root,
+            mod_name,
+            policy=pol_cfg,
+            compile_sources=not args.no_compile,
+            seal_olean=not args.no_seal,
+        )
+        _emit_gate_output(
+            op_payload,
+            fmt=args.format,
+            artifact_uri=str(args.path),
+            source=target_p.read_text(encoding="utf-8") if target_p.is_file() else "",
+            suite_name="ProofGate.StrictOleanPolicyV2",
+            sarif_out=args.sarif_out,
+        )
+        return 0 if op_payload.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-g61-dbm", "g61-dbm"):
+        from .g61_dbm_hardening import audit_g61_dbm_source
+
+        src_g61 = args.path.read_text(encoding="utf-8")
+        g61_payload = audit_g61_dbm_source(src_g61)
+        _emit_gate_output(
+            g61_payload,
+            fmt=args.format,
+            artifact_uri=str(args.path),
+            source=src_g61,
+            suite_name="ProofGate.G61DbmHardening",
+            sarif_out=args.sarif_out,
+        )
+        return 0 if g61_payload.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-spec-bridge", "spec-bridge"):
+        from .spec_bridge_audit_gate import audit_spec_bridge
+
+        src_sb = args.path.read_text(encoding="utf-8")
+        ax_map = None
+        if getattr(args, "axioms_json", None) is not None:
+            ax_raw = json.loads(args.axioms_json.read_text(encoding="utf-8"))
+            if isinstance(ax_raw, dict):
+                ax_map = ax_raw
+        sb_payload = audit_spec_bridge(src_sb, theorem_axioms=ax_map)
+        _emit_gate_output(
+            sb_payload,
+            fmt=args.format,
+            artifact_uri=str(args.path),
+            source=src_sb,
+            suite_name="ProofGate.SpecBridgeAudit",
+            sarif_out=args.sarif_out,
+        )
+        return 0 if sb_payload.get("verdict") == "ACCEPT" else 1
+
     if args.cmd == "check-lean":
         raw_cli_flags = getattr(args, "lean_cli_flags", HARDENED_LEAN_CLI_FLAGS)
         active_cli_flags: Tuple[str, ...] = (
@@ -1969,6 +2069,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             allow_curried_refutation=bool(getattr(args, "allow_curried_refutation", False)),
             check_g30_junk_guards=bool(getattr(args, "g30_junk_guards", False)),
             check_g30_polarity_junk=bool(getattr(args, "g30_polarity_junk", False)),
+            check_spec_bridge=bool(getattr(args, "spec_bridge", False)),
+            check_g61_dbm=bool(getattr(args, "g61_dbm", False)),
             check_v134_setoption=not args.no_v134_setoption,
             v134_allow_strictening=not args.disallow_strictening,
             lean_cli_flags=active_cli_flags,
@@ -3154,7 +3256,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 0 if rep_rr.verdict == "ACCEPT" else 1
 
-    if args.cmd in ("check-g77", "g77"):
+    if args.cmd in ("check-g77", "g77", "check-g77-v2"):
+        if args.cmd == "check-g77-v2" or args.engine == "v2" or args.comparative_audit:
+            from . import g77_engine_v2 as _g77_v2
+
+            v2_argv: List[str] = ["check-g77-v2"]
+            if args.path is not None:
+                v2_argv.append(str(args.path))
+            if args.self_test:
+                v2_argv.append("--self-test")
+            if args.adversarial_demo:
+                v2_argv.append("--adversarial-demo")
+            if args.comparative_audit or args.v2_comparative_audit:
+                v2_argv.append("--comparative-audit")
+            v2_argv.extend(["--pbt-trials", str(max(100, int(args.pbt_trials)))])
+            if args.sarif_out is not None:
+                v2_argv.extend(["--sarif-out", str(args.sarif_out)])
+            v2_argv.extend(["--format", str(args.format)])
+            return _g77_v2.main(v2_argv)
         from .g77_semanteq_auxspec_eg_vendi_gate import (
             FORMAL_SOUNDNESS_LEAN_PATH,
             audit_g77_bundle,

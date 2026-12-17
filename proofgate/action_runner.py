@@ -26,6 +26,7 @@ ALLOWED_ACTION_MODES = frozenset({
     "check-reporeuse",
     "check-clique-unroll",
     "check-g77",
+    "check-g77-v2",
     "check-sfdr-v210",
     "check-pg34-ci-v2",
     "diff-lean",
@@ -45,8 +46,15 @@ ALLOWED_ACTION_MODES = frozenset({
     "agent-eval-v3",
     "check-kernel",
     "check-substance",
+    "check-spec-bridge",
+    "check-olean-policy",
+    "olean-policy",
+    "check-g61-dbm",
+    "g61-dbm",
+    "spec-bridge",
     "check-trajectory",
     "check-g77",
+    "check-g77-v2",
     "check-harness-rpc-durable",
     "check-g46-guardaware",
     "check-v270-bartleby",
@@ -105,6 +113,7 @@ SARIF_OUT_MODES = frozenset({
     "check-ast-v3",
     "check-reporeuse",
     "check-g77",
+    "check-g77-v2",
     "check-sfdr-v210",
     "check-pg34-ci-v2",
     "diff-lean",
@@ -332,6 +341,10 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
     if allow_net is None:
         return _reject_json("REJECT_INVALID_BOOLEAN_FLAG", net_err or "Invalid INPUT_ALLOW_NETWORK_IMPORTS")
 
+    spec_bridge, sb_err = _parse_strict_bool(_get_in("INPUT_SPEC_BRIDGE"), default=False)
+    if spec_bridge is None:
+        return _reject_json("REJECT_INVALID_BOOLEAN_FLAG", sb_err or "Invalid INPUT_SPEC_BRIDGE")
+
     raw_timeout = (_get_in("INPUT_LEAN_TIMEOUT_S") or "").strip()
     lean_timeout_val: Optional[float] = None
     if raw_timeout:
@@ -381,6 +394,12 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         if sarif_out:
             g77_st_args.extend(["--sarif-out", sarif_out])
         return _invoke_cli_safe(g77_st_args)
+
+    if mode == "check-g77-v2" and target in ("", "--self-test"):
+        g77v2_st_args: List[str] = ["check-g77-v2", "--self-test", "--format", fmt]
+        if sarif_out:
+            g77v2_st_args.extend(["--sarif-out", sarif_out])
+        return _invoke_cli_safe(g77v2_st_args)
 
     if mode == "check-sfdr-v210" and target in ("", "--self-test"):
         sfdr_st_args: List[str] = ["check-sfdr-v210", "--self-test", "--format", fmt]
@@ -456,6 +475,8 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         args.append("--ast-v3")
     if norm_mode in ("check-lean", "check-lean-v3") and strict:
         args.append("--strict")
+    if norm_mode == "check-lean" and spec_bridge:
+        args.append("--spec-bridge")
     if norm_mode == "check-kernel":
         if fresh:
             args.append("--fresh")

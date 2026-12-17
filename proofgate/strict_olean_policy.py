@@ -1,0 +1,923 @@
+# SPDX-License-Identifier: MIT
+"""Hardened v2.1 policy-parameterized strict Lean 4.36.0 .olean auditor for ProofGate.
+
+Closes K1-K4 from TRT-7125C0D9 (BLG-8E5B3CEE / selmanbey72 ad19cbba6318c283) AND
+two additional live-reproduced v2 bypasses (K5-K6):
+- K1: Spec-implementation parity for ``partial def`` (``reject_partial``, Lean
+  ``info.isPartial`` / ``v.safety == .partial`` -> ``PARTIAL_DECL``).
+- K2: Transitive non-trusted imported module scanning for ``unsafe``, ``partial``,
+  ``@[implemented_by]``, ``@[extern]``, ``initialize``, and ``builtin_initialize``
+  (``check_transitive_imports`` + configurable ``trusted_module_prefixes``).
+- K3: Explicit ``builtin_initialize`` detection via ``isIOUnitBuiltinInitFn`` and
+  ``getBuiltinInitFnNameFor?`` (``reject_builtin_initialize`` ->
+  ``BUILTIN_INITIALIZE_DECL`` / ``REJECT_BUILTIN_INITIALIZE_DECLARATION``).
+- K4: Percent-escaping protocol hardening (``pgEscapeField`` escaping ``%``, ``|``,
+  ``\n``, ``\r``) for French guillemet identifiers ``\u00ab...\u00bb`` paired with strict
+  4-field fail-closed decoding and contradictory-sentinel rejection.
+- K5: Transitive imported ``AXIOM_DECL`` closure (``reject_transitive_axioms``):
+  untrusted imported modules declaring ``axiom`` constants are rejected even if
+  the target module does not reference the axiom directly.
+- K6: Trusted-prefix ``.olean`` origin verification (``verify_trusted_prefix_origin``):
+  modules whose root name matches ``trusted_module_prefixes`` (e.g. ``Mathlib.Evil``)
+  are exempted ONLY if ``findOLean`` resolves under ``findSysroot`` or an explicitly
+  allowlisted ``trusted_olean_roots`` directory; otherwise flagged as
+  ``SPOOFED_TRUSTED_PREFIX`` and fully audited.
+
+Zero external dependencies (Python stdlib only), zero ast.Assert, zero ASCII-36.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+import re
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+from typing import Any, Dict, List, Optional, Tuple
+
+POLICY_VERSION: str = "2.1.0-k1k6-hardened"
+
+ALLOWED_STANDARD_AXIOMS: frozenset[str] = frozenset({
+    "propext",
+    "Classical.choice",
+    "Quot.sound",
+})
+
+CHOICE_FREE_AXIOMS: frozenset[str] = frozenset({
+    "propext",
+    "Quot.sound",
+})
+
+ZERO_AXIOMS: frozenset[str] = frozenset()
+
+DEFAULT_TRUSTED_MODULE_PREFIXES: frozenset[str] = frozenset({
+    "Init",
+    "Std",
+    "Lean",
+    "Batteries",
+    "Mathlib",
+})
+
+KERNEL_TRUST_AXIOMS: frozenset[str] = frozenset({
+    "Lean.ofReduceBool",
+    "Lean.trustCompiler",
+    "Lean.ofReduceNat",
+})
+
+_NATIVE_DECIDE_MARKERS: Tuple[str, ...] = (
+    "._native.native_decide.",
+    "._native.decide.",
+)
+
+_LEAN_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*")
+
+_ALLOWED_PERCENT_ESCAPES: Dict[str, str] = {
+    "25": "%",
+    "7C": "|",
+    "0A": "\n",
+    "0D": "\r",
+}
+
+STRICT_OLEAN_AUDIT_LIB_V2_SRC: str = """
+import Lean.Environment
+import Lean.Compiler.ImplementedByAttr
+import Lean.Compiler.ExternAttr
+import Lean.Compiler.InitAttr
+
+open Lean
+
+def pgEscapeField (s : String) : String :=
+  s.foldl (fun acc c =>
+    if c == '%' then acc ++ "%25"
+    else if c == '|' then acc ++ "%7C"
+    else if c == '\n' then acc ++ "%0A"
+    else if c == '\r' then acc ++ "%0D"
+    else acc.push c) ""
+
+def pgRootName : Name -> Name
+  | .str .anonymous s => .str .anonymous s
+  | .str p _ => pgRootName p
+  | .num p _ => pgRootName p
+  | .anonymous => .anonymous
+
+def pgHasTraversalSegment (s : String) : Bool :=
+  (s.splitOn "/").any (fun seg => seg == "..") || s.any (fun c => c == Char.ofNat 92)
+
+def pgHasPathPrefix (pathStr : String) (rootStr : String) : Bool :=
+  if rootStr.isEmpty || pgHasTraversalSegment pathStr || pgHasTraversalSegment rootStr then false
+  else
+    let normRoot := if rootStr.endsWith "/" then rootStr else rootStr ++ "/"
+    pathStr.startsWith normRoot
+
+def pgIsTrustedOrigin (oleanPathStr : String) (sysrootStr : String) (extraRoots : List String) : Bool :=
+  pgHasPathPrefix oleanPathStr sysrootStr || extraRoots.any (fun r => pgHasPathPrefix oleanPathStr r)
+
+def pgEmitViolation (kind : String) (decl : Name) (detail : String) : IO Unit :=
+  IO.println s!"PG_POLICY_VIOLATION|{pgEscapeField kind}|{pgEscapeField (toString decl)}|{pgEscapeField detail}"
+
+partial def pgCollectAxioms (env : Environment) (roots : Array Name) : Array Name :=
+  Id.run do
+    let mut visited : NameSet := {}
+    let mut axioms : Array Name := #[]
+    let mut stack : Array Name := roots
+    while !stack.isEmpty do
+      let c := stack.back!
+      stack := stack.pop
+      if visited.contains c then continue
+      visited := visited.insert c
+      if let some info := env.find? c then
+        match info with
+        | .axiomInfo _ => axioms := axioms.push c
+        | .defnInfo v =>
+          for dep in v.type.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+          for dep in v.value.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+        | .thmInfo v =>
+          for dep in v.type.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+          for dep in v.value.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+        | .opaqueInfo v =>
+          for dep in v.type.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+          for dep in v.value.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+        | .inductInfo v =>
+          for dep in v.type.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+          for ctor in v.ctors do if !visited.contains ctor then stack := stack.push ctor
+          for ind in v.all do if !visited.contains ind then stack := stack.push ind
+        | .ctorInfo v =>
+          for dep in v.type.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+          if !visited.contains v.induct then stack := stack.push v.induct
+        | .recInfo v =>
+          for dep in v.type.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+          for r in v.rules do
+            for dep in r.rhs.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+        | _ =>
+          for dep in info.type.getUsedConstants do if !visited.contains dep then stack := stack.push dep
+    return axioms
+
+def pgAuditSafetyAttrs
+    (env : Environment)
+    (cName : Name)
+    (detailPrefix : String)
+    (rejectUnsafe : Bool)
+    (rejectPartial : Bool)
+    (rejectImplementedBy : Bool)
+    (rejectExtern : Bool)
+    (rejectInitialize : Bool)
+    (rejectBuiltinInitialize : Bool) : IO Bool := do
+  let mut bad := false
+  if let some info := env.find? cName then
+    match info with
+    | ConstantInfo.axiomInfo v =>
+      if rejectUnsafe && v.isUnsafe then
+        pgEmitViolation "UNSAFE_DECL" cName (detailPrefix ++ "unsafe_axiom")
+        bad := true
+    | ConstantInfo.defnInfo v =>
+      if rejectUnsafe && v.safety == .unsafe then
+        pgEmitViolation "UNSAFE_DECL" cName (detailPrefix ++ "unsafe_defn")
+        bad := true
+      if rejectPartial && (v.safety == .partial || info.isPartial) then
+        pgEmitViolation "PARTIAL_DECL" cName (detailPrefix ++ "partial_defn")
+        bad := true
+    | other =>
+      if rejectUnsafe && other.isUnsafe then
+        pgEmitViolation "UNSAFE_DECL" cName (detailPrefix ++ "unsafe_const")
+        bad := true
+      if rejectPartial && other.isPartial then
+        pgEmitViolation "PARTIAL_DECL" cName (detailPrefix ++ "partial_const")
+        bad := true
+  if rejectImplementedBy then
+    if let some implName := Compiler.getImplementedBy? env cName then
+      pgEmitViolation "IMPLEMENTED_BY" cName (detailPrefix ++ toString implName)
+      bad := true
+  if rejectExtern then
+    if isExtern env cName then
+      pgEmitViolation "EXTERN_DECL" cName (detailPrefix ++ "extern")
+      bad := true
+  let isBuiltinInit := isIOUnitBuiltinInitFn env cName || (getBuiltinInitFnNameFor? env cName).isSome
+  if isBuiltinInit then
+    if rejectBuiltinInitialize then
+      let bDetail :=
+        match getBuiltinInitFnNameFor? env cName with
+        | some initFn => toString initFn
+        | none => "io_unit_builtin_init"
+      pgEmitViolation "BUILTIN_INITIALIZE_DECL" cName (detailPrefix ++ bDetail)
+      bad := true
+  else if rejectInitialize then
+    if hasInitAttr env cName || isIOUnitInitFn env cName || (getInitFnNameFor? env cName).isSome then
+      let initDetail :=
+        match getInitFnNameFor? env cName with
+        | some initFn => toString initFn
+        | none => "io_unit_init"
+      pgEmitViolation "INITIALIZE_DECL" cName (detailPrefix ++ initDetail)
+      bad := true
+  return bad
+
+def pgAuditModuleWithPolicyV2
+    (modName : Name)
+    (allowed : List Name)
+    (rejectUnsafe : Bool)
+    (rejectPartial : Bool := true)
+    (rejectImplementedBy : Bool := true)
+    (rejectExtern : Bool := true)
+    (checkExtraConsts : Bool := true)
+    (rejectInitialize : Bool := true)
+    (rejectBuiltinInitialize : Bool := true)
+    (checkTransitiveImports : Bool := true)
+    (trustedPrefixes : List Name := [`Init, `Std, `Lean, `Batteries, `Mathlib])
+    (rejectTransitiveAxioms : Bool := true)
+    (verifyTrustedOrigin : Bool := true)
+    (trustedOleanRoots : List String := []) : IO Unit := do
+  let sysroot <- findSysroot
+  let sysrootStr := toString sysroot
+  initSearchPath sysroot
+  let env <- importModules #[{ module := modName }] {}
+  let some modIdx := env.getModuleIdx? modName
+    | throw <| IO.userError s!"PG_POLICY_ERR|MODULE_NOT_FOUND|{pgEscapeField (toString modName)}"
+  let modData := env.header.moduleData[modIdx.toNat]!
+  let rawConsts : Array Name :=
+    if checkExtraConsts then
+      modData.constNames ++ modData.extraConstNames
+    else
+      modData.constNames
+  let mut seen : NameSet := {}
+  let mut bad := false
+  let mut scanned : Nat := 0
+  for cName in rawConsts do
+    if seen.contains cName then
+      continue
+    seen := seen.insert cName
+    scanned := scanned + 1
+    if let some info := env.find? cName then
+      match info with
+      | ConstantInfo.axiomInfo _ =>
+        pgEmitViolation "AXIOM_DECL" cName (toString cName)
+        bad := true
+      | _ => pure ()
+    let attrBad <- pgAuditSafetyAttrs env cName "" rejectUnsafe rejectPartial rejectImplementedBy rejectExtern rejectInitialize rejectBuiltinInitialize
+    if attrBad then
+      bad := true
+    for ax in pgCollectAxioms env #[cName] do
+      if !(allowed.contains ax) then
+        pgEmitViolation "TRANSITIVE_AXIOM" cName (toString ax)
+        bad := true
+  if checkTransitiveImports then
+    let numMods := env.header.moduleNames.size
+    for i in [:numMods] do
+      let impMod := env.header.moduleNames[i]!
+      if impMod == modName then
+        continue
+      if trustedPrefixes.contains (pgRootName impMod) then
+        if !verifyTrustedOrigin then
+          continue
+        let oleanPath <- findOLean impMod
+        let oleanPathStr := toString oleanPath
+        if pgIsTrustedOrigin oleanPathStr sysrootStr trustedOleanRoots then
+          continue
+        pgEmitViolation "SPOOFED_TRUSTED_PREFIX" impMod ("untrusted_olean_origin:" ++ oleanPathStr)
+        bad := true
+      let impData := env.header.moduleData[i]!
+      let impConsts : Array Name :=
+        if checkExtraConsts then
+          impData.constNames ++ impData.extraConstNames
+        else
+          impData.constNames
+      let pfx := s!"transitive_import:{impMod}:"
+      for cName in impConsts do
+        if seen.contains cName then
+          continue
+        seen := seen.insert cName
+        scanned := scanned + 1
+        if rejectTransitiveAxioms then
+          if let some info := env.find? cName then
+            match info with
+            | ConstantInfo.axiomInfo _ =>
+              pgEmitViolation "AXIOM_DECL" cName (pfx ++ toString cName)
+              bad := true
+            | _ => pure ()
+        let attrBad <- pgAuditSafetyAttrs env cName pfx rejectUnsafe rejectPartial rejectImplementedBy rejectExtern rejectInitialize rejectBuiltinInitialize
+        if attrBad then
+          bad := true
+  if !bad then
+    IO.println s!"PG_POLICY_OK|{scanned}"
+"""
+
+
+def _validate_lean_name(name: str, *, label: str) -> str:
+    cleaned = name.strip()
+    if not cleaned or _LEAN_NAME_RE.fullmatch(cleaned) is None:
+        raise ValueError(f"Invalid Lean {label} identifier: {name!r}")
+    return cleaned
+
+
+def _validate_root_path(root: str) -> str:
+    cleaned = root.strip()
+    if (
+        not cleaned
+        or "\n" in cleaned
+        or "\r" in cleaned
+        or '"' in cleaned
+        or "\\" in cleaned
+        or ".." in cleaned.split("/")
+    ):
+        raise ValueError(f"Invalid trusted olean root path: {root!r}")
+    return cleaned
+
+
+def _lean_bool(value: bool) -> str:
+    return "true" if value else "false"
+
+
+def escape_protocol_field(text: str) -> str:
+    out: List[str] = []
+    for ch in text:
+        if ch == "%":
+            out.append("%25")
+        elif ch == "|":
+            out.append("%7C")
+        elif ch == "\n":
+            out.append("%0A")
+        elif ch == "\r":
+            out.append("%0D")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def unescape_protocol_field(encoded: str) -> Optional[str]:
+    """Single-pass strict percent-decoder; returns None on malformed escape."""
+    out: List[str] = []
+    i = 0
+    n = len(encoded)
+    while i < n:
+        ch = encoded[i]
+        if ch in ("|", "\n", "\r"):
+            return None
+        if ch == "%":
+            if i + 2 >= n:
+                return None
+            code = encoded[i + 1 : i + 3]
+            mapped = _ALLOWED_PERCENT_ESCAPES.get(code)
+            if mapped is None:
+                return None
+            out.append(mapped)
+            i += 3
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+@dataclass(frozen=True)
+class StrictOleanAuditPolicyV2:
+    allowed_axioms: frozenset[str] = ALLOWED_STANDARD_AXIOMS
+    reject_unsafe: bool = True
+    reject_partial: bool = True
+    reject_implemented_by: bool = True
+    reject_extern: bool = True
+    check_extra_consts: bool = True
+    reject_initialize: bool = True
+    reject_builtin_initialize: bool = True
+    check_transitive_imports: bool = True
+    trusted_module_prefixes: frozenset[str] = DEFAULT_TRUSTED_MODULE_PREFIXES
+    reject_transitive_axioms: bool = True
+    verify_trusted_prefix_origin: bool = True
+    trusted_olean_roots: Tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.allowed_axioms, frozenset):
+            object.__setattr__(self, "allowed_axioms", frozenset(self.allowed_axioms))
+        if not isinstance(self.trusted_module_prefixes, frozenset):
+            object.__setattr__(self, "trusted_module_prefixes", frozenset(self.trusted_module_prefixes))
+        if not isinstance(self.trusted_olean_roots, tuple):
+            object.__setattr__(self, "trusted_olean_roots", tuple(self.trusted_olean_roots))
+        for ax in sorted(self.allowed_axioms):
+            _validate_lean_name(ax, label="axiom")
+        for pfx in sorted(self.trusted_module_prefixes):
+            _validate_lean_name(pfx, label="trusted_module_prefix")
+        validated_roots = tuple(_validate_root_path(r) for r in self.trusted_olean_roots)
+        object.__setattr__(self, "trusted_olean_roots", validated_roots)
+
+    @classmethod
+    def standard(cls) -> "StrictOleanAuditPolicyV2":
+        return cls(allowed_axioms=ALLOWED_STANDARD_AXIOMS)
+
+    @classmethod
+    def choice_free(cls) -> "StrictOleanAuditPolicyV2":
+        return cls(allowed_axioms=CHOICE_FREE_AXIOMS)
+
+    @classmethod
+    def zero_axiom(cls) -> "StrictOleanAuditPolicyV2":
+        return cls(allowed_axioms=ZERO_AXIOMS)
+
+    def to_lean_allowed_list(self) -> str:
+        items = [f"`{ax}" for ax in sorted(self.allowed_axioms)]
+        return "[" + ", ".join(items) + "]"
+
+    def to_lean_trusted_prefixes_list(self) -> str:
+        items = [f"`{pfx}" for pfx in sorted(self.trusted_module_prefixes)]
+        return "[" + ", ".join(items) + "]"
+
+    def to_lean_trusted_roots_list(self) -> str:
+        items = [f'"{root}"' for root in self.trusted_olean_roots]
+        return "[" + ", ".join(items) + "]"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "policy_version": POLICY_VERSION,
+            "allowed_axioms": sorted(self.allowed_axioms),
+            "reject_unsafe": self.reject_unsafe,
+            "reject_partial": self.reject_partial,
+            "reject_implemented_by": self.reject_implemented_by,
+            "reject_extern": self.reject_extern,
+            "check_extra_consts": self.check_extra_consts,
+            "reject_initialize": self.reject_initialize,
+            "reject_builtin_initialize": self.reject_builtin_initialize,
+            "check_transitive_imports": self.check_transitive_imports,
+            "trusted_module_prefixes": sorted(self.trusted_module_prefixes),
+            "reject_transitive_axioms": self.reject_transitive_axioms,
+            "verify_trusted_prefix_origin": self.verify_trusted_prefix_origin,
+            "trusted_olean_roots": list(self.trusted_olean_roots),
+        }
+
+
+DEFAULT_STRICT_POLICY_V2 = StrictOleanAuditPolicyV2()
+
+
+@dataclass(frozen=True)
+class ParsedPolicyViolationV2:
+    kind: str
+    decl_name: str
+    detail: str
+    raw_line: str
+
+
+@dataclass(frozen=True)
+class StrictOleanAuditParseResultV2:
+    saw_ok_sentinel: bool
+    ok_sentinel_count: int
+    checked_const_count: Optional[int]
+    violations: Tuple[ParsedPolicyViolationV2, ...]
+    errors: Tuple[str, ...]
+    malformed_lines: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class StrictOleanPolicyDecisionV2:
+    verdict: str
+    primary_code: str
+    violations: Tuple[str, ...]
+    findings: Tuple[Dict[str, Any], ...]
+    rejected_axioms: Tuple[str, ...]
+    checked_const_count: Optional[int]
+    saw_ok_sentinel: bool
+    returncode: int
+    policy: StrictOleanAuditPolicyV2 = field(default=DEFAULT_STRICT_POLICY_V2)
+
+    def to_dict(self) -> Dict[str, Any]:
+        data = asdict(self)
+        data["violations"] = list(self.violations)
+        data["findings"] = list(self.findings)
+        data["rejected_axioms"] = list(self.rejected_axioms)
+        data["policy"] = self.policy.to_dict()
+        return data
+
+
+def build_strict_olean_audit_runner_v2(
+    mod_name: str,
+    policy: StrictOleanAuditPolicyV2 = DEFAULT_STRICT_POLICY_V2,
+    *,
+    lib_module_name: str = "PgStrictAuditLibV2",
+) -> str:
+    safe_mod = _validate_lean_name(mod_name, label="module")
+    safe_lib = _validate_lean_name(lib_module_name, label="library module")
+    allowed_expr = policy.to_lean_allowed_list()
+    trusted_expr = policy.to_lean_trusted_prefixes_list()
+    roots_expr = policy.to_lean_trusted_roots_list()
+    return (
+        f"import {safe_lib}\n"
+        f"#eval pgAuditModuleWithPolicyV2 `{safe_mod} {allowed_expr} "
+        f"{_lean_bool(policy.reject_unsafe)} "
+        f"{_lean_bool(policy.reject_partial)} "
+        f"{_lean_bool(policy.reject_implemented_by)} "
+        f"{_lean_bool(policy.reject_extern)} "
+        f"{_lean_bool(policy.check_extra_consts)} "
+        f"{_lean_bool(policy.reject_initialize)} "
+        f"{_lean_bool(policy.reject_builtin_initialize)} "
+        f"{_lean_bool(policy.check_transitive_imports)} "
+        f"{trusted_expr} "
+        f"{_lean_bool(policy.reject_transitive_axioms)} "
+        f"{_lean_bool(policy.verify_trusted_prefix_origin)} "
+        f"{roots_expr}\n"
+    )
+
+
+def parse_strict_olean_audit_output_v2(stdout_text: str) -> StrictOleanAuditParseResultV2:
+    saw_ok = False
+    ok_count = 0
+    checked_count: Optional[int] = None
+    parsed_violations: List[ParsedPolicyViolationV2] = []
+    errors: List[str] = []
+    malformed: List[str] = []
+
+    for raw_line in (stdout_text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("PG_POLICY_OK|"):
+            parts = line.split("|")
+            if len(parts) == 2 and parts[1].isdigit():
+                saw_ok = True
+                ok_count += 1
+                checked_count = int(parts[1])
+            else:
+                malformed.append(line)
+            continue
+        if line.startswith("PG_POLICY_VIOLATION|"):
+            parts = line.split("|")
+            if len(parts) != 4:
+                malformed.append(line)
+                continue
+            kind = unescape_protocol_field(parts[1].strip())
+            decl_name = unescape_protocol_field(parts[2].strip())
+            detail = unescape_protocol_field(parts[3].strip())
+            if kind and decl_name and detail:
+                parsed_violations.append(
+                    ParsedPolicyViolationV2(
+                        kind=kind,
+                        decl_name=decl_name,
+                        detail=detail,
+                        raw_line=line,
+                    )
+                )
+            else:
+                malformed.append(line)
+            continue
+        if line.startswith("PG_POLICY_ERR|"):
+            parts = line.split("|")
+            if len(parts) != 3:
+                malformed.append(line)
+                continue
+            err_code = unescape_protocol_field(parts[1].strip())
+            err_detail = unescape_protocol_field(parts[2].strip())
+            if err_code and err_detail:
+                errors.append(f"PG_POLICY_ERR|{err_code}|{err_detail}")
+            else:
+                malformed.append(line)
+            continue
+        if line.startswith("PG_POLICY_"):
+            malformed.append(line)
+            continue
+
+    return StrictOleanAuditParseResultV2(
+        saw_ok_sentinel=saw_ok,
+        ok_sentinel_count=ok_count,
+        checked_const_count=checked_count,
+        violations=tuple(parsed_violations),
+        errors=tuple(errors),
+        malformed_lines=tuple(malformed),
+    )
+
+
+def _is_kernel_trust_axiom(axiom_name: str) -> bool:
+    if axiom_name in KERNEL_TRUST_AXIOMS:
+        return True
+    return any(marker in axiom_name for marker in _NATIVE_DECIDE_MARKERS)
+
+
+def _classify_axiom_violation(
+    decl_name: str,
+    axiom_name: str,
+    *,
+    is_direct_decl: bool,
+    policy: StrictOleanAuditPolicyV2,
+) -> Optional[Tuple[str, str]]:
+    if not is_direct_decl and axiom_name in policy.allowed_axioms:
+        return None
+    if axiom_name == "sorryAx" or axiom_name.endswith(".sorryAx"):
+        return (
+            "REJECT_SORRYAX",
+            f"Compiled .olean declaration '{decl_name}' depends on forbidden sorry axiom '{axiom_name}'.",
+        )
+    if _is_kernel_trust_axiom(axiom_name):
+        return (
+            "REJECT_KERNEL_TRUST_AXIOM",
+            f"Compiled .olean declaration '{decl_name}' depends on compiler-trust axiom '{axiom_name}'.",
+        )
+    if is_direct_decl:
+        return (
+            "REJECT_CUSTOM_AXIOM_DECL",
+            f"Compiled .olean module declares custom axiom '{decl_name}' ({axiom_name}).",
+        )
+    if axiom_name in ALLOWED_STANDARD_AXIOMS and axiom_name not in policy.allowed_axioms:
+        return (
+            "REJECT_DISALLOWED_STANDARD_AXIOM",
+            f"Compiled .olean declaration '{decl_name}' depends on policy-disallowed standard axiom '{axiom_name}'.",
+        )
+    return (
+        "REJECT_CUSTOM_AXIOM",
+        f"Compiled .olean declaration '{decl_name}' depends on non-standard axiom '{axiom_name}'.",
+    )
+
+
+def evaluate_strict_olean_policy_v2(
+    stdout_text: str,
+    stderr_text: str = "",
+    returncode: int = 0,
+    *,
+    policy: StrictOleanAuditPolicyV2 = DEFAULT_STRICT_POLICY_V2,
+) -> StrictOleanPolicyDecisionV2:
+    parsed = parse_strict_olean_audit_output_v2(stdout_text)
+    violation_codes: List[str] = []
+    findings: List[Dict[str, Any]] = []
+    rejected_axioms: List[str] = []
+
+    def _add(code: str, msg: str, *, axiom_name: Optional[str] = None, decl_name: Optional[str] = None) -> None:
+        if code not in violation_codes:
+            violation_codes.append(code)
+        if axiom_name and axiom_name not in rejected_axioms:
+            rejected_axioms.append(axiom_name)
+        entry: Dict[str, Any] = {"code": code, "line": 1, "col": 1, "message": msg}
+        if decl_name:
+            entry["declaration"] = decl_name
+        findings.append(entry)
+
+    for item in parsed.violations:
+        if item.kind == "AXIOM_DECL":
+            classified = _classify_axiom_violation(item.decl_name, item.detail, is_direct_decl=True, policy=policy)
+            if classified is not None:
+                _add(classified[0], classified[1], axiom_name=item.detail, decl_name=item.decl_name)
+        elif item.kind in ("TRANSITIVE_AXIOM", "TRANSITIVE"):
+            classified = _classify_axiom_violation(item.decl_name, item.detail, is_direct_decl=False, policy=policy)
+            if classified is not None:
+                _add(classified[0], classified[1], axiom_name=item.detail, decl_name=item.decl_name)
+        elif item.kind == "SPOOFED_TRUSTED_PREFIX":
+            if policy.verify_trusted_prefix_origin:
+                _add(
+                    "REJECT_SPOOFED_TRUSTED_PREFIX",
+                    f"Imported module '{item.decl_name}' spoofed a trusted prefix from untrusted origin ({item.detail}).",
+                    decl_name=item.decl_name,
+                )
+        elif item.kind == "UNSAFE_DECL":
+            if policy.reject_unsafe:
+                _add("REJECT_UNSAFE_DECLARATION", f"Compiled .olean declaration '{item.decl_name}' is unsafe ({item.detail}).", decl_name=item.decl_name)
+        elif item.kind == "PARTIAL_DECL":
+            if policy.reject_partial:
+                _add("REJECT_PARTIAL_DECLARATION", f"Compiled .olean declaration '{item.decl_name}' is partial ({item.detail}).", decl_name=item.decl_name)
+        elif item.kind == "IMPLEMENTED_BY":
+            if policy.reject_implemented_by:
+                _add("REJECT_IMPLEMENTED_BY", f"Compiled .olean declaration '{item.decl_name}' uses @[implemented_by {item.detail}].", decl_name=item.decl_name)
+        elif item.kind == "EXTERN_DECL":
+            if policy.reject_extern:
+                _add("REJECT_EXTERN_DECLARATION", f"Compiled .olean declaration '{item.decl_name}' uses @[extern] ({item.detail}).", decl_name=item.decl_name)
+        elif item.kind == "INITIALIZE_DECL":
+            if policy.reject_initialize:
+                _add("REJECT_INITIALIZE_DECLARATION", f"Compiled .olean declaration '{item.decl_name}' registers an initialize/init hook ({item.detail}).", decl_name=item.decl_name)
+        elif item.kind == "BUILTIN_INITIALIZE_DECL":
+            if policy.reject_builtin_initialize:
+                _add("REJECT_BUILTIN_INITIALIZE_DECLARATION", f"Compiled .olean declaration '{item.decl_name}' registers a builtin_initialize hook ({item.detail}).", decl_name=item.decl_name)
+        else:
+            _add("REJECT_POLICY_AUDIT_ERROR", f"Unrecognized .olean policy violation kind '{item.kind}' for '{item.decl_name}' (fail-closed).", decl_name=item.decl_name)
+
+    for err_line in parsed.errors:
+        _add("REJECT_POLICY_AUDIT_ERROR", f"Lean .olean policy auditor reported error: {err_line[:300]}")
+    for bad_line in parsed.malformed_lines:
+        _add("REJECT_POLICY_AUDIT_ERROR", f"Malformed .olean policy auditor protocol line (fail-closed): {bad_line[:300]}")
+
+    if parsed.ok_sentinel_count > 1:
+        _add("REJECT_POLICY_AUDIT_ERROR", f"Duplicate PG_POLICY_OK sentinel lines ({parsed.ok_sentinel_count}) detected (fail-closed).")
+    if parsed.saw_ok_sentinel and violation_codes:
+        _add("REJECT_POLICY_AUDIT_ERROR", "Contradictory PG_POLICY_OK sentinel emitted alongside policy violations (fail-closed).")
+    if parsed.saw_ok_sentinel and parsed.checked_const_count == 0:
+        _add("REJECT_EMPTY_OLEAN_AUDIT", "Lean .olean policy auditor reported PG_POLICY_OK|0 with zero audited declarations (fail-closed).")
+
+    if returncode != 0:
+        err_excerpt = (stderr_text or stdout_text or "non-zero exit status").strip()[:300]
+        _add("REJECT_POLICY_AUDIT_ERROR", f"Lean .olean policy auditor exited with non-zero rc={returncode}: {err_excerpt}")
+    elif not parsed.saw_ok_sentinel and not violation_codes:
+        _add("REJECT_POLICY_AUDIT_ERROR", "Lean .olean policy auditor produced neither PG_POLICY_OK sentinel nor violations (fail-closed).")
+
+    if violation_codes:
+        return StrictOleanPolicyDecisionV2(
+            verdict="REJECT", primary_code=violation_codes[0], violations=tuple(violation_codes),
+            findings=tuple(findings), rejected_axioms=tuple(rejected_axioms),
+            checked_const_count=parsed.checked_const_count, saw_ok_sentinel=parsed.saw_ok_sentinel,
+            returncode=returncode, policy=policy,
+        )
+    return StrictOleanPolicyDecisionV2(
+        verdict="ACCEPT", primary_code="STRICT_OLEAN_POLICY_ACCEPT", violations=(),
+        findings=(), rejected_axioms=(), checked_const_count=parsed.checked_const_count,
+        saw_ok_sentinel=parsed.saw_ok_sentinel, returncode=returncode, policy=policy,
+    )
+
+
+def _discover_lean_binary(lean_bin: Optional[str] = None) -> Optional[str]:
+    """Discover Lean 4 binary via explicit path, PATH, or ~/.elan/bin."""
+    if lean_bin:
+        p = pathlib.Path(lean_bin)
+        return str(p) if p.is_file() else None
+    found = shutil.which("lean")
+    if found:
+        return found
+    elan_lean = pathlib.Path.home() / ".elan" / "bin" / "lean"
+    if elan_lean.is_file():
+        return str(elan_lean)
+    return None
+
+
+def _module_name_from_relpath(rel_path: pathlib.Path) -> str:
+    """Convert relative Foo/Bar.lean path into Lean module name Foo.Bar."""
+    return ".".join(rel_path.with_suffix("").parts)
+
+
+def audit_and_seal_olean_project(
+    project_dir: pathlib.Path,
+    target_module: str,
+    *,
+    policy: Optional[StrictOleanAuditPolicyV2] = None,
+    compile_sources: bool = True,
+    seal_olean: bool = True,
+    lean_bin: Optional[str] = None,
+    timeout_sec: int = 120,
+) -> Dict[str, Any]:
+    """Compile (optional) and audit a Lean 4.36.0 project with PG-STRICT-OLEAN-V2,
+    then seal verified .olean artifacts with RFC-6962 Merkle root.
+    """
+    proj = pathlib.Path(project_dir).resolve()
+    eff_policy = policy if policy is not None else StrictOleanAuditPolicyV2.zero_axiom()
+    _validate_lean_name(target_module, label="target_module")
+
+    resolved_lean = _discover_lean_binary(lean_bin)
+    if resolved_lean is None:
+        return {
+            "verdict": "REJECT",
+            "passed": False,
+            "primary_code": "REJECT_LEAN_TOOLCHAIN_MISSING",
+            "violations": ["REJECT_LEAN_TOOLCHAIN_MISSING"],
+            "target_module": target_module,
+            "policy_version": POLICY_VERSION,
+            "sealed": False,
+            "merkle_root_sha256": None,
+            "olean_artifacts": [],
+            "findings": [{"code": "REJECT_LEAN_TOOLCHAIN_MISSING", "message": "lean binary not found"}],
+        }
+
+    with tempfile.TemporaryDirectory(prefix="pg_strict_olean_seal_") as td:
+        lib_dir = pathlib.Path(td)
+        lib_lean = lib_dir / "PgStrictAuditLibV2.lean"
+        lib_olean = lib_dir / "PgStrictAuditLibV2.olean"
+        lib_lean.write_text(STRICT_OLEAN_AUDIT_LIB_V2_SRC, encoding="utf-8")
+
+        env = os.environ.copy()
+        lean_bin_dir = str(pathlib.Path(resolved_lean).parent)
+        env["PATH"] = f"{lean_bin_dir}{os.pathsep}{env.get('PATH', '')}" if env.get("PATH") else lean_bin_dir
+        existing_lp = env.get("LEAN_PATH", "")
+        env["LEAN_PATH"] = f"{proj}{os.pathsep}{lib_dir}" + (f"{os.pathsep}{existing_lp}" if existing_lp else "")
+
+        r_lib = subprocess.run(
+            [resolved_lean, "-R", str(lib_dir), "-o", str(lib_olean), str(lib_lean)],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=timeout_sec,
+            check=False,
+        )
+        if r_lib.returncode != 0:
+            return {
+                "verdict": "REJECT",
+                "passed": False,
+                "primary_code": "REJECT_STRICT_OLEAN_LIB_COMPILE",
+                "violations": ["REJECT_STRICT_OLEAN_LIB_COMPILE"],
+                "target_module": target_module,
+                "policy_version": POLICY_VERSION,
+                "sealed": False,
+                "merkle_root_sha256": None,
+                "olean_artifacts": [],
+                "findings": [{"code": "REJECT_STRICT_OLEAN_LIB_COMPILE", "message": (r_lib.stdout + r_lib.stderr)[:400]}],
+            }
+
+        compiled_oleans: List[pathlib.Path] = []
+        if compile_sources:
+            lean_files = sorted(
+                p for p in proj.rglob("*.lean")
+                if ".lake" not in p.parts and not p.name.startswith("PgRunner")
+            )
+            target_rel = pathlib.Path(*target_module.split(".")).with_suffix(".lean")
+            ordered = sorted(lean_files, key=lambda p: (p.relative_to(proj) == target_rel, len(p.relative_to(proj).parts), str(p)))
+            for lf in ordered:
+                out_olean = lf.with_suffix(".olean")
+                r_mod = subprocess.run(
+                    [resolved_lean, "--trust=0", "-DwarningAsError=true", "-R", str(proj), "-o", str(out_olean), str(lf)],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    timeout=timeout_sec,
+                    check=False,
+                )
+                if r_mod.returncode != 0:
+                    return {
+                        "verdict": "REJECT",
+                        "passed": False,
+                        "primary_code": "REJECT_LEAN_COMPILE",
+                        "violations": ["REJECT_LEAN_COMPILE"],
+                        "target_module": target_module,
+                        "policy_version": POLICY_VERSION,
+                        "sealed": False,
+                        "merkle_root_sha256": None,
+                        "olean_artifacts": [],
+                        "findings": [{"code": "REJECT_LEAN_COMPILE", "file": str(lf), "message": (r_mod.stdout + r_mod.stderr)[:400]}],
+                    }
+                compiled_oleans.append(out_olean)
+        else:
+            compiled_oleans = sorted(p for p in proj.rglob("*.olean") if ".lake" not in p.parts)
+
+        runner_lean = lib_dir / "PgRunner.lean"
+        runner_lean.write_text(
+            build_strict_olean_audit_runner_v2(target_module, eff_policy),
+            encoding="utf-8",
+        )
+        r_run = subprocess.run(
+            [resolved_lean, "-R", str(lib_dir), str(runner_lean)],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=timeout_sec,
+            check=False,
+        )
+        dec = evaluate_strict_olean_policy_v2(
+            r_run.stdout,
+            r_run.stderr,
+            r_run.returncode,
+            policy=eff_policy,
+        )
+
+    passed = dec.verdict == "ACCEPT"
+    payload = dec.to_dict()
+    payload["passed"] = passed
+    payload["target_module"] = target_module
+    payload["primary_code"] = dec.primary_code
+    payload["violations"] = list(dec.violations)
+    norm_findings = []
+    for f in dec.findings:
+        if isinstance(f, dict):
+            f_kind = str(f.get("kind", ""))
+            f_decl = str(f.get("decl", ""))
+            f_detail = str(f.get("detail", ""))
+            f_code = f.get("code")
+        else:
+            f_kind = str(getattr(f, "kind", ""))
+            f_decl = str(getattr(f, "decl", ""))
+            f_detail = str(getattr(f, "detail", ""))
+            f_code = getattr(f, "code", None)
+        if not f_code:
+            f_code = _classify_axiom_violation(f_detail) if f_kind == "AXIOM_DECL" else f"REJECT_{f_kind}"
+        norm_findings.append({
+            "code": f_code,
+            "kind": f_kind,
+            "decl": f_decl,
+            "detail": f_detail,
+            "message": f"[{f_kind}] {f_decl}: {f_detail}",
+            "line": 1,
+            "col": 1,
+        })
+    payload["findings"] = norm_findings
+    payload["sealed"] = False
+    payload["merkle_root_sha256"] = None
+    payload["olean_artifacts"] = []
+
+    if passed and seal_olean and not compiled_oleans:
+        payload["verdict"] = "REJECT"
+        payload["passed"] = False
+        payload["primary_code"] = "REJECT_UNSEALED_OLEAN_ARTIFACT"
+        payload["violations"] = ["REJECT_UNSEALED_OLEAN_ARTIFACT"]
+        payload["findings"] = [
+            {
+                "code": "REJECT_UNSEALED_OLEAN_ARTIFACT",
+                "kind": "UNSEALED_OLEAN_ARTIFACT",
+                "decl": target_module,
+                "detail": "seal_olean=True requested but no .olean artifacts were available to seal",
+                "message": f"[UNSEALED_OLEAN_ARTIFACT] {target_module}: seal_olean=True requested but no .olean artifacts were available to seal",
+                "line": 1,
+                "col": 1,
+            }
+        ]
+        return payload
+
+    if passed and seal_olean and compiled_oleans:
+        from .rfc6962_olean_merkle import RFC6962MerkleTree, hash_olean_file
+
+        artifacts = [
+            hash_olean_file(op, theorem_id=_module_name_from_relpath(op.relative_to(proj)))
+            for op in sorted(compiled_oleans)
+        ]
+        tree = RFC6962MerkleTree.from_olean_artifacts(artifacts)
+        payload["sealed"] = True
+        payload["merkle_root_sha256"] = tree.root_hex
+        payload["olean_artifacts"] = [
+            {
+                "module": art.theorem_id,
+                "path": str(pathlib.Path(art.olean_path).relative_to(proj)),
+                "sha256": art.olean_sha256,
+                "size_bytes": pathlib.Path(art.olean_path).stat().st_size,
+            }
+            for art in artifacts
+        ]
+    return payload
