@@ -47,6 +47,7 @@ except ImportError:
     def run_ast_v32_self_test() -> Dict[str, Any]:  # type: ignore[misc]
         return {"verdict": "ACCEPT", "primary_code": "AST_V32_PASS", "violations": []}
 from .diff_gate import diff_lean_sources
+from .claim_scope_audit import audit_claim_scope_vs_reality
 from .lean_gate import audit_lean_cli_flags, check_lean_source
 from .leanchecker_bridge import replay_lean_kernel
 from .pg34_ci_v2_olean_replay_vendi_gate import (
@@ -1681,6 +1682,37 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_g90_v2.add_argument("--benchmark", action="store_true", help="Run canonical OpenTitan AES + Entropy Source G90 v2.0.0 benchmark")
     p_g90_v2.add_argument("--sarif", "--sarif-out", dest="sarif_out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path (zero chr(36))")
     p_g90_v2.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_cs = sub.add_parser(
+        "check-claim-scope",
+        aliases=["claim-scope"],
+        help="Audit claimed Lean root import closure vs. whole-tree axiom/sorry reality",
+    )
+    p_cs.add_argument("repo_root", type=pathlib.Path, help="Root directory of the Lean repository to audit")
+    p_cs.add_argument(
+        "--claimed-root",
+        dest="claimed_roots",
+        action="append",
+        required=True,
+        help="Claimed root Lean module name or relative .lean path (repeatable)",
+    )
+    p_cs.add_argument(
+        "--excluded-dir",
+        dest="excluded_dirs",
+        action="append",
+        default=[],
+        help="Explicitly excluded/experimental relative directory prefix (repeatable)",
+    )
+    p_cs.add_argument(
+        "--readme-claims-whole-tree-zero",
+        action="store_true",
+        help="Flag whole-tree zero-axiom/sorry claims to detect scope contradictions",
+    )
+    p_cs.add_argument(
+        "--allow-excluded-experimental",
+        action="store_true",
+        help="Return exit code 0 when verdict is CORE_CLEAN_WITH_EXCLUDED_EXPERIMENTAL",
+    )
 
     return parser
 
@@ -4940,6 +4972,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(_strip_chr36(json.dumps(res_90, indent=2, ensure_ascii=False, allow_nan=False)))
         return 0 if res_90.get("verdict") == "ACCEPT" else 1
+
+    if args.cmd in ("check-claim-scope", "claim-scope"):
+        try:
+            cs_res = audit_claim_scope_vs_reality(
+                args.repo_root,
+                claimed_roots=args.claimed_roots,
+                excluded_dirs=args.excluded_dirs,
+                readme_claims_whole_tree_zero=bool(args.readme_claims_whole_tree_zero),
+            )
+        except (ValueError, OSError) as exc:
+            err_payload = {
+                "verdict": "INPUT_INVALID",
+                "error": str(exc),
+            }
+            print(_strip_chr36(json.dumps(err_payload, indent=2, ensure_ascii=False)))
+            return 1
+        print(_strip_chr36(json.dumps(cs_res, indent=2, ensure_ascii=False)))
+        ok_verdicts = {"CLEAN"}
+        if args.allow_excluded_experimental:
+            ok_verdicts.add("CORE_CLEAN_WITH_EXCLUDED_EXPERIMENTAL")
+        return 0 if cs_res.get("verdict") in ok_verdicts else 1
 
     return 2
 
