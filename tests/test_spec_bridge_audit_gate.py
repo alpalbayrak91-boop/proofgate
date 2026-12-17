@@ -338,5 +338,96 @@ theorem real_decl (n : Nat) : n = n := rfl
                 self.assertEqual(res["exit_code"], 0)
                 self.assertEqual(res["orphan_proxies"], [])
 
+    def test_10_residual_b1_b6_accept_bypasses_rejected_and_controls_accepted(self) -> None:
+        """Tur 22 B1-B6 residual ACCEPT bypasses must REJECT; sound controls must ACCEPT."""
+        attacks = {
+            "B1_qualified_def_short_call": (
+                "def MyMod.check_b1 (n : Nat) : Bool := n == 0\n"
+                "open MyMod in\n"
+                "theorem proxy_b1 : check_b1 0 = true := by decide\n"
+            ),
+            "B1_root_bool_ret": (
+                "def check_b1_root (n : Nat) : _root_.Bool := n == 0\n"
+                "theorem proxy_b1_root : check_b1_root 0 = true := by decide\n"
+            ),
+            "B2_default_param_bool_def": (
+                "def check_b2 (n : Nat := 0) : Bool := n == 0\n"
+                "theorem proxy_b2 : check_b2 0 = true := by decide\n"
+            ),
+            "B2_sameline_nested_attr_def": (
+                "@[simp [Nat.add_zero]] def check_b2_attr (n : Nat) : Bool := n == 0\n"
+                "theorem proxy_b2_attr : check_b2_attr 0 = true := by decide\n"
+            ),
+            "B3_inline_by_dead_have": (
+                "def check_b3 (n : Nat) : Bool := n == 0\n"
+                "theorem proxy_b3 : check_b3 0 = true := by decide\n"
+                "theorem sink_b3 (P : Prop) (hp : P) : P := by have _ := proxy_b3\n"
+                "  exact hp\n"
+            ),
+            "B3_trivial_conj_sink": (
+                "def check_b3_triv (n : Nat) : Bool := n == 0\n"
+                "theorem proxy_b3_triv : check_b3_triv 0 = true := by decide\n"
+                "theorem sink_b3_triv : True /" + chr(92) + " True := by\n"
+                "  have h := proxy_b3_triv\n"
+                "  exact And.intro (by cases h; trivial) trivial\n"
+            ),
+            "B4_default_param_proxy_thm": (
+                "def check_b4 (n : Nat) : Bool := n == 0\n"
+                "theorem proxy_b4 (n : Nat := 0) : check_b4 n = true := by decide\n"
+            ),
+            "B5_bv_decide_proxy": (
+                "def check_b5 (n : Nat) : Bool := n == 0\n"
+                "theorem proxy_b5 : check_b5 0 = true := by bv_decide\n"
+            ),
+            "B6_unsound_def_helper_bridge": (
+                "def check_b6 (n : Nat) : Bool := n == 0\n"
+                "theorem proxy_b6 : check_b6 0 = true := by decide\n"
+                "def cheat_b6 (P : Prop) : P := sorry\n"
+                "theorem sink_b6 (P : Prop) : P := by\n"
+                "  have h := proxy_b6\n"
+                "  exact (fun _ => cheat_b6 P) h\n"
+            ),
+        }
+        for label, src in attacks.items():
+            with self.subTest(attack=label):
+                res = audit_spec_bridge(src)
+                self.assertEqual(res["verdict"], "REJECT", f"{label} bypassed gate with ACCEPT")
+                self.assertEqual(res["exit_code"], 2)
+                self.assertTrue(res["orphan_proxies"], f"{label} missing orphan_proxies")
+
+        sound_controls = {
+            "sound_qualified_bool_bridged": (
+                "def MyProp : Prop := 1 + 1 = 2\n"
+                "def MyMod.check_ok (n : Nat) : Bool := n == 0\n"
+                "theorem proxy_ok : MyMod.check_ok 0 = true := by decide\n"
+                "theorem bridge_ok (h : MyMod.check_ok 0 = true) : MyProp := rfl\n"
+                "theorem real_sink : MyProp := by exact bridge_ok proxy_ok\n"
+            ),
+            "sound_default_param_bridged": (
+                "def MyProp : Prop := 1 + 1 = 2\n"
+                "def check_ok (n : Nat := 0) : Bool := n == 0\n"
+                "theorem proxy_ok (n : Nat := 0) : check_ok n = true := by decide\n"
+                "theorem bridge_ok (h : check_ok 0 = true) : MyProp := rfl\n"
+                "theorem real_sink : MyProp := by\n"
+                "  have h := proxy_ok 0\n"
+                "  exact bridge_ok h\n"
+            ),
+            "sound_clean_def_helper": (
+                "def MyProp : Prop := 1 + 1 = 2\n"
+                "def check_ok (n : Nat) : Bool := n == 0\n"
+                "theorem proxy_ok : check_ok 0 = true := by decide\n"
+                "def clean_helper : MyProp := rfl\n"
+                "theorem real_sink : MyProp := by\n"
+                "  have h := proxy_ok\n"
+                "  exact (fun _ => clean_helper) h\n"
+            ),
+        }
+        for label, src in sound_controls.items():
+            with self.subTest(control=label):
+                res = audit_spec_bridge(src)
+                self.assertEqual(res["verdict"], "ACCEPT", f"{label} caused false rejection")
+                self.assertEqual(res["exit_code"], 0)
+                self.assertEqual(res["orphan_proxies"], [])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

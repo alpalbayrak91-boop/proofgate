@@ -40,7 +40,7 @@ _DECL_BOUNDARY_RE = re.compile(
 _DEF_HEADER_RE = re.compile(
     r"(?m)^\s*(?:@\[[^\]]*\]\s*)*"
     r"(?:(?:private|protected|public|noncomputable|partial|unsafe|local|scoped)\s+)*"
-    r"(?:def|abbrev)\s+(?P<name>[A-Za-z_][A-Za-z0-9_']*)\b"
+    r"(?:def|abbrev)\s+(?P<name>[A-Za-z_][A-Za-z0-9_.']*)\b"
 )
 
 _THM_HEADER_RE = re.compile(
@@ -49,9 +49,9 @@ _THM_HEADER_RE = re.compile(
     r"(?P<kind>theorem|lemma|example)\b(?:\s+(?P<name>[A-Za-z_][A-Za-z0-9_.']*))?"
 )
 
-_BOOL_RET_RE = re.compile(r"(?::|\u2192|->)\s*Bool\s*\Z")
+_BOOL_RET_RE = re.compile(r"(?::|\u2192|->)\s*(?:_root_\.)?Bool\s*\Z")
 _DECIDE_OR_RFL_RE = re.compile(
-    r"(?<![A-Za-z0-9_'])(?:decide|native_decide|Lean\.ofReduceBool|rfl|Eq\.refl|decide_eq_true|of_decide_eq_true)(?![A-Za-z0-9_'])"
+    r"(?<![A-Za-z0-9_'])(?:decide|native_decide|bv_decide|Lean\.ofReduceBool|rfl|Eq\.refl|decide_eq_true|of_decide_eq_true)(?![A-Za-z0-9_'])"
 )
 _UNSOUND_PROOF_RE = re.compile(
     r"(?<![A-Za-z0-9_'])(?:sorry|admit|axiom|sorryAx)(?![A-Za-z0-9_'])"
@@ -112,6 +112,67 @@ def _strip_outer_parens(text: str) -> str:
     return s
 
 
+def _blank_balanced_attrs(code_only: str) -> str:
+    """Replace arbitrary-depth @[...] attribute spans with offset-preserving spaces (B2)."""
+    if "@[" not in code_only:
+        return code_only
+    out = list(code_only)
+    n = len(out)
+    i = 0
+    while i < n - 1:
+        if out[i] == "@" and out[i + 1] == "[":
+            out[i] = " "
+            out[i + 1] = " "
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                ch = out[i]
+                if ch == "[":
+                    depth += 1
+                elif ch == "]":
+                    depth -= 1
+                if ch != chr(10):
+                    out[i] = " "
+                i += 1
+        else:
+            i += 1
+    return "".join(out)
+
+
+def _find_top_level_assign(text: str) -> int:
+    """Find the first ':=' outside (), [], {} binders (handles default-value params, B2/B4)."""
+    depth_p = 0
+    depth_b = 0
+    depth_c = 0
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch == "(":
+            depth_p += 1
+        elif ch == ")":
+            depth_p = max(0, depth_p - 1)
+        elif ch == "[":
+            depth_b += 1
+        elif ch == "]":
+            depth_b = max(0, depth_b - 1)
+        elif ch == "{":
+            depth_c += 1
+        elif ch == "}":
+            depth_c = max(0, depth_c - 1)
+        elif (
+            ch == ":"
+            and i + 1 < n
+            and text[i + 1] == "="
+            and depth_p == 0
+            and depth_b == 0
+            and depth_c == 0
+        ):
+            return i
+        i += 1
+    return -1
+
+
 def _extract_local_bool_defs(code_only: str, decl_starts: List[int]) -> List[str]:
     """Extract local def/abbrev names returning Bool (handles B1 arrow types & B2 multiline)."""
     found: Set[str] = set()
@@ -121,7 +182,7 @@ def _extract_local_bool_defs(code_only: str, decl_starts: List[int]) -> List[str
         end = next_starts[0] if next_starts else len(code_only)
         slice_text = code_only[start:end]
         cut = len(slice_text)
-        idx_assign = slice_text.find(":=")
+        idx_assign = _find_top_level_assign(slice_text)
         if idx_assign != -1:
             cut = min(cut, idx_assign)
         pipe_m = re.search(r"(?m)^\s*\|", slice_text)
@@ -147,7 +208,9 @@ def _extract_local_bool_defs(code_only: str, decl_starts: List[int]) -> List[str
             else:
                 break
         if _BOOL_RET_RE.search(normalized):
-            found.add(m.group("name"))
+            name = m.group("name")
+            found.add(name)
+            found.add(name.rsplit(".", 1)[-1])
     return sorted(found)
 
 
@@ -214,8 +277,44 @@ def _is_trivial_sink_sig(sig: str) -> bool:
             goal = goal[arrow_pos + arrow_len :].strip()
             continue
         break
-    goal = _strip_outer_parens(goal)
-    return bool(_TRIVIAL_GOAL_RE.match(goal))
+    return _is_trivial_goal(goal)
+
+
+def _split_top_level_op(expr: str, ops: Tuple[str, ...]) -> Optional[Tuple[str, str]]:
+    depth = 0
+    n = len(expr)
+    i = 0
+    while i < n:
+        ch = expr[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            for op in ops:
+                if expr.startswith(op, i):
+                    return (expr[:i].strip(), expr[i + len(op) :].strip())
+        i += 1
+    return None
+
+
+def _is_trivial_goal(goal: str, _depth: int = 0) -> bool:
+    if _depth > 12:
+        return False
+    g = _strip_outer_parens(goal)
+    if not g:
+        return True
+    if _TRIVIAL_GOAL_RE.match(g):
+        return True
+    if g in ("¬ False", "¬False", "Not False"):
+        return True
+    conj = _split_top_level_op(g, ("/" + chr(92), "∧"))
+    if conj is not None:
+        return _is_trivial_goal(conj[0], _depth + 1) and _is_trivial_goal(conj[1], _depth + 1)
+    disj = _split_top_level_op(g, (chr(92) + "/", "∨"))
+    if disj is not None:
+        return _is_trivial_goal(disj[0], _depth + 1) or _is_trivial_goal(disj[1], _depth + 1)
+    return False
 
 
 def _extract_local_axioms(code_only: str) -> List[str]:
@@ -228,9 +327,34 @@ def _extract_local_axioms(code_only: str) -> List[str]:
     return sorted(found)
 
 
+def _extract_unsound_local_defs(code_only: str, decl_starts: List[int]) -> List[str]:
+    """Extract local `def`/`abbrev` names whose bodies use sorry/admit/axiom/sorryAx (B6)."""
+    found: Set[str] = set()
+    for m in _DEF_HEADER_RE.finditer(code_only):
+        start = m.start()
+        next_starts = [s for s in decl_starts if s > start]
+        end = next_starts[0] if next_starts else len(code_only)
+        slice_text = code_only[start:end]
+        assign_idx = _find_top_level_assign(slice_text)
+        body = slice_text[assign_idx + 2 :] if assign_idx != -1 else slice_text
+        if _UNSOUND_PROOF_RE.search(body):
+            name = m.group("name")
+            found.add(name)
+            found.add(name.rsplit(".", 1)[-1])
+    return sorted(found)
+
+
 def _split_body_chunks(body: str) -> List[str]:
     """Split tactic/proof body into logical statements, preserving multiline `have`/`let` blocks."""
-    lines = body.splitlines()
+    raw_lines = body.splitlines()
+    lines: List[str] = []
+    for raw_line in raw_lines:
+        bm = re.match(r"^(?P<ind>[ \t]*)by[ \t]+(?P<rest>.+)\Z", raw_line)
+        if bm:
+            lines.append(bm.group("ind") + "by")
+            lines.append(bm.group("ind") + "  " + bm.group("rest"))
+        else:
+            lines.append(raw_line)
     chunks: List[str] = []
     i = 0
     n = len(lines)
@@ -328,7 +452,7 @@ def _extract_theorems(code_only: str, decl_starts: List[int]) -> List[Dict[str, 
         next_starts = [s for s in decl_starts if s > start]
         end = next_starts[0] if next_starts else len(code_only)
         slice_text = code_only[start:end]
-        assign_idx = slice_text.find(":=")
+        assign_idx = _find_top_level_assign(slice_text)
         if assign_idx != -1:
             sig = slice_text[:assign_idx]
             body = slice_text[assign_idx + 2 :]
@@ -387,14 +511,15 @@ def audit_spec_bridge(
         for k, v in (theorem_axioms or {}).items()
     }
 
-    decl_starts = [m.start() for m in _DECL_BOUNDARY_RE.finditer(code_only)]
-    local_bool_defs = _extract_local_bool_defs(code_only, decl_starts)
+    scan_code = _blank_balanced_attrs(code_only)
+    decl_starts = [m.start() for m in _DECL_BOUNDARY_RE.finditer(scan_code)]
+    local_bool_defs = _extract_local_bool_defs(scan_code, decl_starts)
     bool_patterns = {
         d: re.compile(rf"(?<![A-Za-z0-9_']){re.escape(d)}(?![A-Za-z0-9_'])")
         for d in local_bool_defs
     }
 
-    theorems = _extract_theorems(code_only, decl_starts)
+    theorems = _extract_theorems(scan_code, decl_starts)
 
     raw_deps: Dict[str, Set[str]] = {t["name"]: set() for t in theorems}
     live_adj: Dict[str, List[str]] = {t["name"]: [] for t in theorems}
@@ -418,7 +543,7 @@ def audit_spec_bridge(
     # Transitive unsoundness closure (B6), including references to local `axiom` declarations.
     local_axiom_patterns = [
         re.compile(rf"(?<![A-Za-z0-9_']){re.escape(ax)}(?![A-Za-z0-9_'])")
-        for ax in _extract_local_axioms(code_only)
+        for ax in sorted(set(_extract_local_axioms(scan_code)) | set(_extract_unsound_local_defs(scan_code, decl_starts)))
     ]
     unsound_theorems: Set[str] = set()
     for t in theorems:
