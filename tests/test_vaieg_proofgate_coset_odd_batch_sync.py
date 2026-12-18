@@ -261,13 +261,15 @@ class TestCosetTorsionConsensusSplitClosure(unittest.TestCase):
             "const w = require(" + json.dumps(str(_WORKER_JS_PATH)) + ");"
             "(async () => {"
             "  const item = { pub32: w.hexToBytes(" + json.dumps(self.pub0.hex()) + "), msg: w.hexToBytes(" + json.dumps(msg.hex()) + "), sig64: w.hexToBytes(" + json.dumps(forged_sig.hex()) + ") };"
-            "  const evenOk = await w.verifySubgroupOddScalarBatch([item], { customWeights: [2], enforceOddWeights: false });"
+            "  const evenLegacyOk = await w.verifySubgroupOddScalarBatch([item], { customWeights: [2], enforceOddWeights: false, enforceSubgroupR: false });"
+            "  const evenDefaultOk = await w.verifySubgroupOddScalarBatch([item], { customWeights: [2], enforceOddWeights: false });"
             "  const oddOk = await w.verifySubgroupOddScalarBatch([item], { customWeights: [2], enforceOddWeights: true });"
-            "  process.stdout.write(JSON.stringify({ evenOk, oddOk }));"
+            "  process.stdout.write(JSON.stringify({ evenLegacyOk, evenDefaultOk, oddOk }));"
             "})();"
         )
         js_res = _run_node_json(script)
-        self.assertTrue(js_res["evenOk"])
+        self.assertTrue(js_res["evenLegacyOk"])
+        self.assertFalse(js_res["evenDefaultOk"])
         self.assertFalse(js_res["oddOk"])
 
 
