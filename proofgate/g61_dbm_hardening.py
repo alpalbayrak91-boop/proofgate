@@ -326,12 +326,9 @@ def _scan_balanced_attrs_g61(src: str, pos: int) -> Tuple[int, Tuple[str, ...]]:
             break
         attrs.append(src[j + 2 : k])
         k += 1
-        if k < n and src[k].isspace():
-            while k < n and src[k].isspace():
-                k += 1
-            cur = k
-        else:
-            break
+        while k < n and src[k].isspace():
+            k += 1
+        cur = k
     return cur, tuple(attrs)
 
 
@@ -607,6 +604,71 @@ def _collect_let_fun_shadows_g61(expr: str) -> Set[str]:
     return shadows
 
 
+def _apply_binder_groups_sequential_g61(
+    binder_text: str,
+    scoped_atoms: List[str],
+    nat_vars: Set[str],
+    int_vars: Set[str],
+) -> Tuple[List[str], Set[str], Set[str]]:
+    """Applies Lean 4 binder groups strictly left-to-right so intra-binder
+    re-bindings evict earlier guards on shadowed variables while preserving
+    hypothesis/Fact atoms for subsequent DBM and guard checks."""
+    for opener, inner in _extract_binder_groups(binder_text):
+        if opener == "[":
+            rhs = inner.split(":", 1)[1].strip() if ":" in inner else inner
+            m_fact = re.match(r"^Fact\s+(.+)\Z", rhs)
+            scoped_atoms.extend(
+                _split_positive_conjuncts(m_fact.group(1) if m_fact else rhs)
+            )
+            continue
+        if ":" not in inner:
+            gb = set(re.findall(rf"\b({_U_IDENT})\b", inner, re.UNICODE))
+            if gb:
+                scoped_atoms = [a for a in scoped_atoms if not _atom_mentions_any_var(a, gb)]
+                nat_vars = nat_vars - gb
+                int_vars = int_vars - gb
+            continue
+        lhs, rhs = inner.split(":", 1)
+        rc = rhs.strip()
+        is_nat = bool(re.fullmatch(r"(?:Nat|ℕ)", rc))
+        is_int = bool(re.fullmatch(r"(?:Int|ℤ)", rc))
+        is_prop_hyp = bool(
+            re.search(r"<=|>=|≤|≥|<|>|=|≠|!=|\b(?:Summable|HasSum|Pos|NeZero|Fact)\b", rc)
+        )
+        toks = set(re.findall(rf"\b({_U_IDENT})\b", lhs, re.UNICODE))
+        if not is_prop_hyp and toks:
+            scoped_atoms = [a for a in scoped_atoms if not _atom_mentions_any_var(a, toks)]
+            nat_vars = (nat_vars - toks) | (toks if is_nat else set())
+            int_vars = (int_vars - toks) | (toks if is_int else set())
+        else:
+            if is_nat:
+                nat_vars = nat_vars | toks
+            elif is_int:
+                int_vars = int_vars | toks
+        scoped_atoms.extend(_split_positive_conjuncts(rc))
+    return scoped_atoms, nat_vars, int_vars
+
+
+def _unwrap_one_forall_step_g61(cur: str) -> Optional[Tuple[str, str]]:
+    m = re.match(r"^(?:∀|forall\b)", cur)
+    if not m:
+        return None
+    depth = 0
+    comma_idx = -1
+    for i in range(m.end(), len(cur)):
+        ch = cur[i]
+        if ch in "([{⟨":
+            depth += 1
+        elif ch in ")]⟩}":
+            depth = max(0, depth - 1)
+        elif depth == 0 and ch == ",":
+            comma_idx = i
+            break
+    if comma_idx < 0:
+        return None
+    return cur[m.end() : comma_idx].strip(), _strip_outer_parens(cur[comma_idx + 1 :])
+
+
 def _extract_scoped_context_g61(
     decl: LeanDeclG61,
 ) -> Tuple[List[str], List[str], Set[str], Set[str], str]:
@@ -616,35 +678,43 @@ def _extract_scoped_context_g61(
     nat_vars: Set[str] = set()
     int_vars: Set[str] = set()
     for vc in decl.inherited_vars:
-        vb, vn, vi = _extract_bound_names_and_types(vc)
-        if vb:
-            scoped_atoms = [a for a in scoped_atoms if not _atom_mentions_any_var(a, vb)]
-            nat_vars = (nat_vars - vb) | vn
-            int_vars = (int_vars - vb) | vi
-        else:
-            nat_vars.update(vn)
-            int_vars.update(vi)
-        scoped_atoms.extend(_extract_atoms_from_binder_text(vc))
+        scoped_atoms, nat_vars, int_vars = _apply_binder_groups_sequential_g61(
+            vc, scoped_atoms, nat_vars, int_vars
+        )
 
-    prem_bound, prem_nats, prem_ints = _extract_bound_names_and_types(decl.premises)
-    if prem_bound:
-        scoped_atoms = [a for a in scoped_atoms if not _atom_mentions_any_var(a, prem_bound)]
-        nat_vars = (nat_vars - prem_bound) | prem_nats
-        int_vars = (int_vars - prem_bound) | prem_ints
-    else:
-        nat_vars.update(prem_nats)
-        int_vars.update(prem_ints)
-    scoped_atoms.extend(_extract_atoms_from_binder_text(decl.premises))
+    scoped_atoms, nat_vars, int_vars = _apply_binder_groups_sequential_g61(
+        decl.premises, scoped_atoms, nat_vars, int_vars
+    )
 
     cur = _strip_outer_parens(decl.goal)
     for _ in range(16):
-        if re.match(r"^(?:∀|forall\b)", cur):
-            sv, bn, bi, next_cur = _unwrap_leading_foralls(cur)
-            if next_cur == cur:
-                break
-            scoped_atoms = [a for a in scoped_atoms if not _atom_mentions_any_var(a, sv)]
-            nat_vars = (nat_vars - sv) | bn
-            int_vars = (int_vars - sv) | bi
+        step = _unwrap_one_forall_step_g61(cur)
+        if step is not None:
+            binder_part, next_cur = step
+            if _extract_binder_groups(binder_part):
+                scoped_atoms, nat_vars, int_vars = _apply_binder_groups_sequential_g61(
+                    binder_part, scoped_atoms, nat_vars, int_vars
+                )
+            elif ":" in binder_part:
+                lhs, rhs = binder_part.split(":", 1)
+                rc = rhs.strip()
+                is_nat = bool(re.fullmatch(r"(?:Nat|ℕ)", rc))
+                is_int = bool(re.fullmatch(r"(?:Int|ℤ)", rc))
+                is_prop_hyp = bool(
+                    re.search(r"<=|>=|≤|≥|<|>|=|≠|!=|\b(?:Summable|HasSum|Pos|NeZero|Fact)\b", rc)
+                )
+                toks = set(re.findall(rf"\b({_U_IDENT})\b", lhs, re.UNICODE))
+                if not is_prop_hyp and toks:
+                    scoped_atoms = [a for a in scoped_atoms if not _atom_mentions_any_var(a, toks)]
+                    nat_vars = (nat_vars - toks) | (toks if is_nat else set())
+                    int_vars = (int_vars - toks) | (toks if is_int else set())
+                scoped_atoms.extend(_split_positive_conjuncts(rc))
+            else:
+                toks = set(re.findall(rf"\b({_U_IDENT})\b", binder_part, re.UNICODE))
+                if toks:
+                    scoped_atoms = [a for a in scoped_atoms if not _atom_mentions_any_var(a, toks)]
+                    nat_vars = nat_vars - toks
+                    int_vars = int_vars - toks
             cur = next_cur
             continue
         ants, tail = _split_top_level_implications(cur)
