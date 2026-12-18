@@ -429,5 +429,146 @@ theorem real_decl (n : Nat) : n = n := rfl
                 self.assertEqual(res["exit_code"], 0)
                 self.assertEqual(res["orphan_proxies"], [])
 
+    def test_11_v21_lean436_verified_bypasses_rejected_and_controls_accepted(self) -> None:
+        """14 Lean 4.36.0-verified residual B1-B6 bypasses must REJECT; sound controls ACCEPT."""
+        nl = chr(10)
+        attacks = {
+            "R1_inferred_bool_def": nl.join([
+                "def myProxy (n : Nat) := n == 0",
+                "theorem p : myProxy 0 = true := by decide",
+            ]),
+            "R1b_meta_bool_def": nl.join([
+                "meta def myProxy (n : Nat) : Bool := n == 0",
+                "theorem p : myProxy 0 = true := by decide",
+            ]),
+            "R2_bool_type_alias": nl.join([
+                "abbrev MyFlag := Bool",
+                "def myProxy (n : Nat) : MyFlag := n == 0",
+                "theorem p : myProxy 0 = true := by decide",
+            ]),
+            "R2b_transitive_bool_alias": nl.join([
+                "abbrev FlagA := Bool",
+                "abbrev FlagB := FlagA",
+                "def myProxy (n : Nat) : FlagB := n == 0",
+                "theorem p : myProxy 0 = true := by decide",
+            ]),
+            "R3a_shadowed_backward_ref": nl.join([
+                "def myProxy (n : Nat) : Bool := n == 0",
+                "theorem p : myProxy 0 = true := by decide",
+                "theorem real_sink (n : Nat) : n + 0 = n := by",
+                "  have x := Nat.add_zero n",
+                "  have y := x",
+                "  have x := p",
+                "  exact y",
+            ]),
+            "R3b_clear_dead_binding": nl.join([
+                "def myProxy (n : Nat) : Bool := n == 0",
+                "theorem p : myProxy 0 = true := by decide",
+                "theorem real_sink (n : Nat) : n + 0 = n := by",
+                "  have h := p",
+                "  clear h",
+                "  exact Nat.add_zero n",
+            ]),
+            "R3d_destruct_wildcard": nl.join([
+                "def myProxy (n : Nat) : Bool := n == 0",
+                "theorem p : myProxy 0 = true := by decide",
+                "theorem real_sink (n : Nat) : n + 0 = n := by",
+                "  have " + chr(0x27e8) + "_, _" + chr(0x27e9) + " := And.intro p trivial",
+                "  exact Nat.add_zero n",
+            ]),
+            "R4a_ex_falso_sink": nl.join([
+                "def myProxy (n : Nat) : Bool := n == 0",
+                "theorem p : myProxy 0 = true := by decide",
+                "theorem decoy (h : False) : 0 = 1 := by",
+                "  have hp := p",
+                "  exact False.elim (by cases hp; exact h)",
+            ]),
+            "R4b_compound_refl_sink": nl.join([
+                "def myProxy (n : Nat) : Bool := n == 0",
+                "theorem p : myProxy 0 = true := by decide",
+                "theorem decoy (n : Nat) : n + 1 = n + 1 := by",
+                "  have hp := p",
+                "  cases hp",
+                "  rfl",
+            ]),
+            "R4c_iff_tautology_sink": nl.join([
+                "def myProxy (n : Nat) : Bool := n == 0",
+                "theorem p : myProxy 0 = true := by decide",
+                "theorem decoy : True " + chr(0x2194) + " True := by",
+                "  have hp := p",
+                "  cases hp",
+                "  exact " + chr(0x27e8) + "fun _ => trivial, fun _ => trivial" + chr(0x27e9),
+            ]),
+            "R4d_tautology_p_imp_p": nl.join([
+                "def myProxy (n : Nat) : Bool := n == 0",
+                "theorem p : myProxy 0 = true := by decide",
+                "theorem decoy (P : Prop) (h : P) : P := by",
+                "  have hp := p",
+                "  cases hp",
+                "  exact h",
+            ]),
+            "R5_def_proof_proxy": nl.join([
+                "def myProxy (n : Nat) : Bool := n == 0",
+                "def p : myProxy 0 = true := by decide",
+            ]),
+            "R6_def_wrapped_axiom": nl.join([
+                "def myProxy (n : Nat) : Bool := n == 0",
+                "theorem p : myProxy 0 = true := by decide",
+                "axiom fakeBridge : myProxy 0 = true -> 0 = 1",
+                "def wrapBridge (h : myProxy 0 = true) : 0 = 1 := fakeBridge h",
+                "theorem real_sink : 0 = 1 := wrapBridge p",
+            ]),
+            "R6b_def_chain_sorry": nl.join([
+                "def myProxy (n : Nat) : Bool := n == 0",
+                "theorem p : myProxy 0 = true := by decide",
+                "def d1 (h : myProxy 0 = true) : 0 = 1 := sorry",
+                "def d2 (h : myProxy 0 = true) : 0 = 1 := d1 h",
+                "theorem real_sink : 0 = 1 := d2 p",
+            ]),
+        }
+        for label, src in attacks.items():
+            with self.subTest(attack=label):
+                res = audit_spec_bridge(src)
+                self.assertEqual(res["verdict"], "REJECT", f"{label} bypassed gate with ACCEPT")
+                self.assertEqual(res["exit_code"], 2)
+                self.assertTrue(res["orphan_proxies"], f"{label} missing orphan_proxies")
+
+        sound_controls = {
+            "sound_inferred_bool_bridged": nl.join([
+                "def MyProp : Prop := 1 + 1 = 2",
+                "def myProxy (n : Nat) := n == 0",
+                "theorem p : myProxy 0 = true := by decide",
+                "theorem bridge (h : myProxy 0 = true) : MyProp := rfl",
+                "theorem real_sink : MyProp := bridge p",
+            ]),
+            "sound_alias_bool_bridged": nl.join([
+                "def MyProp : Prop := 1 + 1 = 2",
+                "abbrev MyFlag := Bool",
+                "def myProxy (n : Nat) : MyFlag := n == 0",
+                "theorem p : myProxy 0 = true := by decide",
+                "theorem bridge (h : myProxy 0 = true) : MyProp := rfl",
+                "theorem real_sink : MyProp := bridge p",
+            ]),
+            "sound_forward_shadow_used": nl.join([
+                "def MyProp : Prop := 1 + 1 = 2",
+                "def myProxy (n : Nat) : Bool := n == 0",
+                "theorem p : myProxy 0 = true := by decide",
+                "theorem bridge (h : myProxy 0 = true) : MyProp := rfl",
+                "theorem real_sink : MyProp := by",
+                "  have x := p",
+                "  exact bridge x",
+            ]),
+            "sound_non_bool_inferred_def": nl.join([
+                "def doubleNat (n : Nat) := n + n",
+                "theorem double_zero : doubleNat 0 = 0 := by decide",
+            ]),
+        }
+        for label, src in sound_controls.items():
+            with self.subTest(control=label):
+                res = audit_spec_bridge(src)
+                self.assertEqual(res["verdict"], "ACCEPT", f"{label} caused false rejection")
+                self.assertEqual(res["exit_code"], 0)
+                self.assertEqual(res["orphan_proxies"], [])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
