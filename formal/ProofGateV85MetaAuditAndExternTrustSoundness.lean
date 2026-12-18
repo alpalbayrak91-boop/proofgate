@@ -531,7 +531,8 @@ partial def walkCtorWith (extractFn : List (FVarId × BinderRole) → Nat → Ex
   match ty.consumeMData with
   | .forallE n dom body bi =>
     let domCB := if isolateDom then [] else ctorClassBinders
-    let (v1, a1) ← walkExprWith extractFn isolateDom env roles cs domCB specFuel dom headerVisited acc
+    let domCs := if isolateDom then [] else cs
+    let (v1, a1) ← walkExprWith extractFn isolateDom env roles domCs domCB specFuel dom headerVisited acc
     let newCs ← extractFn roles 16 dom
     let cs' := newCs ++ cs
     let found ← checkClassBindersWith applyConstraintsFixpoint env roles cs' ctorClassBinders
@@ -541,8 +542,9 @@ partial def walkCtorWith (extractFn : List (FVarId × BinderRole) → Nat → Ex
       walkCtorWith extractFn isolateDom env ((fvar.fvarId!, .forallParam) :: roles) cs' cb' specFuel (body.instantiate1 fvar) v1 (a1 ++ found)
   | .letE n tyDecl val body _ =>
     let letCB := if isolateDom then [] else ctorClassBinders
-    let (v1, a1) ← walkExprWith extractFn isolateDom env roles cs letCB specFuel tyDecl headerVisited acc
-    let (v2, a2) ← walkExprWith extractFn isolateDom env roles cs letCB specFuel val v1 a1
+    let letCs := if isolateDom then [] else cs
+    let (v1, a1) ← walkExprWith extractFn isolateDom env roles letCs letCB specFuel tyDecl headerVisited acc
+    let (v2, a2) ← walkExprWith extractFn isolateDom env roles letCs letCB specFuel val v1 a1
     withLetDecl n tyDecl val fun fvar => do
       let roles' := (fvar.fvarId!, .letLocal) :: roles
       let valW ← whnfAll val
@@ -592,7 +594,8 @@ partial def walkExprWith (extractFn : List (FVarId × BinderRole) → Nat → Ex
   match eClean with
   | .forallE n dom body bi =>
     let domCB := if isolateDom then [] else classBinders
-    let (v1, a1) ← walkExprWith extractFn isolateDom env roles cs domCB specFuel dom headerVisited acc
+    let domCs := if isolateDom then [] else cs
+    let (v1, a1) ← walkExprWith extractFn isolateDom env roles domCs domCB specFuel dom headerVisited acc
     let newCs ← extractFn roles 16 dom
     let cs' := newCs ++ cs
     let found ← checkClassBindersWith applyConstraintsFixpoint env roles cs' classBinders
@@ -604,8 +607,9 @@ partial def walkExprWith (extractFn : List (FVarId × BinderRole) → Nat → Ex
       walkExprWith extractFn isolateDom env roles' cs' cb' specFuel (body.instantiate1 fvar) v1 (a1 ++ found ++ foundSelf)
   | .letE n tyDecl val body _ =>
     let letCB := if isolateDom then [] else classBinders
-    let (v1, a1) ← walkExprWith extractFn isolateDom env roles cs letCB specFuel tyDecl headerVisited acc
-    let (v2, a2) ← walkExprWith extractFn isolateDom env roles cs letCB specFuel val v1 a1
+    let letCs := if isolateDom then [] else cs
+    let (v1, a1) ← walkExprWith extractFn isolateDom env roles letCs letCB specFuel tyDecl headerVisited acc
+    let (v2, a2) ← walkExprWith extractFn isolateDom env roles letCs letCB specFuel val v1 a1
     withLetDecl n tyDecl val fun fvar => do
       let roles' := (fvar.fvarId!, .letLocal) :: roles
       let valW ← whnfAll val
@@ -618,7 +622,8 @@ partial def walkExprWith (extractFn : List (FVarId × BinderRole) → Nat → Ex
       walkExprWith extractFn isolateDom env roles' cs' classBinders specFuel (body.instantiate1 fvar) v2 a2
   | .lam n dom body bi =>
     let domCB := if isolateDom then [] else classBinders
-    let (v1, a1) ← walkExprWith extractFn isolateDom env roles cs domCB specFuel dom headerVisited acc
+    let domCs := if isolateDom then [] else cs
+    let (v1, a1) ← walkExprWith extractFn isolateDom env roles domCs domCB specFuel dom headerVisited acc
     withLocalDecl n bi dom fun fvar =>
       walkExprWith extractFn isolateDom env ((fvar.fvarId!, .innerLam) :: roles) cs classBinders specFuel (body.instantiate1 fvar) v1 a1
   | .const nm _ =>
@@ -774,6 +779,10 @@ theorem clean07_single_neg_hyp (n : Nat) [NeZero n] (h : n ≠ 0) : (0 : Fin n).
 
 theorem clean08_imp_from_zero (n : Nat) [NeZero n] (h : n = 0 → True) : (0 : Fin n).val = 0 :=
   let _ := h; rfl
+
+theorem clean09_contravariant_nezero_under_zero (n : Nat) (h0 : n = 0)
+    (_ : (NeZero n → False) → True) : True :=
+  let _ := h0; trivial
 
 end PG85CounterModelCorpus
 
@@ -948,7 +957,8 @@ end PG85FormalSoundness
     `PG85CounterModelCorpus.clean05_nezero_fin_zero,
     `PG85CounterModelCorpus.clean06_decidable_eq_refl,
     `PG85CounterModelCorpus.clean07_single_neg_hyp,
-    `PG85CounterModelCorpus.clean08_imp_from_zero
+    `PG85CounterModelCorpus.clean08_imp_from_zero,
+    `PG85CounterModelCorpus.clean09_contravariant_nezero_under_zero
   ]
   let mut pg84Caught := 0
   let mut pg84FP := 0
