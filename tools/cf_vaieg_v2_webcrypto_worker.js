@@ -165,7 +165,42 @@ function edScalarMult(pt, scalar) {
   return q;
 }
 
+const WEIGHT_MIN = 1n;
+const WEIGHT_MAX_EXCLUSIVE = 1n << 128n;
+
+function validate128BitWeight(weight, requireOdd) {
+  let z;
+  if (typeof weight === "bigint") {
+    z = weight;
+  } else if (typeof weight === "number" && Number.isInteger(weight) && Number.isSafeInteger(weight)) {
+    z = BigInt(weight);
+  } else {
+    return { ok: false, value: 0n };
+  }
+  if (z < WEIGHT_MIN || z >= WEIGHT_MAX_EXCLUSIVE) {
+    return { ok: false, value: 0n };
+  }
+  if (requireOdd && (z & 1n) === 0n) {
+    return { ok: false, value: 0n };
+  }
+  return { ok: true, value: z };
+}
+
 function pippengerMsm128(points, scalars128) {
+  if (!Array.isArray(points) || !Array.isArray(scalars128) || points.length !== scalars128.length) {
+    throw new RangeError("points and scalars128 must have equal length");
+  }
+  if (points.length === 0) {
+    return IDENT_EXT;
+  }
+  const validatedScalars = new Array(scalars128.length);
+  for (let i = 0; i < scalars128.length; i += 1) {
+    const chk = validate128BitWeight(scalars128[i], false);
+    if (!chk.ok) {
+      throw new RangeError("Scalar at index " + String(i) + " violates strict 128-bit bound [1, 2^128 - 1]");
+    }
+    validatedScalars[i] = chk.value;
+  }
   let total = IDENT_EXT;
   for (let win = 31; win >= 0; win -= 1) {
     if (win < 31) {
@@ -174,7 +209,7 @@ function pippengerMsm128(points, scalars128) {
     const shift = BigInt(win * 4);
     const buckets = new Array(16).fill(null);
     for (let i = 0; i < points.length; i += 1) {
-      const nib = Number((scalars128[i] >> shift) & 0xfn);
+      const nib = Number((validatedScalars[i] >> shift) & 0xfn);
       if (nib !== 0) {
         buckets[nib] = buckets[nib] ? edAdd(buckets[nib], points[i]) : points[i];
       }
@@ -774,9 +809,14 @@ async function verifySubgroupOddScalarBatch(items, options) {
   const opts = options || {};
   const enforceOddWeights = (opts.enforceOddWeights !== undefined ? opts.enforceOddWeights : opts.enforce_odd_weights) !== false;
   const enforceSubgroupKey = (opts.enforceSubgroupKey !== undefined ? opts.enforceSubgroupKey : opts.enforce_subgroup_key) !== false;
+  const enforceSubgroupR = (opts.enforceSubgroupR !== undefined ? opts.enforceSubgroupR : opts.enforce_subgroup_r) !== false;
+  const enforce128BitBound = (opts.enforce128BitBound !== undefined ? opts.enforce128BitBound : opts.enforce_128bit_bound) !== false;
   const useCofactor8 = (opts.useCofactor8 === true) || (opts.use_cofactor_8 === true);
   const rawWeights = Array.isArray(opts.customWeights) ? opts.customWeights : (Array.isArray(opts.custom_weights) ? opts.custom_weights : null);
   const customWeights = rawWeights;
+  if (customWeights !== null && customWeights.length !== norm.length) {
+    return false;
+  }
 
   const transcriptDigest = await computeBatchTranscriptDigest(norm);
   if (!transcriptDigest) {
@@ -800,6 +840,9 @@ async function verifySubgroupOddScalarBatch(items, options) {
     if (!rPt) {
       return false;
     }
+    if (enforceSubgroupR && !edIsIdentity(edScalarMult(rPt, ED25519_L))) {
+      return false;
+    }
     const pubHex = bytesToHex(item.pub32);
     let entry = keyAcc.get(pubHex);
     if (!entry) {
@@ -816,12 +859,24 @@ async function verifySubgroupOddScalarBatch(items, options) {
     const hDigest = await sha512Bytes(concatBytes([rBytes, item.pub32, item.msg]));
     const k = decodeLittleEndianBigInt(hDigest) % ED25519_L;
     let z;
-    if (customWeights !== null && i < customWeights.length) {
-      z = BigInt(customWeights[i]);
-      if (enforceOddWeights) {
-        z = z | 1n;
-      } else if (z === 0n) {
-        z = 1n;
+    if (customWeights !== null) {
+      const rawW = customWeights[i];
+      if (enforce128BitBound) {
+        const chk = validate128BitWeight(rawW, enforceOddWeights);
+        if (!chk.ok) {
+          return false;
+        }
+        z = chk.value;
+      } else {
+        if (typeof rawW !== "bigint" && !(typeof rawW === "number" && Number.isInteger(rawW))) {
+          return false;
+        }
+        z = BigInt(rawW);
+        if (enforceOddWeights) {
+          z = z | 1n;
+        } else if (z === 0n) {
+          z = 1n;
+        }
       }
     } else {
       z = await deriveFiatShamirOddWeight(transcriptDigest, i, rBytes, sBytes, item.pub32, item.msg, enforceOddWeights);
@@ -1214,6 +1269,7 @@ const workerApi = {
   edScalarMult: edScalarMult,
   edIsIdentity: edIsIdentity,
   edPointsEqual: edPointsEqual,
+  validate128BitWeight: validate128BitWeight,
   pippengerMsm128: pippengerMsm128,
   isZeroOrIdentityPubkey: isZeroOrIdentityPubkey,
   isTorsion8Pubkey: isTorsion8Pubkey,
