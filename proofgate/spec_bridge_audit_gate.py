@@ -34,7 +34,7 @@ except ImportError:
 SPEC_BRIDGE_RULE_ID: str = "PG-SPECBRIDGE-01"
 SPEC_BRIDGE_VIOLATION_CODE: str = "REJECT_SPEC_BRIDGE_ORPHAN_PROXY"
 SPEC_BRIDGE_STATUS_ORPHAN: str = "YETIM_HESAP_VEKILI"
-SPEC_BRIDGE_VERSION: str = "2.1.0-b1b6-residual2-hardened"
+SPEC_BRIDGE_VERSION: str = "2.2.0-b1b6-residual3-hardened"
 
 _DECL_BOUNDARY_RE = re.compile(
     r"(?m)^\s*(?:@\[[^\]]*\]\s*)*"
@@ -68,6 +68,23 @@ _UNSAFE_ATTR_OR_MOD_RE = re.compile(
 _TRIVIAL_GOAL_RE = re.compile(
     r"\A(?:True|PUnit|Unit|\(\s*\)|PUnit\.unit|Unit\.unit|(?P<lhs>[A-Za-z0-9_.']+)\s*=\s*(?P=lhs))\Z"
 )
+_SIMP_REDUCE_TACTIC_RE = re.compile(
+    r"(?<![A-Za-z0-9_'])(?:simp|dsimp|simpa|norm_num|whnf|reduce)(?![A-Za-z0-9_'])"
+)
+_INSTANCE_HEADER_RE = re.compile(
+    r"(?m)^\s*(?:@\[[^\]]*\]\s*)*"
+    r"(?:(?:private|protected|public|noncomputable|meta|scoped|local|unsafe)\s+)*"
+    r"instance\b(?:\s+(?P<name>[A-Za-z_][A-Za-z0-9_.']*))?"
+)
+_OPAQUE_HEADER_RE = re.compile(
+    r"(?m)^\s*(?:@\[[^\]]*\]\s*)*"
+    r"(?:(?:private|protected|public|noncomputable|meta|scoped|local|unsafe)\s+)*"
+    r"opaque\s+(?P<name>[A-Za-z_][A-Za-z0-9_.']*)\b"
+)
+_WILDCARD_FUN_OPEN_RE = re.compile(
+    r"\(\s*(?:fun|\u03bb)\s+(?:_|\(\s*_\s*:[^)]*\))\s*(?:=>|\u21a6)"
+)
+_FUNC_CONST_RE = re.compile(r"(?<![A-Za-z0-9_'])Function\.const(?![A-Za-z0-9_'])")
 _AXIOM_HEADER_RE = re.compile(
     r"(?m)^\s*(?:@\[[^\]]*\]\s*)*"
     r"(?:(?:private|protected|public|noncomputable|meta|scoped|local)\s+)*"
@@ -639,7 +656,116 @@ def _strip_dead_bindings(body: str) -> str:
                 changed = True
         classified = next_list
 
-    return chr(10).join(ch for vars_t, ch in classified if vars_t != ("__CLEAR__",))
+    cleaned = chr(10).join(ch for vars_t, ch in classified if vars_t != ("__CLEAR__",))
+    return _strip_discarded_term_args(cleaned)
+
+
+def _skip_lean_atom(text: str, pos: int) -> int:
+    n = len(text)
+    while pos < n and text[pos].isspace():
+        pos += 1
+    if pos >= n:
+        return n
+    open_ch = text[pos]
+    close_map = {"(": ")", "[": "]", "{": "}", "\u27e8": "\u27e9"}
+    if open_ch in close_map:
+        close_ch = close_map[open_ch]
+        depth = 1
+        pos += 1
+        while pos < n and depth > 0:
+            if text[pos] == open_ch:
+                depth += 1
+            elif text[pos] == close_ch:
+                depth -= 1
+            pos += 1
+        return pos
+    while pos < n and (text[pos].isalnum() or text[pos] in "_.\'"):
+        pos += 1
+    return pos
+
+
+def _strip_discarded_term_args(body: str) -> str:
+    """Strip discarded trailing arguments of wildcard lambdas and Function.const (B3/R7c-R7d)."""
+    out = body
+    while True:
+        m = _WILDCARD_FUN_OPEN_RE.search(out)
+        if not m:
+            break
+        close_pos = _skip_lean_atom(out, m.start())
+        arg_end = _skip_lean_atom(out, close_pos)
+        if arg_end > close_pos:
+            out = out[: m.start()] + " " + out[arg_end:]
+        else:
+            out = out[: m.start()] + " " + out[close_pos:]
+    while True:
+        m = _FUNC_CONST_RE.search(out)
+        if not m:
+            break
+        p1 = _skip_lean_atom(out, m.end())
+        p2 = _skip_lean_atom(out, p1)
+        p3 = _skip_lean_atom(out, p2)
+        out = out[: m.start()] + " " + out[p1:p2] + " " + out[p3:]
+    return out
+
+
+def _extract_unsound_instances_and_opaques(
+    scan_code: str, raw_code: str, decl_starts: List[int]
+) -> Set[str]:
+    """Collect unsound instance/class heads and unsound/axiomatic opaque decls (B6/R7a-b-f)."""
+    unsound: Set[str] = set()
+    for m in _INSTANCE_HEADER_RE.finditer(scan_code):
+        start = m.start()
+        next_starts = [s for s in decl_starts if s > start]
+        end = next_starts[0] if next_starts else len(scan_code)
+        slice_text = scan_code[start:end]
+        raw_start = raw_code.rfind(chr(10), 0, start) + 1
+        raw_slice = raw_code[raw_start:end]
+        if not (_UNSOUND_PROOF_RE.search(slice_text) or _UNSAFE_ATTR_OR_MOD_RE.search(raw_slice)):
+            continue
+        inst_name = m.group("name")
+        if inst_name and inst_name not in ("where",):
+            unsound.add(inst_name)
+            unsound.add(inst_name.rsplit(".", 1)[-1])
+        assign_idx = _find_top_level_assign(slice_text)
+        where_m = re.search(r"\bwhere\b", slice_text)
+        sig_end = len(slice_text)
+        if assign_idx != -1:
+            sig_end = min(sig_end, assign_idx)
+        if where_m:
+            sig_end = min(sig_end, where_m.start())
+        sig_part = slice_text[:sig_end]
+        depth = 0
+        colon_idx = -1
+        for idx, ch in enumerate(sig_part):
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth = max(0, depth - 1)
+            elif depth == 0 and ch == ":":
+                colon_idx = idx
+        if colon_idx != -1:
+            cls_m = re.search(r"[A-Za-z_][A-Za-z0-9_.']*", sig_part[colon_idx + 1 :])
+            if cls_m:
+                cls_name = cls_m.group(0)
+                unsound.add(cls_name)
+                unsound.add(cls_name.rsplit(".", 1)[-1])
+    for m in _OPAQUE_HEADER_RE.finditer(scan_code):
+        start = m.start()
+        next_starts = [s for s in decl_starts if s > start]
+        end = next_starts[0] if next_starts else len(scan_code)
+        slice_text = scan_code[start:end]
+        raw_start = raw_code.rfind(chr(10), 0, start) + 1
+        raw_slice = raw_code[raw_start:end]
+        has_assign = _find_top_level_assign(slice_text) != -1
+        if (
+            not has_assign
+            or _UNSOUND_PROOF_RE.search(slice_text)
+            or _UNSAFE_ATTR_OR_MOD_RE.search(raw_slice)
+        ):
+            op_name = m.group("name")
+            unsound.add(op_name)
+            unsound.add(op_name.rsplit(".", 1)[-1])
+    return unsound
 
 
 def _extract_theorems(
@@ -764,7 +890,7 @@ def audit_spec_bridge(
                 live_adj[n1].append(n2)
 
     # Unified transitive unsoundness closure across axioms, defs/abbrevs, and theorems (B6/R6).
-    unsound_names: Set[str] = set(_extract_local_axioms(scan_code))
+    unsound_names: Set[str] = set(_extract_local_axioms(scan_code)) | _extract_unsound_instances_and_opaques(scan_code, code_only, decl_starts)
     all_decls: List[Tuple[str, str, str]] = []
     for d in parsed_defs:
         all_decls.append((d["name"], d["short_name"], d["body"]))
@@ -827,7 +953,7 @@ def audit_spec_bridge(
         matched_defs = sig_bool_refs[name]
         if not matched_defs:
             continue
-        uses_syntax = bool(_DECIDE_OR_RFL_RE.search(t["body"]))
+        uses_syntax = bool(_DECIDE_OR_RFL_RE.search(t["body"])) or (bool(_SIMP_REDUCE_TACTIC_RE.search(t["body"])) and any(bool_patterns[d].search(t["body"]) for d in matched_defs))
         t_axioms = ax_map.get(name, set()) | ax_map.get(t["short_name"], set())
         uses_ax = bool(t_axioms & _REDUCE_BOOL_AXIOMS)
         if not (uses_syntax or uses_ax):
