@@ -111,7 +111,7 @@ class TestStrictOleanPolicyV21Unit(unittest.TestCase):
             StrictOleanAuditPolicyV2(trusted_olean_roots=("/bad\npath",))
 
     def test_08_policy_hierarchy_and_runner_determinism(self) -> None:
-        self.assertEqual(POLICY_VERSION, "2.1.0-k1k6-hardened")
+        self.assertEqual(POLICY_VERSION, "2.2.0-k1k8-hardened")
         p_cf = StrictOleanAuditPolicyV2.choice_free()
         self.assertEqual(StrictOleanAuditPolicyV2.zero_axiom().allowed_axioms, ZERO_AXIOMS)
         self.assertEqual(StrictOleanAuditPolicyV2.standard().allowed_axioms, ALLOWED_STANDARD_AXIOMS)
