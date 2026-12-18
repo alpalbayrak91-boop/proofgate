@@ -1237,6 +1237,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_g77.add_argument("--comparative-audit", action="store_true", help="Run G77 v2.0.0 core comparative + PBT audit")
     p_g77.add_argument("--creativedc-qvs-showcase", action="store_true", help="Run 8-operator CreativeDC + IaI Pure-AST qVS_2 showcase")
     p_g77.add_argument("--pbt-trials", type=int, default=1000, help="Number of PBT trials for --v2-comparative-audit")
+    p_g77.add_argument("--dyadic-threshold", type=float, default=None, help="Optional dyadic threshold (server-clamped)")
+    p_g77.add_argument("--vs2-threshold", type=float, default=None, help="Optional VS_2 threshold (server-clamped)")
     p_g77.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional KURAL-3 zero-chr36 SARIF v2.1.0 output file path")
     p_g77.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
@@ -3302,6 +3304,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if args.comparative_audit or args.v2_comparative_audit:
                 v2_argv.append("--comparative-audit")
             v2_argv.extend(["--pbt-trials", str(max(100, int(args.pbt_trials)))])
+            if args.dyadic_threshold is not None:
+                v2_argv.extend(["--dyadic-threshold", str(args.dyadic_threshold)])
+            if args.vs2_threshold is not None:
+                v2_argv.extend(["--vs2-threshold", str(args.vs2_threshold)])
             if args.sarif_out is not None:
                 v2_argv.extend(["--sarif-out", str(args.sarif_out)])
             v2_argv.extend(["--format", str(args.format)])

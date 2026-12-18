@@ -1370,6 +1370,26 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _strict_json_loads_rfc8259(raw_text: str) -> Any:
+    """Strict RFC 8259 JSON parser rejecting NaN/Infinity constants and duplicate keys."""
+    def _reject_constant(token: str) -> Any:
+        raise ValueError(f"Non-RFC-8259 JSON constant forbidden: {token}")
+
+    def _reject_duplicate_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"Duplicate JSON object key forbidden: {k!r}")
+            out[k] = v
+        return out
+
+    return json.loads(
+        raw_text,
+        parse_constant=_reject_constant,
+        object_pairs_hook=_reject_duplicate_keys,
+    )
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     try:
@@ -1412,8 +1432,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 )
             if args.path.suffix.lower() == ".json":
                 try:
-                    loaded = json.loads(raw_text)
-                except json.JSONDecodeError as exc:
+                    loaded = _strict_json_loads_rfc8259(raw_text)
+                except (json.JSONDecodeError, ValueError) as exc:
                     return _emit_cli_error(
                         "REJECT_G77_INVALID_JSON",
                         f"Invalid JSON input: {exc}",
