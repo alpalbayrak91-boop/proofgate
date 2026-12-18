@@ -36,7 +36,7 @@ import subprocess
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
-POLICY_VERSION: str = "2.1.0-k1k6-hardened"
+POLICY_VERSION: str = "2.2.0-k1k8-hardened"
 
 ALLOWED_STANDARD_AXIOMS: frozenset[str] = frozenset({
     "propext",
@@ -112,6 +112,13 @@ def pgHasPathPrefix (pathStr : String) (rootStr : String) : Bool :=
 
 def pgIsTrustedOrigin (oleanPathStr : String) (sysrootStr : String) (extraRoots : List String) : Bool :=
   pgHasPathPrefix oleanPathStr sysrootStr || extraRoots.any (fun r => pgHasPathPrefix oleanPathStr r)
+
+def pgResolveRealPathStr (p : String) : IO (Option String) := do
+  try
+    let rp <- IO.FS.realPath (System.FilePath.mk p)
+    return some (toString rp)
+  catch _ =>
+    return none
 
 def pgEmitViolation (kind : String) (decl : Name) (detail : String) : IO Unit :=
   IO.println s!"PG_POLICY_VIOLATION|{pgEscapeField kind}|{pgEscapeField (toString decl)}|{pgEscapeField detail}"
@@ -227,7 +234,12 @@ def pgAuditModuleWithPolicyV2
     (verifyTrustedOrigin : Bool := true)
     (trustedOleanRoots : List String := []) : IO Unit := do
   let sysroot <- findSysroot
-  let sysrootStr := toString sysroot
+  let sysrootRealOpt <- pgResolveRealPathStr (toString sysroot)
+  let sysrootStr := sysrootRealOpt.getD (toString sysroot)
+  let mut resolvedExtraRoots : List String := []
+  for r in trustedOleanRoots do
+    if let some rr <- pgResolveRealPathStr r then
+      resolvedExtraRoots := resolvedExtraRoots ++ [rr]
   initSearchPath sysroot
   let env <- importModules #[{ module := modName }] {}
   let some modIdx := env.getModuleIdx? modName
@@ -269,8 +281,9 @@ def pgAuditModuleWithPolicyV2
         if !verifyTrustedOrigin then
           continue
         let oleanPath <- findOLean impMod
-        let oleanPathStr := toString oleanPath
-        if pgIsTrustedOrigin oleanPathStr sysrootStr trustedOleanRoots then
+        let oleanRealOpt <- pgResolveRealPathStr (toString oleanPath)
+        let oleanPathStr := oleanRealOpt.getD (toString oleanPath)
+        if oleanRealOpt.isSome && pgIsTrustedOrigin oleanPathStr sysrootStr resolvedExtraRoots then
           continue
         pgEmitViolation "SPOOFED_TRUSTED_PREFIX" impMod ("untrusted_olean_origin:" ++ oleanPathStr)
         bad := true
@@ -293,6 +306,10 @@ def pgAuditModuleWithPolicyV2
               pgEmitViolation "AXIOM_DECL" cName (pfx ++ toString cName)
               bad := true
             | _ => pure ()
+          for ax in pgCollectAxioms env #[cName] do
+            if !(allowed.contains ax) then
+              pgEmitViolation "TRANSITIVE_AXIOM" cName (pfx ++ toString ax)
+              bad := true
         let attrBad <- pgAuditSafetyAttrs env cName pfx rejectUnsafe rejectPartial rejectImplementedBy rejectExtern rejectInitialize rejectBuiltinInitialize
         if attrBad then
           bad := true
@@ -577,6 +594,14 @@ def parse_strict_olean_audit_output_v2(stdout_text: str) -> StrictOleanAuditPars
     )
 
 
+def _extract_axiom_name(detail: str) -> str:
+    if detail.startswith("transitive_import:"):
+        parts = detail.split(":", 2)
+        if len(parts) == 3 and parts[2]:
+            return parts[2]
+    return detail
+
+
 def _is_kernel_trust_axiom(axiom_name: str) -> bool:
     if axiom_name in KERNEL_TRUST_AXIOMS:
         return True
@@ -642,11 +667,13 @@ def evaluate_strict_olean_policy_v2(
 
     for item in parsed.violations:
         if item.kind == "AXIOM_DECL":
-            classified = _classify_axiom_violation(item.decl_name, item.detail, is_direct_decl=True, policy=policy)
+            ax_name = _extract_axiom_name(item.detail)
+            classified = _classify_axiom_violation(item.decl_name, ax_name, is_direct_decl=True, policy=policy)
             if classified is not None:
                 _add(classified[0], classified[1], axiom_name=item.detail, decl_name=item.decl_name)
         elif item.kind in ("TRANSITIVE_AXIOM", "TRANSITIVE"):
-            classified = _classify_axiom_violation(item.decl_name, item.detail, is_direct_decl=False, policy=policy)
+            ax_name = _extract_axiom_name(item.detail)
+            classified = _classify_axiom_violation(item.decl_name, ax_name, is_direct_decl=False, policy=policy)
             if classified is not None:
                 _add(classified[0], classified[1], axiom_name=item.detail, decl_name=item.decl_name)
         elif item.kind == "SPOOFED_TRUSTED_PREFIX":
