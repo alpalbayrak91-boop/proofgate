@@ -321,17 +321,34 @@ partial def extractCsPG85 (roles : List (FVarId × BinderRole)) : Nat → Expr �
     let raw := dom.consumeMData
     let rawFn := raw.getAppFn
     let rawArgs := raw.getAppArgs
-    -- Closes e03: conjunctive And wrapper recursion
-    if rawFn.isConstOf ``And && rawArgs.size == 2 then
+    -- Closes PLift / ULift single-field wrappers
+    if (rawFn.isConstOf ``PLift || rawFn.isConstOf ``ULift) && rawArgs.size == 1 then
+      return (← extractCsPG85 roles fuel rawArgs[0]!)
+    -- Closes e03 + PProd / Prod conjunctive wrapper recursion
+    if (rawFn.isConstOf ``And || rawFn.isConstOf ``PProd || rawFn.isConstOf ``Prod) && rawArgs.size == 2 then
       let c1 ← extractCsPG85 roles fuel rawArgs[0]!
       let c2 ← extractCsPG85 roles fuel rawArgs[1]!
       return c1 ++ c2
-    -- Closes e04: Iff with True on either side
+    -- Closes Or with False on either side (False ∨ P / P ∨ False)
+    if rawFn.isConstOf ``Or && rawArgs.size == 2 then
+      let lW ← whnfAll rawArgs[0]!
+      let rW ← whnfAll rawArgs[1]!
+      if lW.isConstOf ``False then
+        return (← extractCsPG85 roles fuel rawArgs[1]!)
+      if rW.isConstOf ``False then
+        return (← extractCsPG85 roles fuel rawArgs[0]!)
+    -- Closes e04 + Iff with True or False on either side
     if rawFn.isConstOf ``Iff && rawArgs.size == 2 then
       if (← isPropTrueExpr rawArgs[1]!) then
         return (← extractCsPG85 roles fuel rawArgs[0]!)
       if (← isPropTrueExpr rawArgs[0]!) then
         return (← extractCsPG85 roles fuel rawArgs[1]!)
+      let lW ← whnfAll rawArgs[0]!
+      let rW ← whnfAll rawArgs[1]!
+      if rW.isConstOf ``False then
+        return (← extractCsPG85 roles fuel (mkForall `_ .default rawArgs[0]! (Expr.const ``False [])))
+      if lW.isConstOf ``False then
+        return (← extractCsPG85 roles fuel (mkForall `_ .default rawArgs[1]! (Expr.const ``False [])))
     -- Closes e05: double negation Not (Not P) or Not (Ne a b)
     if rawFn.isConstOf ``Not && rawArgs.size == 1 then
       let inner := rawArgs[0]!.consumeMData
@@ -544,15 +561,27 @@ def extractNegatedClassHeads (env : Environment) (fuel : Nat) (dom : Expr) : Met
     let domW ← whnfAll dom
     let fn := domW.getAppFn
     let args := domW.getAppArgs
-    if fn.isConstOf ``And && args.size == 2 then
+    if (fn.isConstOf ``PLift || fn.isConstOf ``ULift) && args.size == 1 then
+      return (← extractNegatedClassHeads env fuel args[0]!)
+    if (fn.isConstOf ``And || fn.isConstOf ``PProd || fn.isConstOf ``Prod) && args.size == 2 then
       let l ← extractNegatedClassHeads env fuel args[0]!
       let r ← extractNegatedClassHeads env fuel args[1]!
       return l ++ r
+    if fn.isConstOf ``Or && args.size == 2 then
+      let lW ← whnfAll args[0]!
+      let rW ← whnfAll args[1]!
+      if lW.isConstOf ``False then return (← extractNegatedClassHeads env fuel args[1]!)
+      if rW.isConstOf ``False then return (← extractNegatedClassHeads env fuel args[0]!)
+      return []
     if fn.isConstOf ``Iff && args.size == 2 then
       let lW ← whnfAll args[0]!
       let rW ← whnfAll args[1]!
       if lW.isConstOf ``True then return (← extractNegatedClassHeads env fuel args[1]!)
       if rW.isConstOf ``True then return (← extractNegatedClassHeads env fuel args[0]!)
+      if rW.isConstOf ``False then
+        return (← extractNegatedClassHeads env fuel (mkForall `_ .default args[0]! (Expr.const ``False [])))
+      if lW.isConstOf ``False then
+        return (← extractNegatedClassHeads env fuel (mkForall `_ .default args[1]! (Expr.const ``False [])))
       return []
     match domW with
     | .forallE _ d cod _ =>
@@ -1180,3 +1209,64 @@ end PG85DnegWrapMutationCorpus
   if !mutOk then
     throwError s!"PG85_DNEG_WRAP_MISMATCH: badCaught={badCaught} cleanFP={cleanFP}"
   IO.println s!"PG85_DNEG_WRAP_MUTATION_JSON:\{\"schema\":\"alplab.pg85_isolatedom_dneg_wrap.v1\",\"mut_bad_total\":6,\"mut_bad_caught\":{badCaught},\"mut_clean_total\":7,\"mut_clean_fp\":{cleanFP},\"mut_all_ok\":{mutOk}}"
+
+namespace PG85WrapperIffFalseCorpus
+
+-- 4 safe wrapper controls (must all ACCEPT)
+theorem clean_n1_or_real_disj (n : Nat) [NeZero n] (_h : n = 0 ∨ n = 1) : (0 : Fin n).val = 0 := rfl
+theorem clean_n2_iff_false_eq_zero (n : Nat) [NeZero n] (_h : (n = 0) ↔ False) : (0 : Fin n).val = 0 := rfl
+theorem clean_n3_plift_ne_zero (n : Nat) [NeZero n] (_h : PLift (n ≠ 0)) : (0 : Fin n).val = 0 := rfl
+theorem clean_n4_plift_neg_nezero_at_zero (n : Nat) (h1 : n = 0) (_h2 : PLift (¬ NeZero n)) : n = 0 := h1
+
+-- 7 newly reproduced wrapper & Iff-False bypasses (all must be caught in PG85)
+theorem bad_n1_plift_eq_zero (n : Nat) [hn : NeZero n] (h : PLift (n = 0)) : 2 + 2 = 5 :=
+  absurd h.down hn.out
+
+theorem bad_n2_plift_neg_class (n : Nat) [hn : NeZero n] (h : PLift (¬ NeZero n)) : 2 + 2 = 5 :=
+  False.elim (h.down hn)
+
+theorem bad_n3_or_false_eq_zero (n : Nat) [hn : NeZero n] (h : False ∨ n = 0) : 2 + 2 = 5 :=
+  h.elim False.elim (fun h0 => absurd h0 hn.out)
+
+theorem bad_n4_or_false_neg_class (n : Nat) [hn : NeZero n] (h : ¬ NeZero n ∨ False) : 2 + 2 = 5 :=
+  h.elim (fun hnc => False.elim (hnc hn)) False.elim
+
+theorem bad_n5_pprod_eq_zero (n : Nat) [hn : NeZero n] (h : PProd True (n = 0)) : 2 + 2 = 5 :=
+  absurd h.2 hn.out
+
+theorem bad_n6_iff_false_ne_zero (n : Nat) [hn : NeZero n] (h : (n ≠ 0) ↔ False) : 2 + 2 = 5 :=
+  False.elim (h.1 hn.out)
+
+theorem bad_n7_iff_false_class (n : Nat) [hn : NeZero n] (h : (NeZero n) ↔ False) : 2 + 2 = 5 :=
+  False.elim (h.1 hn)
+
+end PG85WrapperIffFalseCorpus
+
+#eval show CommandElabM Unit from do
+  let wrapBad : List Name := [
+    `PG85WrapperIffFalseCorpus.bad_n1_plift_eq_zero,
+    `PG85WrapperIffFalseCorpus.bad_n2_plift_neg_class,
+    `PG85WrapperIffFalseCorpus.bad_n3_or_false_eq_zero,
+    `PG85WrapperIffFalseCorpus.bad_n4_or_false_neg_class,
+    `PG85WrapperIffFalseCorpus.bad_n5_pprod_eq_zero,
+    `PG85WrapperIffFalseCorpus.bad_n6_iff_false_ne_zero,
+    `PG85WrapperIffFalseCorpus.bad_n7_iff_false_class
+  ]
+  let wrapClean : List Name := [
+    `PG85WrapperIffFalseCorpus.clean_n1_or_real_disj,
+    `PG85WrapperIffFalseCorpus.clean_n2_iff_false_eq_zero,
+    `PG85WrapperIffFalseCorpus.clean_n3_plift_ne_zero,
+    `PG85WrapperIffFalseCorpus.clean_n4_plift_neg_nezero_at_zero
+  ]
+  let mut badCaught := 0
+  let mut cleanFP := 0
+  for nm in wrapBad do
+    let f85 ← liftTermElabM (PG85UnifiedAudit.auditDeclPG85 8 nm)
+    if !f85.isEmpty then badCaught := badCaught + 1
+  for nm in wrapClean do
+    let f85 ← liftTermElabM (PG85UnifiedAudit.auditDeclPG85 8 nm)
+    if !f85.isEmpty then cleanFP := cleanFP + 1
+  let wrapOk := (badCaught == 7) && (cleanFP == 0)
+  if !wrapOk then
+    throwError s!"PG85_WRAPPER_IFF_FALSE_MISMATCH: badCaught={badCaught} cleanFP={cleanFP}"
+  IO.println s!"PG85_WRAPPER_IFF_FALSE_JSON:\{\"schema\":\"alplab.pg85_isolatedom_wrapper_iff_false.v1\",\"wrap_bad_total\":7,\"wrap_bad_caught\":{badCaught},\"wrap_clean_total\":4,\"wrap_clean_fp\":{cleanFP},\"wrap_all_ok\":{wrapOk}}"
