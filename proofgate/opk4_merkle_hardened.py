@@ -179,7 +179,7 @@ def _clamp_scalar(first_32: bytes) -> int:
 
 def validate_128bit_weight(weight: Any, require_odd: bool = False) -> Tuple[bool, int]:
     """Validate that weight is a strict integer in [1, 2^128 - 1] (and odd if required)."""
-    if isinstance(weight, bool) or not isinstance(weight, int):
+    if type(weight) is not int:
         return False, 0
     if weight < WEIGHT_MIN or weight >= WEIGHT_MAX_EXCLUSIVE:
         return False, 0
@@ -538,6 +538,22 @@ def verify_subgroup_odd_scalar_batch_hardened(
       - 128-bit Pippenger silent scalar truncation (strict [1, 2^128 - 1] check).
       - E[8] torsion and A0 + T_k coset-torsion keys ([L]A == O).
     """
+    if (
+        type(enforce_odd_weights) is not bool
+        or type(enforce_subgroup_key) is not bool
+        or type(enforce_subgroup_r) is not bool
+        or type(enforce_128bit_bound) is not bool
+        or type(use_cofactor_8) is not bool
+    ):
+        return BatchVerifyResult(
+            False,
+            "INVALID_POLICY_FLAG",
+            "Policy flags must be strict booleans",
+            0,
+            bool(enforce_subgroup_r),
+            bool(enforce_odd_weights),
+            bool(enforce_128bit_bound),
+        )
     n = len(items)
     if n == 0:
         return BatchVerifyResult(
@@ -676,7 +692,7 @@ def verify_subgroup_odd_scalar_batch_hardened(
                         enforce_128bit_bound,
                     )
             else:
-                if isinstance(raw_w, bool) or not isinstance(raw_w, int) or raw_w <= 0:
+                if type(raw_w) is not int or raw_w <= 0:
                     return BatchVerifyResult(
                         False,
                         "INVALID_WEIGHT",

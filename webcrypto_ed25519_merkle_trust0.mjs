@@ -155,14 +155,39 @@ export async function signMerkleRoot(privateKey, rootBytes) {
   return new Uint8Array(sigBuf);
 }
 
-export async function verifyTrustZeroAttestation({ publicKey, rootBytes, signature, leafDigest, auditPath, leafCount }) {
-  if (!leafCount || leafCount <= 0) return false;
-  if (!rootBytes || rootBytes.length !== 32) return false;
-  if (!signature || signature.length !== 64) return false;
+export async function verifyTrustZeroAttestation(params) {
+  if (!params || typeof params !== 'object') return false;
+  const { publicKey, rootBytes, signature, leafDigest, auditPath, leafCount } = params;
+  if (typeof leafCount !== 'number' || !Number.isSafeInteger(leafCount) || leafCount <= 0) return false;
+  if (!(rootBytes instanceof Uint8Array) || rootBytes.length !== 32) return false;
+  if (!(signature instanceof Uint8Array) || signature.length !== 64) return false;
+  if (!(leafDigest instanceof Uint8Array) || leafDigest.length !== 32) return false;
+  if (!Array.isArray(auditPath)) return false;
+  if (leafCount === 1) {
+    if (auditPath.length !== 0) return false;
+  } else {
+    const maxDepth = Math.ceil(Math.log2(leafCount));
+    if (auditPath.length === 0 || auditPath.length > maxDepth) return false;
+  }
+  for (const step of auditPath) {
+    if (
+      !step ||
+      typeof step !== 'object' ||
+      (step.side !== 'left' && step.side !== 'right') ||
+      !(step.sibling instanceof Uint8Array) ||
+      step.sibling.length !== 32
+    ) {
+      return false;
+    }
+  }
   const computedRoot = await evalAuditPath(leafDigest, auditPath);
   const merkleOk = bytesEqual(computedRoot, rootBytes);
   if (!merkleOk) return false;
-  return await subtle.verify('Ed25519', publicKey, signature, rootBytes);
+  try {
+    return Boolean(await subtle.verify('Ed25519', publicKey, signature, rootBytes));
+  } catch {
+    return false;
+  }
 }
 
 function summarizeLatencies(samples) {
