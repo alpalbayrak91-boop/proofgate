@@ -301,6 +301,11 @@ def _find_depth0_colon(text: str) -> int:
     return -1
 
 
+_DECL_MOD_PREFIX_RE_G61 = re.compile(
+    r"(?:private|protected|public|noncomputable|unsafe|partial|local|scoped|meta)(?=\s)",
+    re.UNICODE,
+)
+
 _MOD_KW_RE_G61 = re.compile(
     r"(?:(?:private|protected|public|noncomputable|unsafe|partial|local|scoped|meta)\s+)*"
     r"(section|namespace|end|variable|variables|theorem|lemma|def|abbrev|example)\b([^\n]*)",
@@ -309,7 +314,8 @@ _MOD_KW_RE_G61 = re.compile(
 
 
 def _scan_balanced_attrs_g61(src: str, pos: int) -> Tuple[int, Tuple[str, ...]]:
-    """Consumes zero or more arbitrarily nested @[...] attribute blocks at pos."""
+    """Consumes zero or more arbitrarily nested @[...] attribute blocks and
+    interleaved declaration modifiers (e.g. scoped @[simp], private @[inline]) at pos."""
     n = len(src)
     attrs: List[str] = []
     cur = pos
@@ -317,26 +323,35 @@ def _scan_balanced_attrs_g61(src: str, pos: int) -> Tuple[int, Tuple[str, ...]]:
         j = cur
         while j < n and src[j] in " \t":
             j += 1
-        if j + 1 >= n or src[j] != "@" or src[j + 1] != "[":
-            break
-        depth = 0
-        k = j + 1
-        while k < n:
-            ch = src[k]
-            if ch == "[":
-                depth += 1
-            elif ch == "]":
-                depth -= 1
-                if depth == 0:
-                    break
+        if j + 1 < n and src[j] == "@" and src[j + 1] == "[":
+            depth = 0
+            k = j + 1
+            while k < n:
+                ch = src[k]
+                if ch == "[":
+                    depth += 1
+                elif ch == "]":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                k += 1
+            if depth != 0:
+                break
+            attrs.append(src[j + 2 : k])
             k += 1
-        if depth != 0:
-            break
-        attrs.append(src[j + 2 : k])
-        k += 1
-        while k < n and src[k].isspace():
-            k += 1
-        cur = k
+            while k < n and src[k].isspace():
+                k += 1
+            cur = k
+            continue
+        m_mod = _DECL_MOD_PREFIX_RE_G61.match(src, j)
+        if m_mod:
+            k = m_mod.end()
+            while k < n and src[k] in " \t":
+                k += 1
+            if k + 1 < n and src[k] == "@" and src[k + 1] == "[":
+                cur = k
+                continue
+        break
     return cur, tuple(attrs)
 
 
@@ -648,7 +663,7 @@ def _collect_let_fun_shadows_g61(expr: str) -> Set[str]:
     shadows: Set[str] = set()
     _kw_skip = {"fun", "let", "in", "match", "with", "_"}
     _pat_kw_skip = _kw_skip | {"have", "by", "true", "false", "Prop", "Type", "Sort"}
-    for m in re.finditer(rf"\blet\s+({_U_IDENT})\b", expr, re.UNICODE):
+    for m in re.finditer(rf"\blet\s+(?:rec\s+)?({_U_IDENT})\b", expr, re.UNICODE):
         shadows.add(m.group(1))
     for m in re.finditer(r"\b(let|have)\s+", expr, re.UNICODE):
         kw = m.group(1)
@@ -674,9 +689,21 @@ def _collect_let_fun_shadows_g61(expr: str) -> Set[str]:
                 tail = expr[pos + hm.end() :]
                 if cand not in _pat_kw_skip and not cand[0].isupper() and re.match(r"^\s*(?::[^:=\n]*?)?:=", tail, re.UNICODE):
                     shadows.add(cand)
-    for m in re.finditer(r"(?:\bfun\b|λ)\s*([^=;]+?)\s*(?:=>|↦)", expr, re.UNICODE):
+    def _has_depth0_assign(s: str) -> bool:
+        d = 0
+        for i_c in range(len(s) - 1):
+            ch_c = s[i_c]
+            if ch_c in "([{⟨⦃":
+                d += 1
+            elif ch_c in ")]⟩}⦄":
+                d = max(0, d - 1)
+            elif d == 0 and ch_c == ":" and s[i_c + 1] == "=":
+                return True
+        return False
+
+    for m in re.finditer(r"(?:\bfun\b|λ)\s*([^;]+?)\s*(?:=>|↦)", expr, re.UNICODE):
         header = m.group(1)
-        if ":=" in header:
+        if _has_depth0_assign(header):
             continue
         grouped_names, _, _ = _extract_bound_names_and_types(header)
         shadows.update(grouped_names)
@@ -698,7 +725,7 @@ def _collect_let_fun_shadows_g61(expr: str) -> Set[str]:
                 shadows.add(cand)
     for m in re.finditer(rf"(?:\bfun\b|λ)\s*(?:\(\s*)?({_U_IDENT})\b", expr, re.UNICODE):
         shadows.add(m.group(1))
-    for m in re.finditer(r"(?:∃|\bexists\b)\s*([^,\n]+?),", expr, re.UNICODE):
+    for m in re.finditer(r"(?:∃|\bexists\b)\s*([^,;]+?),", expr, re.UNICODE):
         ex_hdr = _strip_binder_default_value_g61(m.group(1).strip())
         if _extract_binder_groups(ex_hdr):
             ex_names, _, _ = _extract_bound_names_and_types(ex_hdr)
@@ -849,6 +876,8 @@ def _extract_scoped_context_g61(
         cur = _strip_outer_parens(tail)
 
     local_shadows = _collect_let_fun_shadows_g61(cur)
+    if decl.kind in {"def", "abbrev"} and decl.body:
+        local_shadows |= _collect_let_fun_shadows_g61(decl.body)
     goal_atoms = [a for a in scoped_atoms if not _atom_mentions_any_var(a, local_shadows)]
     return scoped_atoms, goal_atoms, nat_vars, int_vars, cur
 
@@ -873,7 +902,7 @@ def _parse_linear_side(side: str) -> Optional[Tuple[Optional[str], Fraction]]:
 
 
 _AFFINE_TOK_RE_G61 = re.compile(
-    rf"\s*(?:(\d+(?:\.\d+)?)|([+\-()])|({_U_IDENT}))",
+    rf"\s*(?:(\d+(?:\.\d+)?)|([+\-*()])|({_U_IDENT}))",
     re.UNICODE,
 )
 
@@ -908,14 +937,14 @@ def _parse_affine_linear_expr_g61(side: str) -> Optional[Tuple[Dict[str, Fractio
 
     def _parse_expr() -> Optional[Tuple[Dict[str, Fraction], Fraction]]:
         nonlocal idx
-        res = _parse_term()
+        res = _parse_mul()
         if res is None:
             return None
         coeffs, const = res
         while idx < len(tokens) and tokens[idx][0] == "OP" and tokens[idx][1] in {"+", "-"}:
             op = tokens[idx][1]
             idx += 1
-            rhs = _parse_term()
+            rhs = _parse_mul()
             if rhs is None:
                 return None
             r_coeffs, r_const = rhs
@@ -925,6 +954,30 @@ def _parse_affine_linear_expr_g61(side: str) -> Optional[Tuple[Dict[str, Fractio
                 coeffs[k_v] = coeffs.get(k_v, Fraction(0)) + sign * v_c
                 if coeffs[k_v] == 0:
                     del coeffs[k_v]
+        return coeffs, const
+
+    def _parse_mul() -> Optional[Tuple[Dict[str, Fraction], Fraction]]:
+        nonlocal idx
+        res = _parse_term()
+        if res is None:
+            return None
+        coeffs, const = res
+        while idx < len(tokens) and tokens[idx][0] == "OP" and tokens[idx][1] == "*":
+            idx += 1
+            rhs = _parse_term()
+            if rhs is None:
+                return None
+            r_coeffs, r_const = rhs
+            if not coeffs:
+                scale = const
+                coeffs = {k_v: scale * v_c for k_v, v_c in r_coeffs.items() if scale * v_c != 0}
+                const = scale * r_const
+            elif not r_coeffs:
+                scale = r_const
+                coeffs = {k_v: scale * v_c for k_v, v_c in coeffs.items() if scale * v_c != 0}
+                const = const * scale
+            else:
+                return None
         return coeffs, const
 
     def _parse_term() -> Optional[Tuple[Dict[str, Fraction], Fraction]]:
@@ -1058,19 +1111,23 @@ def detect_exact_int_dbm_vacuity_g61(
             u, v = ZERO, ZERO
         elif len(diff_vars) == 1:
             only_v, only_c = next(iter(diff_vars.items()))
-            if only_c == 1:
+            if only_c > 0:
                 u, v = only_v, ZERO
-            elif only_c == -1:
+                diff_c = diff_c / only_c
+            elif only_c < 0:
                 u, v = ZERO, only_v
+                diff_c = diff_c / (-only_c)
             else:
                 continue
         elif len(diff_vars) == 2:
             items = list(diff_vars.items())
             (v1, c1), (v2, c2) = items[0], items[1]
-            if c1 == 1 and c2 == -1:
+            if c1 > 0 and c2 == -c1:
                 u, v = v1, v2
-            elif c1 == -1 and c2 == 1:
+                diff_c = diff_c / c1
+            elif c1 < 0 and c2 == -c1:
                 u, v = v2, v1
+                diff_c = diff_c / (-c1)
             else:
                 continue
         else:
@@ -1090,23 +1147,34 @@ def detect_exact_int_dbm_vacuity_g61(
             and (v in discrete_vars or v == ZERO)
             and (u != ZERO or v != ZERO)
         )
-        is_int_const = diff_c.denominator == 1
-
         if op == "=":
-            _add_edge(u, v, diff_c, 0)
-            _add_edge(v, u, -diff_c, 0)
+            if is_disc:
+                _add_edge(u, v, Fraction(math.floor(diff_c)), 0)
+                _add_edge(v, u, Fraction(math.floor(-diff_c)), 0)
+            else:
+                _add_edge(u, v, diff_c, 0)
+                _add_edge(v, u, -diff_c, 0)
         elif op in {"<=", "≤"}:
-            _add_edge(u, v, diff_c, 0)
+            if is_disc:
+                _add_edge(u, v, Fraction(math.floor(diff_c)), 0)
+            else:
+                _add_edge(u, v, diff_c, 0)
         elif op == "<":
-            if is_disc and is_int_const:
-                _add_edge(u, v, diff_c - 1, 0)
+            if is_disc:
+                tight = diff_c - 1 if diff_c.denominator == 1 else Fraction(math.floor(diff_c))
+                _add_edge(u, v, tight, 0)
             else:
                 _add_edge(u, v, diff_c, -1)
         elif op in {">=", "≥"}:
-            _add_edge(v, u, -diff_c, 0)
+            if is_disc:
+                _add_edge(v, u, Fraction(math.floor(-diff_c)), 0)
+            else:
+                _add_edge(v, u, -diff_c, 0)
         elif op == ">":
-            if is_disc and is_int_const:
-                _add_edge(v, u, -diff_c - 1, 0)
+            if is_disc:
+                neg_c = -diff_c
+                tight = neg_c - 1 if neg_c.denominator == 1 else Fraction(math.floor(neg_c))
+                _add_edge(v, u, tight, 0)
             else:
                 _add_edge(v, u, -diff_c, -1)
 
