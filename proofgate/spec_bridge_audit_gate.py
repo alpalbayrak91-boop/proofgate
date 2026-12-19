@@ -852,7 +852,7 @@ def _strip_discarded_term_args(body: str) -> str:
                 if end_i > i + 2 and out[end_i - 1] == ")":
                     inner_blk = out[i + 1 : end_i - 1].strip()
                     if _INLINE_BLOCK_START_RE.match(inner_blk) and (";" in inner_blk or chr(10) in inner_blk):
-                        if re.match(r"\Aby", inner_blk):
+                        if re.match(r"\Aby\b", inner_blk):
                             inner_blk = re.sub(r"\Aby\s+", "", inner_blk, count=1)
                         norm_blk = chr(10).join(ln.lstrip() for ln in inner_blk.splitlines())
                         reduced_blk = _strip_dead_bindings_core(norm_blk)
