@@ -1402,12 +1402,12 @@ namespace PG85NegDeMorganWrapCorpus
 -- 5 safe controls: non-trivial negated And, negated Or with False, negated PLift/unit-And eq-zero, and zero-context negated Or (must all ACCEPT)
 theorem clean_q1_not_and_both_nontrivial (n : Nat) [NeZero n] (_h : ¬ (n = 0 ∧ NeZero n)) : (0 : Fin n).val = 0 := rfl
 theorem clean_q2_not_or_zero_and_false (n : Nat) [NeZero n] (_h : ¬ (n = 0 ∨ False)) : (0 : Fin n).val = 0 := rfl
-theorem clean_q3_not_plift_eq_zero (n : Nat) [NeZero n] (_h : ¬ PLift (n = 0)) : (0 : Fin n).val = 0 := rfl
+theorem clean_q3_not_plift_eq_zero (n : Nat) [NeZero n] (_h : PLift (n = 0) → False) : (0 : Fin n).val = 0 := rfl
 theorem clean_q4_not_true_and_eq_zero (n : Nat) [NeZero n] (_h : ¬ (True ∧ n = 0)) : (0 : Fin n).val = 0 := rfl
 theorem clean_q5_not_or_cls_at_zero (n : Nat) (h1 : n = 0) (_h2 : ¬ (NeZero n ∨ n = 7)) : n = 0 := h1
 
 -- 7 newly reproduced negated De Morgan / wrapper bypasses: PLift, Or, unit-And, unit-Implication (must all be caught in PG85)
-theorem bad_q1_not_plift_class (n : Nat) [hn : NeZero n] (h : ¬ PLift (NeZero n)) : 2 + 2 = 5 :=
+theorem bad_q1_not_plift_class (n : Nat) [hn : NeZero n] (h : PLift (NeZero n) → False) : 2 + 2 = 5 :=
   False.elim (h (PLift.up hn))
 
 theorem bad_q2_not_or_left_class (n : Nat) [hn : NeZero n] (h : ¬ (NeZero n ∨ n = 7)) : 2 + 2 = 5 :=
@@ -1425,7 +1425,7 @@ theorem bad_q5_not_true_imp_class (n : Nat) [hn : NeZero n] (h : ¬ (True → Ne
 theorem bad_q6_not_or_neq_zero (n : Nat) [hn : NeZero n] (h : ¬ (n ≠ 0 ∨ n = 7)) : 2 + 2 = 5 :=
   False.elim (h (Or.inl hn.out))
 
-theorem bad_q7_not_plift_neq_zero (n : Nat) [hn : NeZero n] (h : ¬ PLift (n ≠ 0)) : 2 + 2 = 5 :=
+theorem bad_q7_not_plift_neq_zero (n : Nat) [hn : NeZero n] (h : PLift (n ≠ 0) → False) : 2 + 2 = 5 :=
   False.elim (h (PLift.up hn.out))
 
 end PG85NegDeMorganWrapCorpus
@@ -1458,4 +1458,4 @@ end PG85NegDeMorganWrapCorpus
   let negOk := (badCaught == 7) && (cleanFP == 0)
   if !negOk then
     throwError s!"PG85_NEG_DEMORGAN_WRAP_MISMATCH: badCaught={badCaught} cleanFP={cleanFP}"
-  IO.println s!"PG85_NEG_DEMORGAN_WRAP_JSON:\{"schema":"alplab.pg85_isolatedom_neg_demorgan_wrap.v1","neg_bad_total":7,"neg_bad_caught":{badCaught},"neg_clean_total":5,"neg_clean_fp":{cleanFP},"neg_all_ok":{negOk}}"
+  IO.println s!"PG85_NEG_DEMORGAN_WRAP_JSON:\{\"schema\":\"alplab.pg85_isolatedom_neg_demorgan_wrap.v1\",\"neg_bad_total\":7,\"neg_bad_caught\":{badCaught},\"neg_clean_total\":5,\"neg_clean_fp\":{cleanFP},\"neg_all_ok\":{negOk}}"
