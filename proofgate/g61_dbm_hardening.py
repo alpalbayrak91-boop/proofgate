@@ -263,6 +263,14 @@ def _find_depth0_assign_g61(text: str) -> int:
                 in_type_let = True
                 i += 3
                 continue
+            if (
+                text[i : i + 4] == "have"
+                and (i == 0 or not _is_ident_char(text[i - 1]))
+                and (i + 4 == n or text[i + 4].isspace() or text[i + 4] == ":")
+            ):
+                in_type_let = True
+                i += 4
+                continue
             if in_type_let and ch == ";":
                 in_type_let = False
                 i += 1
@@ -541,18 +549,31 @@ def _split_top_level_implications(goal: str) -> Tuple[List[str], str]:
     return (parts, tail) if parts else ([], tail)
 
 
+_CMP_OP_SPLIT_G61 = re.compile(r"(<=|>=|≤|≥|!=|≠|<|>|=)")
+
+
 def _split_positive_conjuncts(expr: str) -> List[str]:
     atoms: List[str] = []
     for part in re.split(r"∧|/\\", expr):
         ps = _strip_outer_parens(part)
         if not ps:
             continue
+        inner_ps, is_neg = _unwrap_negated_atom_g61(ps)
         if re.search(
-            r"¬|\bNot\b|∨|\\/|(?<!\w)Or(?!\w)|→|->|↔|<->|∀|\bforall\b|∃|\bexists\b",
-            ps,
+            r"¬|\bNot\b|∨|\\/|(?<!\w)Or(?!\w)|→|->|↔|<->|∀|\bforall\b|∃|\bexists\b|∧|/\\",
+            inner_ps,
         ):
             continue
-        atoms.append(ps)
+        if is_neg:
+            cmp_parts = _CMP_OP_SPLIT_G61.split(inner_ps)
+            if len(cmp_parts) != 3:
+                continue
+            flipped = _NEG_OP_FLIP_G61.get(cmp_parts[1].strip())
+            if flipped is None:
+                continue
+            atoms.append(f"{cmp_parts[0].strip()} {flipped} {cmp_parts[2].strip()}")
+        else:
+            atoms.append(inner_ps)
     return atoms
 
 
@@ -626,8 +647,33 @@ def _unwrap_leading_foralls(goal: str) -> Tuple[Set[str], Set[str], Set[str], st
 def _collect_let_fun_shadows_g61(expr: str) -> Set[str]:
     shadows: Set[str] = set()
     _kw_skip = {"fun", "let", "in", "match", "with", "_"}
+    _pat_kw_skip = _kw_skip | {"have", "by", "true", "false", "Prop", "Type", "Sort"}
     for m in re.finditer(rf"\blet\s+({_U_IDENT})\b", expr, re.UNICODE):
         shadows.add(m.group(1))
+    for m in re.finditer(r"\b(let|have)\s+", expr, re.UNICODE):
+        kw = m.group(1)
+        pos = m.end()
+        n_expr = len(expr)
+        if pos >= n_expr:
+            continue
+        if expr[pos] in "(⟨":
+            end_pos = _skip_balanced_group(expr, pos)
+            if end_pos > pos + 1:
+                tail = expr[end_pos:]
+                if re.match(r"^\s*(?::[^:=\n]*?)?(?::=|<-|←)", tail, re.UNICODE):
+                    inner_pat = expr[pos + 1 : end_pos - 1]
+                    pat_no_ctor = re.sub(r"\b[A-Z][A-Za-z0-9_']*(?:\.[A-Za-z0-9_']+)*\b", " ", inner_pat)
+                    for bm in re.finditer(rf"\b({_U_IDENT})\b", pat_no_ctor, re.UNICODE):
+                        cand = bm.group(1)
+                        if cand not in _pat_kw_skip and not cand[0].isupper():
+                            shadows.add(cand)
+        elif kw == "have" and expr[pos] != ":":
+            hm = re.match(rf"({_U_IDENT})\b", expr[pos:], re.UNICODE)
+            if hm:
+                cand = hm.group(1)
+                tail = expr[pos + hm.end() :]
+                if cand not in _pat_kw_skip and not cand[0].isupper() and re.match(r"^\s*(?::[^:=\n]*?)?:=", tail, re.UNICODE):
+                    shadows.add(cand)
     for m in re.finditer(r"(?:\bfun\b|λ)\s*([^=;]+?)\s*(?:=>|↦)", expr, re.UNICODE):
         header = m.group(1)
         if ":=" in header:
@@ -826,6 +872,127 @@ def _parse_linear_side(side: str) -> Optional[Tuple[Optional[str], Fraction]]:
     return None
 
 
+_AFFINE_TOK_RE_G61 = re.compile(
+    rf"\s*(?:(\d+(?:\.\d+)?)|([+\-()])|({_U_IDENT}))",
+    re.UNICODE,
+)
+
+
+def _parse_affine_linear_expr_g61(side: str) -> Optional[Tuple[Dict[str, Fraction], Fraction]]:
+    """Parses an affine expression of signed variables and constants (+, -, parens)
+    into (var_coeffs, constant_term). Returns None for non-affine syntax."""
+    s = side.strip()
+    if not s:
+        return None
+    tokens: List[Tuple[str, str]] = []
+    pos = 0
+    n_s = len(s)
+    while pos < n_s:
+        if s[pos].isspace():
+            pos += 1
+            continue
+        m = _AFFINE_TOK_RE_G61.match(s, pos)
+        if not m or m.end() == pos:
+            return None
+        if m.group(1) is not None:
+            tokens.append(("NUM", m.group(1)))
+        elif m.group(2) is not None:
+            tokens.append(("OP", m.group(2)))
+        else:
+            tokens.append(("ID", m.group(3)))
+        pos = m.end()
+    if not tokens:
+        return None
+
+    idx = 0
+
+    def _parse_expr() -> Optional[Tuple[Dict[str, Fraction], Fraction]]:
+        nonlocal idx
+        res = _parse_term()
+        if res is None:
+            return None
+        coeffs, const = res
+        while idx < len(tokens) and tokens[idx][0] == "OP" and tokens[idx][1] in {"+", "-"}:
+            op = tokens[idx][1]
+            idx += 1
+            rhs = _parse_term()
+            if rhs is None:
+                return None
+            r_coeffs, r_const = rhs
+            sign = Fraction(1) if op == "+" else Fraction(-1)
+            const += sign * r_const
+            for k_v, v_c in r_coeffs.items():
+                coeffs[k_v] = coeffs.get(k_v, Fraction(0)) + sign * v_c
+                if coeffs[k_v] == 0:
+                    del coeffs[k_v]
+        return coeffs, const
+
+    def _parse_term() -> Optional[Tuple[Dict[str, Fraction], Fraction]]:
+        nonlocal idx
+        if idx >= len(tokens):
+            return None
+        kind, val = tokens[idx]
+        if kind == "OP" and val in {"+", "-"}:
+            idx += 1
+            sub = _parse_term()
+            if sub is None:
+                return None
+            sc, scon = sub
+            if val == "-":
+                return ({k_v: -v_c for k_v, v_c in sc.items()}, -scon)
+            return sc, scon
+        if kind == "OP" and val == "(":
+            idx += 1
+            sub = _parse_expr()
+            if sub is None or idx >= len(tokens) or tokens[idx] != ("OP", ")"):
+                return None
+            idx += 1
+            return sub
+        if kind == "NUM":
+            idx += 1
+            return {}, Fraction(val)
+        if kind == "ID":
+            idx += 1
+            return {val: Fraction(1)}, Fraction(0)
+        return None
+
+    parsed = _parse_expr()
+    if parsed is None or idx != len(tokens):
+        return None
+    return parsed
+
+
+_NEG_OP_FLIP_G61: Dict[str, str] = {
+    "<=": ">",
+    "≤": ">",
+    "<": ">=",
+    ">=": "<",
+    "≥": "<",
+    ">": "<=",
+    "=": "!=",
+    "!=": "=",
+    "≠": "=",
+}
+
+
+def _unwrap_negated_atom_g61(atom: str) -> Tuple[str, bool]:
+    """Strips leading logical negation ('¬' / 'Not') around a comparison atom."""
+    cur = _strip_outer_parens(atom)
+    negated = False
+    while True:
+        if cur.startswith("¬"):
+            negated = not negated
+            cur = _strip_outer_parens(cur[1:].strip())
+            continue
+        m_not = re.match(r"^Not(?=[\s(])", cur)
+        if m_not:
+            negated = not negated
+            cur = _strip_outer_parens(cur[m_not.end() :].strip())
+            continue
+        break
+    return cur, negated
+
+
 def detect_exact_int_dbm_vacuity_g61(
     positive_atoms: Sequence[str],
     nat_vars: Set[str],
@@ -855,21 +1022,59 @@ def detect_exact_int_dbm_vacuity_g61(
     op_split = re.compile(r"(<=|>=|≤|≥|!=|≠|<|>|=)")
     expanded_pairs: List[Tuple[str, str, str, str]] = []
     for atom in positive_atoms:
-        parts = op_split.split(atom)
+        inner_atom, is_negated = _unwrap_negated_atom_g61(atom)
+        parts = op_split.split(inner_atom)
         if len(parts) < 3 or len(parts) % 2 == 0:
             continue
-        for k in range((len(parts) - 1) // 2):
-            expanded_pairs.append((atom, parts[2 * k].strip(), parts[2 * k + 1].strip(), parts[2 * k + 2].strip()))
+        if is_negated:
+            if len(parts) != 3:
+                continue
+            flipped = _NEG_OP_FLIP_G61.get(parts[1].strip())
+            if flipped is None:
+                continue
+            expanded_pairs.append((atom, parts[0].strip(), flipped, parts[2].strip()))
+        else:
+            for k in range((len(parts) - 1) // 2):
+                expanded_pairs.append((atom, parts[2 * k].strip(), parts[2 * k + 1].strip(), parts[2 * k + 2].strip()))
     for atom, lhs_s, op, rhs_s in expanded_pairs:
-        lp = _parse_linear_side(lhs_s)
-        rp = _parse_linear_side(rhs_s)
-        if lp is None or rp is None:
+        la = _parse_affine_linear_expr_g61(lhs_s)
+        ra = _parse_affine_linear_expr_g61(rhs_s)
+        if la is None or ra is None:
             continue
-        lv, lc = lp
-        rv, rc = rp
-        u = lv if lv is not None else ZERO
-        v = rv if rv is not None else ZERO
-        diff_c = rc - lc
+        l_vars, l_const = la
+        r_vars, r_const = ra
+        # On Nat, subtraction is truncated; avoid interpreting negative variable
+        # coefficients (e.g. 'n - m >= 0') as exact integer subtraction.
+        if any(c < 0 for c in l_vars.values()) or any(c < 0 for c in r_vars.values()):
+            if any(var_name in nat_vars for var_name in (set(l_vars) | set(r_vars))):
+                continue
+        diff_vars: Dict[str, Fraction] = dict(l_vars)
+        for k_v, v_c in r_vars.items():
+            diff_vars[k_v] = diff_vars.get(k_v, Fraction(0)) - v_c
+            if diff_vars[k_v] == 0:
+                del diff_vars[k_v]
+        diff_c = r_const - l_const
+        if len(diff_vars) == 0:
+            u, v = ZERO, ZERO
+        elif len(diff_vars) == 1:
+            only_v, only_c = next(iter(diff_vars.items()))
+            if only_c == 1:
+                u, v = only_v, ZERO
+            elif only_c == -1:
+                u, v = ZERO, only_v
+            else:
+                continue
+        elif len(diff_vars) == 2:
+            items = list(diff_vars.items())
+            (v1, c1), (v2, c2) = items[0], items[1]
+            if c1 == 1 and c2 == -1:
+                u, v = v1, v2
+            elif c1 == -1 and c2 == 1:
+                u, v = v2, v1
+            else:
+                continue
+        else:
+            continue
 
         if op in {"!=", "≠"}:
             nodes.add(u)
