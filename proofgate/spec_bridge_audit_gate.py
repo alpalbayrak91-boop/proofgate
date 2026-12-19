@@ -34,7 +34,7 @@ except ImportError:
 SPEC_BRIDGE_RULE_ID: str = "PG-SPECBRIDGE-01"
 SPEC_BRIDGE_VIOLATION_CODE: str = "REJECT_SPEC_BRIDGE_ORPHAN_PROXY"
 SPEC_BRIDGE_STATUS_ORPHAN: str = "YETIM_HESAP_VEKILI"
-SPEC_BRIDGE_VERSION: str = "2.3.0-b1b6-residual4-hardened"
+SPEC_BRIDGE_VERSION: str = "2.4.0-b1b6-residual5-hardened"
 
 _DECL_BOUNDARY_RE = re.compile(
     r"(?m)^\s*(?:@\[[^\]]*\]\s*)*"
@@ -57,7 +57,7 @@ _THM_HEADER_RE = re.compile(
 _DECIDE_OR_RFL_RE = re.compile(
     r"(?<![A-Za-z0-9_'])(?:decide|native_decide|bv_decide|Lean\.ofReduceBool|"
     r"Lean\.ofReduceNat|Lean\.trustCompiler|rfl|Eq\.refl|decide_eq_true|"
-    r"of_decide_eq_true|decide_eq_false|of_decide_eq_false)(?![A-Za-z0-9_'])"
+    r"of_decide_eq_true|decide_eq_false|of_decide_eq_false|decide_cbv)(?![A-Za-z0-9_'])"
 )
 _TRIVIAL_TACTIC_RE = re.compile(r"(?<![A-Za-z0-9_'])trivial(?![A-Za-z0-9_'])")
 _BOOL_EQ_SIG_RE = re.compile(r"=\s*(?:true|false|Bool\.true|Bool\.false)(?![A-Za-z0-9_'])")
@@ -71,7 +71,7 @@ _TRIVIAL_GOAL_RE = re.compile(
     r"\A(?:True|PUnit|Unit|\(\s*\)|PUnit\.unit|Unit\.unit|(?P<lhs>[A-Za-z0-9_.']+)\s*=\s*(?P=lhs))\Z"
 )
 _SIMP_REDUCE_TACTIC_RE = re.compile(
-    r"(?<![A-Za-z0-9_'])(?:simp|dsimp|simpa|norm_num|whnf|reduce)(?![A-Za-z0-9_'])"
+    r"(?<![A-Za-z0-9_'])(?:simp|simp_all|dsimp|simpa|norm_num|whnf|reduce|aesop|grind)(?![A-Za-z0-9_'])"
 )
 _INSTANCE_HEADER_RE = re.compile(
     r"(?m)^\s*(?:@\[[^\]]*\]\s*)*"
@@ -84,8 +84,10 @@ _OPAQUE_HEADER_RE = re.compile(
     r"opaque\s+(?P<name>[A-Za-z_][A-Za-z0-9_.']*)\b"
 )
 _LAMBDA_FUN_OPEN_RE = re.compile(
-    r"\(\s*(?:fun|λ)\s+(?:(?P<var>[A-Za-z_][A-Za-z0-9_']*)|\(\s*(?P<tvar>[A-Za-z_][A-Za-z0-9_']*)\s*:[^)]*\))\s*(?:=>|↦)"
+    r"\(\s*(?:fun|λ)\s+(?P<params>(?:(?:[A-Za-z_][A-Za-z0-9_']*|[\(][^\)]*[\)])\s+)+)(?:=>|↦)"
 )
+_PAIR_CTOR_RE = re.compile(r"\A(?:And\.intro|Prod\.mk|PProd\.mk)\b")
+_INLINE_BLOCK_START_RE = re.compile(r"\A(?:by\b|(?:let|have|obtain)\b)")
 _PREFIX_PAIR_PROJ_RE = re.compile(
     r"(?<![A-Za-z0-9_'])(?:And\.(?P<and_side>left|right)|Prod\.(?P<prod_side>fst|snd))(?![A-Za-z0-9_'])"
 )
@@ -602,8 +604,8 @@ def _binding_rhs_text(chunk: str) -> str:
     return chunk
 
 
-def _strip_dead_bindings(body: str) -> str:
-    """Remove wildcard, destructuring-wildcard, `clear`-only, shadowed, and chained dead bindings."""
+def _strip_dead_bindings_core(body: str) -> str:
+    """Core dead-binding stripper on tactic/statement chunks without term-arg recursion."""
     chunks = _split_body_chunks(body)
     classified: List[Tuple[Optional[Tuple[str, ...]], str]] = []
     for ch in chunks:
@@ -666,8 +668,12 @@ def _strip_dead_bindings(body: str) -> str:
                 changed = True
         classified = next_list
 
-    cleaned = chr(10).join(ch for vars_t, ch in classified if vars_t != ("__CLEAR__",))
-    return _strip_discarded_term_args(cleaned)
+    return chr(10).join(ch for vars_t, ch in classified if vars_t != ("__CLEAR__",))
+
+
+def _strip_dead_bindings(body: str) -> str:
+    """Remove wildcard, destructuring-wildcard, `clear`-only, shadowed, and chained dead bindings."""
+    return _strip_discarded_term_args(_strip_dead_bindings_core(body))
 
 
 def _skip_lean_atom(text: str, pos: int) -> int:
@@ -705,10 +711,20 @@ def _split_top_level_pair(inner: str) -> Optional[Tuple[str, str]]:
             depth = max(0, depth - 1)
         elif depth == 0 and ch == ",":
             comma_positions.append(idx)
-    if len(comma_positions) != 1:
-        return None
-    c = comma_positions[0]
-    return inner[:c].strip(), inner[c + 1 :].strip()
+    if len(comma_positions) == 1:
+        c = comma_positions[0]
+        return inner[:c].strip(), inner[c + 1 :].strip()
+    s = inner.strip()
+    cm = _PAIR_CTOR_RE.match(s)
+    if cm:
+        p1_start = cm.end()
+        p1_end = _skip_lean_atom(s, p1_start)
+        p2_end = _skip_lean_atom(s, p1_end)
+        arg1 = s[p1_start:p1_end].strip()
+        arg2 = s[p1_end:p2_end].strip()
+        if arg1 and arg2 and not s[p2_end:].strip():
+            return arg1, arg2
+    return None
 
 
 def _strip_discarded_term_args(body: str) -> str:
@@ -717,25 +733,48 @@ def _strip_discarded_term_args(body: str) -> str:
     for _ in range(32):
         prev = out
 
-        # 1. Unused-parameter lambda: (fun _ => e) arg  or  (fun unused => e) arg
+        # 1. Unused-parameter lambda (1+ params): (fun _ _ => e) a b  or  (fun a b => e) a b
         pos = 0
         while True:
             m = _LAMBDA_FUN_OPEN_RE.search(out, pos)
             if not m:
                 break
-            param = m.group("var") or m.group("tvar") or "_"
             close_pos = _skip_lean_atom(out, m.start())
             if close_pos <= m.end():
                 pos = m.end()
                 continue
             lam_body = out[m.end() : close_pos - 1]
-            unused = (param == "_") or not bool(
-                re.search(rf"(?<![A-Za-z0-9_']){re.escape(param)}(?![A-Za-z0-9_'])", lam_body)
-            )
-            if unused:
-                arg_end = _skip_lean_atom(out, close_pos)
-                end_cut = arg_end if arg_end > close_pos else close_pos
-                out = out[: m.start()] + " " + lam_body + " " + out[end_cut:]
+            raw_params = m.group("params").strip()
+            param_names: List[str] = []
+            for tok in re.findall(r"\([^)]*\)|[A-Za-z_][A-Za-z0-9_']*", raw_params):
+                if tok.startswith("("):
+                    inner_p = tok[1:-1].strip()
+                    c_idx = _find_top_level_colon(inner_p)
+                    lhs_p = inner_p[:c_idx] if c_idx != -1 else inner_p
+                    names_in_grp = re.findall(r"[A-Za-z_][A-Za-z0-9_']*", lhs_p)
+                    param_names.extend(names_in_grp or ["_"])
+                else:
+                    param_names.append(tok)
+            if not param_names:
+                pos = m.end()
+                continue
+            any_unused = False
+            kept_args: List[str] = []
+            cur_arg = close_pos
+            for pname in param_names:
+                next_arg = _skip_lean_atom(out, cur_arg)
+                arg_txt = out[cur_arg:next_arg].strip()
+                is_unused = (pname == "_") or not bool(
+                    re.search(rf"(?<![A-Za-z0-9_']){re.escape(pname)}(?![A-Za-z0-9_'])", lam_body)
+                )
+                if is_unused:
+                    any_unused = True
+                elif arg_txt:
+                    kept_args.append(arg_txt)
+                cur_arg = next_arg
+            if any_unused:
+                replacement = " " + lam_body + (" " + " ".join(kept_args) if kept_args else "") + " "
+                out = out[: m.start()] + replacement + out[cur_arg:]
                 pos = m.start()
             else:
                 pos = m.end()
@@ -804,6 +843,23 @@ def _strip_discarded_term_args(body: str) -> str:
                 pos = m.start()
             else:
                 pos = m.end()
+
+        # 6. Parenthesized inline blocks: (let _ := p; e), (have h := p; e), (by have _ := p; ...)
+        i = 0
+        while i < len(out):
+            if out[i] == "(":
+                end_i = _skip_lean_atom(out, i)
+                if end_i > i + 2 and out[end_i - 1] == ")":
+                    inner_blk = out[i + 1 : end_i - 1].strip()
+                    if _INLINE_BLOCK_START_RE.match(inner_blk) and (";" in inner_blk or chr(10) in inner_blk):
+                        if re.match(r"\Aby\b", inner_blk):
+                            inner_blk = re.sub(r"\Aby\s+", "", inner_blk, count=1)
+                        norm_blk = chr(10).join(ln.lstrip() for ln in inner_blk.splitlines())
+                        reduced_blk = _strip_dead_bindings_core(norm_blk)
+                        if reduced_blk.strip() != norm_blk.strip():
+                            out = out[:i] + " ( " + reduced_blk + " ) " + out[end_i:]
+                            continue
+            i += 1
 
         if out == prev:
             break
@@ -955,7 +1011,7 @@ def audit_spec_bridge(
         if not any(pat.search(d["sig"]) for pat in bool_patterns.values()):
             continue
         t_axioms = ax_map.get(d["name"], set()) | ax_map.get(d["short_name"], set())
-        if _DECIDE_OR_RFL_RE.search(d["body"]) or (_TRIVIAL_TACTIC_RE.search(d["body"]) and _BOOL_EQ_SIG_RE.search(d["sig"])) or bool(t_axioms & _REDUCE_BOOL_AXIOMS):
+        if _DECIDE_OR_RFL_RE.search(d["body"]) or ((_TRIVIAL_TACTIC_RE.search(d["body"]) or _SIMP_REDUCE_TACTIC_RE.search(d["body"])) and _BOOL_EQ_SIG_RE.search(d["sig"])) or bool(t_axioms & _REDUCE_BOOL_AXIOMS):
             theorems.append(
                 {
                     "name": d["name"],
@@ -1055,7 +1111,7 @@ def audit_spec_bridge(
         matched_defs = sig_bool_refs[name]
         if not matched_defs:
             continue
-        uses_syntax = bool(_DECIDE_OR_RFL_RE.search(t["body"])) or bool(_TRIVIAL_TACTIC_RE.search(t["body"]) and _BOOL_EQ_SIG_RE.search(t["sig"])) or (bool(_SIMP_REDUCE_TACTIC_RE.search(t["body"])) and any(bool_patterns[d].search(t["body"]) for d in matched_defs))
+        uses_syntax = bool(_DECIDE_OR_RFL_RE.search(t["body"])) or bool(_TRIVIAL_TACTIC_RE.search(t["body"]) and _BOOL_EQ_SIG_RE.search(t["sig"])) or (bool(_SIMP_REDUCE_TACTIC_RE.search(t["body"])) and (bool(_BOOL_EQ_SIG_RE.search(t["sig"])) or any(bool_patterns[d].search(t["body"]) for d in matched_defs)))
         t_axioms = ax_map.get(name, set()) | ax_map.get(t["short_name"], set())
         uses_ax = bool(t_axioms & _REDUCE_BOOL_AXIOMS)
         if not (uses_syntax or uses_ax):
