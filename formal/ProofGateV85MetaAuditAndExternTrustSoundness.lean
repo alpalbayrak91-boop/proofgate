@@ -512,8 +512,27 @@ partial def extractCsPG85 (roles : List (FVarId × BinderRole)) : Nat → Expr �
           let innerCodW ← whnfAll innerCod
           if innerCodW.isConstOf ``False || innerCodW.isConstOf ``Empty then
             return (← extractCsPG85 roles fuel innerD)
+          let innerDW ← whnfAll innerD
+          if innerDW.isConstOf ``True || innerDW.isConstOf ``Unit || innerDW.isConstOf ``PUnit then
+            return (← extractCsPG85 roles fuel (mkForall `_ .default innerCod (Expr.const ``False [])))
           return []
-        | _ => return []
+        | _ =>
+          let dFn := dW.getAppFn
+          let dArgs := dW.getAppArgs
+          if (dFn.isConstOf ``PLift || dFn.isConstOf ``ULift) && dArgs.size == 1 then
+            return (← extractCsPG85 roles fuel (mkForall `_ .default dArgs[0]! (Expr.const ``False [])))
+          if dFn.isConstOf ``Or && dArgs.size == 2 then
+            let c1 ← extractCsPG85 roles fuel (mkForall `_ .default dArgs[0]! (Expr.const ``False []))
+            let c2 ← extractCsPG85 roles fuel (mkForall `_ .default dArgs[1]! (Expr.const ``False []))
+            return c1 ++ c2
+          if (dFn.isConstOf ``And || dFn.isConstOf ``PProd || dFn.isConstOf ``Prod) && dArgs.size == 2 then
+            let lW ← whnfAll dArgs[0]!
+            let rW ← whnfAll dArgs[1]!
+            if lW.isConstOf ``True || lW.isConstOf ``Unit || lW.isConstOf ``PUnit then
+              return (← extractCsPG85 roles fuel (mkForall `_ .default dArgs[1]! (Expr.const ``False [])))
+            if rW.isConstOf ``True || rW.isConstOf ``Unit || rW.isConstOf ``PUnit then
+              return (← extractCsPG85 roles fuel (mkForall `_ .default dArgs[0]! (Expr.const ``False [])))
+          return []
       else
         let dW ← whnfAll d
         if dW.isConstOf ``True || dW.isConstOf ``Unit || dW.isConstOf ``PUnit then
@@ -601,17 +620,38 @@ def extractNegatedClassHeads (env : Environment) (fuel : Nat) (dom : Expr) : Met
     | .forallE _ d cod _ =>
       let codW ← whnfAll cod
       if codW.isConstOf ``False || codW.isConstOf ``Empty then
-        match (← getClassHeadName env d) with
-        | some clsNm => return [(clsNm, d)]
-        | none =>
-          let dW ← whnfAll d
-          match dW with
-          | .forallE _ innerD innerCod _ =>
-            let innerCodW ← whnfAll innerCod
-            if innerCodW.isConstOf ``False || innerCodW.isConstOf ``Empty then
-              return (← extractNegatedClassHeads env fuel innerD)
+        let dW ← whnfAll d
+        match dW with
+        | .forallE _ innerD innerCod _ =>
+          let innerCodW ← whnfAll innerCod
+          if innerCodW.isConstOf ``False || innerCodW.isConstOf ``Empty then
+            return (← extractNegatedClassHeads env fuel innerD)
+          let innerDW ← whnfAll innerD
+          if innerDW.isConstOf ``True || innerDW.isConstOf ``Unit || innerDW.isConstOf ``PUnit then
+            return (← extractNegatedClassHeads env fuel (mkForall `_ .default innerCod (Expr.const ``False [])))
+          match (← getClassHeadName env d) with
+          | some clsNm => return [(clsNm, d)]
+          | none => return []
+        | _ =>
+          match (← getClassHeadName env d) with
+          | some clsNm => return [(clsNm, d)]
+          | none =>
+            let dFn := dW.getAppFn
+            let dArgs := dW.getAppArgs
+            if (dFn.isConstOf ``PLift || dFn.isConstOf ``ULift) && dArgs.size == 1 then
+              return (← extractNegatedClassHeads env fuel (mkForall `_ .default dArgs[0]! (Expr.const ``False [])))
+            if dFn.isConstOf ``Or && dArgs.size == 2 then
+              let c1 ← extractNegatedClassHeads env fuel (mkForall `_ .default dArgs[0]! (Expr.const ``False []))
+              let c2 ← extractNegatedClassHeads env fuel (mkForall `_ .default dArgs[1]! (Expr.const ``False []))
+              return c1 ++ c2
+            if (dFn.isConstOf ``And || dFn.isConstOf ``PProd || dFn.isConstOf ``Prod) && dArgs.size == 2 then
+              let lW ← whnfAll dArgs[0]!
+              let rW ← whnfAll dArgs[1]!
+              if lW.isConstOf ``True || lW.isConstOf ``Unit || lW.isConstOf ``PUnit then
+                return (← extractNegatedClassHeads env fuel (mkForall `_ .default dArgs[1]! (Expr.const ``False [])))
+              if rW.isConstOf ``True || rW.isConstOf ``Unit || rW.isConstOf ``PUnit then
+                return (← extractNegatedClassHeads env fuel (mkForall `_ .default dArgs[0]! (Expr.const ``False [])))
             return []
-          | _ => return []
       else
         let dW ← whnfAll d
         if dW.isConstOf ``True || dW.isConstOf ``Unit || dW.isConstOf ``PUnit then
@@ -1358,3 +1398,66 @@ end PG85AppPolarityExistsWrapCorpus
   if !appOk then
     throwError s!"PG85_APP_POLARITY_EXISTS_WRAP_MISMATCH: badCaught={badCaught} cleanFP={cleanFP}"
   IO.println s!"PG85_APP_POLARITY_EXISTS_WRAP_JSON:\{\"schema\":\"alplab.pg85_isolatedom_app_polarity_exists_wrap.v1\",\"app_bad_total\":6,\"app_bad_caught\":{badCaught},\"app_clean_total\":8,\"app_clean_fp\":{cleanFP},\"app_all_ok\":{appOk}}"
+
+namespace PG85NegDeMorganWrapCorpus
+
+-- 5 safe controls: non-trivial negated And, negated Or with False, negated PLift/unit-And eq-zero, and zero-context negated Or (must all ACCEPT)
+theorem clean_q1_not_and_both_nontrivial (n : Nat) [NeZero n] (_h : ¬ (n = 0 ∧ NeZero n)) : (0 : Fin n).val = 0 := rfl
+theorem clean_q2_not_or_zero_and_false (n : Nat) [NeZero n] (_h : ¬ (n = 0 ∨ False)) : (0 : Fin n).val = 0 := rfl
+theorem clean_q3_not_plift_eq_zero (n : Nat) [NeZero n] (_h : PLift (n = 0) → False) : (0 : Fin n).val = 0 := rfl
+theorem clean_q4_not_true_and_eq_zero (n : Nat) [NeZero n] (_h : ¬ (True ∧ n = 0)) : (0 : Fin n).val = 0 := rfl
+theorem clean_q5_not_or_cls_at_zero (n : Nat) (h1 : n = 0) (_h2 : ¬ (NeZero n ∨ n = 7)) : n = 0 := h1
+
+-- 7 newly reproduced negated De Morgan / wrapper bypasses: PLift, Or, unit-And, unit-Implication (must all be caught in PG85)
+theorem bad_q1_not_plift_class (n : Nat) [hn : NeZero n] (h : PLift (NeZero n) → False) : 2 + 2 = 5 :=
+  False.elim (h (PLift.up hn))
+
+theorem bad_q2_not_or_left_class (n : Nat) [hn : NeZero n] (h : ¬ (NeZero n ∨ n = 7)) : 2 + 2 = 5 :=
+  False.elim (h (Or.inl hn))
+
+theorem bad_q3_not_or_right_class (n : Nat) [hn : NeZero n] (h : ¬ (n = 7 ∨ NeZero n)) : 2 + 2 = 5 :=
+  False.elim (h (Or.inr hn))
+
+theorem bad_q4_not_true_and_class (n : Nat) [hn : NeZero n] (h : ¬ (True ∧ NeZero n)) : 2 + 2 = 5 :=
+  False.elim (h ⟨trivial, hn⟩)
+
+theorem bad_q5_not_true_imp_class (n : Nat) [hn : NeZero n] (h : ¬ (True → NeZero n)) : 2 + 2 = 5 :=
+  False.elim (h (fun _ => hn))
+
+theorem bad_q6_not_or_neq_zero (n : Nat) [hn : NeZero n] (h : ¬ (n ≠ 0 ∨ n = 7)) : 2 + 2 = 5 :=
+  False.elim (h (Or.inl hn.out))
+
+theorem bad_q7_not_plift_neq_zero (n : Nat) [hn : NeZero n] (h : PLift (n ≠ 0) → False) : 2 + 2 = 5 :=
+  False.elim (h (PLift.up hn.out))
+
+end PG85NegDeMorganWrapCorpus
+
+#eval show CommandElabM Unit from do
+  let negBad : List Name := [
+    `PG85NegDeMorganWrapCorpus.bad_q1_not_plift_class,
+    `PG85NegDeMorganWrapCorpus.bad_q2_not_or_left_class,
+    `PG85NegDeMorganWrapCorpus.bad_q3_not_or_right_class,
+    `PG85NegDeMorganWrapCorpus.bad_q4_not_true_and_class,
+    `PG85NegDeMorganWrapCorpus.bad_q5_not_true_imp_class,
+    `PG85NegDeMorganWrapCorpus.bad_q6_not_or_neq_zero,
+    `PG85NegDeMorganWrapCorpus.bad_q7_not_plift_neq_zero
+  ]
+  let negClean : List Name := [
+    `PG85NegDeMorganWrapCorpus.clean_q1_not_and_both_nontrivial,
+    `PG85NegDeMorganWrapCorpus.clean_q2_not_or_zero_and_false,
+    `PG85NegDeMorganWrapCorpus.clean_q3_not_plift_eq_zero,
+    `PG85NegDeMorganWrapCorpus.clean_q4_not_true_and_eq_zero,
+    `PG85NegDeMorganWrapCorpus.clean_q5_not_or_cls_at_zero
+  ]
+  let mut badCaught := 0
+  let mut cleanFP := 0
+  for nm in negBad do
+    let f85 ← liftTermElabM (PG85UnifiedAudit.auditDeclPG85 8 nm)
+    if !f85.isEmpty then badCaught := badCaught + 1
+  for nm in negClean do
+    let f85 ← liftTermElabM (PG85UnifiedAudit.auditDeclPG85 8 nm)
+    if !f85.isEmpty then cleanFP := cleanFP + 1
+  let negOk := (badCaught == 7) && (cleanFP == 0)
+  if !negOk then
+    throwError s!"PG85_NEG_DEMORGAN_WRAP_MISMATCH: badCaught={badCaught} cleanFP={cleanFP}"
+  IO.println s!"PG85_NEG_DEMORGAN_WRAP_JSON:\{\"schema\":\"alplab.pg85_isolatedom_neg_demorgan_wrap.v1\",\"neg_bad_total\":7,\"neg_bad_caught\":{badCaught},\"neg_clean_total\":5,\"neg_clean_fp\":{cleanFP},\"neg_all_ok\":{negOk}}"
