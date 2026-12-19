@@ -58,7 +58,7 @@ class TestStrictOleanPolicyK9K12Unit(unittest.TestCase):
                     StrictOleanAuditPolicyV2(trusted_olean_roots=(bad_root,))
 
     def test_policy_version_bumped_to_v230(self) -> None:
-        self.assertEqual(POLICY_VERSION, "2.3.0-k1k12-hardened")
+        self.assertEqual(POLICY_VERSION, "2.4.0-k1k15-hardened")
 
     def test_static_kural3_spdx_and_zero_raw_assert(self) -> None:
         txt = pathlib.Path(__file__).read_text(encoding="utf-8")

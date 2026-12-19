@@ -36,7 +36,7 @@ import subprocess
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
-POLICY_VERSION: str = "2.3.0-k1k12-hardened"
+POLICY_VERSION: str = "2.4.0-k1k15-hardened"
 
 ALLOWED_STANDARD_AXIOMS: frozenset[str] = frozenset({
     "propext",
@@ -818,6 +818,82 @@ def audit_and_seal_olean_project(
             "findings": [{"code": "REJECT_LEAN_TOOLCHAIN_MISSING", "message": "lean binary not found"}],
         }
 
+    def _is_within_proj(candidate: pathlib.Path) -> bool:
+        try:
+            resolved = candidate.resolve(strict=False)
+            resolved.relative_to(proj)
+            return True
+        except ValueError:
+            return False
+
+    project_candidates = sorted(
+        p for p in proj.rglob("*")
+        if ".lake" not in p.parts and p.suffix in (".lean", ".olean") and not p.name.startswith("PgRunner")
+    )
+    symlink_escapes = [
+        str(p.relative_to(proj))
+        for p in project_candidates
+        if p.is_symlink() or not _is_within_proj(p)
+    ]
+    if symlink_escapes:
+        return {
+            "verdict": "REJECT",
+            "passed": False,
+            "primary_code": "REJECT_SYMLINK_ESCAPE_IN_PROJECT",
+            "violations": ["REJECT_SYMLINK_ESCAPE_IN_PROJECT"],
+            "target_module": target_module,
+            "policy_version": POLICY_VERSION,
+            "sealed": False,
+            "merkle_root_sha256": None,
+            "olean_artifacts": [],
+            "findings": [
+                {
+                    "code": "REJECT_SYMLINK_ESCAPE_IN_PROJECT",
+                    "kind": "SYMLINK_ESCAPE_IN_PROJECT",
+                    "decl": target_module,
+                    "detail": f"symlink or out-of-project artifacts detected: {symlink_escapes}",
+                    "message": f"Refusing symlink or out-of-project Lean/.olean artifacts in project scope: {symlink_escapes}",
+                    "line": 1,
+                    "col": 1,
+                }
+            ],
+        }
+
+    if compile_sources:
+        source_stems = {
+            p.relative_to(proj).with_suffix("")
+            for p in project_candidates
+            if p.suffix == ".lean"
+        }
+        rogue_oleans = sorted(
+            str(p.relative_to(proj))
+            for p in project_candidates
+            if p.suffix == ".olean" and p.relative_to(proj).with_suffix("") not in source_stems
+        )
+        if rogue_oleans:
+            return {
+                "verdict": "REJECT",
+                "passed": False,
+                "primary_code": "REJECT_PREEXISTING_ROGUE_OLEAN_IN_PROJECT",
+                "violations": ["REJECT_PREEXISTING_ROGUE_OLEAN_IN_PROJECT"],
+                "target_module": target_module,
+                "policy_version": POLICY_VERSION,
+                "sealed": False,
+                "merkle_root_sha256": None,
+                "olean_artifacts": [],
+                "findings": [
+                    {
+                        "code": "REJECT_PREEXISTING_ROGUE_OLEAN_IN_PROJECT",
+                        "kind": "PREEXISTING_ROGUE_OLEAN_IN_PROJECT",
+                        "decl": target_module,
+                        "detail": f"pre-existing .olean without .lean source in compile_sources=True mode: {rogue_oleans}",
+                        "message": f"Refusing pre-existing sourceless .olean artifacts in compile mode: {rogue_oleans}",
+                        "line": 1,
+                        "col": 1,
+                    }
+                ],
+            }
+
     with tempfile.TemporaryDirectory(prefix="pg_strict_olean_seal_") as td:
         lib_dir = pathlib.Path(td)
         lib_lean = lib_dir / "PgStrictAuditLibV2.lean"
@@ -998,6 +1074,24 @@ def audit_and_seal_olean_project(
                         "decl": target_module,
                         "detail": f"unaudited .olean modules in project seal scope: {unaudited}",
                         "message": f"Refusing to seal unaudited .olean modules not in target audit closure: {unaudited}",
+                        "line": 1,
+                        "col": 1,
+                    }
+                ]
+                return payload
+            missing_from_seal = sorted(m for m in audited_set if m not in compiled_by_mod)
+            if missing_from_seal:
+                payload["verdict"] = "REJECT"
+                payload["passed"] = False
+                payload["primary_code"] = "REJECT_MISSING_AUDITED_OLEAN_IN_SEAL_SCOPE"
+                payload["violations"] = ["REJECT_MISSING_AUDITED_OLEAN_IN_SEAL_SCOPE"]
+                payload["findings"] = [
+                    {
+                        "code": "REJECT_MISSING_AUDITED_OLEAN_IN_SEAL_SCOPE",
+                        "kind": "MISSING_AUDITED_OLEAN_IN_SEAL_SCOPE",
+                        "decl": target_module,
+                        "detail": f"audited .olean modules missing from project seal scope: {missing_from_seal}",
+                        "message": f"Refusing partial Merkle seal: audited modules not present in project .olean seal scope: {missing_from_seal}",
                         "line": 1,
                         "col": 1,
                     }
