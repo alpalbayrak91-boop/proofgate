@@ -36,7 +36,7 @@ class TestProofGateV85IsolateDomPosConnNonemptyWrap(unittest.TestCase):
             "isPosConn",
             "PG85PosConnAndNonemptyWrapCorpus",
             "bad_r1_and_neg_cls",
-            "bad_r2_and_cls_neg",
+            "bad_r2_or_neg_cls",
             "bad_r3_and_eq_pin",
             "bad_r4_plift_neg_cls",
             "bad_r5_nonempty_neg_hyp",
