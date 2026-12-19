@@ -521,28 +521,63 @@ def instantiateForallPrefix : Expr → List Expr → Expr
   | .forallE _ _ body _, a :: rest => instantiateForallPrefix (body.instantiate1 a) rest
   | ty, _ :: _ => ty
 
+def extractNegatedClassHead (env : Environment) (dom : Expr) : MetaM (Option (Name × Expr)) := do
+  let domW ← whnfAll dom
+  match domW with
+  | .forallE _ d cod _ =>
+    let codW ← whnfAll cod
+    if codW.isConstOf ``False || codW.isConstOf ``Empty then
+      match (← getClassHeadName env d) with
+      | some clsNm => return some (clsNm, d)
+      | none => return none
+    else return none
+  | _ => return none
+
+def checkNegatedClassConflict (env : Environment) (targets : List Expr) (cand : Expr)
+    : MetaM (List AuditFinding) := do
+  for t in targets do
+    if (← isDefEq t cand) then
+      match (← getClassHeadName env cand) with
+      | some clsNm => return [.rejectEqPinnedClass clsNm]
+      | none => pure ()
+  return []
+
 mutual
 
 partial def walkCtorWith (extractFn : List (FVarId × BinderRole) → Nat → Expr → MetaM (List ConstraintBinding))
     (isolateDom : Bool) (env : Environment) (roles : List (FVarId × BinderRole))
     (cs : List ConstraintBinding) (ctorClassBinders : List Expr)
     (specFuel : Nat) (ty : Expr) (headerVisited : NameSet) (acc : List AuditFinding)
+    (negClasses : List Expr := []) (inDom : Bool := false)
     : MetaM (NameSet × List AuditFinding) := do
   match ty.consumeMData with
   | .forallE n dom body bi =>
+    let domCs := if isolateDom then [] else cs
     let domCB := if isolateDom then [] else ctorClassBinders
-    let (v1, a1) ← walkExprWith extractFn isolateDom env roles cs domCB specFuel dom headerVisited acc
+    let domNeg := if isolateDom then [] else negClasses
+    let domIn := if isolateDom then true else inDom
+    let (v1, a1) ← walkExprWith extractFn isolateDom env roles domCs domCB specFuel dom headerVisited acc domNeg domIn
     let newCs ← extractFn roles 16 dom
     let cs' := newCs ++ cs
-    let found ← checkClassBindersWith applyConstraintsFixpoint env roles cs' ctorClassBinders
+    let found ← if inDom then pure [] else checkClassBindersWith applyConstraintsFixpoint env roles cs' ctorClassBinders
     let isCls := (← getClassHeadName env dom).isSome
     let cb' := if isCls then dom :: ctorClassBinders else ctorClassBinders
+    let negOpt ← if isolateDom && !inDom then extractNegatedClassHead env dom else pure none
+    let neg' := match negOpt with | some (_, dCls) => dCls :: negClasses | none => negClasses
+    let foundNeg ← if isolateDom && !inDom then
+      match negOpt with
+      | some (_, dCls) => checkNegatedClassConflict env ctorClassBinders dCls
+      | none => if isCls then checkNegatedClassConflict env negClasses dom else pure []
+    else pure []
     withLocalDecl n bi dom fun fvar =>
-      walkCtorWith extractFn isolateDom env ((fvar.fvarId!, .forallParam) :: roles) cs' cb' specFuel (body.instantiate1 fvar) v1 (a1 ++ found)
+      walkCtorWith extractFn isolateDom env ((fvar.fvarId!, .forallParam) :: roles) cs' cb' specFuel (body.instantiate1 fvar) v1 (a1 ++ found ++ foundNeg) neg' inDom
   | .letE n tyDecl val body _ =>
+    let letCs := if isolateDom then [] else cs
     let letCB := if isolateDom then [] else ctorClassBinders
-    let (v1, a1) ← walkExprWith extractFn isolateDom env roles cs letCB specFuel tyDecl headerVisited acc
-    let (v2, a2) ← walkExprWith extractFn isolateDom env roles cs letCB specFuel val v1 a1
+    let letNeg := if isolateDom then [] else negClasses
+    let letIn := if isolateDom then true else inDom
+    let (v1, a1) ← walkExprWith extractFn isolateDom env roles letCs letCB specFuel tyDecl headerVisited acc letNeg letIn
+    let (v2, a2) ← walkExprWith extractFn isolateDom env roles letCs letCB specFuel val v1 a1 letNeg letIn
     withLetDecl n tyDecl val fun fvar => do
       let roles' := (fvar.fvarId!, .letLocal) :: roles
       let valW ← whnfAll val
@@ -552,13 +587,14 @@ partial def walkCtorWith (extractFn : List (FVarId × BinderRole) → Nat → Ex
         if isOuterRole roles outerFid then
           cs' := (.fvarEq outerFid fvar) :: cs'
       | _ => pure ()
-      walkCtorWith extractFn isolateDom env roles' cs' ctorClassBinders specFuel (body.instantiate1 fvar) v2 a2
+      walkCtorWith extractFn isolateDom env roles' cs' ctorClassBinders specFuel (body.instantiate1 fvar) v2 a2 negClasses inDom
   | _ => return (headerVisited, acc)
 
 partial def expandDeclWith (extractFn : List (FVarId × BinderRole) → Nat → Expr → MetaM (List ConstraintBinding))
     (isolateDom : Bool) (env : Environment) (roles : List (FVarId × BinderRole))
     (cs : List ConstraintBinding) (classBinders : List Expr)
     (specFuel : Nat) (nm : Name) (headerVisited : NameSet) (acc : List AuditFinding)
+    (negClasses : List Expr := []) (inDom : Bool := false)
     : MetaM (NameSet × List AuditFinding) := do
   if !isLocalDecl env nm || isClassProjectionFn env nm then
     return (headerVisited, acc)
@@ -570,14 +606,14 @@ partial def expandDeclWith (extractFn : List (FVarId × BinderRole) → Nat → 
   | some (.defnInfo d) =>
     if !vCur.contains nm then
       vCur := vCur.insert nm
-      let (vt, aty) ← walkExprWith extractFn isolateDom env [] [] [] (specFuel - 1) d.type vCur aCur
+      let (vt, aty) ← walkExprWith extractFn isolateDom env [] [] [] (specFuel - 1) d.type vCur aCur [] false
       vCur := vt; aCur := aty
-    walkExprWith extractFn isolateDom env roles cs classBinders (specFuel - 1) d.value vCur aCur
+    walkExprWith extractFn isolateDom env roles cs classBinders (specFuel - 1) d.value vCur aCur negClasses inDom
   | some (.inductInfo indVal) =>
     for ctorNm in indVal.ctors do
       match env.find? ctorNm with
       | some ci =>
-        let (vN, aN) ← walkCtorWith extractFn isolateDom env roles cs classBinders (specFuel - 1) ci.type vCur aCur
+        let (vN, aN) ← walkCtorWith extractFn isolateDom env roles cs classBinders (specFuel - 1) ci.type vCur aCur negClasses inDom
         vCur := vN; aCur := aN
       | none => pure ()
     return (vCur, aCur)
@@ -587,25 +623,39 @@ partial def walkExprWith (extractFn : List (FVarId × BinderRole) → Nat → Ex
     (isolateDom : Bool) (env : Environment) (roles : List (FVarId × BinderRole))
     (cs : List ConstraintBinding) (classBinders : List Expr)
     (specFuel : Nat) (e : Expr) (headerVisited : NameSet) (acc : List AuditFinding)
+    (negClasses : List Expr := []) (inDom : Bool := false)
     : MetaM (NameSet × List AuditFinding) := do
   let eClean := e.consumeMData
   match eClean with
   | .forallE n dom body bi =>
+    let domCs := if isolateDom then [] else cs
     let domCB := if isolateDom then [] else classBinders
-    let (v1, a1) ← walkExprWith extractFn isolateDom env roles cs domCB specFuel dom headerVisited acc
+    let domNeg := if isolateDom then [] else negClasses
+    let domIn := if isolateDom then true else inDom
+    let (v1, a1) ← walkExprWith extractFn isolateDom env roles domCs domCB specFuel dom headerVisited acc domNeg domIn
     let newCs ← extractFn roles 16 dom
     let cs' := newCs ++ cs
-    let found ← checkClassBindersWith applyConstraintsFixpoint env roles cs' classBinders
+    let found ← if inDom then pure [] else checkClassBindersWith applyConstraintsFixpoint env roles cs' classBinders
     let isCls := (← getClassHeadName env dom).isSome
     let cb' := if isCls then dom :: classBinders else classBinders
+    let negOpt ← if isolateDom && !inDom then extractNegatedClassHead env dom else pure none
+    let neg' := match negOpt with | some (_, dCls) => dCls :: negClasses | none => negClasses
+    let foundNeg ← if isolateDom && !inDom then
+      match negOpt with
+      | some (_, dCls) => checkNegatedClassConflict env classBinders dCls
+      | none => if isCls then checkNegatedClassConflict env negClasses dom else pure []
+    else pure []
     withLocalDecl n bi dom fun fvar => do
       let roles' := (fvar.fvarId!, .forallParam) :: roles
-      let foundSelf ← if isCls then checkClassBindersWith applyConstraintsFixpoint env roles' cs' [dom] else pure []
-      walkExprWith extractFn isolateDom env roles' cs' cb' specFuel (body.instantiate1 fvar) v1 (a1 ++ found ++ foundSelf)
+      let foundSelf ← if !inDom && isCls then checkClassBindersWith applyConstraintsFixpoint env roles' cs' [dom] else pure []
+      walkExprWith extractFn isolateDom env roles' cs' cb' specFuel (body.instantiate1 fvar) v1 (a1 ++ found ++ foundSelf ++ foundNeg) neg' inDom
   | .letE n tyDecl val body _ =>
+    let letCs := if isolateDom then [] else cs
     let letCB := if isolateDom then [] else classBinders
-    let (v1, a1) ← walkExprWith extractFn isolateDom env roles cs letCB specFuel tyDecl headerVisited acc
-    let (v2, a2) ← walkExprWith extractFn isolateDom env roles cs letCB specFuel val v1 a1
+    let letNeg := if isolateDom then [] else negClasses
+    let letIn := if isolateDom then true else inDom
+    let (v1, a1) ← walkExprWith extractFn isolateDom env roles letCs letCB specFuel tyDecl headerVisited acc letNeg letIn
+    let (v2, a2) ← walkExprWith extractFn isolateDom env roles letCs letCB specFuel val v1 a1 letNeg letIn
     withLetDecl n tyDecl val fun fvar => do
       let roles' := (fvar.fvarId!, .letLocal) :: roles
       let valW ← whnfAll val
@@ -615,14 +665,17 @@ partial def walkExprWith (extractFn : List (FVarId × BinderRole) → Nat → Ex
         if isOuterRole roles outerFid then
           cs' := (.fvarEq outerFid fvar) :: cs'
       | _ => pure ()
-      walkExprWith extractFn isolateDom env roles' cs' classBinders specFuel (body.instantiate1 fvar) v2 a2
+      walkExprWith extractFn isolateDom env roles' cs' classBinders specFuel (body.instantiate1 fvar) v2 a2 negClasses inDom
   | .lam n dom body bi =>
+    let domCs := if isolateDom then [] else cs
     let domCB := if isolateDom then [] else classBinders
-    let (v1, a1) ← walkExprWith extractFn isolateDom env roles cs domCB specFuel dom headerVisited acc
+    let domNeg := if isolateDom then [] else negClasses
+    let domIn := if isolateDom then true else inDom
+    let (v1, a1) ← walkExprWith extractFn isolateDom env roles domCs domCB specFuel dom headerVisited acc domNeg domIn
     withLocalDecl n bi dom fun fvar =>
-      walkExprWith extractFn isolateDom env ((fvar.fvarId!, .innerLam) :: roles) cs classBinders specFuel (body.instantiate1 fvar) v1 a1
+      walkExprWith extractFn isolateDom env ((fvar.fvarId!, .innerLam) :: roles) cs classBinders specFuel (body.instantiate1 fvar) v1 a1 negClasses inDom
   | .const nm _ =>
-    expandDeclWith extractFn isolateDom env roles cs classBinders specFuel nm headerVisited acc
+    expandDeclWith extractFn isolateDom env roles cs classBinders specFuel nm headerVisited acc negClasses inDom
   | .app _ _ =>
     let fn := eClean.getAppFn
     let args := eClean.getAppArgs
@@ -636,10 +689,10 @@ partial def walkExprWith (extractFn : List (FVarId × BinderRole) → Nat → Ex
           let hnm := match fn with | .const n _ => n | _ => `whnf_local
           return (vCur, aCur ++ [.rejectSpecFuelExhausted hnm])
         else
-          let (vw, aw) ← walkExprWith extractFn isolateDom env roles cs classBinders (specFuel - 1) eHeadW vCur aCur
+          let (vw, aw) ← walkExprWith extractFn isolateDom env roles cs classBinders (specFuel - 1) eHeadW vCur aCur negClasses inDom
           vCur := vw; aCur := aw
       else
-        let (vw, aw) ← walkExprWith extractFn isolateDom env roles cs classBinders specFuel eHeadW vCur aCur
+        let (vw, aw) ← walkExprWith extractFn isolateDom env roles cs classBinders specFuel eHeadW vCur aCur negClasses inDom
         vCur := vw; aCur := aw
     else
       match fn with
@@ -658,19 +711,19 @@ partial def walkExprWith (extractFn : List (FVarId × BinderRole) → Nat → Ex
                   | some ci =>
                     let ctorTy := ci.type.instantiateLevelParams ci.levelParams lvls
                     let specTy := instantiateForallPrefix ctorTy paramVals
-                    let (vc, ac) ← walkCtorWith extractFn isolateDom env roles cs classBinders (specFuel - 1) specTy vCur aCur
+                    let (vc, ac) ← walkCtorWith extractFn isolateDom env roles cs classBinders (specFuel - 1) specTy vCur aCur negClasses inDom
                     vCur := vc; aCur := ac
                   | none => pure ()
             else
-              let (ve, ae) ← expandDeclWith extractFn isolateDom env roles cs classBinders specFuel nm vCur aCur
+              let (ve, ae) ← expandDeclWith extractFn isolateDom env roles cs classBinders specFuel nm vCur aCur negClasses inDom
               vCur := ve; aCur := ae
           | _ =>
-            let (ve, ae) ← expandDeclWith extractFn isolateDom env roles cs classBinders specFuel nm vCur aCur
+            let (ve, ae) ← expandDeclWith extractFn isolateDom env roles cs classBinders specFuel nm vCur aCur negClasses inDom
             vCur := ve; aCur := ae
         else pure ()
       | _ => pure ()
     for arg in args do
-      let (vn, an) ← walkExprWith extractFn isolateDom env roles cs classBinders specFuel arg vCur aCur
+      let (vn, an) ← walkExprWith extractFn isolateDom env roles cs classBinders specFuel arg vCur aCur negClasses inDom
       vCur := vn; aCur := an
     return (vCur, aCur)
   | _ => return (headerVisited, acc)
@@ -974,3 +1027,48 @@ end PG85FormalSoundness
   if !allOk then
     throwError s!"PG85_EVAL_MISMATCH: pg84Caught={pg84Caught} pg85Caught={pg85Caught} pg85FP={pg85FP} missed={pg85Missed} fps={pg85FPs}"
   IO.println s!"PG85_UNIFIED_AUDIT_JSON:\{\"schema\":\"alplab.pg85_unified_metam_inv10b_extern.v1\",\"lean_version\":\"{Lean.versionString}\",\"spec_fuel\":8,\"bad_total\":11,\"pg84_caught\":{pg84Caught},\"pg84_missed\":{pg84MissedCnt},\"pg84_clean_fp\":{pg84FP},\"pg85_caught\":{pg85Caught},\"pg85_clean_fp\":{pg85FP},\"formal_theorems\":17,\"actual_spend_usd\":\"0.0000 USD\",\"all_ok\":{allOk}}"
+
+namespace PG85ContraPolarityCorpus
+
+-- 4 Contravariant clean targets (must yield 0 false positives in PG85)
+theorem clean_contra_01_outer_cs (n : Nat) (h1 : n = 0) (_h2 : NeZero n → True) : n = 0 := h1
+theorem clean_contra_02_neg_nezero (n : Nat) (h1 : n = 0) (_h2 : ¬ NeZero n) : n = 0 := h1
+theorem clean_contra_03_nested_imp (n : Nat) (_h : n = 0 → NeZero n → True) : True := trivial
+theorem clean_contra_04_double_dom (n : Nat) (_h : (NeZero n → n = 0 → False) → True) : True := trivial
+
+-- 3 Contravariant class-negation bad targets (must all be caught in PG85)
+theorem bad_contra_01_nezero_imp_false (n : Nat) [hn : NeZero n] (h : NeZero n → False) : 2 + 2 = 5 :=
+  False.elim (h hn)
+
+theorem bad_contra_02_neg_nezero_before_class (n : Nat) (h : ¬ NeZero n) [hn : NeZero n] : 2 + 2 = 5 :=
+  False.elim (h hn)
+
+theorem bad_contra_03_nezero_arrow_empty (n : Nat) [hn : NeZero n] (h : NeZero n → Empty) : 2 + 2 = 5 :=
+  Empty.elim (h hn)
+
+end PG85ContraPolarityCorpus
+
+#eval show CommandElabM Unit from do
+  let contraBad : List Name := [
+    `PG85ContraPolarityCorpus.bad_contra_01_nezero_imp_false,
+    `PG85ContraPolarityCorpus.bad_contra_02_neg_nezero_before_class,
+    `PG85ContraPolarityCorpus.bad_contra_03_nezero_arrow_empty
+  ]
+  let contraClean : List Name := [
+    `PG85ContraPolarityCorpus.clean_contra_01_outer_cs,
+    `PG85ContraPolarityCorpus.clean_contra_02_neg_nezero,
+    `PG85ContraPolarityCorpus.clean_contra_03_nested_imp,
+    `PG85ContraPolarityCorpus.clean_contra_04_double_dom
+  ]
+  let mut badCaught := 0
+  let mut cleanFP := 0
+  for nm in contraBad do
+    let f85 ← liftTermElabM (PG85UnifiedAudit.auditDeclPG85 8 nm)
+    if !f85.isEmpty then badCaught := badCaught + 1
+  for nm in contraClean do
+    let f85 ← liftTermElabM (PG85UnifiedAudit.auditDeclPG85 8 nm)
+    if !f85.isEmpty then cleanFP := cleanFP + 1
+  let contraOk := (badCaught == 3) && (cleanFP == 0)
+  if !contraOk then
+    throwError s!"PG85_CONTRA_MISMATCH: badCaught={badCaught} cleanFP={cleanFP}"
+  IO.println s!"PG85_CONTRA_POLARITY_AUDIT_JSON:\{\"schema\":\"alplab.pg85_isolatedom_contra_polarity.v1\",\"contra_bad_total\":3,\"contra_bad_caught\":{badCaught},\"contra_clean_total\":4,\"contra_clean_fp\":{cleanFP},\"contra_all_ok\":{contraOk}}"
