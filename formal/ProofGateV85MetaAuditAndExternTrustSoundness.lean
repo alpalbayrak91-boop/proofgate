@@ -485,11 +485,15 @@ partial def extractCsPG85 (roles : List (FVarId × BinderRole)) : Nat → Expr �
           return []
         | .forallE _ innerD innerCod _ =>
           let innerCodW ← whnfAll innerCod
-          if codW.isConstOf ``False && innerCodW.isConstOf ``False then
+          if innerCodW.isConstOf ``False || innerCodW.isConstOf ``Empty then
             return (← extractCsPG85 roles fuel innerD)
           return []
         | _ => return []
-      else return []
+      else
+        let dW ← whnfAll d
+        if dW.isConstOf ``True || dW.isConstOf ``Unit || dW.isConstOf ``PUnit then
+          return (← extractCsPG85 roles fuel cod)
+        return []
     | _ =>
       let fn := domW.getAppFn
       let args := domW.getAppArgs
@@ -533,6 +537,45 @@ def extractNegatedClassHead (env : Environment) (dom : Expr) : MetaM (Option (Na
     else return none
   | _ => return none
 
+def extractNegatedClassHeads (env : Environment) (fuel : Nat) (dom : Expr) : MetaM (List (Name × Expr)) := do
+  match fuel with
+  | 0 => return []
+  | fuel + 1 =>
+    let domW ← whnfAll dom
+    let fn := domW.getAppFn
+    let args := domW.getAppArgs
+    if fn.isConstOf ``And && args.size == 2 then
+      let l ← extractNegatedClassHeads env fuel args[0]!
+      let r ← extractNegatedClassHeads env fuel args[1]!
+      return l ++ r
+    if fn.isConstOf ``Iff && args.size == 2 then
+      let lW ← whnfAll args[0]!
+      let rW ← whnfAll args[1]!
+      if lW.isConstOf ``True then return (← extractNegatedClassHeads env fuel args[1]!)
+      if rW.isConstOf ``True then return (← extractNegatedClassHeads env fuel args[0]!)
+      return []
+    match domW with
+    | .forallE _ d cod _ =>
+      let codW ← whnfAll cod
+      if codW.isConstOf ``False || codW.isConstOf ``Empty then
+        match (← getClassHeadName env d) with
+        | some clsNm => return [(clsNm, d)]
+        | none =>
+          let dW ← whnfAll d
+          match dW with
+          | .forallE _ innerD innerCod _ =>
+            let innerCodW ← whnfAll innerCod
+            if innerCodW.isConstOf ``False || innerCodW.isConstOf ``Empty then
+              return (← extractNegatedClassHeads env fuel innerD)
+            return []
+          | _ => return []
+      else
+        let dW ← whnfAll d
+        if dW.isConstOf ``True || dW.isConstOf ``Unit || dW.isConstOf ``PUnit then
+          return (← extractNegatedClassHeads env fuel cod)
+        return []
+    | _ => return []
+
 def checkNegatedClassConflict (env : Environment) (targets : List Expr) (cand : Expr)
     : MetaM (List AuditFinding) := do
   for t in targets do
@@ -562,12 +605,15 @@ partial def walkCtorWith (extractFn : List (FVarId × BinderRole) → Nat → Ex
     let found ← if inDom then pure [] else checkClassBindersWith applyConstraintsFixpoint env roles cs' ctorClassBinders
     let isCls := (← getClassHeadName env dom).isSome
     let cb' := if isCls then dom :: ctorClassBinders else ctorClassBinders
-    let negOpt ← if isolateDom && !inDom then extractNegatedClassHead env dom else pure none
-    let neg' := match negOpt with | some (_, dCls) => dCls :: negClasses | none => negClasses
-    let foundNeg ← if isolateDom && !inDom then
-      match negOpt with
-      | some (_, dCls) => checkNegatedClassConflict env ctorClassBinders dCls
-      | none => if isCls then checkNegatedClassConflict env negClasses dom else pure []
+    let negList ← if isolateDom && !inDom then extractNegatedClassHeads env 8 dom else pure []
+    let neg' := (negList.map Prod.snd) ++ negClasses
+    let foundNeg ← if isolateDom && !inDom then do
+      let mut out : List AuditFinding := []
+      for (_, dCls) in negList do
+        out := out ++ (← checkNegatedClassConflict env ctorClassBinders dCls)
+      if isCls then
+        out := out ++ (← checkNegatedClassConflict env negClasses dom)
+      pure out
     else pure []
     withLocalDecl n bi dom fun fvar =>
       walkCtorWith extractFn isolateDom env ((fvar.fvarId!, .forallParam) :: roles) cs' cb' specFuel (body.instantiate1 fvar) v1 (a1 ++ found ++ foundNeg) neg' inDom
@@ -638,12 +684,15 @@ partial def walkExprWith (extractFn : List (FVarId × BinderRole) → Nat → Ex
     let found ← if inDom then pure [] else checkClassBindersWith applyConstraintsFixpoint env roles cs' classBinders
     let isCls := (← getClassHeadName env dom).isSome
     let cb' := if isCls then dom :: classBinders else classBinders
-    let negOpt ← if isolateDom && !inDom then extractNegatedClassHead env dom else pure none
-    let neg' := match negOpt with | some (_, dCls) => dCls :: negClasses | none => negClasses
-    let foundNeg ← if isolateDom && !inDom then
-      match negOpt with
-      | some (_, dCls) => checkNegatedClassConflict env classBinders dCls
-      | none => if isCls then checkNegatedClassConflict env negClasses dom else pure []
+    let negList ← if isolateDom && !inDom then extractNegatedClassHeads env 8 dom else pure []
+    let neg' := (negList.map Prod.snd) ++ negClasses
+    let foundNeg ← if isolateDom && !inDom then do
+      let mut out : List AuditFinding := []
+      for (_, dCls) in negList do
+        out := out ++ (← checkNegatedClassConflict env classBinders dCls)
+      if isCls then
+        out := out ++ (← checkNegatedClassConflict env negClasses dom)
+      pure out
     else pure []
     withLocalDecl n bi dom fun fvar => do
       let roles' := (fvar.fvarId!, .forallParam) :: roles
@@ -1072,3 +1121,62 @@ end PG85ContraPolarityCorpus
   if !contraOk then
     throwError s!"PG85_CONTRA_MISMATCH: badCaught={badCaught} cleanFP={cleanFP}"
   IO.println s!"PG85_CONTRA_POLARITY_AUDIT_JSON:\{\"schema\":\"alplab.pg85_isolatedom_contra_polarity.v1\",\"contra_bad_total\":3,\"contra_bad_caught\":{badCaught},\"contra_clean_total\":4,\"contra_clean_fp\":{cleanFP},\"contra_all_ok\":{contraOk}}"
+
+namespace PG85DnegWrapMutationCorpus
+
+-- 3 additional safe mutation controls (alongside clean_contra_01..04 -> 7/7 ACCEPT)
+theorem clean_m1_imp_from_empty_zero (n : Nat) [NeZero n] (_h : (n = 0 → Empty) → True) : (0 : Fin n).val = 0 := rfl
+theorem clean_m2_and_neg_nezero_with_zero (n : Nat) (h1 : n = 0) (_h2 : True ∧ ¬ NeZero n) : n = 0 := h1
+theorem clean_m3_true_imp_ne_zero (n : Nat) [NeZero n] (_h : True → n ≠ 0) : (0 : Fin n).val = 0 := rfl
+
+-- 6 newly reproduced double-negation & wrapping bypasses (all must be caught in PG85)
+theorem bad_m1_empty_double_neg_ef (n : Nat) [hn : NeZero n] (h : (n = 0 → Empty) → False) : 2 + 2 = 5 :=
+  False.elim (h (fun h0 => False.elim (hn.out h0)))
+
+theorem bad_m2_empty_double_neg_fe (n : Nat) [hn : NeZero n] (h : (n = 0 → False) → Empty) : 2 + 2 = 5 :=
+  Empty.elim (h (fun h0 => hn.out h0))
+
+theorem bad_m4_and_neg_class (n : Nat) [hn : NeZero n] (h : True ∧ ¬ NeZero n) : 2 + 2 = 5 :=
+  False.elim (h.2 hn)
+
+theorem bad_m5_iff_neg_class (n : Nat) [hn : NeZero n] (h : (¬ NeZero n) ↔ True) : 2 + 2 = 5 :=
+  False.elim ((h.2 trivial) hn)
+
+theorem bad_m6_true_imp_eq_zero (n : Nat) [hn : NeZero n] (h : True → n = 0) : 2 + 2 = 5 :=
+  absurd (h trivial) hn.out
+
+theorem bad_m7_triple_neg_class (n : Nat) [hn : NeZero n] (h : ¬ ¬ ¬ NeZero n) : 2 + 2 = 5 :=
+  False.elim (h (fun hnn => hnn hn))
+
+end PG85DnegWrapMutationCorpus
+
+#eval show CommandElabM Unit from do
+  let mutBad : List Name := [
+    `PG85DnegWrapMutationCorpus.bad_m1_empty_double_neg_ef,
+    `PG85DnegWrapMutationCorpus.bad_m2_empty_double_neg_fe,
+    `PG85DnegWrapMutationCorpus.bad_m4_and_neg_class,
+    `PG85DnegWrapMutationCorpus.bad_m5_iff_neg_class,
+    `PG85DnegWrapMutationCorpus.bad_m6_true_imp_eq_zero,
+    `PG85DnegWrapMutationCorpus.bad_m7_triple_neg_class
+  ]
+  let mutClean : List Name := [
+    `PG85ContraPolarityCorpus.clean_contra_01_outer_cs,
+    `PG85ContraPolarityCorpus.clean_contra_02_neg_nezero,
+    `PG85ContraPolarityCorpus.clean_contra_03_nested_imp,
+    `PG85ContraPolarityCorpus.clean_contra_04_double_dom,
+    `PG85DnegWrapMutationCorpus.clean_m1_imp_from_empty_zero,
+    `PG85DnegWrapMutationCorpus.clean_m2_and_neg_nezero_with_zero,
+    `PG85DnegWrapMutationCorpus.clean_m3_true_imp_ne_zero
+  ]
+  let mut badCaught := 0
+  let mut cleanFP := 0
+  for nm in mutBad do
+    let f85 ← liftTermElabM (PG85UnifiedAudit.auditDeclPG85 8 nm)
+    if !f85.isEmpty then badCaught := badCaught + 1
+  for nm in mutClean do
+    let f85 ← liftTermElabM (PG85UnifiedAudit.auditDeclPG85 8 nm)
+    if !f85.isEmpty then cleanFP := cleanFP + 1
+  let mutOk := (badCaught == 6) && (cleanFP == 0)
+  if !mutOk then
+    throwError s!"PG85_DNEG_WRAP_MISMATCH: badCaught={badCaught} cleanFP={cleanFP}"
+  IO.println s!"PG85_DNEG_WRAP_MUTATION_JSON:\{\"schema\":\"alplab.pg85_isolatedom_dneg_wrap.v1\",\"mut_bad_total\":6,\"mut_bad_caught\":{badCaught},\"mut_clean_total\":7,\"mut_clean_fp\":{cleanFP},\"mut_all_ok\":{mutOk}}"
