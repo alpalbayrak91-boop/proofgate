@@ -3292,7 +3292,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if rep_rr.verdict == "ACCEPT" else 1
 
     if args.cmd in ("check-g77", "g77", "check-g77-v2"):
-        if (args.v2 or args.cmd == "check-g77-v2" or args.health) and args.engine == "v077":
+        if (args.v2 or args.v2_comparative_audit or args.comparative_audit or args.cmd == "check-g77-v2" or args.health) and args.engine == "v077":
             return _emit_cli_error(
                 "REJECT_G77_CONFLICTING_ENGINE_FLAGS",
                 "Conflicting G77 flags: --v2 / check-g77-v2 / --health cannot be combined with --engine v077",
@@ -3321,7 +3321,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 args.cmd == "check-g77-v2"
                 or args.engine == "v2"
                 or args.comparative_audit
-                or (args.v2 and not args.v2_comparative_audit)
+                or args.v2_comparative_audit
+                or args.v2
             )
         )
         if route_v2_engine:
