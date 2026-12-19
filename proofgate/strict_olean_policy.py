@@ -36,7 +36,7 @@ import subprocess
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
-POLICY_VERSION: str = "2.2.0-k1k8-hardened"
+POLICY_VERSION: str = "2.3.0-k1k12-hardened"
 
 ALLOWED_STANDARD_AXIOMS: frozenset[str] = frozenset({
     "propext",
@@ -105,7 +105,7 @@ def pgHasTraversalSegment (s : String) : Bool :=
   (s.splitOn "/").any (fun seg => seg == "..") || s.any (fun c => c == Char.ofNat 92)
 
 def pgHasPathPrefix (pathStr : String) (rootStr : String) : Bool :=
-  if rootStr.isEmpty || pgHasTraversalSegment pathStr || pgHasTraversalSegment rootStr then false
+  if rootStr.isEmpty || (rootStr.splitOn "/").all (fun s => s.isEmpty) || pgHasTraversalSegment pathStr || pgHasTraversalSegment rootStr then false
   else
     let normRoot := if rootStr.endsWith "/" then rootStr else rootStr ++ "/"
     pathStr.startsWith normRoot
@@ -253,11 +253,14 @@ def pgAuditModuleWithPolicyV2
   let mut seen : NameSet := {}
   let mut bad := false
   let mut scanned : Nat := 0
+  let mut targetScanned : Nat := 0
+  IO.println s!"PG_POLICY_AUDITED_MOD|{pgEscapeField (toString modName)}"
   for cName in rawConsts do
     if seen.contains cName then
       continue
     seen := seen.insert cName
     scanned := scanned + 1
+    targetScanned := targetScanned + 1
     if let some info := env.find? cName then
       match info with
       | ConstantInfo.axiomInfo _ =>
@@ -271,6 +274,9 @@ def pgAuditModuleWithPolicyV2
       if !(allowed.contains ax) then
         pgEmitViolation "TRANSITIVE_AXIOM" cName (toString ax)
         bad := true
+  if targetScanned == 0 then
+    pgEmitViolation "EMPTY_TARGET_MODULE" modName "zero_target_declarations"
+    bad := true
   if checkTransitiveImports then
     let numMods := env.header.moduleNames.size
     for i in [:numMods] do
@@ -287,6 +293,7 @@ def pgAuditModuleWithPolicyV2
           continue
         pgEmitViolation "SPOOFED_TRUSTED_PREFIX" impMod ("untrusted_olean_origin:" ++ oleanPathStr)
         bad := true
+      IO.println s!"PG_POLICY_AUDITED_MOD|{pgEscapeField (toString impMod)}"
       let impData := env.header.moduleData[i]!
       let impConsts : Array Name :=
         if checkExtraConsts then
@@ -327,13 +334,17 @@ def _validate_lean_name(name: str, *, label: str) -> str:
 
 def _validate_root_path(root: str) -> str:
     cleaned = root.strip()
+    segs = cleaned.split("/")
     if (
         not cleaned
+        or not cleaned.startswith("/")
+        or not cleaned.rstrip("/")
         or "\n" in cleaned
         or "\r" in cleaned
         or '"' in cleaned
         or "\\" in cleaned
-        or ".." in cleaned.split("/")
+        or ".." in segs
+        or "." in segs
     ):
         raise ValueError(f"Invalid trusted olean root path: {root!r}")
     return cleaned
@@ -475,6 +486,7 @@ class StrictOleanAuditParseResultV2:
     violations: Tuple[ParsedPolicyViolationV2, ...]
     errors: Tuple[str, ...]
     malformed_lines: Tuple[str, ...]
+    audited_modules: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -488,12 +500,14 @@ class StrictOleanPolicyDecisionV2:
     saw_ok_sentinel: bool
     returncode: int
     policy: StrictOleanAuditPolicyV2 = field(default=DEFAULT_STRICT_POLICY_V2)
+    audited_modules: Tuple[str, ...] = ()
 
     def to_dict(self) -> Dict[str, Any]:
         data = asdict(self)
         data["violations"] = list(self.violations)
         data["findings"] = list(self.findings)
         data["rejected_axioms"] = list(self.rejected_axioms)
+        data["audited_modules"] = list(self.audited_modules)
         data["policy"] = self.policy.to_dict()
         return data
 
@@ -534,6 +548,7 @@ def parse_strict_olean_audit_output_v2(stdout_text: str) -> StrictOleanAuditPars
     parsed_violations: List[ParsedPolicyViolationV2] = []
     errors: List[str] = []
     malformed: List[str] = []
+    audited_mods: List[str] = []
 
     for raw_line in (stdout_text or "").splitlines():
         line = raw_line.strip()
@@ -568,6 +583,18 @@ def parse_strict_olean_audit_output_v2(stdout_text: str) -> StrictOleanAuditPars
             else:
                 malformed.append(line)
             continue
+        if line.startswith("PG_POLICY_AUDITED_MOD|"):
+            parts = line.split("|")
+            if len(parts) != 2:
+                malformed.append(line)
+                continue
+            mod_name = unescape_protocol_field(parts[1].strip())
+            if mod_name:
+                if mod_name not in audited_mods:
+                    audited_mods.append(mod_name)
+            else:
+                malformed.append(line)
+            continue
         if line.startswith("PG_POLICY_ERR|"):
             parts = line.split("|")
             if len(parts) != 3:
@@ -591,6 +618,7 @@ def parse_strict_olean_audit_output_v2(stdout_text: str) -> StrictOleanAuditPars
         violations=tuple(parsed_violations),
         errors=tuple(errors),
         malformed_lines=tuple(malformed),
+        audited_modules=tuple(audited_mods),
     )
 
 
@@ -701,6 +729,8 @@ def evaluate_strict_olean_policy_v2(
         elif item.kind == "BUILTIN_INITIALIZE_DECL":
             if policy.reject_builtin_initialize:
                 _add("REJECT_BUILTIN_INITIALIZE_DECLARATION", f"Compiled .olean declaration '{item.decl_name}' registers a builtin_initialize hook ({item.detail}).", decl_name=item.decl_name)
+        elif item.kind == "EMPTY_TARGET_MODULE":
+            _add("REJECT_EMPTY_OLEAN_AUDIT", f"Target module '{item.decl_name}' contains zero declarations ({item.detail}) (fail-closed).", decl_name=item.decl_name)
         else:
             _add("REJECT_POLICY_AUDIT_ERROR", f"Unrecognized .olean policy violation kind '{item.kind}' for '{item.decl_name}' (fail-closed).", decl_name=item.decl_name)
 
@@ -727,12 +757,13 @@ def evaluate_strict_olean_policy_v2(
             verdict="REJECT", primary_code=violation_codes[0], violations=tuple(violation_codes),
             findings=tuple(findings), rejected_axioms=tuple(rejected_axioms),
             checked_const_count=parsed.checked_const_count, saw_ok_sentinel=parsed.saw_ok_sentinel,
-            returncode=returncode, policy=policy,
+            returncode=returncode, policy=policy, audited_modules=parsed.audited_modules,
         )
     return StrictOleanPolicyDecisionV2(
         verdict="ACCEPT", primary_code="STRICT_OLEAN_POLICY_ACCEPT", violations=(),
         findings=(), rejected_axioms=(), checked_const_count=parsed.checked_const_count,
         saw_ok_sentinel=parsed.saw_ok_sentinel, returncode=returncode, policy=policy,
+        audited_modules=parsed.audited_modules,
     )
 
 
@@ -886,22 +917,24 @@ def audit_and_seal_olean_project(
     for f in dec.findings:
         if isinstance(f, dict):
             f_kind = str(f.get("kind", ""))
-            f_decl = str(f.get("decl", ""))
+            f_decl = str(f.get("decl", f.get("declaration", "")))
             f_detail = str(f.get("detail", ""))
             f_code = f.get("code")
+            f_msg = str(f.get("message", ""))
         else:
             f_kind = str(getattr(f, "kind", ""))
-            f_decl = str(getattr(f, "decl", ""))
+            f_decl = str(getattr(f, "decl", getattr(f, "declaration", "")))
             f_detail = str(getattr(f, "detail", ""))
             f_code = getattr(f, "code", None)
+            f_msg = str(getattr(f, "message", ""))
         if not f_code:
-            f_code = _classify_axiom_violation(f_detail) if f_kind == "AXIOM_DECL" else f"REJECT_{f_kind}"
+            f_code = f"REJECT_{f_kind}" if f_kind else "REJECT_POLICY_AUDIT_ERROR"
         norm_findings.append({
             "code": f_code,
             "kind": f_kind,
             "decl": f_decl,
             "detail": f_detail,
-            "message": f"[{f_kind}] {f_decl}: {f_detail}",
+            "message": f_msg if f_msg else f"[{f_kind}] {f_decl}: {f_detail}",
             "line": 1,
             "col": 1,
         })
@@ -929,6 +962,48 @@ def audit_and_seal_olean_project(
         return payload
 
     if passed and seal_olean and compiled_oleans:
+        compiled_by_mod = {
+            _module_name_from_relpath(op.relative_to(proj)): op
+            for op in compiled_oleans
+        }
+        if target_module not in compiled_by_mod:
+            payload["verdict"] = "REJECT"
+            payload["passed"] = False
+            payload["primary_code"] = "REJECT_TARGET_OLEAN_MISSING_FROM_PROJECT"
+            payload["violations"] = ["REJECT_TARGET_OLEAN_MISSING_FROM_PROJECT"]
+            payload["findings"] = [
+                {
+                    "code": "REJECT_TARGET_OLEAN_MISSING_FROM_PROJECT",
+                    "kind": "TARGET_OLEAN_MISSING_FROM_PROJECT",
+                    "decl": target_module,
+                    "detail": f"target module '{target_module}' .olean missing from project directory (found: {sorted(compiled_by_mod)})",
+                    "message": f"Target module '{target_module}' .olean is missing from project directory; refusing to seal unrelated artifacts.",
+                    "line": 1,
+                    "col": 1,
+                }
+            ]
+            return payload
+        if dec.audited_modules:
+            audited_set = set(dec.audited_modules)
+            unaudited = sorted(m for m in compiled_by_mod if m not in audited_set)
+            if unaudited:
+                payload["verdict"] = "REJECT"
+                payload["passed"] = False
+                payload["primary_code"] = "REJECT_UNAUDITED_OLEAN_IN_SEAL_SCOPE"
+                payload["violations"] = ["REJECT_UNAUDITED_OLEAN_IN_SEAL_SCOPE"]
+                payload["findings"] = [
+                    {
+                        "code": "REJECT_UNAUDITED_OLEAN_IN_SEAL_SCOPE",
+                        "kind": "UNAUDITED_OLEAN_IN_SEAL_SCOPE",
+                        "decl": target_module,
+                        "detail": f"unaudited .olean modules in project seal scope: {unaudited}",
+                        "message": f"Refusing to seal unaudited .olean modules not in target audit closure: {unaudited}",
+                        "line": 1,
+                        "col": 1,
+                    }
+                ]
+                return payload
+
         from .rfc6962_olean_merkle import RFC6962MerkleTree, hash_olean_file
 
         artifacts = [
