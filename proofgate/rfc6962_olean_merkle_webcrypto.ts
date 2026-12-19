@@ -442,6 +442,12 @@ export function verifyPrimeSubgroupKey(pubkey32: Uint8Array): boolean {
   return pt !== null && !edIsIdentityPt(pt) && edIsIdentityPt(edScalarMultPt(pt, ED25519_L));
 }
 
+export function verifyPrimeSubgroupR(r32: Uint8Array): boolean {
+  if (r32.length !== 32) return false;
+  const pt = edDecodeStrictPt(r32);
+  return pt !== null && edIsIdentityPt(edScalarMultPt(pt, ED25519_L));
+}
+
 // ---------------------------------------------------------------------------
 // WebCrypto API Ed25519 Keypair, Canonical STH Signing & Verification
 // ---------------------------------------------------------------------------
@@ -537,6 +543,7 @@ export async function verifyTreeHeadWebCrypto(sth: SignedTreeHead): Promise<bool
     }
     if (sScalar >= ED25519_L) return false;
     if (!verifyPrimeSubgroupKey(pubBytes)) return false;
+    if (!verifyPrimeSubgroupR(sigBytes.subarray(0, 32))) return false;
     const pubKey = await importEd25519PublicKeyHex(sth.public_key_hex);
     const msg = canonicalSthMessage(
       sth.epoch_label,

@@ -559,7 +559,9 @@ def verify_subgroup_odd_scalar_batch(
         return False
     if use_cofactor8 is not None:
         use_cofactor_8 = use_cofactor8
-    if not items:
+    if not isinstance(items, (list, tuple)) or not items:
+        return False
+    if custom_weights is not None and not isinstance(custom_weights, (list, tuple)):
         return False
     norm = _normalize_batch_items(items)
     if norm is None:
@@ -617,6 +619,10 @@ def verify_subgroup_odd_scalar_batch(
                 msg,
                 enforce_odd_weights=enforce_odd_weights,
             )
+            if enforce_128bit_bound:
+                ok_z, z = validate_128bit_weight(z, require_odd=enforce_odd_weights)
+                if not ok_z:
+                    return False
         lhs_scalar = (lhs_scalar + z * s) % _L
         r_pts.append(r_pt)
         z_list.append(z)
@@ -943,11 +949,12 @@ class SignedTreeHead:
         )
 
     def verify_signature(self) -> bool:
-        return ed25519_verify(
-            bytes.fromhex(self.public_key_hex),
-            self.message_bytes(),
-            bytes.fromhex(self.signature_hex),
-        )
+        try:
+            pub = bytes.fromhex(self.public_key_hex)
+            sig = bytes.fromhex(self.signature_hex)
+        except (ValueError, TypeError):
+            return False
+        return ed25519_verify(pub, self.message_bytes(), sig)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -994,12 +1001,16 @@ def sign_tree_head(
 
 def verify_sth_batch(sths: Sequence[SignedTreeHead]) -> bool:
     """Batch-verify a sequence of SignedTreeHead records via OP-K4-ODD-BATCH-SUBGROUP-STREAM-MERKLE-V71."""
+    if not isinstance(sths, (list, tuple)) or not sths:
+        return False
     items: List[Tuple[bytes, bytes, bytes]] = []
     for sth in sths:
+        if not isinstance(sth, SignedTreeHead):
+            return False
         try:
             pub = bytes.fromhex(sth.public_key_hex)
             sig = bytes.fromhex(sth.signature_hex)
-        except ValueError:
+        except (ValueError, TypeError):
             return False
         items.append((pub, sth.message_bytes(), sig))
     return verify_subgroup_odd_scalar_batch(items)

@@ -439,9 +439,17 @@ def verify_merkle_batch_strict(
         return MerkleBatchResult(
             False, "INVALID_POLICY_FLAG", "Merkle policy flags must be strict booleans", 0, ""
         )
+    if not isinstance(leaves, (list, tuple)):
+        return MerkleBatchResult(
+            False, "INVALID_LEAVES_TYPE", "Leaves must be a list or tuple of bytes", 0, ""
+        )
     n = len(leaves)
     if n == 0:
         return MerkleBatchResult(False, "EMPTY_BATCH_REJECTED", "Batch cannot be empty", 0, "")
+    if not isinstance(expected_root, (bytes, bytearray)):
+        return MerkleBatchResult(
+            False, "INVALID_EXPECTED_ROOT_TYPE", "Expected root must be bytes", n, ""
+        )
     if len(expected_root) != 32:
         return MerkleBatchResult(
             False, "INVALID_ROOT_LENGTH", "Expected root must be exactly 32 bytes", n, ""
@@ -568,6 +576,36 @@ def verify_subgroup_odd_scalar_batch_hardened(
             bool(enforce_subgroup_r),
             bool(enforce_odd_weights),
             bool(enforce_128bit_bound),
+        )
+    if not isinstance(items, (list, tuple)):
+        return BatchVerifyResult(
+            False,
+            "INVALID_ITEMS_TYPE",
+            "items must be a list or tuple of (pub32, msg, sig64)",
+            0,
+            enforce_subgroup_r,
+            enforce_odd_weights,
+            enforce_128bit_bound,
+        )
+    if not isinstance(batch_nonce, (bytes, bytearray)):
+        return BatchVerifyResult(
+            False,
+            "INVALID_BATCH_NONCE_TYPE",
+            "batch_nonce must be bytes or bytearray",
+            0,
+            enforce_subgroup_r,
+            enforce_odd_weights,
+            enforce_128bit_bound,
+        )
+    if custom_weights is not None and not isinstance(custom_weights, (list, tuple)):
+        return BatchVerifyResult(
+            False,
+            "INVALID_CUSTOM_WEIGHTS_TYPE",
+            "custom_weights must be a list or tuple of strict integers",
+            0,
+            enforce_subgroup_r,
+            enforce_odd_weights,
+            enforce_128bit_bound,
         )
     n = len(items)
     if n == 0:
@@ -903,6 +941,8 @@ def verify_merkle_signed_batch(
     )
     if not m_res.accepted:
         return False, m_res.code, m_res, None
+    if not isinstance(signed_items, (list, tuple)):
+        return False, "INVALID_SIGNED_ITEMS_TYPE", m_res, None
     if len(signed_items) != len(leaves):
         return False, "MERKLE_SIGNED_COUNT_MISMATCH", m_res, None
     for leaf, item in zip(leaves, signed_items):
