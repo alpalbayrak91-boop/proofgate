@@ -800,19 +800,40 @@ async function verifySubgroupOddScalarBatch(items, options) {
     return false;
   }
   if (items.length === 0) {
-    return true;
+    return false;
   }
   const norm = normalizeBatchItems(items);
   if (norm === null) {
     return false;
   }
+  if (options !== undefined && options !== null && (typeof options !== "object" || Array.isArray(options))) {
+    return false;
+  }
   const opts = options || {};
-  const enforceOddWeights = (opts.enforceOddWeights !== undefined ? opts.enforceOddWeights : opts.enforce_odd_weights) !== false;
-  const enforceSubgroupKey = (opts.enforceSubgroupKey !== undefined ? opts.enforceSubgroupKey : opts.enforce_subgroup_key) !== false;
-  const enforceSubgroupR = (opts.enforceSubgroupR !== undefined ? opts.enforceSubgroupR : opts.enforce_subgroup_r) !== false;
-  const enforce128BitBound = (opts.enforce128BitBound !== undefined ? opts.enforce128BitBound : opts.enforce_128bit_bound) !== false;
-  const useCofactor8 = (opts.useCofactor8 === true) || (opts.use_cofactor_8 === true);
-  const rawWeights = Array.isArray(opts.customWeights) ? opts.customWeights : (Array.isArray(opts.custom_weights) ? opts.custom_weights : null);
+  const rawOdd = opts.enforceOddWeights !== undefined ? opts.enforceOddWeights : opts.enforce_odd_weights;
+  const rawKey = opts.enforceSubgroupKey !== undefined ? opts.enforceSubgroupKey : opts.enforce_subgroup_key;
+  const rawR = opts.enforceSubgroupR !== undefined ? opts.enforceSubgroupR : opts.enforce_subgroup_r;
+  const raw128 = opts.enforce128BitBound !== undefined ? opts.enforce128BitBound : opts.enforce_128bit_bound;
+  const rawCof = opts.useCofactor8 !== undefined ? opts.useCofactor8 : opts.use_cofactor_8;
+  if (
+    (rawOdd !== undefined && typeof rawOdd !== "boolean") ||
+    (rawKey !== undefined && typeof rawKey !== "boolean") ||
+    (rawR !== undefined && typeof rawR !== "boolean") ||
+    (raw128 !== undefined && typeof raw128 !== "boolean") ||
+    (rawCof !== undefined && typeof rawCof !== "boolean")
+  ) {
+    return false;
+  }
+  const enforceOddWeights = rawOdd !== undefined ? rawOdd : true;
+  const enforceSubgroupKey = rawKey !== undefined ? rawKey : true;
+  const enforceSubgroupR = rawR !== undefined ? rawR : true;
+  const enforce128BitBound = raw128 !== undefined ? raw128 : true;
+  const useCofactor8 = rawCof !== undefined ? rawCof : false;
+  const rawWeightsVal = opts.customWeights !== undefined ? opts.customWeights : opts.custom_weights;
+  if (rawWeightsVal !== undefined && rawWeightsVal !== null && !Array.isArray(rawWeightsVal)) {
+    return false;
+  }
+  const rawWeights = Array.isArray(rawWeightsVal) ? rawWeightsVal : null;
   const customWeights = rawWeights;
   if (customWeights !== null && customWeights.length !== norm.length) {
     return false;
@@ -872,10 +893,11 @@ async function verifySubgroupOddScalarBatch(items, options) {
           return false;
         }
         z = BigInt(rawW);
+        if (z <= 0n) {
+          return false;
+        }
         if (enforceOddWeights) {
           z = z | 1n;
-        } else if (z === 0n) {
-          z = 1n;
         }
       }
     } else {
@@ -887,7 +909,17 @@ async function verifySubgroupOddScalarBatch(items, options) {
     entry.scalarSum = (entry.scalarSum + z * k) % ED25519_L;
   }
 
-  let rhs = rPts.length === 1 ? edScalarMult(rPts[0], zList[0]) : pippengerMsm128(rPts, zList);
+  let rhs;
+  if (rPts.length === 1) {
+    rhs = edScalarMult(rPts[0], zList[0]);
+  } else if (enforce128BitBound) {
+    rhs = pippengerMsm128(rPts, zList);
+  } else {
+    rhs = IDENT_EXT;
+    for (let i = 0; i < rPts.length; i += 1) {
+      rhs = edAdd(rhs, edScalarMult(rPts[i], zList[i]));
+    }
+  }
   for (const entry of keyAcc.values()) {
     rhs = edAdd(rhs, edScalarMult(entry.aPt, entry.scalarSum));
   }

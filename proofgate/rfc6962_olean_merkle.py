@@ -159,7 +159,7 @@ def _scalar_mult(
 
 def validate_128bit_weight(weight: Any, require_odd: bool = False) -> Tuple[bool, int]:
     """Validate that weight is a strict integer in [1, 2^128 - 1] (and odd if required)."""
-    if isinstance(weight, bool) or not isinstance(weight, int):
+    if type(weight) is not int:
         return False, 0
     if weight < WEIGHT_MIN or weight >= WEIGHT_MAX_EXCLUSIVE:
         return False, 0
@@ -530,10 +530,19 @@ def verify_subgroup_odd_scalar_batch(
     and odd 128-bit batch weights z_i = 2*u_i + 1 with 4-bit windowed Pippenger MSM.
     Accepts items as either (pub32, msg, sig64) tuples or {'pub32', 'msg', 'sig64'} dicts.
     """
+    if (
+        type(enforce_odd_weights) is not bool
+        or type(enforce_subgroup_key) is not bool
+        or type(enforce_subgroup_r) is not bool
+        or type(enforce_128bit_bound) is not bool
+        or type(use_cofactor_8) is not bool
+        or (use_cofactor8 is not None and type(use_cofactor8) is not bool)
+    ):
+        return False
     if use_cofactor8 is not None:
-        use_cofactor_8 = bool(use_cofactor8)
+        use_cofactor_8 = use_cofactor8
     if not items:
-        return True
+        return False
     norm = _normalize_batch_items(items)
     if norm is None:
         return False
@@ -573,13 +582,9 @@ def verify_subgroup_odd_scalar_batch(
                 if not ok_w:
                     return False
             else:
-                if isinstance(raw_w, bool) or not isinstance(raw_w, int):
+                if type(raw_w) is not int or raw_w <= 0:
                     return False
-                z = int(raw_w)
-                if enforce_odd_weights:
-                    z |= 1
-                elif z == 0:
-                    z = 1
+                z = raw_w | 1 if enforce_odd_weights else raw_w
         else:
             z = derive_fiat_shamir_odd_weight(
                 transcript_digest,
@@ -595,7 +600,14 @@ def verify_subgroup_odd_scalar_batch(
         z_list.append(z)
         entry[1] = (entry[1] + z * k) % _L
 
-    rhs = _scalar_mult(z_list[0], r_pts[0]) if len(r_pts) == 1 else pippenger_msm_128(r_pts, z_list)
+    if len(r_pts) == 1:
+        rhs = _scalar_mult(z_list[0], r_pts[0])
+    elif enforce_128bit_bound:
+        rhs = pippenger_msm_128(r_pts, z_list)
+    else:
+        rhs = _NEUTRAL_POINT
+        for pt, sc in zip(r_pts, z_list):
+            rhs = _point_add(rhs, _scalar_mult(sc, pt))
     for a_pt, sc_sum in key_acc.values():
         rhs = _point_add(rhs, _scalar_mult(sc_sum, a_pt))
     lhs = _scalar_mult(lhs_scalar, _BASE_POINT)
