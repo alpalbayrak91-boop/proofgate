@@ -29,6 +29,7 @@ from proofgate.rfc6962_olean_merkle import (
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKER_JS = REPO_ROOT / "tools" / "cf_vaieg_v2_webcrypto_worker.js"
+TRUST0_MJS = REPO_ROOT / "webcrypto_ed25519_merkle_trust0.mjs"
 
 
 class _EvilInt(int):
@@ -209,7 +210,7 @@ class TestOpk4MerkleSubgroupRAnd128BitPolicyHardening(unittest.TestCase):
                 for p, m, s in self.forged_t2_pair
             ],
         }
-        js_script = """
+        js_script = r"""
 const fs = require('fs');
 const vm = require('vm');
 const src = fs.readFileSync(process.argv[1], 'utf8').replace(/export\s+default\s+/g, 'globalThis.__defaultExport = ');
@@ -256,6 +257,68 @@ function dec(arr) { return arr.map(x => ({ pub32: hexToU8(x.pub32), msg: hexToU8
         self.assertTrue(res["bigOptOut"])
         self.assertFalse(res["negOptOut"])
         self.assertTrue(res["cleanValid2"])
+
+    def test_webcrypto_ed25519_merkle_trust0_mutations_and_clean_controls(self) -> None:
+        mjs_probe = r"""
+import { pathToFileURL } from 'node:url';
+const m = await import(pathToFileURL(process.env.TRUST0_MJS).href);
+const kp = await m.generateEd25519KeyPair();
+const hashed = await Promise.all(m.LIVE_AGENT_METADATA.map(m.hashAgentMetadata));
+const tree16 = await m.buildMerkleTree(hashed.map(h => h.leafDigest));
+const sig16 = await m.signMerkleRoot(kp.keyPair.privateKey, tree16.root);
+const p0 = m.getAuditPath(tree16, 0);
+
+const mutations = [
+  () => m.verifyTrustZeroAttestation({ publicKey: kp.keyPair.publicKey, rootBytes: tree16.root, signature: sig16, leafDigest: tree16.root, auditPath: [], leafCount: tree16.leafCount }),
+  () => m.verifyTrustZeroAttestation({ publicKey: kp.keyPair.publicKey, rootBytes: tree16.root, signature: sig16, leafDigest: hashed[0].leafDigest, auditPath: p0.map(s => ({ side: s.side === 'right' ? 'BOGUS' : s.side, sibling: s.sibling })), leafCount: tree16.leafCount }),
+  () => m.verifyTrustZeroAttestation({ publicKey: kp.keyPair.publicKey, rootBytes: tree16.root, signature: sig16, leafDigest: hashed[0].leafDigest, auditPath: p0, leafCount: true }),
+  () => m.verifyTrustZeroAttestation({ publicKey: kp.keyPair.publicKey, rootBytes: tree16.root, signature: sig16, leafDigest: hashed[0].leafDigest, auditPath: p0, leafCount: Infinity }),
+  () => m.verifyTrustZeroAttestation({ publicKey: kp.keyPair.publicKey, rootBytes: tree16.root, signature: sig16, leafDigest: hashed[0].leafDigest, auditPath: null, leafCount: tree16.leafCount }),
+  () => m.verifyTrustZeroAttestation({ publicKey: kp.keyPair.publicKey, rootBytes: tree16.root, signature: sig16, leafDigest: hashed[0].leafDigest, auditPath: [{ side: 'left', sibling: null }], leafCount: tree16.leafCount }),
+  () => m.verifyTrustZeroAttestation({ publicKey: null, rootBytes: tree16.root, signature: sig16, leafDigest: hashed[0].leafDigest, auditPath: p0, leafCount: tree16.leafCount }),
+  () => m.verifyTrustZeroAttestation(null),
+];
+
+let badAccept = 0;
+let uncaught = 0;
+for (const fn of mutations) {
+  try {
+    const ok = await fn();
+    if (ok) badAccept += 1;
+  } catch {
+    uncaught += 1;
+  }
+}
+
+let cleanAccept = 0;
+for (const [n, leafIdx] of [[1, 0], [3, 2], [5, 4], [16, 0]]) {
+  const t = await m.buildMerkleTree(hashed.slice(0, n).map(h => h.leafDigest));
+  const s = await m.signMerkleRoot(kp.keyPair.privateKey, t.root);
+  const ap = m.getAuditPath(t, leafIdx);
+  const ok = await m.verifyTrustZeroAttestation({
+    publicKey: kp.keyPair.publicKey,
+    rootBytes: t.root,
+    signature: s,
+    leafDigest: hashed[leafIdx].leafDigest,
+    auditPath: ap,
+    leafCount: t.leafCount,
+  });
+  if (ok) cleanAccept += 1;
+}
+console.log(JSON.stringify({ badAccept, uncaught, cleanAccept }));
+"""
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", mjs_probe], env={"TRUST0_MJS": str(TRUST0_MJS)},
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        out = json.loads(proc.stdout.strip())
+        self.assertEqual(out["badAccept"], 0)
+        self.assertEqual(out["uncaught"], 0)
+        self.assertEqual(out["cleanAccept"], 4)
 
     def test_no_ast_assert_and_no_ascii36_in_hardened_files(self) -> None:
         for rel in (
