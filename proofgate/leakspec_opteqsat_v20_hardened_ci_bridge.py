@@ -192,7 +192,7 @@ def audit_purged_embargoed_walk_forward_v2(
         })
         return {"verdict": "REJECT", "total_purge_violations": 0, "total_embargo_violations": 0, "findings": findings}
 
-    if not splits:
+    if not isinstance(splits, (list, tuple)) or not splits:
         findings.append({
             "rule_id": "LS-TIME-000",
             "code": "REJECT_EMPTY_WF_SPLITS",
@@ -309,7 +309,7 @@ def audit_alpess_subadditivity_and_veron_quorum_v2(
 ) -> Dict[str, Any]:
     """Fail-closed Alpess tariff parity, subadditivity B >= r*D, and Veron k >= 3 auditor (closes LSCI-V2-D3)."""
     findings: List[Dict[str, Any]] = []
-    if not records:
+    if not isinstance(records, (list, tuple)) or not records:
         findings.append({
             "rule_id": "LS-ALP-000",
             "code": "REJECT_EMPTY_ALPESS_LEDGER",
@@ -983,16 +983,24 @@ def _audit_lean_hardened(lean_src: str) -> Dict[str, Any]:
         try:
             g61_res = audit_g61_dbm_source(lean_src)
             g61_d = g61_res if isinstance(g61_res, dict) else g61_res.__dict__
-            g61_metrics = g61_d.get("metrics") or {}
-            g61_failed = (
-                g61_metrics.get("div_inv_zpow_hits", 0) > 0
-                or g61_metrics.get("dbm_vacuity_hits", 0) > 0
-                or g61_metrics.get("vacuous_goal_hits", 0) > 0
-            )
-            if g61_failed:
-                raw_viols = g61_d.get("violations") or ["G61_DBM_REJECT"]
-                for vc in raw_viols:
-                    viols.append(f"REJECT_G61_DBM:{vc}")
+            g61_metrics = g61_d.get("metrics")
+            if (
+                not isinstance(g61_d, Mapping)
+                or not isinstance(g61_metrics, Mapping)
+                or g61_d.get("verdict") == "ERROR"
+                or bool(g61_d.get("error"))
+            ):
+                viols.append("REJECT_SUBAUDITOR_MALFORMED:g61_dbm")
+            else:
+                g61_failed = (
+                    g61_metrics.get("div_inv_zpow_hits", 0) > 0
+                    or g61_metrics.get("dbm_vacuity_hits", 0) > 0
+                    or g61_metrics.get("vacuous_goal_hits", 0) > 0
+                )
+                if g61_failed:
+                    raw_viols = g61_d.get("violations") or ["G61_DBM_REJECT"]
+                    for vc in raw_viols:
+                        viols.append(f"REJECT_G61_DBM:{vc}")
         except Exception as exc:
             viols.append(f"REJECT_SUBAUDITOR_ERROR:g61_dbm:{type(exc).__name__}")
     uniq = sorted(set(viols))
@@ -1082,13 +1090,29 @@ def audit_solver_execution_fail_closed(cfg: Mapping[str, Any]) -> Dict[str, Any]
                     "line": 1,
                     "message": "Lean.ofReduceBool / Lean.ofReduceNat detected in #print axioms output.",
                 })
-            if re.search(r"(?:^|\n)\s*(?:[^:\n]+:\d+:\d+:\s*)?error:", lout):
+            if re.search(r"(?:^|\n)\s*(?:[^:\n]+:\d+:\d+:\s*)?error:", lout, re.IGNORECASE):
                 findings.append({
                     "rule_id": "PG-SOLVER-006",
                     "code": "REJECT_LEAN_STDOUT_ERROR",
                     "level": "error",
                     "line": 1,
                     "message": "Lean compiler error diagnostic detected in stdout.",
+                })
+            if re.search("declaration uses 'sorry'", lout, re.IGNORECASE):
+                findings.append({
+                    "rule_id": "PG-SOLVER-004",
+                    "code": "REJECT_SORRY_WARNING_DETECTED",
+                    "level": "error",
+                    "line": 1,
+                    "message": "Lean sorry warning diagnostic detected in stdout.",
+                })
+            if any(tok in lout for tok in ("PANIC at", "internal exception", "uncaught exception")):
+                findings.append({
+                    "rule_id": "PG-SOLVER-006",
+                    "code": "REJECT_LEAN_STDOUT_PANIC",
+                    "level": "error",
+                    "line": 1,
+                    "message": "Lean compiler panic or uncaught exception detected in stdout.",
                 })
             pat_dep = re.compile(r"'([^']+)' depends on axioms: \[([^\]]+)\]")
             pat_none = re.compile(r"'([^']+)' does not depend on any axioms")
@@ -1109,7 +1133,7 @@ def audit_solver_execution_fail_closed(cfg: Mapping[str, Any]) -> Dict[str, Any]
                 thm = m.group(1).strip()
                 verified_theorems[thm] = []
 
-    if "expected_theorems" in cfg and cfg["expected_theorems"] is not None:
+    if "expected_theorems" in cfg:
         exp = cfg["expected_theorems"]
         if not isinstance(exp, (list, tuple)) or not exp or any(not isinstance(t, str) or not t.strip() for t in exp):
             findings.append({
@@ -1134,7 +1158,7 @@ def audit_solver_execution_fail_closed(cfg: Mapping[str, Any]) -> Dict[str, Any]
                     "message": f"Missing #print axioms verification for {len(missing_thms)} theorem(s): {missing_thms[:4]}",
                 })
 
-    if "required_artifacts" in cfg and cfg["required_artifacts"] is not None:
+    if "required_artifacts" in cfg:
         req_art = cfg["required_artifacts"]
         if not isinstance(req_art, Mapping) or not req_art:
             findings.append({
@@ -1145,7 +1169,16 @@ def audit_solver_execution_fail_closed(cfg: Mapping[str, Any]) -> Dict[str, Any]
                 "message": "required_artifacts must be a non-empty mapping when supplied.",
             })
         else:
-            for name, payload in sorted(req_art.items()):
+            for name, payload in sorted(req_art.items(), key=lambda kv: str(kv[0])):
+                if not isinstance(name, str) or not name.strip():
+                    findings.append({
+                        "rule_id": "PG-SOLVER-009",
+                        "code": "REJECT_INVALID_ARTIFACT_KEY",
+                        "level": "error",
+                        "line": 1,
+                        "message": f"Required CI artifact key must be a non-empty string, got {type(name).__name__}.",
+                    })
+                    continue
                 if payload is None:
                     findings.append({
                         "rule_id": "PG-SOLVER-009",
@@ -1236,6 +1269,50 @@ def audit_solver_execution_fail_closed(cfg: Mapping[str, Any]) -> Dict[str, Any]
                 "line": 1,
                 "message": f"OptEqSat solver reported non-passing status: {sst!r}.",
             })
+
+    for avail_key in ("solver_available", "lean_available"):
+        if avail_key in cfg:
+            av = cfg[avail_key]
+            if type(av) is not bool:
+                findings.append({
+                    "rule_id": "PG-SOLVER-014",
+                    "code": "REJECT_INVALID_AVAILABILITY_FLAG",
+                    "level": "error",
+                    "line": 1,
+                    "message": f"{avail_key} must be a strict bool, got {type(av).__name__}.",
+                })
+            elif not av:
+                findings.append({
+                    "rule_id": "PG-SOLVER-014",
+                    "code": "REJECT_SOLVER_UNAVAILABLE",
+                    "level": "error",
+                    "line": 1,
+                    "message": f"{avail_key}=False reported; fail-closed REJECT.",
+                })
+
+    for rc_key in ("solver_returncode", "returncode", "exit_code"):
+        if rc_key in cfg:
+            rcv = cfg[rc_key]
+            if not _is_exact_int(rcv) or rcv != 0:
+                findings.append({
+                    "rule_id": "PG-SOLVER-010",
+                    "code": "REJECT_SOLVER_NONZERO_EXIT",
+                    "level": "error",
+                    "line": 1,
+                    "message": f"Solver exit code {rc_key}={rcv!r} is non-zero or invalid.",
+                })
+
+    for exc_key in ("solver_exception", "lean_exception"):
+        if exc_key in cfg and cfg[exc_key] is not None:
+            exv = cfg[exc_key]
+            if not isinstance(exv, str) or exv.strip():
+                findings.append({
+                    "rule_id": "PG-SOLVER-015",
+                    "code": "REJECT_SOLVER_EXCEPTION",
+                    "level": "error",
+                    "line": 1,
+                    "message": f"Solver reported exception via {exc_key}: {str(exv)[:160]}",
+                })
 
     return {
         "verdict": "ACCEPT" if not findings else "REJECT",
@@ -1354,6 +1431,8 @@ def run_joint_leakspec_opteqsat_v20_pipeline(
         "lean_exit_code", "lean_timed_out", "lean_stderr", "lean_stdout",
         "expected_theorems", "required_artifacts", "solver_exit_code",
         "solver_timed_out", "solver_error", "solver_status",
+        "solver_available", "lean_available", "solver_returncode",
+        "returncode", "exit_code", "solver_exception", "lean_exception",
     )
     solver_snapshot = {k: cfg[k] for k in solver_telemetry_keys if k in cfg}
     lean_stage_verdict = "ACCEPT" if (lean_res["verdict"] == "ACCEPT" and solver_res["verdict"] == "ACCEPT") else "REJECT"
