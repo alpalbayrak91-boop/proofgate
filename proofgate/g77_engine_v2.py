@@ -1407,6 +1407,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.print_help()
         return 2
 
+    if int(args.pbt_trials) <= 0:
+        return _emit_cli_error(
+            "REJECT_G77_INVALID_PBT_TRIALS",
+            f"--pbt-trials must be a positive integer, got {args.pbt_trials}",
+            fmt=args.format,
+            artifact_uri="proofgate/g77_engine_v2.py",
+            sarif_out=args.sarif_out,
+            exit_code=2,
+        )
+
     if args.comparative_audit:
         res = run_g77_v077_vs_v200_comparative_audit(pbt_trials=args.pbt_trials)
         uri = "formal/ProofGateG77V2HardenedSoundness.lean"

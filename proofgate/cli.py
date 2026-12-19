@@ -3291,7 +3291,36 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if rep_rr.verdict == "ACCEPT" else 1
 
     if args.cmd in ("check-g77", "g77", "check-g77-v2"):
-        if args.cmd == "check-g77-v2" or args.engine == "v2" or args.comparative_audit:
+        if args.v2 and args.engine == "v077":
+            return _emit_cli_error(
+                "REJECT_G77_CONFLICTING_ENGINE_FLAGS",
+                "Conflicting G77 flags: --v2 cannot be combined with --engine v077",
+                fmt=args.format,
+                artifact_uri="proofgate/cli.py",
+                suite_name="ProofGate.G77SemantEqAuXSpecEgVendi",
+                sarif_out=args.sarif_out,
+            )
+        if int(args.pbt_trials) <= 0:
+            return _emit_cli_error(
+                "REJECT_G77_INVALID_PBT_TRIALS",
+                f"--pbt-trials must be a positive integer, got {args.pbt_trials}",
+                fmt=args.format,
+                artifact_uri="proofgate/cli.py",
+                suite_name="ProofGate.G77SemantEqAuXSpecEgVendi",
+                sarif_out=args.sarif_out,
+            )
+        route_v2_engine = (
+            args.cmd == "check-g77-v2"
+            or args.engine == "v2"
+            or args.comparative_audit
+            or (
+                args.v2
+                and not args.creativedc_qvs_showcase
+                and not args.showcase_benchmark
+                and not args.v2_comparative_audit
+            )
+        )
+        if route_v2_engine:
             from . import g77_engine_v2 as _g77_v2
 
             v2_argv: List[str] = ["check-g77-v2"]
@@ -3303,7 +3332,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 v2_argv.append("--adversarial-demo")
             if args.comparative_audit or args.v2_comparative_audit:
                 v2_argv.append("--comparative-audit")
-            v2_argv.extend(["--pbt-trials", str(max(100, int(args.pbt_trials)))])
+            v2_argv.extend(["--pbt-trials", str(int(args.pbt_trials))])
             if args.dyadic_threshold is not None:
                 v2_argv.extend(["--dyadic-threshold", str(args.dyadic_threshold)])
             if args.vs2_threshold is not None:
