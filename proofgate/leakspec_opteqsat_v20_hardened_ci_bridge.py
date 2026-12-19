@@ -1039,22 +1039,37 @@ def _audit_lean_hardened(lean_src: str) -> Dict[str, Any]:
             g61_res = audit_g61_dbm_source(lean_src)
             g61_d = g61_res if isinstance(g61_res, dict) else g61_res.__dict__
             g61_metrics = g61_d.get("metrics")
+            hard_g61_keys = (
+                "div_inv_zpow_hits",
+                "dbm_vacuity_hits",
+                "vacuous_goal_hits",
+                "tsum_junk_hits",
+                "poly_zero_hits",
+                "log_strict_pos_hits",
+                "sqrt_nonneg_hits",
+            )
             if (
                 not isinstance(g61_d, Mapping)
                 or not isinstance(g61_metrics, Mapping)
-                or g61_d.get("verdict") == "ERROR"
+                or g61_d.get("verdict") not in ("ACCEPT", "REJECT")
                 or bool(g61_d.get("error"))
+                or any(
+                    k in g61_metrics and (not _is_exact_int(g61_metrics[k]) or g61_metrics[k] < 0)
+                    for k in hard_g61_keys
+                )
             ):
                 viols.append("REJECT_SUBAUDITOR_MALFORMED:g61_dbm")
             else:
-                g61_failed = (
-                    g61_metrics.get("div_inv_zpow_hits", 0) > 0
-                    or g61_metrics.get("dbm_vacuity_hits", 0) > 0
-                    or g61_metrics.get("vacuous_goal_hits", 0) > 0
-                )
+                raw_g61_viols = g61_d.get("violations")
+                if isinstance(raw_g61_viols, (list, tuple, set)):
+                    norm_g61_viols = [str(vc) for vc in raw_g61_viols if str(vc).strip()]
+                elif raw_g61_viols:
+                    norm_g61_viols = [str(raw_g61_viols)]
+                else:
+                    norm_g61_viols = []
+                g61_failed = any(g61_metrics.get(k, 0) > 0 for k in hard_g61_keys)
                 if g61_failed:
-                    raw_viols = g61_d.get("violations") or ["G61_DBM_REJECT"]
-                    for vc in raw_viols:
+                    for vc in (norm_g61_viols or ["G61_DBM_REJECT"]):
                         viols.append(f"REJECT_G61_DBM:{vc}")
         except Exception as exc:
             viols.append(f"REJECT_SUBAUDITOR_ERROR:g61_dbm:{type(exc).__name__}")
@@ -1378,6 +1393,28 @@ def audit_solver_execution_fail_closed(cfg: Mapping[str, Any]) -> Dict[str, Any]
                     "message": f"Solver reported exception via {exc_key}: {str(exv)[:160]}",
                 })
 
+    if "solver_stderr" in cfg and cfg["solver_stderr"] is not None:
+        s_err = cfg["solver_stderr"]
+        if not isinstance(s_err, str) or s_err.strip():
+            findings.append({
+                "rule_id": "PG-SOLVER-016",
+                "code": "REJECT_SOLVER_NONEMPTY_STDERR",
+                "level": "error",
+                "line": 1,
+                "message": f"OptEqSat solver emitted stderr or invalid solver_stderr: {str(s_err)[:160]}",
+            })
+
+    if "lean_error" in cfg and cfg["lean_error"] is not None:
+        l_err = cfg["lean_error"]
+        if not isinstance(l_err, str) or l_err.strip():
+            findings.append({
+                "rule_id": "PG-SOLVER-017",
+                "code": "REJECT_LEAN_ERROR",
+                "level": "error",
+                "line": 1,
+                "message": f"Lean reported error via lean_error: {str(l_err)[:160]}",
+            })
+
     return {
         "verdict": "ACCEPT" if not findings else "REJECT",
         "verified_theorem_count": len(verified_theorems),
@@ -1505,7 +1542,7 @@ def run_joint_leakspec_opteqsat_v20_pipeline(
         "expected_theorems", "required_artifacts", "solver_exit_code",
         "solver_timed_out", "solver_error", "solver_status",
         "solver_available", "lean_available", "solver_returncode",
-        "returncode", "exit_code", "solver_exception", "lean_exception",
+        "returncode", "exit_code", "solver_exception", "lean_exception", "solver_stderr", "lean_error",
     )
     solver_snapshot = {k: cfg[k] for k in solver_telemetry_keys if k in cfg}
     lean_stage_verdict = "ACCEPT" if (lean_res["verdict"] == "ACCEPT" and solver_res["verdict"] == "ACCEPT") else "REJECT"
@@ -1537,7 +1574,8 @@ def run_joint_leakspec_opteqsat_v20_pipeline(
     if not (inc_all_ok and cons_ok):
         crypto_findings.append({"rule_id": "PG-CRYPTO-003", "level": "error", "line": 1, "message": "RFC 6962 Merkle proof verification failed."})
 
-    sig_mac = hmac.new(eff_key if len(eff_key) >= 16 else b"fallback-invalid-key", merkle.root_hex.encode("utf-8"), hashlib.sha256).hexdigest()
+    safe_hmac_key = bytes(eff_key) if isinstance(eff_key, (bytes, bytearray)) and len(eff_key) >= 16 else b"fallback-invalid-key"
+    sig_mac = hmac.new(safe_hmac_key, merkle.root_hex.encode("utf-8"), hashlib.sha256).hexdigest()
     pg_findings.extend(crypto_findings)
 
     x1 = 99 if (lean_res["verdict"] == "ACCEPT" and solver_res["verdict"] == "ACCEPT" and not ((empty_or_missing_bundle or no_stage_payload) and not allow_selftest_defaults)) else 20
