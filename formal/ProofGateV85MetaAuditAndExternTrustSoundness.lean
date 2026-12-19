@@ -620,20 +620,22 @@ def extractNegatedClassHeads (env : Environment) (fuel : Nat) (dom : Expr) : Met
     | .forallE _ d cod _ =>
       let codW ← whnfAll cod
       if codW.isConstOf ``False || codW.isConstOf ``Empty then
-        match (← getClassHeadName env d) with
-        | some clsNm => return [(clsNm, d)]
-        | none =>
-          let dW ← whnfAll d
-          match dW with
-          | .forallE _ innerD innerCod _ =>
-            let innerCodW ← whnfAll innerCod
-            if innerCodW.isConstOf ``False || innerCodW.isConstOf ``Empty then
-              return (← extractNegatedClassHeads env fuel innerD)
-            let innerDW ← whnfAll innerD
-            if innerDW.isConstOf ``True || innerDW.isConstOf ``Unit || innerDW.isConstOf ``PUnit then
-              return (← extractNegatedClassHeads env fuel (mkForall `_ .default innerCod (Expr.const ``False [])))
-            return []
-          | _ =>
+        let dW ← whnfAll d
+        match dW with
+        | .forallE _ innerD innerCod _ =>
+          let innerCodW ← whnfAll innerCod
+          if innerCodW.isConstOf ``False || innerCodW.isConstOf ``Empty then
+            return (← extractNegatedClassHeads env fuel innerD)
+          let innerDW ← whnfAll innerD
+          if innerDW.isConstOf ``True || innerDW.isConstOf ``Unit || innerDW.isConstOf ``PUnit then
+            return (← extractNegatedClassHeads env fuel (mkForall `_ .default innerCod (Expr.const ``False [])))
+          match (← getClassHeadName env d) with
+          | some clsNm => return [(clsNm, d)]
+          | none => return []
+        | _ =>
+          match (← getClassHeadName env d) with
+          | some clsNm => return [(clsNm, d)]
+          | none =>
             let dFn := dW.getAppFn
             let dArgs := dW.getAppArgs
             if (dFn.isConstOf ``PLift || dFn.isConstOf ``ULift) && dArgs.size == 1 then
