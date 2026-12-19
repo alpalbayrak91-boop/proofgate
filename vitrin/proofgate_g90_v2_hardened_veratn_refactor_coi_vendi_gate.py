@@ -494,10 +494,12 @@ def audit_coi_reachability_cleanup_v2(
         violations.append("coi_target_empty")
     else:
         try:
-            tree = ast.parse(target_expr_source)
+            tree = ast.parse(target_expr_source, mode="eval")
             for node in ast.walk(tree):
                 if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                     knobs.add(node.id)
+            if not knobs:
+                violations.append("coi_target_no_knobs")
         except SyntaxError:
             violations.append("coi_target_syntax_error")
 
@@ -533,7 +535,12 @@ def audit_coi_reachability_cleanup_v2(
     proved_unreachable = 0
     duplicate_bins_rejected = 0
     seen_bins: Set[str] = set()
-    for idx, item in enumerate(unreachable_proofs):
+    if not isinstance(unreachable_proofs, (list, tuple)):
+        violations.append("invalid_unreachable_proofs_container")
+        proof_entries: Sequence[Any] = ()
+    else:
+        proof_entries = unreachable_proofs
+    for idx, item in enumerate(proof_entries):
         if not isinstance(item, (tuple, list)) or len(item) != 2:
             violations.append(f"malformed_unreachability_entry:idx={idx}")
             continue
@@ -541,14 +548,15 @@ def audit_coi_reachability_cleanup_v2(
         if not isinstance(bin_id, str) or not bin_id.strip():
             violations.append(f"invalid_bin_id:idx={idx}")
             continue
+        norm_bin = bin_id.strip()
         if type(is_complete_proof) is not bool:
-            violations.append(f"non_bool_proof_flag:{bin_id}")
+            violations.append(f"non_bool_proof_flag:{norm_bin}")
             continue
-        if bin_id in seen_bins:
+        if norm_bin in seen_bins:
             duplicate_bins_rejected += 1
-            violations.append(f"duplicate_unreachable_bin:{bin_id}")
+            violations.append(f"duplicate_unreachable_bin:{norm_bin}")
             continue
-        seen_bins.add(bin_id)
+        seen_bins.add(norm_bin)
         if is_complete_proof:
             proved_unreachable += 1
         else:
@@ -565,7 +573,7 @@ def audit_coi_reachability_cleanup_v2(
     if violations:
         score = max(0, 50 - 15 * len(violations))
     else:
-        score = min(100, max(60, int(round(eff_cov))))
+        score = min(100, max(0, int(round(eff_cov))))
     return CoiCleanupAuditResult(
         score=score,
         numerator_preserved=numerator_preserved,
