@@ -1230,6 +1230,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_g77.add_argument("path", nargs="?", default=None, type=pathlib.Path)
     p_g77.add_argument("--v2", action="store_true", help="Use G77 v2.0.0 Hardened 6-ring supermodular gate")
     p_g77.add_argument("--engine", choices=("auto", "v077", "v2"), default="auto", help="Select G77 engine backend (auto, v077, or v2 standalone core)")
+    p_g77.add_argument("--health", action="store_true", help="Run G77 v2.0.0 engine health probe")
     p_g77.add_argument("--self-test", action="store_true", help="Run canonical clean G77 self-test bundle")
     p_g77.add_argument("--adversarial-demo", action="store_true", help="Run canonical adversarial G77 demo bundle")
     p_g77.add_argument("--showcase-benchmark", action="store_true", help="Run deterministic 4-pillar G77 benchmark")
@@ -3291,10 +3292,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if rep_rr.verdict == "ACCEPT" else 1
 
     if args.cmd in ("check-g77", "g77", "check-g77-v2"):
-        if args.v2 and args.engine == "v077":
+        if (args.v2 or args.cmd == "check-g77-v2" or args.health) and args.engine == "v077":
             return _emit_cli_error(
                 "REJECT_G77_CONFLICTING_ENGINE_FLAGS",
-                "Conflicting G77 flags: --v2 cannot be combined with --engine v077",
+                "Conflicting G77 flags: --v2 / check-g77-v2 / --health cannot be combined with --engine v077",
                 fmt=args.format,
                 artifact_uri="proofgate/cli.py",
                 suite_name="ProofGate.G77SemantEqAuXSpecEgVendi",
@@ -3309,15 +3310,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 suite_name="ProofGate.G77SemantEqAuXSpecEgVendi",
                 sarif_out=args.sarif_out,
             )
+        if args.health:
+            from . import g77_engine_v2 as _g77_v2
+
+            return _g77_v2.main(["health"])
         route_v2_engine = (
-            args.cmd == "check-g77-v2"
-            or args.engine == "v2"
-            or args.comparative_audit
-            or (
-                args.v2
-                and not args.creativedc_qvs_showcase
-                and not args.showcase_benchmark
-                and not args.v2_comparative_audit
+            not args.creativedc_qvs_showcase
+            and not args.showcase_benchmark
+            and (
+                args.cmd == "check-g77-v2"
+                or args.engine == "v2"
+                or args.comparative_audit
+                or (args.v2 and not args.v2_comparative_audit)
             )
         )
         if route_v2_engine:
@@ -3358,7 +3362,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             run_g77_v077_vs_v200_comparative_audit,
         )
 
-        use_v2 = bool(args.v2 or args.v2_comparative_audit or args.creativedc_qvs_showcase)
+        use_v2 = bool(
+            args.v2
+            or args.v2_comparative_audit
+            or args.creativedc_qvs_showcase
+            or args.cmd == "check-g77-v2"
+            or args.engine == "v2"
+        )
         g77_uri = FORMAL_SOUNDNESS_LEAN_V2_PATH if use_v2 else FORMAL_SOUNDNESS_LEAN_PATH
 
         if args.creativedc_qvs_showcase:
