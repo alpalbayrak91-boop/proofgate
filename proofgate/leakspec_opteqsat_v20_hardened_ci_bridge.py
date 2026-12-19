@@ -53,6 +53,8 @@ TOOL_NAME_LS = "LeakSpec-CLI-Joint-Causal-Martingale-v20-Hardened"
 TOOL_URI_PG = "https://github.com/alpalbayrak91-boop/proofgate"
 TOOL_URI_LS = "https://github.com/alpalbayrak91-boop/leakspec-cli"
 VALID_SARIF_LEVELS = frozenset({"error", "warning", "note", "none"})
+ALLOWED_LEAN_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
+ALLOWED_SOLVER_STATUSES = frozenset({"ok", "pass", "passed", "success", "accept", "verified", "proved", "valid"})
 
 DEFAULT_ORTHOGONAL_OPERATORS_V2: Tuple[str, ...] = (
     "def op_interval_purge(tr_end, te_start, h):\n    return 1 if tr_end + h < te_start else 0\n",
@@ -400,30 +402,63 @@ def audit_alpess_subadditivity_and_veron_quorum_v2(
 
 def _jacobi_eigenvalues_sym(mat: List[List[float]], max_sweeps: int = 60) -> List[float]:
     n = len(mat)
-    a = [[float(mat[i][j]) for j in range(n)] for i in range(n)]
-    for _ in range(max_sweeps):
+    if n == 0:
+        return []
+    a: List[List[float]] = []
+    for i in range(n):
+        if len(mat[i]) != n:
+            raise ValueError("REJECT_JACOBI_NON_SQUARE_MATRIX")
+        row: List[float] = []
+        for j in range(n):
+            val = float(mat[i][j])
+            if not math.isfinite(val):
+                raise ValueError("REJECT_JACOBI_NONFINITE_INPUT")
+            row.append(val)
+        a.append(row)
+    if n == 1:
+        return [max(0.0, a[0][0])]
+    if not _is_exact_int(max_sweeps) or max_sweeps <= 0:
+        raise ValueError("REJECT_JACOBI_INVALID_MAX_SWEEPS")
+    max_rotations = max(max_sweeps, n * n * 4)
+    converged = False
+    for _ in range(max_rotations):
         max_off = 0.0
         p, q = 0, 1
         for i in range(n):
             for j in range(i + 1, n):
-                if abs(a[i][j]) > max_off:
-                    max_off = abs(a[i][j])
+                v = abs(a[i][j])
+                if not math.isfinite(v):
+                    raise ValueError("REJECT_JACOBI_NONFINITE_STATE")
+                if v > max_off:
+                    max_off = v
                     p, q = i, j
-        if max_off < 1e-13:
+        if max_off < 1e-12:
+            converged = True
             break
         diff = a[q][q] - a[p][p]
         theta = (math.pi / 4.0) if abs(diff) < 1e-15 else 0.5 * math.atan2(2.0 * a[p][q], diff)
         c, s = math.cos(theta), math.sin(theta)
         app = c * c * a[p][p] - 2.0 * s * c * a[p][q] + s * s * a[q][q]
         aqq = s * s * a[p][p] + 2.0 * s * c * a[p][q] + c * c * a[q][q]
+        if not (math.isfinite(app) and math.isfinite(aqq)):
+            raise ValueError("REJECT_JACOBI_NONFINITE_STATE")
         a[p][p], a[q][q], a[p][q], a[q][p] = app, aqq, 0.0, 0.0
         for k in range(n):
             if k != p and k != q:
                 akp = c * a[k][p] - s * a[k][q]
                 akq = s * a[k][p] + c * a[k][q]
+                if not (math.isfinite(akp) and math.isfinite(akq)):
+                    raise ValueError("REJECT_JACOBI_NONFINITE_STATE")
                 a[k][p] = a[p][k] = akp
                 a[k][q] = a[q][k] = akq
-    return sorted([max(0.0, a[i][i]) for i in range(n)], reverse=True)
+    if not converged:
+        rem_off = max((abs(a[i][j]) for i in range(n) for j in range(i + 1, n)), default=0.0)
+        if not math.isfinite(rem_off) or rem_off >= 1e-12:
+            raise ValueError(f"REJECT_JACOBI_NONCONVERGENT:{rem_off:.3e}")
+    diag = [a[i][i] for i in range(n)]
+    if any(not math.isfinite(v) for v in diag):
+        raise ValueError("REJECT_JACOBI_NONFINITE_EIGENVALUE")
+    return sorted([max(0.0, v) for v in diag], reverse=True)
 
 
 def _ast_structural_shingles_single_pass(code: str) -> Tuple[Optional[Dict[str, float]], Optional[str]]:
@@ -547,8 +582,27 @@ def compute_orthogonal_ast_dual_vendi_v2(
             raw_gram[i][j] = raw_gram[j][i] = sim
             k_mat[i][j] = k_mat[j][i] = sim / n
 
-    eigs = _jacobi_eigenvalues_sym(k_mat)
-    tot = sum(eigs) or 1.0
+    try:
+        eigs = _jacobi_eigenvalues_sym(k_mat)
+    except (ValueError, RuntimeError, ArithmeticError) as exc:
+        findings.append({
+            "rule_id": "LS-VENDI-006",
+            "code": "REJECT_VENDI_SOLVER_ERROR",
+            "level": "error",
+            "line": 1,
+            "message": f"Jacobi eigensolver failed closed: {exc}.",
+        })
+        return {"verdict": "REJECT", "n_candidates": n, "vs1": 0.0, "vs2": 0.0, "vas2": 0.0, "min_vns2": -1.0, "max_off_diag": 1.0, "findings": findings}
+    tot = sum(eigs)
+    if not math.isfinite(tot) or tot <= 1e-15:
+        findings.append({
+            "rule_id": "LS-VENDI-006",
+            "code": "REJECT_VENDI_SOLVER_ERROR",
+            "level": "error",
+            "line": 1,
+            "message": "Eigenvalue spectrum sum is non-positive or non-finite.",
+        })
+        return {"verdict": "REJECT", "n_candidates": n, "vs1": 0.0, "vs2": 0.0, "vas2": 0.0, "min_vns2": -1.0, "max_off_diag": 1.0, "findings": findings}
     probs = [lam / tot for lam in eigs if lam > 1e-15]
     vs1 = math.exp(-sum(p * math.log(p) for p in probs))
     sq_sum = sum(p * p for p in probs)
@@ -563,6 +617,15 @@ def compute_orthogonal_ast_dual_vendi_v2(
     min_vns2 = min(vns2_list)
     min_q = min(clean_q)
     vas2 = vs2 * (sum(clean_q) / n)
+    if not all(math.isfinite(v) for v in (vs1, vs2, vas2, min_vns2, max_off)):
+        findings.append({
+            "rule_id": "LS-VENDI-006",
+            "code": "REJECT_VENDI_NONFINITE_METRIC",
+            "level": "error",
+            "line": 1,
+            "message": "Dual-Vendi metric calculation produced non-finite value.",
+        })
+        return {"verdict": "REJECT", "n_candidates": n, "vs1": 0.0, "vs2": 0.0, "vas2": 0.0, "min_vns2": -1.0, "max_off_diag": 1.0, "findings": findings}
 
     if min_vns2 < 0.0 or max_off >= max_off_diag_threshold:
         findings.append({
@@ -901,29 +964,286 @@ def _audit_lean_hardened(lean_src: str) -> Dict[str, Any]:
         return {"verdict": "REJECT", "violations": ["REJECT_EMPTY_LEAN_SOURCE"]}
     viols: List[str] = []
     if compile_lean_spec_plan_v2 is not None:
-        ir = compile_lean_spec_plan_v2(lean_src)
-        viols.extend(list(ir.escape_violations))
-        viols.extend(list(ir.hijack_violations))
-        viols.extend([f"REJECT_PARSEGAP_VACUOUS:{v}" for v in ir.vacuous_included_theorems])
+        try:
+            ir = compile_lean_spec_plan_v2(lean_src)
+            viols.extend(list(ir.escape_violations))
+            viols.extend(list(ir.hijack_violations))
+            viols.extend([f"REJECT_PARSEGAP_VACUOUS:{v}" for v in ir.vacuous_included_theorems])
+        except Exception as exc:
+            viols.append(f"REJECT_SUBAUDITOR_ERROR:parsegap_v20:{type(exc).__name__}")
     code_no_comments = _strip_lean_comments_v2(lean_src)
     for label, pat in _FORBIDDEN_LEAN_PATTERNS_V2:
         if re.search(pat, code_no_comments):
             viols.append(f"REJECT_LEAN_TOKEN:{label}")
     if not re.search(r"\b(?:theorem|lemma)\s+", code_no_comments):
         viols.append("REJECT_NO_THEOREM_DECL")
-    if audit_g61_dbm_source is not None:
-        g61_res = audit_g61_dbm_source(lean_src)
-        g61_d = g61_res if isinstance(g61_res, dict) else g61_res.__dict__
-        g61_metrics = g61_d.get("metrics") or {}
-        if (
-            g61_metrics.get("div_inv_zpow_hits", 0) > 0
-            or g61_metrics.get("dbm_vacuity_hits", 0) > 0
-            or g61_metrics.get("vacuous_goal_hits", 0) > 0
-        ):
-            for vc in g61_d.get("violations", ["G61_DBM_REJECT"]):
-                viols.append(f"REJECT_G61_DBM:{vc}")
+    if audit_g61_dbm_source is None:
+        viols.append("REJECT_SUBAUDITOR_UNAVAILABLE:g61_dbm")
+    else:
+        try:
+            g61_res = audit_g61_dbm_source(lean_src)
+            g61_d = g61_res if isinstance(g61_res, dict) else g61_res.__dict__
+            g61_metrics = g61_d.get("metrics") or {}
+            g61_failed = (
+                g61_metrics.get("div_inv_zpow_hits", 0) > 0
+                or g61_metrics.get("dbm_vacuity_hits", 0) > 0
+                or g61_metrics.get("vacuous_goal_hits", 0) > 0
+            )
+            if g61_failed:
+                raw_viols = g61_d.get("violations") or ["G61_DBM_REJECT"]
+                for vc in raw_viols:
+                    viols.append(f"REJECT_G61_DBM:{vc}")
+        except Exception as exc:
+            viols.append(f"REJECT_SUBAUDITOR_ERROR:g61_dbm:{type(exc).__name__}")
     uniq = sorted(set(viols))
     return {"verdict": "ACCEPT" if not uniq else "REJECT", "violations": uniq}
+
+
+def audit_solver_execution_fail_closed(cfg: Mapping[str, Any]) -> Dict[str, Any]:
+    """Fail-closed auditor for Lean compiler & OptEqSat solver execution telemetry (LSCI-V2-D8)."""
+    findings: List[Dict[str, Any]] = []
+    verified_theorems: Dict[str, List[str]] = {}
+    artifact_hashes: Dict[str, str] = {}
+
+    if "lean_timed_out" in cfg:
+        lt = cfg["lean_timed_out"]
+        if type(lt) is not bool:
+            findings.append({
+                "rule_id": "PG-SOLVER-002",
+                "code": "REJECT_INVALID_TIMEOUT_FLAG",
+                "level": "error",
+                "line": 1,
+                "message": "lean_timed_out must be a strict bool.",
+            })
+        elif lt:
+            findings.append({
+                "rule_id": "PG-SOLVER-002",
+                "code": "REJECT_LEAN_COMPILE_TIMEOUT",
+                "level": "error",
+                "line": 1,
+                "message": "Lean compiler timed out; fail-closed REJECT.",
+            })
+
+    if "lean_exit_code" in cfg:
+        ec = cfg["lean_exit_code"]
+        if not _is_exact_int(ec) or ec != 0:
+            findings.append({
+                "rule_id": "PG-SOLVER-001",
+                "code": "REJECT_LEAN_NONZERO_EXIT",
+                "level": "error",
+                "line": 1,
+                "message": f"Lean compiler returned non-zero or invalid exit_code={ec!r}.",
+            })
+
+    if "lean_stderr" in cfg and cfg["lean_stderr"] is not None:
+        lerr = cfg["lean_stderr"]
+        if not isinstance(lerr, str):
+            findings.append({
+                "rule_id": "PG-SOLVER-003",
+                "code": "REJECT_INVALID_LEAN_STDERR",
+                "level": "error",
+                "line": 1,
+                "message": f"lean_stderr must be a string, got {type(lerr).__name__}.",
+            })
+        elif lerr.strip():
+            findings.append({
+                "rule_id": "PG-SOLVER-003",
+                "code": "REJECT_LEAN_NONEMPTY_STDERR",
+                "level": "error",
+                "line": 1,
+                "message": f"Non-empty Lean stderr detected ({len(lerr.strip())} chars).",
+            })
+
+    if "lean_stdout" in cfg and cfg["lean_stdout"] is not None:
+        lout = cfg["lean_stdout"]
+        if not isinstance(lout, str):
+            findings.append({
+                "rule_id": "PG-SOLVER-004",
+                "code": "REJECT_INVALID_LEAN_STDOUT",
+                "level": "error",
+                "line": 1,
+                "message": f"lean_stdout must be a string, got {type(lout).__name__}.",
+            })
+        else:
+            normalized = re.sub(r"\s+", " ", lout)
+            if "sorryAx" in normalized:
+                findings.append({
+                    "rule_id": "PG-SOLVER-004",
+                    "code": "REJECT_SORRYAX_DETECTED",
+                    "level": "error",
+                    "line": 1,
+                    "message": "sorryAx axiom detected in Lean #print axioms output.",
+                })
+            if "ofReduceBool" in normalized or "ofReduceNat" in normalized:
+                findings.append({
+                    "rule_id": "PG-SOLVER-005",
+                    "code": "REJECT_NATIVE_DECIDE_AXIOM",
+                    "level": "error",
+                    "line": 1,
+                    "message": "Lean.ofReduceBool / Lean.ofReduceNat detected in #print axioms output.",
+                })
+            if re.search(r"(?:^|\n)\s*(?:[^:\n]+:\d+:\d+:\s*)?error:", lout):
+                findings.append({
+                    "rule_id": "PG-SOLVER-006",
+                    "code": "REJECT_LEAN_STDOUT_ERROR",
+                    "level": "error",
+                    "line": 1,
+                    "message": "Lean compiler error diagnostic detected in stdout.",
+                })
+            pat_dep = re.compile(r"'([^']+)' depends on axioms: \[([^\]]+)\]")
+            pat_none = re.compile(r"'([^']+)' does not depend on any axioms")
+            for m in pat_dep.finditer(normalized):
+                thm = m.group(1).strip()
+                axioms = [a.strip() for a in m.group(2).split(",") if a.strip()]
+                verified_theorems[thm] = axioms
+                bad_ax = [a for a in axioms if a not in ALLOWED_LEAN_AXIOMS]
+                if bad_ax:
+                    findings.append({
+                        "rule_id": "PG-SOLVER-007",
+                        "code": "REJECT_NONSTANDARD_LEAN_AXIOM",
+                        "level": "error",
+                        "line": 1,
+                        "message": f"Theorem {thm} uses disallowed axioms: {bad_ax}",
+                    })
+            for m in pat_none.finditer(normalized):
+                thm = m.group(1).strip()
+                verified_theorems[thm] = []
+
+    if "expected_theorems" in cfg and cfg["expected_theorems"] is not None:
+        exp = cfg["expected_theorems"]
+        if not isinstance(exp, (list, tuple)) or not exp or any(not isinstance(t, str) or not t.strip() for t in exp):
+            findings.append({
+                "rule_id": "PG-SOLVER-008",
+                "code": "REJECT_EMPTY_EXPECTED_THEOREMS",
+                "level": "error",
+                "line": 1,
+                "message": "expected_theorems must be a non-empty list/tuple of theorem names.",
+            })
+        else:
+            seen_short = {k.split(".")[-1] for k in verified_theorems}
+            missing_thms = [
+                t for t in exp
+                if t not in verified_theorems and t.split(".")[-1] not in seen_short
+            ]
+            if missing_thms:
+                findings.append({
+                    "rule_id": "PG-SOLVER-008",
+                    "code": "REJECT_MISSING_THEOREM_AXIOM_AUDIT",
+                    "level": "error",
+                    "line": 1,
+                    "message": f"Missing #print axioms verification for {len(missing_thms)} theorem(s): {missing_thms[:4]}",
+                })
+
+    if "required_artifacts" in cfg and cfg["required_artifacts"] is not None:
+        req_art = cfg["required_artifacts"]
+        if not isinstance(req_art, Mapping) or not req_art:
+            findings.append({
+                "rule_id": "PG-SOLVER-009",
+                "code": "REJECT_EMPTY_REQUIRED_ARTIFACTS",
+                "level": "error",
+                "line": 1,
+                "message": "required_artifacts must be a non-empty mapping when supplied.",
+            })
+        else:
+            for name, payload in sorted(req_art.items()):
+                if payload is None:
+                    findings.append({
+                        "rule_id": "PG-SOLVER-009",
+                        "code": "REJECT_MISSING_ARTIFACT",
+                        "level": "error",
+                        "line": 1,
+                        "message": f"Required CI artifact is missing (None): {name}",
+                    })
+                elif isinstance(payload, bytes):
+                    if len(payload) == 0:
+                        findings.append({
+                            "rule_id": "PG-SOLVER-009",
+                            "code": "REJECT_EMPTY_ARTIFACT",
+                            "level": "error",
+                            "line": 1,
+                            "message": f"Required CI artifact is empty: {name}",
+                        })
+                    else:
+                        artifact_hashes[str(name)] = _sha256_bytes(payload)
+                elif isinstance(payload, str):
+                    if not payload.strip():
+                        findings.append({
+                            "rule_id": "PG-SOLVER-009",
+                            "code": "REJECT_EMPTY_ARTIFACT",
+                            "level": "error",
+                            "line": 1,
+                            "message": f"Required CI artifact is empty string: {name}",
+                        })
+                    else:
+                        artifact_hashes[str(name)] = _sha256_bytes(payload.encode("utf-8"))
+                else:
+                    findings.append({
+                        "rule_id": "PG-SOLVER-009",
+                        "code": "REJECT_INVALID_ARTIFACT_TYPE",
+                        "level": "error",
+                        "line": 1,
+                        "message": f"Required CI artifact {name} has invalid type {type(payload).__name__}.",
+                    })
+
+    if "solver_exit_code" in cfg:
+        sec = cfg["solver_exit_code"]
+        if not _is_exact_int(sec) or sec != 0:
+            findings.append({
+                "rule_id": "PG-SOLVER-010",
+                "code": "REJECT_SOLVER_NONZERO_EXIT",
+                "level": "error",
+                "line": 1,
+                "message": f"OptEqSat solver returned non-zero or invalid exit code: {sec!r}.",
+            })
+
+    if "solver_timed_out" in cfg:
+        sto = cfg["solver_timed_out"]
+        if type(sto) is not bool:
+            findings.append({
+                "rule_id": "PG-SOLVER-011",
+                "code": "REJECT_SOLVER_INVALID_TIMEOUT_FLAG",
+                "level": "error",
+                "line": 1,
+                "message": "solver_timed_out must be a strict bool.",
+            })
+        elif sto:
+            findings.append({
+                "rule_id": "PG-SOLVER-011",
+                "code": "REJECT_SOLVER_TIMEOUT",
+                "level": "error",
+                "line": 1,
+                "message": "OptEqSat solver timed out; fail-closed REJECT.",
+            })
+
+    if "solver_error" in cfg and cfg["solver_error"] is not None:
+        serr = cfg["solver_error"]
+        if not isinstance(serr, str) or serr.strip():
+            findings.append({
+                "rule_id": "PG-SOLVER-012",
+                "code": "REJECT_SOLVER_ERROR",
+                "level": "error",
+                "line": 1,
+                "message": f"OptEqSat solver reported error: {str(serr)[:160]}",
+            })
+
+    if "solver_status" in cfg:
+        sst = cfg["solver_status"]
+        if not isinstance(sst, str) or sst.strip().lower() not in ALLOWED_SOLVER_STATUSES:
+            findings.append({
+                "rule_id": "PG-SOLVER-013",
+                "code": "REJECT_SOLVER_BAD_STATUS",
+                "level": "error",
+                "line": 1,
+                "message": f"OptEqSat solver reported non-passing status: {sst!r}.",
+            })
+
+    return {
+        "verdict": "ACCEPT" if not findings else "REJECT",
+        "verified_theorem_count": len(verified_theorems),
+        "verified_theorems": verified_theorems,
+        "artifact_hashes": artifact_hashes,
+        "findings": findings,
+    }
 
 
 def run_joint_leakspec_opteqsat_v20_pipeline(
@@ -974,6 +1294,9 @@ def run_joint_leakspec_opteqsat_v20_pipeline(
     for v in lean_res["violations"]:
         pg_findings.append({"rule_id": "PG-LEAN-001", "level": "error", "line": 1, "message": v})
 
+    solver_res = audit_solver_execution_fail_closed(cfg)
+    pg_findings.extend(solver_res["findings"])
+
     wf_res = audit_purged_embargoed_walk_forward_v2(
         n_samples=n_samples, splits=splits, label_horizon=label_horizon, min_embargo_bars=min_embargo
     )
@@ -1001,7 +1324,7 @@ def run_joint_leakspec_opteqsat_v20_pipeline(
                     "line": 1,
                     "message": f"Ville martingale crossed threshold at step {mart_res['stopped_at_step']}.",
                 })
-        except ValueError as exc:
+        except (ValueError, RuntimeError, TypeError) as exc:
             mart_findings.append({"rule_id": "LS-SAVI-002", "level": "error", "line": 1, "message": str(exc)})
             mart_res = {"verdict": "VILLE_INVALID_REJECT", "anytime_alarm": True, "steps": 0, "peak_wealth": 0.0}
     ls_findings.extend(mart_findings)
@@ -1021,15 +1344,30 @@ def run_joint_leakspec_opteqsat_v20_pipeline(
     if not isinstance(eff_key, (bytes, bytearray)) or len(eff_key) < 16:
         crypto_findings.append({"rule_id": "PG-CRYPTO-002", "level": "error", "line": 1, "message": "HMAC key must be >= 16 bytes."})
 
+    def _safe_hash_obj(val: Any) -> str:
+        try:
+            return _sha256_bytes(rfc8785_canonical_bytes_v2(val))
+        except (TypeError, ValueError):
+            return _sha256_bytes(repr(val).encode("utf-8"))
+
+    solver_telemetry_keys = (
+        "lean_exit_code", "lean_timed_out", "lean_stderr", "lean_stdout",
+        "expected_theorems", "required_artifacts", "solver_exit_code",
+        "solver_timed_out", "solver_error", "solver_status",
+    )
+    solver_snapshot = {k: cfg[k] for k in solver_telemetry_keys if k in cfg}
+    lean_stage_verdict = "ACCEPT" if (lean_res["verdict"] == "ACCEPT" and solver_res["verdict"] == "ACCEPT") else "REJECT"
+
     input_hashes = {
         "lean_source_sha256": _sha256_bytes(str(lean_src).encode("utf-8")),
-        "splits_sha256": _sha256_bytes(rfc8785_canonical_bytes_v2(splits)),
-        "martingale_obs_sha256": _sha256_bytes(rfc8785_canonical_bytes_v2(list(mart_obs_bps) if isinstance(mart_obs_bps, (list, tuple)) else mart_obs_bps)),
-        "alpess_rows_sha256": _sha256_bytes(rfc8785_canonical_bytes_v2(list(alpess_rows) if isinstance(alpess_rows, (list, tuple)) else alpess_rows)),
-        "ast_candidates_sha256": _sha256_bytes(rfc8785_canonical_bytes_v2(list(ast_candidates) if isinstance(ast_candidates, (list, tuple)) else ast_candidates)),
+        "solver_telemetry_sha256": _safe_hash_obj(solver_snapshot),
+        "splits_sha256": _safe_hash_obj(splits),
+        "martingale_obs_sha256": _safe_hash_obj(list(mart_obs_bps) if isinstance(mart_obs_bps, (list, tuple)) else mart_obs_bps),
+        "alpess_rows_sha256": _safe_hash_obj(list(alpess_rows) if isinstance(alpess_rows, (list, tuple)) else alpess_rows),
+        "ast_candidates_sha256": _safe_hash_obj(list(ast_candidates) if isinstance(ast_candidates, (list, tuple)) else ast_candidates),
     }
     leaves_obj = [
-        {"stage": "lean_parsegap_v20", "input_sha256": input_hashes["lean_source_sha256"], "verdict": lean_res["verdict"]},
+        {"stage": "lean_parsegap_v20", "input_sha256": input_hashes["lean_source_sha256"], "solver_sha256": input_hashes["solver_telemetry_sha256"], "verdict": lean_stage_verdict},
         {"stage": "leakspec_cpcv_v20", "input_sha256": input_hashes["splits_sha256"], "verdict": wf_res["verdict"]},
         {"stage": "ville_martingale_v20", "input_sha256": input_hashes["martingale_obs_sha256"], "verdict": mart_res["verdict"]},
         {"stage": "alpess_bft_v20", "input_sha256": input_hashes["alpess_rows_sha256"], "verdict": alpess_res["verdict"]},
@@ -1050,7 +1388,7 @@ def run_joint_leakspec_opteqsat_v20_pipeline(
     sig_mac = hmac.new(eff_key if len(eff_key) >= 16 else b"fallback-invalid-key", merkle.root_hex.encode("utf-8"), hashlib.sha256).hexdigest()
     pg_findings.extend(crypto_findings)
 
-    x1 = 99 if (lean_res["verdict"] == "ACCEPT" and not (empty_or_missing_bundle and not allow_selftest_defaults)) else 20
+    x1 = 99 if (lean_res["verdict"] == "ACCEPT" and solver_res["verdict"] == "ACCEPT" and not (empty_or_missing_bundle and not allow_selftest_defaults)) else 20
     x2 = 98 if wf_res["verdict"] == "ACCEPT" else 20
     x3 = 99 if (not mart_res["anytime_alarm"] and alpess_res["verdict"] == "ACCEPT") else 20
     x4 = min(100, max(60, int(round(60 + min(40.0, vendi_res["vas2"] * 6.6))))) if vendi_res["verdict"] == "ACCEPT" else 20
@@ -1071,6 +1409,7 @@ def run_joint_leakspec_opteqsat_v20_pipeline(
         "hmac_sha256_attestation": sig_mac,
         "ephemeral_key_used": ephemeral_used,
         "lean_gate": lean_res,
+        "solver_gate": solver_res,
         "leakspec_walk_forward": wf_res,
         "ville_martingale": mart_res,
         "alpess_subadditivity": alpess_res,
