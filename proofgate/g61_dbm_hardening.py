@@ -248,6 +248,7 @@ def _find_depth0_assign_g61(text: str) -> int:
     i = 0
     n = len(text)
     in_type_let = False
+    let_assign_seen = False
     while i < n:
         ch = text[i]
         if ch in "([{⟨⦃":
@@ -261,6 +262,7 @@ def _find_depth0_assign_g61(text: str) -> int:
                 and (i + 3 == n or text[i + 3].isspace())
             ):
                 in_type_let = True
+                let_assign_seen = False
                 i += 3
                 continue
             if (
@@ -269,14 +271,17 @@ def _find_depth0_assign_g61(text: str) -> int:
                 and (i + 4 == n or text[i + 4].isspace() or text[i + 4] == ":")
             ):
                 in_type_let = True
+                let_assign_seen = False
                 i += 4
                 continue
-            if in_type_let and ch == ";":
+            if in_type_let and (ch == ";" or (let_assign_seen and ch == "\n")):
                 in_type_let = False
+                let_assign_seen = False
                 i += 1
                 continue
             if text[i : i + 2] == ":=":
                 if in_type_let:
+                    let_assign_seen = True
                     i += 2
                     continue
                 return i
@@ -343,14 +348,19 @@ def _scan_balanced_attrs_g61(src: str, pos: int) -> Tuple[int, Tuple[str, ...]]:
                 k += 1
             cur = k
             continue
-        m_mod = _DECL_MOD_PREFIX_RE_G61.match(src, j)
-        if m_mod:
+        k = j
+        saw_mod = False
+        while k < n:
+            m_mod = _DECL_MOD_PREFIX_RE_G61.match(src, k)
+            if not m_mod:
+                break
+            saw_mod = True
             k = m_mod.end()
             while k < n and src[k] in " \t":
                 k += 1
-            if k + 1 < n and src[k] == "@" and src[k + 1] == "[":
-                cur = k
-                continue
+        if saw_mod and k + 1 < n and src[k] == "@" and src[k + 1] == "[":
+            cur = k
+            continue
         break
     return cur, tuple(attrs)
 
@@ -750,6 +760,7 @@ def _apply_binder_groups_sequential_g61(
     nat_vars: Set[str],
     int_vars: Set[str],
     include_bare: bool = False,
+    eviction_snapshots: Optional[List[Tuple[List[str], Set[str], Set[str]]]] = None,
 ) -> Tuple[List[str], Set[str], Set[str]]:
     """Applies Lean 4 binder groups (and optionally interleaved bare binders)
     strictly left-to-right so intra-binder re-bindings evict earlier guards on
@@ -767,6 +778,8 @@ def _apply_binder_groups_sequential_g61(
             continue
         if opener == "bare":
             gb = {raw_inner}
+            if eviction_snapshots is not None and scoped_atoms and any(_atom_mentions_any_var(a, gb) for a in scoped_atoms):
+                eviction_snapshots.append((list(scoped_atoms), set(nat_vars), set(int_vars)))
             scoped_atoms = [a for a in scoped_atoms if not _atom_mentions_any_var(a, gb)]
             nat_vars = nat_vars - gb
             int_vars = int_vars - gb
@@ -775,6 +788,8 @@ def _apply_binder_groups_sequential_g61(
         if ":" not in inner:
             gb = set(re.findall(rf"\b({_U_IDENT})\b", inner, re.UNICODE))
             if gb:
+                if eviction_snapshots is not None and scoped_atoms and any(_atom_mentions_any_var(a, gb) for a in scoped_atoms):
+                    eviction_snapshots.append((list(scoped_atoms), set(nat_vars), set(int_vars)))
                 scoped_atoms = [a for a in scoped_atoms if not _atom_mentions_any_var(a, gb)]
                 nat_vars = nat_vars - gb
                 int_vars = int_vars - gb
@@ -788,6 +803,8 @@ def _apply_binder_groups_sequential_g61(
         )
         toks = set(re.findall(rf"\b({_U_IDENT})\b", lhs, re.UNICODE))
         if not is_prop_hyp and toks:
+            if eviction_snapshots is not None and scoped_atoms and any(_atom_mentions_any_var(a, toks) for a in scoped_atoms):
+                eviction_snapshots.append((list(scoped_atoms), set(nat_vars), set(int_vars)))
             scoped_atoms = [a for a in scoped_atoms if not _atom_mentions_any_var(a, toks)]
             nat_vars = (nat_vars - toks) | (toks if is_nat else set())
             int_vars = (int_vars - toks) | (toks if is_int else set())
@@ -820,21 +837,22 @@ def _unwrap_one_forall_step_g61(cur: str) -> Optional[Tuple[str, str]]:
     return cur[m.end() : comma_idx].strip(), _strip_outer_parens(cur[comma_idx + 1 :])
 
 
-def _extract_scoped_context_g61(
+def _extract_scoped_context_with_dbm_snapshots_g61(
     decl: LeanDeclG61,
-) -> Tuple[List[str], List[str], Set[str], Set[str], str]:
-    """Closes G60-D1 (part 2): 4-layer De Bruijn lexical shadowing eviction:
-    section variables -> declaration premises -> leading foralls -> let/fun."""
+) -> Tuple[List[str], List[str], Set[str], Set[str], str, List[Tuple[List[str], Set[str], Set[str]]]]:
+    """4-layer De Bruijn lexical shadowing eviction that also preserves pre-eviction
+    DBM snapshots so outer contradictory hypotheses cannot be silenced by inner shadowing."""
     scoped_atoms: List[str] = []
     nat_vars: Set[str] = set()
     int_vars: Set[str] = set()
+    dbm_snapshots: List[Tuple[List[str], Set[str], Set[str]]] = []
     for vc in decl.inherited_vars:
         scoped_atoms, nat_vars, int_vars = _apply_binder_groups_sequential_g61(
-            vc, scoped_atoms, nat_vars, int_vars
+            vc, scoped_atoms, nat_vars, int_vars, eviction_snapshots=dbm_snapshots
         )
 
     scoped_atoms, nat_vars, int_vars = _apply_binder_groups_sequential_g61(
-        decl.premises, scoped_atoms, nat_vars, int_vars
+        decl.premises, scoped_atoms, nat_vars, int_vars, eviction_snapshots=dbm_snapshots
     )
 
     cur = _strip_outer_parens(decl.goal)
@@ -844,7 +862,12 @@ def _extract_scoped_context_g61(
             binder_part, next_cur = step
             if _extract_binder_groups(binder_part):
                 scoped_atoms, nat_vars, int_vars = _apply_binder_groups_sequential_g61(
-                    binder_part, scoped_atoms, nat_vars, int_vars, include_bare=True
+                    binder_part,
+                    scoped_atoms,
+                    nat_vars,
+                    int_vars,
+                    include_bare=True,
+                    eviction_snapshots=dbm_snapshots,
                 )
             elif ":" in _strip_binder_default_value_g61(binder_part):
                 lhs, rhs = _strip_binder_default_value_g61(binder_part).split(":", 1)
@@ -856,6 +879,8 @@ def _extract_scoped_context_g61(
                 )
                 toks = set(re.findall(rf"\b({_U_IDENT})\b", lhs, re.UNICODE))
                 if not is_prop_hyp and toks:
+                    if scoped_atoms and any(_atom_mentions_any_var(a, toks) for a in scoped_atoms):
+                        dbm_snapshots.append((list(scoped_atoms), set(nat_vars), set(int_vars)))
                     scoped_atoms = [a for a in scoped_atoms if not _atom_mentions_any_var(a, toks)]
                     nat_vars = (nat_vars - toks) | (toks if is_nat else set())
                     int_vars = (int_vars - toks) | (toks if is_int else set())
@@ -863,6 +888,8 @@ def _extract_scoped_context_g61(
             else:
                 toks = set(re.findall(rf"\b({_U_IDENT})\b", binder_part, re.UNICODE))
                 if toks:
+                    if scoped_atoms and any(_atom_mentions_any_var(a, toks) for a in scoped_atoms):
+                        dbm_snapshots.append((list(scoped_atoms), set(nat_vars), set(int_vars)))
                     scoped_atoms = [a for a in scoped_atoms if not _atom_mentions_any_var(a, toks)]
                     nat_vars = nat_vars - toks
                     int_vars = int_vars - toks
@@ -879,6 +906,17 @@ def _extract_scoped_context_g61(
     if decl.kind in {"def", "abbrev"} and decl.body:
         local_shadows |= _collect_let_fun_shadows_g61(decl.body)
     goal_atoms = [a for a in scoped_atoms if not _atom_mentions_any_var(a, local_shadows)]
+    return scoped_atoms, goal_atoms, nat_vars, int_vars, cur, dbm_snapshots
+
+
+def _extract_scoped_context_g61(
+    decl: LeanDeclG61,
+) -> Tuple[List[str], List[str], Set[str], Set[str], str]:
+    """Closes G60-D1 (part 2): 4-layer De Bruijn lexical shadowing eviction:
+    section variables -> declaration premises -> leading foralls -> let/fun."""
+    scoped_atoms, goal_atoms, nat_vars, int_vars, cur, _ = (
+        _extract_scoped_context_with_dbm_snapshots_g61(decl)
+    )
     return scoped_atoms, goal_atoms, nat_vars, int_vars, cur
 
 
@@ -1750,13 +1788,19 @@ class ProofGateG61Auditor:
                 else decl.signature
             )
             scan_offsets = _build_line_offsets(scan_text)
-            prem_atoms, goal_atoms, nat_vars, int_vars, concl = _extract_scoped_context_g61(
-                decl
+            prem_atoms, goal_atoms, nat_vars, int_vars, concl, dbm_snapshots = (
+                _extract_scoped_context_with_dbm_snapshots_g61(decl)
             )
 
-            for _, reason in detect_exact_int_dbm_vacuity_g61(
-                prem_atoms, nat_vars, int_vars
-            ):
+            dbm_hits = detect_exact_int_dbm_vacuity_g61(prem_atoms, nat_vars, int_vars)
+            if not dbm_hits:
+                for snap_atoms, snap_nats, snap_ints in dbm_snapshots:
+                    dbm_hits = detect_exact_int_dbm_vacuity_g61(
+                        snap_atoms, snap_nats, snap_ints
+                    )
+                    if dbm_hits:
+                        break
+            for _, reason in dbm_hits:
                 counts["dbm_vacuity_hits"] += 1
                 findings.append(
                     AuditFindingG61(
