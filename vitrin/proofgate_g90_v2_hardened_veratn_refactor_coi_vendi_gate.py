@@ -32,7 +32,9 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+from fractions import Fraction
 import math
+import unicodedata
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Sequence, Set, Tuple
@@ -495,8 +497,35 @@ def audit_coi_reachability_cleanup_v2(
     else:
         try:
             tree = ast.parse(target_expr_source, mode="eval")
+            _forbidden_expr_nodes = (
+                ast.Call,
+                ast.Lambda,
+                ast.NamedExpr,
+                ast.ListComp,
+                ast.SetComp,
+                ast.DictComp,
+                ast.GeneratorExp,
+                ast.Await,
+                ast.Yield,
+                ast.YieldFrom,
+            )
             for node in ast.walk(tree):
-                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                if isinstance(node, _forbidden_expr_nodes):
+                    violations.append(f"coi_target_forbidden_ast_node:{type(node).__name__}")
+                elif isinstance(node, ast.Attribute) and node.attr.startswith("__") and node.attr.endswith("__"):
+                    violations.append(f"coi_target_dunder_escape:{node.attr}")
+                elif isinstance(node, ast.BoolOp):
+                    if isinstance(node.op, ast.Or) and any(
+                        isinstance(v, ast.Constant) and v.value is True for v in node.values
+                    ):
+                        violations.append("coi_target_constant_shortcircuit:OrTrue")
+                    elif isinstance(node.op, ast.And) and any(
+                        isinstance(v, ast.Constant) and v.value is False for v in node.values
+                    ):
+                        violations.append("coi_target_constant_shortcircuit:AndFalse")
+                elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                    if node.id.startswith("__") and node.id.endswith("__"):
+                        violations.append(f"coi_target_dunder_escape:{node.id}")
                     knobs.add(node.id)
             if not knobs:
                 violations.append("coi_target_no_knobs")
@@ -538,6 +567,9 @@ def audit_coi_reachability_cleanup_v2(
     if not isinstance(unreachable_proofs, (list, tuple)):
         violations.append("invalid_unreachable_proofs_container")
         proof_entries: Sequence[Any] = ()
+    elif raw_denom > 0 and len(unreachable_proofs) > raw_denom:
+        violations.append("unreachable_proofs_exceeds_raw_denom")
+        proof_entries = ()
     else:
         proof_entries = unreachable_proofs
     for idx, item in enumerate(proof_entries):
@@ -548,7 +580,13 @@ def audit_coi_reachability_cleanup_v2(
         if not isinstance(bin_id, str) or not bin_id.strip():
             violations.append(f"invalid_bin_id:idx={idx}")
             continue
-        norm_bin = bin_id.strip()
+        if any((unicodedata.category(ch) == "Cf" or (unicodedata.category(ch) == "Cc" and ch not in ("\t", "\n", "\r"))) for ch in bin_id):
+            violations.append(f"invalid_bin_id_control_or_format:idx={idx}")
+            continue
+        norm_bin = unicodedata.normalize("NFKC", bin_id).strip()
+        if not norm_bin:
+            violations.append(f"invalid_bin_id:idx={idx}")
+            continue
         if type(is_complete_proof) is not bool:
             violations.append(f"non_bool_proof_flag:{norm_bin}")
             continue
@@ -567,8 +605,8 @@ def audit_coi_reachability_cleanup_v2(
     if eff_denom <= 0 or final_hits > eff_denom or final_hits > raw_denom:
         violations.append("effective_denom_underflow_or_overflow")
 
-    raw_cov = (100.0 * final_hits / raw_denom) if raw_denom > 0 else 0.0
-    eff_cov = (100.0 * final_hits / eff_denom) if eff_denom > 0 else 0.0
+    raw_cov = float(round(Fraction(final_hits * 100, raw_denom), 2)) if raw_denom > 0 else 0.0
+    eff_cov = float(round(Fraction(final_hits * 100, eff_denom), 2)) if eff_denom > 0 else 0.0
 
     if violations:
         score = max(0, 50 - 15 * len(violations))
