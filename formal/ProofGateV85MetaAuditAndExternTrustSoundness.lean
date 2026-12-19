@@ -324,6 +324,14 @@ partial def extractCsPG85 (roles : List (FVarId × BinderRole)) : Nat → Expr �
     -- Closes PLift / ULift single-field wrappers
     if (rawFn.isConstOf ``PLift || rawFn.isConstOf ``ULift) && rawArgs.size == 1 then
       return (← extractCsPG85 roles fuel rawArgs[0]!)
+    -- Closes Exists / Subtype / PSigma / Sigma dependent wrapper recursion
+    if (rawFn.isConstOf ``Exists || rawFn.isConstOf ``Subtype ||
+        rawFn.isConstOf ``PSigma || rawFn.isConstOf ``Sigma) && rawArgs.size == 2 then
+      return (← withLocalDecl `_ .default rawArgs[0]! fun fvar => do
+        let applied := (mkApp rawArgs[1]!.consumeMData fvar).headBeta
+        let innerCs ← extractCsPG85 roles fuel applied
+        return innerCs.filter fun
+          | .fvarEq fid rhs => fid != fvar.fvarId! && !rhs.containsFVar fvar.fvarId!)
     -- Closes e03 + PProd / Prod conjunctive wrapper recursion
     if (rawFn.isConstOf ``And || rawFn.isConstOf ``PProd || rawFn.isConstOf ``Prod) && rawArgs.size == 2 then
       let c1 ← extractCsPG85 roles fuel rawArgs[0]!
@@ -563,6 +571,12 @@ def extractNegatedClassHeads (env : Environment) (fuel : Nat) (dom : Expr) : Met
     let args := domW.getAppArgs
     if (fn.isConstOf ``PLift || fn.isConstOf ``ULift) && args.size == 1 then
       return (← extractNegatedClassHeads env fuel args[0]!)
+    if (fn.isConstOf ``Exists || fn.isConstOf ``Subtype ||
+        fn.isConstOf ``PSigma || fn.isConstOf ``Sigma) && args.size == 2 then
+      return (← withLocalDecl `_ .default args[0]! fun fvar => do
+        let applied := (mkApp args[1]!.consumeMData fvar).headBeta
+        let innerNegs ← extractNegatedClassHeads env fuel applied
+        return innerNegs.filter fun (_, d) => !d.containsFVar fvar.fvarId!)
     if (fn.isConstOf ``And || fn.isConstOf ``PProd || fn.isConstOf ``Prod) && args.size == 2 then
       let l ← extractNegatedClassHeads env fuel args[0]!
       let r ← extractNegatedClassHeads env fuel args[1]!
@@ -770,7 +784,12 @@ partial def walkExprWith (extractFn : List (FVarId × BinderRole) → Nat → Ex
           let (vw, aw) ← walkExprWith extractFn isolateDom env roles cs classBinders (specFuel - 1) eHeadW vCur aCur negClasses inDom
           vCur := vw; aCur := aw
       else
-        let (vw, aw) ← walkExprWith extractFn isolateDom env roles cs classBinders specFuel eHeadW vCur aCur negClasses inDom
+        let isGoalNeg := isolateDom && (fn.isConstOf ``Not || fn.isConstOf ``Ne)
+        let wCs := if isGoalNeg then [] else cs
+        let wCB := if isGoalNeg then [] else classBinders
+        let wNeg := if isGoalNeg then [] else negClasses
+        let wIn := if isGoalNeg then true else inDom
+        let (vw, aw) ← walkExprWith extractFn isolateDom env roles wCs wCB specFuel eHeadW vCur aCur wNeg wIn
         vCur := vw; aCur := aw
     else
       match fn with
@@ -800,8 +819,12 @@ partial def walkExprWith (extractFn : List (FVarId × BinderRole) → Nat → Ex
             vCur := ve; aCur := ae
         else pure ()
       | _ => pure ()
+    let argCs := if isolateDom then [] else cs
+    let argCB := if isolateDom then [] else classBinders
+    let argNeg := if isolateDom then [] else negClasses
+    let argIn := if isolateDom then true else inDom
     for arg in args do
-      let (vn, an) ← walkExprWith extractFn isolateDom env roles cs classBinders specFuel arg vCur aCur negClasses inDom
+      let (vn, an) ← walkExprWith extractFn isolateDom env roles argCs argCB specFuel arg vCur aCur argNeg argIn
       vCur := vn; aCur := an
     return (vCur, aCur)
   | _ => return (headerVisited, acc)
@@ -1270,3 +1293,68 @@ end PG85WrapperIffFalseCorpus
   if !wrapOk then
     throwError s!"PG85_WRAPPER_IFF_FALSE_MISMATCH: badCaught={badCaught} cleanFP={cleanFP}"
   IO.println s!"PG85_WRAPPER_IFF_FALSE_JSON:\{\"schema\":\"alplab.pg85_isolatedom_wrapper_iff_false.v1\",\"wrap_bad_total\":7,\"wrap_bad_caught\":{badCaught},\"wrap_clean_total\":4,\"wrap_clean_fp\":{cleanFP},\"wrap_all_ok\":{wrapOk}}"
+
+namespace PG85AppPolarityExistsWrapCorpus
+
+-- 8 safe controls: .app / Not / Ne contravariant goals + inner-witness Exists/Subtype (must all ACCEPT)
+theorem clean_p1_goal_or_imp_zero (n : Nat) [NeZero n] : (n = 0 → True) ∨ True := Or.inr trivial
+theorem clean_p2_goal_and_imp_zero (n : Nat) [NeZero n] : (n = 0 → True) ∧ True := ⟨fun _ => trivial, trivial⟩
+theorem clean_p3_goal_iff_imp_zero (n : Nat) [NeZero n] : (n = 0 → True) ↔ True := ⟨fun _ => trivial, fun _ _ => trivial⟩
+theorem clean_p4_goal_dneg_nezero (n : Nat) [hn : NeZero n] : ¬ ¬ NeZero n := fun h => h hn
+theorem clean_p5_goal_ne_zero (n : Nat) [NeZero n] : n ≠ 0 := NeZero.ne n
+theorem clean_p6_goal_or_imp_neg_class (n : Nat) [NeZero n] : (¬ NeZero n → True) ∨ True := Or.inr trivial
+theorem clean_p7_exists_inner_witness_zero (n : Nat) [NeZero n] (_h : ∃ x : Nat, x = 0) : (0 : Fin n).val = 0 := rfl
+theorem clean_p8_subtype_inner_witness_zero (n : Nat) [NeZero n] (_h : Subtype (fun x : Nat => x = 0)) : (0 : Fin n).val = 0 := rfl
+
+-- 6 newly reproduced dependent-wrapper bypasses: Exists / Subtype / PSigma (must all be caught in PG85)
+theorem bad_p1_exists_eq_zero (n : Nat) [hn : NeZero n] (h : ∃ _ : True, n = 0) : 2 + 2 = 5 :=
+  match h with | ⟨_, h0⟩ => absurd h0 hn.out
+
+theorem bad_p2_exists_neg_class (n : Nat) [hn : NeZero n] (h : ∃ _ : True, ¬ NeZero n) : 2 + 2 = 5 :=
+  match h with | ⟨_, hnc⟩ => False.elim (hnc hn)
+
+theorem bad_p3_subtype_eq_zero (n : Nat) [hn : NeZero n] (h : Subtype (fun _ : Unit => n = 0)) : 2 + 2 = 5 :=
+  absurd h.property hn.out
+
+theorem bad_p4_subtype_neg_class (n : Nat) [hn : NeZero n] (h : Subtype (fun _ : Unit => ¬ NeZero n)) : 2 + 2 = 5 :=
+  False.elim (h.property hn)
+
+theorem bad_p5_psigma_eq_zero (n : Nat) [hn : NeZero n] (h : PSigma (fun _ : True => n = 0)) : 2 + 2 = 5 :=
+  absurd h.2 hn.out
+
+theorem bad_p6_psigma_neg_class (n : Nat) [hn : NeZero n] (h : PSigma (fun _ : True => ¬ NeZero n)) : 2 + 2 = 5 :=
+  False.elim (h.2 hn)
+
+end PG85AppPolarityExistsWrapCorpus
+
+#eval show CommandElabM Unit from do
+  let appBad : List Name := [
+    `PG85AppPolarityExistsWrapCorpus.bad_p1_exists_eq_zero,
+    `PG85AppPolarityExistsWrapCorpus.bad_p2_exists_neg_class,
+    `PG85AppPolarityExistsWrapCorpus.bad_p3_subtype_eq_zero,
+    `PG85AppPolarityExistsWrapCorpus.bad_p4_subtype_neg_class,
+    `PG85AppPolarityExistsWrapCorpus.bad_p5_psigma_eq_zero,
+    `PG85AppPolarityExistsWrapCorpus.bad_p6_psigma_neg_class
+  ]
+  let appClean : List Name := [
+    `PG85AppPolarityExistsWrapCorpus.clean_p1_goal_or_imp_zero,
+    `PG85AppPolarityExistsWrapCorpus.clean_p2_goal_and_imp_zero,
+    `PG85AppPolarityExistsWrapCorpus.clean_p3_goal_iff_imp_zero,
+    `PG85AppPolarityExistsWrapCorpus.clean_p4_goal_dneg_nezero,
+    `PG85AppPolarityExistsWrapCorpus.clean_p5_goal_ne_zero,
+    `PG85AppPolarityExistsWrapCorpus.clean_p6_goal_or_imp_neg_class,
+    `PG85AppPolarityExistsWrapCorpus.clean_p7_exists_inner_witness_zero,
+    `PG85AppPolarityExistsWrapCorpus.clean_p8_subtype_inner_witness_zero
+  ]
+  let mut badCaught := 0
+  let mut cleanFP := 0
+  for nm in appBad do
+    let f85 ← liftTermElabM (PG85UnifiedAudit.auditDeclPG85 8 nm)
+    if !f85.isEmpty then badCaught := badCaught + 1
+  for nm in appClean do
+    let f85 ← liftTermElabM (PG85UnifiedAudit.auditDeclPG85 8 nm)
+    if !f85.isEmpty then cleanFP := cleanFP + 1
+  let appOk := (badCaught == 6) && (cleanFP == 0)
+  if !appOk then
+    throwError s!"PG85_APP_POLARITY_EXISTS_WRAP_MISMATCH: badCaught={badCaught} cleanFP={cleanFP}"
+  IO.println s!"PG85_APP_POLARITY_EXISTS_WRAP_JSON:\{\"schema\":\"alplab.pg85_isolatedom_app_polarity_exists_wrap.v1\",\"app_bad_total\":6,\"app_bad_caught\":{badCaught},\"app_clean_total\":8,\"app_clean_fp\":{cleanFP},\"app_all_ok\":{appOk}}"
