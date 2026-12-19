@@ -218,7 +218,7 @@ def strip_lean4_comments_and_strings_g61(src: str) -> str:
 def _skip_balanced_group(text: str, start: int) -> int:
     if start >= len(text):
         return -1
-    pairs = {"(": ")", "[": "]", "{": "}", "⟨": "⟩"}
+    pairs = {"(": ")", "[": "]", "{": "}", "⟨": "⟩", "⦃": "⦄"}
     opener = text[start]
     if opener not in pairs:
         return -1
@@ -250,9 +250,9 @@ def _find_depth0_assign_g61(text: str) -> int:
     in_type_let = False
     while i < n:
         ch = text[i]
-        if ch in "([{⟨":
+        if ch in "([{⟨⦃":
             depth += 1
-        elif ch in ")]⟩}":
+        elif ch in ")]⟩}⦄":
             depth = max(0, depth - 1)
         elif depth == 0:
             if (
@@ -282,9 +282,9 @@ def _find_depth0_colon(text: str) -> int:
     n = len(text)
     while i < n:
         ch = text[i]
-        if ch in "([{⟨":
+        if ch in "([{⟨⦃":
             depth += 1
-        elif ch in ")]⟩}":
+        elif ch in ")]⟩}⦄":
             depth = max(0, depth - 1)
         elif depth == 0 and ch == ":" and (i + 1 >= n or text[i + 1] != "="):
             if i == 0 or text[i - 1] != ":":
@@ -421,12 +421,30 @@ def split_lean4_declarations_g61(clean_src: str) -> List[LeanDeclG61]:
     return decls
 
 
+def _strip_binder_default_value_g61(text: str) -> str:
+    """Strips a top-level Lean 4 default-value tail (':= <expr>') inside a binder
+    so '=' in ':=' is never misclassified as a propositional equality hypothesis."""
+    depth = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in "([{⟨⦃":
+            depth += 1
+        elif ch in ")]⟩}⦄":
+            depth = max(0, depth - 1)
+        elif depth == 0 and text[i : i + 2] == ":=":
+            return text[:i].rstrip()
+        i += 1
+    return text
+
+
 def _extract_binder_groups(text: str) -> List[Tuple[str, str]]:
     groups: List[Tuple[str, str]] = []
     i = 0
     n = len(text)
     while i < n:
-        if text[i] in "([{":
+        if text[i] in "([{⦃":
             opener = text[i]
             end_g = _skip_balanced_group(text, i)
             if end_g > i:
@@ -437,14 +455,46 @@ def _extract_binder_groups(text: str) -> List[Tuple[str, str]]:
     return groups
 
 
+def _extract_binder_items_sequential_g61(
+    text: str, include_bare: bool = False
+) -> List[Tuple[str, str]]:
+    """Scans Lean 4 binder text strictly left-to-right, returning bracketed
+    groups ('(', '{', '[', '⦃') and—when include_bare=True—interleaved bare
+    identifiers outside brackets (e.g. '∀ (n : Nat) (h : n ≠ 0) n, ...')."""
+    items: List[Tuple[str, str]] = []
+    i = 0
+    n = len(text)
+    _bare_skip = {"_", "Type", "Prop", "Sort"}
+    while i < n:
+        ch = text[i]
+        if ch in "([{⦃":
+            end_g = _skip_balanced_group(text, i)
+            if end_g > i:
+                items.append((ch, text[i + 1 : end_g - 1].strip()))
+                i = end_g
+                continue
+        if include_bare and (_is_ident_char(ch) and not ch.isdigit()):
+            j = i + 1
+            while j < n and _is_ident_char(text[j]):
+                j += 1
+            tok = text[i:j]
+            if tok not in _bare_skip:
+                items.append(("bare", tok))
+            i = j
+            continue
+        i += 1
+    return items
+
+
 def _extract_bound_names_and_types(binder_text: str) -> Tuple[Set[str], Set[str], Set[str]]:
     """Returns (all_bound_var_names, nat_vars, int_vars) from binder groups."""
     bound_vars: Set[str] = set()
     nat_vars: Set[str] = set()
     int_vars: Set[str] = set()
-    for opener, inner in _extract_binder_groups(binder_text):
+    for opener, raw_inner in _extract_binder_groups(binder_text):
         if opener == "[":
             continue
+        inner = _strip_binder_default_value_g61(raw_inner)
         if ":" not in inner:
             for tok in re.findall(rf"\b({_U_IDENT})\b", inner, re.UNICODE):
                 bound_vars.add(tok)
@@ -474,9 +524,9 @@ def _split_top_level_implications(goal: str) -> Tuple[List[str], str]:
     n = len(goal)
     while i < n:
         ch = goal[i]
-        if ch in "([{⟨":
+        if ch in "([{⟨⦃":
             depth += 1
-        elif ch in ")]⟩}":
+        elif ch in ")]⟩}⦄":
             depth = max(0, depth - 1)
         elif depth == 0:
             if ch == "→":
@@ -538,9 +588,9 @@ def _unwrap_leading_foralls(goal: str) -> Tuple[Set[str], Set[str], Set[str], st
         comma_idx = -1
         for i in range(m.end(), len(cur)):
             ch = cur[i]
-            if ch in "([{⟨":
+            if ch in "([{⟨⦃":
                 depth += 1
-            elif ch in ")]⟩}":
+            elif ch in ")]⟩}⦄":
                 depth = max(0, depth - 1)
             elif depth == 0 and ch == ",":
                 comma_idx = i
@@ -555,8 +605,9 @@ def _unwrap_leading_foralls(goal: str) -> Tuple[Set[str], Set[str], Set[str], st
             bound_nats.update(bn)
             bound_ints.update(bi)
         else:
-            if ":" in binder_part:
-                lhs, rhs = binder_part.split(":", 1)
+            bp_clean = _strip_binder_default_value_g61(binder_part)
+            if ":" in bp_clean:
+                lhs, rhs = bp_clean.split(":", 1)
                 rc = rhs.strip()
                 is_nat = bool(re.fullmatch(r"(?:Nat|ℕ)", rc))
                 is_int = bool(re.fullmatch(r"(?:Int|ℤ)", rc))
@@ -588,7 +639,7 @@ def _collect_let_fun_shadows_g61(expr: str) -> Set[str]:
                 cand = bm.group(1)
                 if cand not in _kw_skip and not cand[0].isupper():
                     shadows.add(cand)
-        stripped = re.sub(r"\([^)]*\)|\{[^}]*\}|\[[^\]]*\]", " ", header)
+        stripped = re.sub(r"\([^)]*\)|\{[^}]*\}|\[[^\]]*\]|⦃[^⦄]*⦄", " ", header)
         for bm in re.finditer(rf"\b({_U_IDENT})\b", stripped, re.UNICODE):
             cand = bm.group(1)
             if cand not in _kw_skip and not cand[0].isupper():
@@ -601,6 +652,22 @@ def _collect_let_fun_shadows_g61(expr: str) -> Set[str]:
                 shadows.add(cand)
     for m in re.finditer(rf"(?:\bfun\b|λ)\s*(?:\(\s*)?({_U_IDENT})\b", expr, re.UNICODE):
         shadows.add(m.group(1))
+    for m in re.finditer(r"(?:∃|\bexists\b)\s*([^,\n]+?),", expr, re.UNICODE):
+        ex_hdr = _strip_binder_default_value_g61(m.group(1).strip())
+        if _extract_binder_groups(ex_hdr):
+            ex_names, _, _ = _extract_bound_names_and_types(ex_hdr)
+            shadows.update(ex_names)
+            ex_bare = re.sub(r"\([^)]*\)|\{[^}]*\}|\[[^\]]*\]|⦃[^⦄]*⦄", " ", ex_hdr)
+            for bm in re.finditer(rf"\b({_U_IDENT})\b", ex_bare, re.UNICODE):
+                cand = bm.group(1)
+                if cand not in _kw_skip and not cand[0].isupper():
+                    shadows.add(cand)
+        else:
+            ex_lhs = ex_hdr.split(":", 1)[0] if ":" in ex_hdr else ex_hdr
+            for bm in re.finditer(rf"\b({_U_IDENT})\b", ex_lhs, re.UNICODE):
+                cand = bm.group(1)
+                if cand not in _kw_skip and not cand[0].isupper():
+                    shadows.add(cand)
     return shadows
 
 
@@ -609,18 +676,29 @@ def _apply_binder_groups_sequential_g61(
     scoped_atoms: List[str],
     nat_vars: Set[str],
     int_vars: Set[str],
+    include_bare: bool = False,
 ) -> Tuple[List[str], Set[str], Set[str]]:
-    """Applies Lean 4 binder groups strictly left-to-right so intra-binder
-    re-bindings evict earlier guards on shadowed variables while preserving
-    hypothesis/Fact atoms for subsequent DBM and guard checks."""
-    for opener, inner in _extract_binder_groups(binder_text):
+    """Applies Lean 4 binder groups (and optionally interleaved bare binders)
+    strictly left-to-right so intra-binder re-bindings evict earlier guards on
+    shadowed variables while preserving hypothesis/Fact atoms for subsequent
+    DBM and guard checks."""
+    for opener, raw_inner in _extract_binder_items_sequential_g61(
+        binder_text, include_bare=include_bare
+    ):
         if opener == "[":
-            rhs = inner.split(":", 1)[1].strip() if ":" in inner else inner
+            rhs = raw_inner.split(":", 1)[1].strip() if ":" in raw_inner else raw_inner
             m_fact = re.match(r"^Fact\s+(.+)\Z", rhs)
             scoped_atoms.extend(
                 _split_positive_conjuncts(m_fact.group(1) if m_fact else rhs)
             )
             continue
+        if opener == "bare":
+            gb = {raw_inner}
+            scoped_atoms = [a for a in scoped_atoms if not _atom_mentions_any_var(a, gb)]
+            nat_vars = nat_vars - gb
+            int_vars = int_vars - gb
+            continue
+        inner = _strip_binder_default_value_g61(raw_inner)
         if ":" not in inner:
             gb = set(re.findall(rf"\b({_U_IDENT})\b", inner, re.UNICODE))
             if gb:
@@ -657,9 +735,9 @@ def _unwrap_one_forall_step_g61(cur: str) -> Optional[Tuple[str, str]]:
     comma_idx = -1
     for i in range(m.end(), len(cur)):
         ch = cur[i]
-        if ch in "([{⟨":
+        if ch in "([{⟨⦃":
             depth += 1
-        elif ch in ")]⟩}":
+        elif ch in ")]⟩}⦄":
             depth = max(0, depth - 1)
         elif depth == 0 and ch == ",":
             comma_idx = i
@@ -693,10 +771,10 @@ def _extract_scoped_context_g61(
             binder_part, next_cur = step
             if _extract_binder_groups(binder_part):
                 scoped_atoms, nat_vars, int_vars = _apply_binder_groups_sequential_g61(
-                    binder_part, scoped_atoms, nat_vars, int_vars
+                    binder_part, scoped_atoms, nat_vars, int_vars, include_bare=True
                 )
-            elif ":" in binder_part:
-                lhs, rhs = binder_part.split(":", 1)
+            elif ":" in _strip_binder_default_value_g61(binder_part):
+                lhs, rhs = _strip_binder_default_value_g61(binder_part).split(":", 1)
                 rc = rhs.strip()
                 is_nat = bool(re.fullmatch(r"(?:Nat|ℕ)", rc))
                 is_int = bool(re.fullmatch(r"(?:Int|ℤ)", rc))
@@ -920,9 +998,9 @@ def _split_top_binop(expr: str, op_ch: str) -> Optional[Tuple[str, str]]:
     s = _strip_outer_parens(expr)
     depth = 0
     for i, ch in enumerate(s):
-        if ch in "([{⟨":
+        if ch in "([{⟨⦃":
             depth += 1
-        elif ch in ")]⟩}":
+        elif ch in ")]⟩}⦄":
             depth = max(0, depth - 1)
         elif depth == 0 and ch == op_ch and i > 0 and i + 1 < len(s):
             return s[:i].strip(), s[i + 1 :].strip()
