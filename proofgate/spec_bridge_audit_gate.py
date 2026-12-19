@@ -34,7 +34,7 @@ except ImportError:
 SPEC_BRIDGE_RULE_ID: str = "PG-SPECBRIDGE-01"
 SPEC_BRIDGE_VIOLATION_CODE: str = "REJECT_SPEC_BRIDGE_ORPHAN_PROXY"
 SPEC_BRIDGE_STATUS_ORPHAN: str = "YETIM_HESAP_VEKILI"
-SPEC_BRIDGE_VERSION: str = "2.2.0-b1b6-residual3-hardened"
+SPEC_BRIDGE_VERSION: str = "2.3.0-b1b6-residual4-hardened"
 
 _DECL_BOUNDARY_RE = re.compile(
     r"(?m)^\s*(?:@\[[^\]]*\]\s*)*"
@@ -57,8 +57,10 @@ _THM_HEADER_RE = re.compile(
 _DECIDE_OR_RFL_RE = re.compile(
     r"(?<![A-Za-z0-9_'])(?:decide|native_decide|bv_decide|Lean\.ofReduceBool|"
     r"Lean\.ofReduceNat|Lean\.trustCompiler|rfl|Eq\.refl|decide_eq_true|"
-    r"of_decide_eq_true)(?![A-Za-z0-9_'])"
+    r"of_decide_eq_true|decide_eq_false|of_decide_eq_false)(?![A-Za-z0-9_'])"
 )
+_TRIVIAL_TACTIC_RE = re.compile(r"(?<![A-Za-z0-9_'])trivial(?![A-Za-z0-9_'])")
+_BOOL_EQ_SIG_RE = re.compile(r"=\s*(?:true|false|Bool\.true|Bool\.false)(?![A-Za-z0-9_'])")
 _UNSOUND_PROOF_RE = re.compile(
     r"(?<![A-Za-z0-9_'])(?:sorry|admit|axiom|sorryAx)(?![A-Za-z0-9_'])"
 )
@@ -81,8 +83,16 @@ _OPAQUE_HEADER_RE = re.compile(
     r"(?:(?:private|protected|public|noncomputable|meta|scoped|local|unsafe)\s+)*"
     r"opaque\s+(?P<name>[A-Za-z_][A-Za-z0-9_.']*)\b"
 )
-_WILDCARD_FUN_OPEN_RE = re.compile(
-    r"\(\s*(?:fun|\u03bb)\s+(?:_|\(\s*_\s*:[^)]*\))\s*(?:=>|\u21a6)"
+_LAMBDA_FUN_OPEN_RE = re.compile(
+    r"\(\s*(?:fun|λ)\s+(?:(?P<var>[A-Za-z_][A-Za-z0-9_']*)|\(\s*(?P<tvar>[A-Za-z_][A-Za-z0-9_']*)\s*:[^)]*\))\s*(?:=>|↦)"
+)
+_PREFIX_PAIR_PROJ_RE = re.compile(
+    r"(?<![A-Za-z0-9_'])(?:And\.(?P<and_side>left|right)|Prod\.(?P<prod_side>fst|snd))(?![A-Za-z0-9_'])"
+)
+_POSTFIX_PAIR_PROJ_RE = re.compile(r"\.(?P<proj>1|2|fst|snd|left|right)(?![A-Za-z0-9_'])")
+_SINGLE_MATCH_OPEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_'])match\b(?P<scrut>.+?)\bwith\s*\|\s*(?P<pat>[A-Za-z_][A-Za-z0-9_']*)\s*(?:=>|↦)",
+    re.DOTALL,
 )
 _FUNC_CONST_RE = re.compile(r"(?<![A-Za-z0-9_'])Function\.const(?![A-Za-z0-9_'])")
 _AXIOM_HEADER_RE = re.compile(
@@ -684,27 +694,119 @@ def _skip_lean_atom(text: str, pos: int) -> int:
     return pos
 
 
+def _split_top_level_pair(inner: str) -> Optional[Tuple[str, str]]:
+    """Split a 2-element pair literal `a, b` at its single top-level comma."""
+    depth = 0
+    comma_positions: List[int] = []
+    for idx, ch in enumerate(inner):
+        if ch in "([{⟨":
+            depth += 1
+        elif ch in ")]}⟩":
+            depth = max(0, depth - 1)
+        elif depth == 0 and ch == ",":
+            comma_positions.append(idx)
+    if len(comma_positions) != 1:
+        return None
+    c = comma_positions[0]
+    return inner[:c].strip(), inner[c + 1 :].strip()
+
+
 def _strip_discarded_term_args(body: str) -> str:
-    """Strip discarded trailing arguments of wildcard lambdas and Function.const (B3/R7c-R7d)."""
+    """Strip discarded term arguments: unused-param lambdas, Function.const, pair projections, and wildcard match (B3/R7c-R8d)."""
     out = body
-    while True:
-        m = _WILDCARD_FUN_OPEN_RE.search(out)
-        if not m:
+    for _ in range(32):
+        prev = out
+
+        # 1. Unused-parameter lambda: (fun _ => e) arg  or  (fun unused => e) arg
+        pos = 0
+        while True:
+            m = _LAMBDA_FUN_OPEN_RE.search(out, pos)
+            if not m:
+                break
+            param = m.group("var") or m.group("tvar") or "_"
+            close_pos = _skip_lean_atom(out, m.start())
+            if close_pos <= m.end():
+                pos = m.end()
+                continue
+            lam_body = out[m.end() : close_pos - 1]
+            unused = (param == "_") or not bool(
+                re.search(rf"(?<![A-Za-z0-9_']){re.escape(param)}(?![A-Za-z0-9_'])", lam_body)
+            )
+            if unused:
+                arg_end = _skip_lean_atom(out, close_pos)
+                end_cut = arg_end if arg_end > close_pos else close_pos
+                out = out[: m.start()] + " " + lam_body + " " + out[end_cut:]
+                pos = m.start()
+            else:
+                pos = m.end()
+
+        # 2. Function.const _ a b -> a
+        while True:
+            m = _FUNC_CONST_RE.search(out)
+            if not m:
+                break
+            p1 = _skip_lean_atom(out, m.end())
+            p2 = _skip_lean_atom(out, p1)
+            p3 = _skip_lean_atom(out, p2)
+            out = out[: m.start()] + " " + out[p1:p2] + " " + out[p3:]
+
+        # 3. Prefix pair projection: And.left/Prod.fst ⟨a, b⟩ -> a ; And.right/Prod.snd ⟨a, b⟩ -> b
+        pos = 0
+        while True:
+            m = _PREFIX_PAIR_PROJ_RE.search(out, pos)
+            if not m:
+                break
+            side = m.group("and_side") or m.group("prod_side")
+            arg_start = m.end()
+            while arg_start < len(out) and out[arg_start].isspace():
+                arg_start += 1
+            if arg_start < len(out) and out[arg_start] in "(⟨":
+                arg_end = _skip_lean_atom(out, arg_start)
+                pair_split = _split_top_level_pair(out[arg_start + 1 : arg_end - 1])
+                if pair_split is not None:
+                    kept = pair_split[0] if side in ("left", "fst") else pair_split[1]
+                    out = out[: m.start()] + " " + kept + " " + out[arg_end:]
+                    pos = m.start()
+                    continue
+            pos = m.end()
+
+        # 4. Postfix pair projection: (a, b).1 / ⟨a, b⟩.fst -> a ; .2 / .snd -> b
+        i = 0
+        while i < len(out):
+            if out[i] in "(⟨":
+                end_i = _skip_lean_atom(out, i)
+                pm = _POSTFIX_PAIR_PROJ_RE.match(out, end_i)
+                if pm:
+                    pair_split = _split_top_level_pair(out[i + 1 : end_i - 1])
+                    if pair_split is not None:
+                        proj = pm.group("proj")
+                        kept = pair_split[0] if proj in ("1", "fst", "left") else pair_split[1]
+                        out = out[:i] + " " + kept + " " + out[pm.end() :]
+                        continue
+            i += 1
+
+        # 5. Single-arm wildcard or unused-binder match: match scrut with | _ => rhs -> rhs
+        pos = 0
+        while True:
+            m = _SINGLE_MATCH_OPEN_RE.search(out, pos)
+            if not m:
+                break
+            pat = m.group("pat")
+            tail = out[m.end() :]
+            if re.search(r"(?m)^\s*\||\s\|\s", tail):
+                pos = m.end()
+                continue
+            unused = (pat == "_") or not bool(
+                re.search(rf"(?<![A-Za-z0-9_']){re.escape(pat)}(?![A-Za-z0-9_'])", tail)
+            )
+            if unused:
+                out = out[: m.start()] + " " + tail
+                pos = m.start()
+            else:
+                pos = m.end()
+
+        if out == prev:
             break
-        close_pos = _skip_lean_atom(out, m.start())
-        arg_end = _skip_lean_atom(out, close_pos)
-        if arg_end > close_pos:
-            out = out[: m.start()] + " " + out[arg_end:]
-        else:
-            out = out[: m.start()] + " " + out[close_pos:]
-    while True:
-        m = _FUNC_CONST_RE.search(out)
-        if not m:
-            break
-        p1 = _skip_lean_atom(out, m.end())
-        p2 = _skip_lean_atom(out, p1)
-        p3 = _skip_lean_atom(out, p2)
-        out = out[: m.start()] + " " + out[p1:p2] + " " + out[p3:]
     return out
 
 
@@ -853,7 +955,7 @@ def audit_spec_bridge(
         if not any(pat.search(d["sig"]) for pat in bool_patterns.values()):
             continue
         t_axioms = ax_map.get(d["name"], set()) | ax_map.get(d["short_name"], set())
-        if _DECIDE_OR_RFL_RE.search(d["body"]) or bool(t_axioms & _REDUCE_BOOL_AXIOMS):
+        if _DECIDE_OR_RFL_RE.search(d["body"]) or (_TRIVIAL_TACTIC_RE.search(d["body"]) and _BOOL_EQ_SIG_RE.search(d["sig"])) or bool(t_axioms & _REDUCE_BOOL_AXIOMS):
             theorems.append(
                 {
                     "name": d["name"],
@@ -953,7 +1055,7 @@ def audit_spec_bridge(
         matched_defs = sig_bool_refs[name]
         if not matched_defs:
             continue
-        uses_syntax = bool(_DECIDE_OR_RFL_RE.search(t["body"])) or (bool(_SIMP_REDUCE_TACTIC_RE.search(t["body"])) and any(bool_patterns[d].search(t["body"]) for d in matched_defs))
+        uses_syntax = bool(_DECIDE_OR_RFL_RE.search(t["body"])) or bool(_TRIVIAL_TACTIC_RE.search(t["body"]) and _BOOL_EQ_SIG_RE.search(t["sig"])) or (bool(_SIMP_REDUCE_TACTIC_RE.search(t["body"])) and any(bool_patterns[d].search(t["body"]) for d in matched_defs))
         t_axioms = ax_map.get(name, set()) | ax_map.get(t["short_name"], set())
         uses_ax = bool(t_axioms & _REDUCE_BOOL_AXIOMS)
         if not (uses_syntax or uses_ax):
