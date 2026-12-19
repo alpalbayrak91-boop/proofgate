@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import subprocess
 import unittest
 from pathlib import Path
@@ -308,7 +309,7 @@ for (const [n, leafIdx] of [[1, 0], [3, 2], [5, 4], [16, 0]]) {
 console.log(JSON.stringify({ badAccept, uncaught, cleanAccept }));
 """
         proc = subprocess.run(
-            ["node", "--input-type=module", "-e", mjs_probe], env={"TRUST0_MJS": str(TRUST0_MJS)},
+            ["node", "--input-type=module", "-e", mjs_probe], env={**os.environ, "TRUST0_MJS": str(TRUST0_MJS)},
             capture_output=True,
             text=True,
             timeout=30,
