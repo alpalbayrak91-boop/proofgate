@@ -927,6 +927,15 @@ def _strip_lean_comments_v2(src: str) -> str:
                 in_str = False
             i += 1
             continue
+        if ch == chr(39) and i + 2 < n:
+            if nxt == chr(92) and i + 3 < n and src[i + 3] == chr(39):
+                out.append(src[i : i + 4])
+                i += 4
+                continue
+            if nxt != chr(39) and nxt != chr(10) and src[i + 2] == chr(39):
+                out.append(src[i : i + 3])
+                i += 3
+                continue
         if ch == '"':
             in_str = True
             out.append(ch)
@@ -943,6 +952,49 @@ def _strip_lean_comments_v2(src: str) -> str:
     return "".join(out)
 
 
+def _strip_lean_strings_v2(src: str) -> str:
+    """Blank out Lean double-quoted string literal contents while preserving newlines."""
+    out: List[str] = []
+    i = 0
+    n = len(src)
+    in_str = False
+    q = chr(34)
+    while i < n:
+        ch = src[i]
+        if in_str:
+            if ch == chr(92) and i + 1 < n:
+                out.append("  ")
+                i += 2
+                continue
+            if ch == q:
+                in_str = False
+                out.append(q)
+            elif ch == chr(10):
+                out.append(chr(10))
+            else:
+                out.append(" ")
+            i += 1
+            continue
+        if ch == chr(39) and i + 2 < n:
+            nxt_s = src[i + 1]
+            if nxt_s == chr(92) and i + 3 < n and src[i + 3] == chr(39):
+                out.append("    ")
+                i += 4
+                continue
+            if nxt_s != chr(39) and nxt_s != chr(10) and src[i + 2] == chr(39):
+                out.append("   ")
+                i += 3
+                continue
+        if ch == q:
+            in_str = True
+            out.append(q)
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 _FORBIDDEN_LEAN_PATTERNS_V2: Tuple[Tuple[str, str], ...] = (
     ("sorry", r"\bsorry\b"),
     ("sorryAx", r"\bsorryAx\b"),
@@ -951,9 +1003,11 @@ _FORBIDDEN_LEAN_PATTERNS_V2: Tuple[Tuple[str, str], ...] = (
     ("native_decide", r"\bnative_decide\b"),
     ("unsafe", r"\bunsafe\b"),
     ("Lean.ofReduceBool", r"Lean\.ofReduceBool\b"),
+    ("Lean.ofReduceNat", r"Lean\.ofReduceNat\b"),
     ("Lean.trustCompiler", r"Lean\.trustCompiler\b"),
     ("implemented_by", r"\bimplemented_by\b"),
-    ("extern", r"@\[\s*extern\b"),
+    ("extern", r"@\[[^\]]*\bextern\b"),
+    ("csimp", r"@\[[^\]]*\bcsimp\b"),
     ("skipKernelTC", r"skipKernelTC"),
     ("import_all", r"\bimport\s+all\b"),
 )
@@ -975,7 +1029,8 @@ def _audit_lean_hardened(lean_src: str) -> Dict[str, Any]:
     for label, pat in _FORBIDDEN_LEAN_PATTERNS_V2:
         if re.search(pat, code_no_comments):
             viols.append(f"REJECT_LEAN_TOKEN:{label}")
-    if not re.search(r"\b(?:theorem|lemma)\s+", code_no_comments):
+    code_no_comments_or_strings = _strip_lean_strings_v2(code_no_comments)
+    if not re.search(r"\b(?:theorem|lemma)\s+", code_no_comments_or_strings):
         viols.append("REJECT_NO_THEOREM_DECL")
     if audit_g61_dbm_source is None:
         viols.append("REJECT_SUBAUDITOR_UNAVAILABLE:g61_dbm")
@@ -1062,7 +1117,7 @@ def audit_solver_execution_fail_closed(cfg: Mapping[str, Any]) -> Dict[str, Any]
                 "message": f"Non-empty Lean stderr detected ({len(lerr.strip())} chars).",
             })
 
-    if "lean_stdout" in cfg and cfg["lean_stdout"] is not None:
+    if "lean_stdout" in cfg:
         lout = cfg["lean_stdout"]
         if not isinstance(lout, str):
             findings.append({
@@ -1089,6 +1144,14 @@ def audit_solver_execution_fail_closed(cfg: Mapping[str, Any]) -> Dict[str, Any]
                     "level": "error",
                     "line": 1,
                     "message": "Lean.ofReduceBool / Lean.ofReduceNat detected in #print axioms output.",
+                })
+            if "trustCompiler" in normalized:
+                findings.append({
+                    "rule_id": "PG-SOLVER-005",
+                    "code": "REJECT_TRUST_COMPILER_AXIOM",
+                    "level": "error",
+                    "line": 1,
+                    "message": "Lean.trustCompiler detected in Lean stdout output.",
                 })
             if re.search(r"(?:^|\n)\s*(?:[^:\n]+:\d+:\d+:\s*)?error:", lout, re.IGNORECASE):
                 findings.append({
@@ -1147,7 +1210,8 @@ def audit_solver_execution_fail_closed(cfg: Mapping[str, Any]) -> Dict[str, Any]
             seen_short = {k.split(".")[-1] for k in verified_theorems}
             missing_thms = [
                 t for t in exp
-                if t not in verified_theorems and t.split(".")[-1] not in seen_short
+                if (t not in verified_theorems)
+                and ("." in t or t not in seen_short)
             ]
             if missing_thms:
                 findings.append({
@@ -1333,6 +1397,8 @@ def run_joint_leakspec_opteqsat_v20_pipeline(
     """Execute hardened ProofGate + LeakSpec v2.0.0 joint CI pipeline (closes LSCI-V2-D1..D6)."""
     empty_or_missing_bundle = (not isinstance(bundle, Mapping)) or (len(bundle) == 0)
     cfg = dict(bundle) if isinstance(bundle, Mapping) else {}
+    stage_payload_keys = ("lean_source", "splits", "martingale_obs_bps", "alpess_rows", "ast_candidates")
+    no_stage_payload = (not empty_or_missing_bundle) and (not any(k in cfg for k in stage_payload_keys))
     default_lean = (
         "set_option autoImplicit false\n"
         "theorem clean_purge (i h s : Nat) (hp : i + h < s) : i < s := by omega\n"
@@ -1365,6 +1431,13 @@ def run_joint_leakspec_opteqsat_v20_pipeline(
             "level": "error",
             "line": 1,
             "message": "Empty or missing bundle rejected (fail-closed; pass allow_selftest_defaults=True for fixture selftest).",
+        })
+    elif no_stage_payload and not allow_selftest_defaults:
+        pg_findings.append({
+            "rule_id": "PG-BUNDLE-002",
+            "level": "error",
+            "line": 1,
+            "message": "Bundle contains no recognized stage payload keys (fail-closed; pass allow_selftest_defaults=True for fixture selftest).",
         })
 
     lean_res = _audit_lean_hardened(lean_src)
@@ -1467,7 +1540,7 @@ def run_joint_leakspec_opteqsat_v20_pipeline(
     sig_mac = hmac.new(eff_key if len(eff_key) >= 16 else b"fallback-invalid-key", merkle.root_hex.encode("utf-8"), hashlib.sha256).hexdigest()
     pg_findings.extend(crypto_findings)
 
-    x1 = 99 if (lean_res["verdict"] == "ACCEPT" and solver_res["verdict"] == "ACCEPT" and not (empty_or_missing_bundle and not allow_selftest_defaults)) else 20
+    x1 = 99 if (lean_res["verdict"] == "ACCEPT" and solver_res["verdict"] == "ACCEPT" and not ((empty_or_missing_bundle or no_stage_payload) and not allow_selftest_defaults)) else 20
     x2 = 98 if wf_res["verdict"] == "ACCEPT" else 20
     x3 = 99 if (not mart_res["anytime_alarm"] and alpess_res["verdict"] == "ACCEPT") else 20
     x4 = min(100, max(60, int(round(60 + min(40.0, vendi_res["vas2"] * 6.6))))) if vendi_res["verdict"] == "ACCEPT" else 20
