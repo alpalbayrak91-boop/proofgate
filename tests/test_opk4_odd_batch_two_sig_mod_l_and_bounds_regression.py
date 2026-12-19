@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """OP-K4 odd-batch two-signature forgery, zero-mod-L weight, enforce_subgroup_r,
 and 128-bit bound fail-closed regression tests.
 """
