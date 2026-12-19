@@ -13,7 +13,7 @@ Closes two empirical blind spots measured on baseline statement-fidelity guards:
      preserving 0% FPR on genuine index-shift bijections (`Finset.Icc 1 n` and
      `Finset.Ico 1 (n + 1)` with `2 * i + 1`).
 
-Zero external dependencies, zero ast.Assert, zero currency symbol (KURAL-3).
+100% pure Python stdlib (zero external or sibling imports), zero ast.Assert, zero chr(36) (KURAL-3).
 """
 
 from __future__ import annotations
@@ -21,16 +21,9 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-import os as _os
 import re
 import sys
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
-
-_ROOT = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), ".."))
-if sys.path and _os.path.abspath(sys.path[0]) == _os.path.abspath(_os.path.dirname(__file__)):
-    sys.path.insert(0, _ROOT)
-elif _ROOT not in sys.path:
-    sys.path.insert(0, _ROOT)
+from typing import Dict, List, Optional, Sequence, Tuple
 
 _STANDARD_AXIOMS: frozenset[str] = frozenset({
     "propext",
@@ -335,7 +328,7 @@ def _standalone_evaluate_base_proof_guard(
     axioms: Sequence[str],
     case_id: str = "unnamed",
 ) -> Dict[str, object]:
-    """Self-contained baseline 4-gate check when external workspace tools module is absent."""
+    """Self-contained baseline 4-gate check reproducing operator-only statement guards."""
     cleaned_cand = strip_lean_comments_and_strings(candidate_lean)
     src_parsed = parse_lean_theorem(source_spec)
     cand_parsed = parse_lean_theorem(candidate_lean)
@@ -387,16 +380,6 @@ def _standalone_evaluate_base_proof_guard(
     return payload
 
 
-_BASE_GUARD_FN: Callable[..., Dict[str, object]]
-try:
-    from tools.konu3_semantik_sadakat_niceleyici_denetci import (  # type: ignore
-        evaluate_extended_proof_guard as _ext_guard,
-    )
-    _BASE_GUARD_FN = _ext_guard
-except ImportError:
-    _BASE_GUARD_FN = _standalone_evaluate_base_proof_guard
-
-
 def evaluate_baseline_unhardened_guard(
     source_spec: str,
     candidate_lean: str,
@@ -404,7 +387,7 @@ def evaluate_baseline_unhardened_guard(
     case_id: str = "unnamed",
 ) -> Dict[str, object]:
     """Expose baseline unhardened guard to reproduce pre-STRAT-B87073E732 blind spots."""
-    return dict(_BASE_GUARD_FN(source_spec, candidate_lean, axioms, case_id=case_id))
+    return _standalone_evaluate_base_proof_guard(source_spec, candidate_lean, axioms, case_id=case_id)
 
 
 @dataclasses.dataclass(frozen=True)
