@@ -584,7 +584,9 @@ def verify_subgroup_odd_scalar_batch(
             else:
                 if type(raw_w) is not int or raw_w <= 0:
                     return False
-                z = raw_w | 1 if enforce_odd_weights else raw_w
+                if enforce_odd_weights and (raw_w & 1) == 0:
+                    return False
+                z = raw_w
         else:
             z = derive_fiat_shamir_odd_weight(
                 transcript_digest,

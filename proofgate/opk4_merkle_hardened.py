@@ -424,6 +424,10 @@ def verify_merkle_batch_strict(
     reject_duplicate_leaves: bool = True,
 ) -> MerkleBatchResult:
     """Verify a Merkle batch with RFC 6962 domain separation and odd-batch rejection."""
+    if type(reject_odd_batch) is not bool or type(reject_duplicate_leaves) is not bool:
+        return MerkleBatchResult(
+            False, "INVALID_POLICY_FLAG", "Merkle policy flags must be strict booleans", 0, ""
+        )
     n = len(leaves)
     if n == 0:
         return MerkleBatchResult(False, "EMPTY_BATCH_REJECTED", "Batch cannot be empty", 0, "")
@@ -702,7 +706,17 @@ def verify_subgroup_odd_scalar_batch_hardened(
                         enforce_odd_weights,
                         enforce_128bit_bound,
                     )
-                z = raw_w | 1 if enforce_odd_weights else raw_w
+                if enforce_odd_weights and (raw_w & 1) == 0:
+                    return BatchVerifyResult(
+                        False,
+                        "EVEN_WEIGHT_REJECTED",
+                        "Custom weight at index " + str(idx) + " must be odd when enforce_odd_weights=True",
+                        idx,
+                        enforce_subgroup_r,
+                        enforce_odd_weights,
+                        enforce_128bit_bound,
+                    )
+                z = raw_w
         else:
             z = derive_hardened_weight_128(
                 transcript_digest, idx, enforce_odd_weights=enforce_odd_weights
@@ -868,6 +882,16 @@ def verify_merkle_signed_batch(
     )
     if not m_res.accepted:
         return False, m_res.code, m_res, None
+    if len(signed_items) != len(leaves):
+        return False, "MERKLE_SIGNED_COUNT_MISMATCH", m_res, None
+    for leaf, item in zip(leaves, signed_items):
+        if (
+            not isinstance(item, (tuple, list))
+            or len(item) != 3
+            or not isinstance(item[1], (bytes, bytearray))
+            or bytes(item[1]) != bytes(leaf)
+        ):
+            return False, "MERKLE_LEAF_SIGNATURE_BINDING_MISMATCH", m_res, None
     b_res = verify_subgroup_odd_scalar_batch_hardened(
         signed_items,
         enforce_odd_weights=enforce_odd_weights,

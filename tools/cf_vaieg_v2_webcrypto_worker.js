@@ -896,8 +896,8 @@ async function verifySubgroupOddScalarBatch(items, options) {
         if (z <= 0n) {
           return false;
         }
-        if (enforceOddWeights) {
-          z = z | 1n;
+        if (enforceOddWeights && (z & 1n) === 0n) {
+          return false;
         }
       }
     } else {
