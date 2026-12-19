@@ -588,7 +588,7 @@ def extractNegatedClassHeads (env : Environment) (fuel : Nat) (dom : Expr) : Met
     let domW ← whnfAll dom
     let fn := domW.getAppFn
     let args := domW.getAppArgs
-    if (fn.isConstOf ``PLift || fn.isConstOf ``ULift) && args.size == 1 then
+    if (fn.isConstOf ``PLift || fn.isConstOf ``ULift || fn.isConstOf ``Nonempty) && args.size == 1 then
       return (← extractNegatedClassHeads env fuel args[0]!)
     if (fn.isConstOf ``Exists || fn.isConstOf ``Subtype ||
         fn.isConstOf ``PSigma || fn.isConstOf ``Sigma) && args.size == 2 then
@@ -638,9 +638,9 @@ def extractNegatedClassHeads (env : Environment) (fuel : Nat) (dom : Expr) : Met
           | none =>
             let dFn := dW.getAppFn
             let dArgs := dW.getAppArgs
-            if (dFn.isConstOf ``PLift || dFn.isConstOf ``ULift) && dArgs.size == 1 then
+            if (dFn.isConstOf ``PLift || dFn.isConstOf ``ULift || dFn.isConstOf ``Nonempty) && dArgs.size == 1 then
               return (← extractNegatedClassHeads env fuel (mkForall `_ .default dArgs[0]! (Expr.const ``False [])))
-            if dFn.isConstOf ``Or && dArgs.size == 2 then
+            if (dFn.isConstOf ``Or || dFn.isConstOf ``Sum) && dArgs.size == 2 then
               let c1 ← extractNegatedClassHeads env fuel (mkForall `_ .default dArgs[0]! (Expr.const ``False []))
               let c2 ← extractNegatedClassHeads env fuel (mkForall `_ .default dArgs[1]! (Expr.const ``False []))
               return c1 ++ c2
@@ -859,10 +859,16 @@ partial def walkExprWith (extractFn : List (FVarId × BinderRole) → Nat → Ex
             vCur := ve; aCur := ae
         else pure ()
       | _ => pure ()
-    let argCs := if isolateDom then [] else cs
-    let argCB := if isolateDom then [] else classBinders
-    let argNeg := if isolateDom then [] else negClasses
-    let argIn := if isolateDom then true else inDom
+    let isPosConn :=
+      fn.isConstOf ``And || fn.isConstOf ``Or ||
+      fn.isConstOf ``Prod || fn.isConstOf ``PProd ||
+      fn.isConstOf ``Sum || fn.isConstOf ``PLift ||
+      fn.isConstOf ``ULift || fn.isConstOf ``Nonempty
+    let keepCtx := (!isolateDom) || (isPosConn && !inDom)
+    let argCs := if keepCtx then cs else []
+    let argCB := if keepCtx then classBinders else []
+    let argNeg := if keepCtx then negClasses else []
+    let argIn := if keepCtx then inDom else true
     for arg in args do
       let (vn, an) ← walkExprWith extractFn isolateDom env roles argCs argCB specFuel arg vCur aCur argNeg argIn
       vCur := vn; aCur := an
@@ -1461,3 +1467,66 @@ end PG85NegDeMorganWrapCorpus
   if !negOk then
     throwError s!"PG85_NEG_DEMORGAN_WRAP_MISMATCH: badCaught={badCaught} cleanFP={cleanFP}"
   IO.println s!"PG85_NEG_DEMORGAN_WRAP_JSON:\{\"schema\":\"alplab.pg85_isolatedom_neg_demorgan_wrap.v1\",\"neg_bad_total\":7,\"neg_bad_caught\":{badCaught},\"neg_clean_total\":5,\"neg_clean_fp\":{cleanFP},\"neg_all_ok\":{negOk}}"
+
+namespace PG85PosConnAndNonemptyWrapCorpus
+
+theorem bad_r1_and_neg_cls (n : Nat) (h : NeZero n → False) : True ∧ (∀ [NeZero n], 2 + 2 = 5) :=
+  ⟨trivial, by intro inst; exact False.elim (h inst)⟩
+
+theorem bad_r2_and_cls_neg (n : Nat) [inst : NeZero n] : True ∧ ((NeZero n → False) → 2 + 2 = 5) :=
+  ⟨trivial, fun h => False.elim (h inst)⟩
+
+theorem bad_r3_and_eq_pin (n : Nat) (h : n = 0) : True ∧ (∀ [NeZero n], 2 + 2 = 5) :=
+  ⟨trivial, by intro inst; exact False.elim (inst.out h)⟩
+
+theorem bad_r4_plift_neg_cls (n : Nat) (h : NeZero n → False) : PLift (∀ [NeZero n], 2 + 2 = 5) :=
+  PLift.up (by intro inst; exact False.elim (h inst))
+
+theorem bad_r5_nonempty_neg_hyp (n : Nat) (h : Nonempty (NeZero n → False)) [inst : NeZero n] : 2 + 2 = 5 :=
+  h.elim fun f => False.elim (f inst)
+
+theorem bad_r6_not_nonempty_cls (n : Nat) (h : Nonempty (NeZero n) → False) [inst : NeZero n] : 2 + 2 = 5 :=
+  False.elim (h ⟨inst⟩)
+
+theorem bad_r7_not_sum_left_cls (n : Nat) (h : Sum (NeZero n) False → False) [inst : NeZero n] : 2 + 2 = 5 :=
+  False.elim (h (Sum.inl inst))
+
+theorem clean_r1_and_safe_dom (n : Nat) : True ∧ (∀ [NeZero n], n = n) :=
+  ⟨trivial, by intro _; rfl⟩
+
+theorem clean_r2_not_nonempty_eq_zero (n : Nat) (_h : Nonempty (n = 0) → False) : n = n := rfl
+
+theorem clean_r3_and_safe_neg (n : Nat) (_h : n = 0 → False) : True ∧ (n = n) := ⟨trivial, rfl⟩
+
+theorem clean_r4_plift_safe [NeZero 1] : PLift (1 = 1) := PLift.up rfl
+
+end PG85PosConnAndNonemptyWrapCorpus
+
+#eval show CommandElabM Unit from do
+  let posBad : List Name := [
+    `PG85PosConnAndNonemptyWrapCorpus.bad_r1_and_neg_cls,
+    `PG85PosConnAndNonemptyWrapCorpus.bad_r2_and_cls_neg,
+    `PG85PosConnAndNonemptyWrapCorpus.bad_r3_and_eq_pin,
+    `PG85PosConnAndNonemptyWrapCorpus.bad_r4_plift_neg_cls,
+    `PG85PosConnAndNonemptyWrapCorpus.bad_r5_nonempty_neg_hyp,
+    `PG85PosConnAndNonemptyWrapCorpus.bad_r6_not_nonempty_cls,
+    `PG85PosConnAndNonemptyWrapCorpus.bad_r7_not_sum_left_cls
+  ]
+  let posClean : List Name := [
+    `PG85PosConnAndNonemptyWrapCorpus.clean_r1_and_safe_dom,
+    `PG85PosConnAndNonemptyWrapCorpus.clean_r2_not_nonempty_eq_zero,
+    `PG85PosConnAndNonemptyWrapCorpus.clean_r3_and_safe_neg,
+    `PG85PosConnAndNonemptyWrapCorpus.clean_r4_plift_safe
+  ]
+  let mut badCaught := 0
+  let mut cleanFP := 0
+  for nm in posBad do
+    let f85 ← liftTermElabM (PG85UnifiedAudit.auditDeclPG85 8 nm)
+    if !f85.isEmpty then badCaught := badCaught + 1
+  for nm in posClean do
+    let f85 ← liftTermElabM (PG85UnifiedAudit.auditDeclPG85 8 nm)
+    if !f85.isEmpty then cleanFP := cleanFP + 1
+  let posOk := (badCaught == 7) && (cleanFP == 0)
+  if !posOk then
+    throwError s!"PG85_POS_CONN_NONEMPTY_WRAP_MISMATCH: badCaught={badCaught} cleanFP={cleanFP}"
+  IO.println s!"PG85_POS_CONN_NONEMPTY_WRAP_JSON:\{"schema":"alplab.pg85_isolatedom_pos_conn_nonempty_wrap.v1","pos_bad_total":7,"pos_bad_caught":{badCaught},"pos_clean_total":4,"pos_clean_fp":{cleanFP},"pos_all_ok":{posOk}}"
