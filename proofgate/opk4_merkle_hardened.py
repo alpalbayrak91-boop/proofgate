@@ -179,7 +179,7 @@ def _clamp_scalar(first_32: bytes) -> int:
 
 def validate_128bit_weight(weight: Any, require_odd: bool = False) -> Tuple[bool, int]:
     """Validate that weight is a strict integer in [1, 2^128 - 1] (and odd if required)."""
-    if type(weight) is not int:
+    if type(weight) is not int or type(require_odd) is not bool:
         return False, 0
     if weight < WEIGHT_MIN or weight >= WEIGHT_MAX_EXCLUSIVE:
         return False, 0
@@ -280,6 +280,17 @@ def ed25519_verify(
     enforce_subgroup_r: bool = True,
 ) -> bool:
     """Cofactorless strict Ed25519 verification with [L]A == O and optional [L]R == O."""
+    if type(enforce_subgroup_r) is not bool:
+        return False
+    if (
+        not isinstance(public_key, (bytes, bytearray))
+        or not isinstance(message, (bytes, bytearray))
+        or not isinstance(signature, (bytes, bytearray))
+    ):
+        return False
+    public_key = bytes(public_key)
+    message = bytes(message)
+    signature = bytes(signature)
     if len(public_key) != 32 or len(signature) != 64:
         return False
     r_enc = signature[:32]
@@ -711,6 +722,16 @@ def verify_subgroup_odd_scalar_batch_hardened(
                         False,
                         "EVEN_WEIGHT_REJECTED",
                         "Custom weight at index " + str(idx) + " must be odd when enforce_odd_weights=True",
+                        idx,
+                        enforce_subgroup_r,
+                        enforce_odd_weights,
+                        enforce_128bit_bound,
+                    )
+                if (raw_w % ED25519_L) == 0:
+                    return BatchVerifyResult(
+                        False,
+                        "WEIGHT_MOD_L_ZERO_REJECTED",
+                        "Custom weight at index " + str(idx) + " is congruent to 0 mod L",
                         idx,
                         enforce_subgroup_r,
                         enforce_odd_weights,

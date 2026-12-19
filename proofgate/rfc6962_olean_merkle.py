@@ -159,7 +159,7 @@ def _scalar_mult(
 
 def validate_128bit_weight(weight: Any, require_odd: bool = False) -> Tuple[bool, int]:
     """Validate that weight is a strict integer in [1, 2^128 - 1] (and odd if required)."""
-    if type(weight) is not int:
+    if type(weight) is not int or type(require_odd) is not bool:
         return False, 0
     if weight < WEIGHT_MIN or weight >= WEIGHT_MAX_EXCLUSIVE:
         return False, 0
@@ -421,8 +421,24 @@ def ed25519_sign(seed: bytes, message: bytes) -> bytes:
     return r_enc + s.to_bytes(32, "little")
 
 
-def ed25519_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
-    """Verify RFC 8032 Ed25519 signature with [L]A == O prime-subgroup key admission."""
+def ed25519_verify(
+    public_key: bytes,
+    message: bytes,
+    signature: bytes,
+    enforce_subgroup_r: bool = True,
+) -> bool:
+    """Verify RFC 8032 Ed25519 signature with [L]A == O and optional [L]R == O prime-subgroup admission."""
+    if type(enforce_subgroup_r) is not bool:
+        return False
+    if (
+        not isinstance(public_key, (bytes, bytearray))
+        or not isinstance(message, (bytes, bytearray))
+        or not isinstance(signature, (bytes, bytearray))
+    ):
+        return False
+    public_key = bytes(public_key)
+    message = bytes(message)
+    signature = bytes(signature)
     if len(public_key) != 32 or len(signature) != 64:
         return False
     if is_zero_or_identity_pubkey(public_key):
@@ -436,6 +452,8 @@ def ed25519_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
     a_pt = _decode_point(public_key)
     r_pt = _decode_point(r_enc)
     if a_pt is None or r_pt is None:
+        return False
+    if enforce_subgroup_r and not _is_identity(_scalar_mult(_L, r_pt)):
         return False
     k = int.from_bytes(hashlib.sha512(r_enc + public_key + message).digest(), "little") % _L
     lhs = _scalar_mult(s, _BASE_POINT)
@@ -585,6 +603,8 @@ def verify_subgroup_odd_scalar_batch(
                 if type(raw_w) is not int or raw_w <= 0:
                     return False
                 if enforce_odd_weights and (raw_w & 1) == 0:
+                    return False
+                if (raw_w % _L) == 0:
                     return False
                 z = raw_w
         else:
