@@ -187,7 +187,7 @@ class TestPG44MultiKernelGate(unittest.TestCase):
                 ("PoisonSorry", "theorem pg44_bad : False := sorry\n", "pg44_bad"),
                 ("PoisonAxiom", "axiom pg44_fake : False\ntheorem pg44_bad2 : False := pg44_fake\n", "pg44_bad2"),
             ]
-            env = dict(os.environ, LEAN_PATH=f"{work}:{lean_lib}")
+            env = dict(os.environ, LEAN_PATH=f"{work}:{lean_lib}", PATH=f"{tc_bin}:{os.environ.get('PATH', '')}")
             for mod, src_code, decl in specs:
                 (work / f"{mod}.lean").write_text(src_code, encoding="utf-8")
                 subprocess.run([str(tc_bin / "lean"), "-o", f"{mod}.olean", f"{mod}.lean"], cwd=str(work), capture_output=True, check=True)

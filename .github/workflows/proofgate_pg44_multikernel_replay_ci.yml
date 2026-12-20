@@ -55,10 +55,6 @@ jobs:
           '.github/workflows/proofgate_pg44_multikernel_replay_ci.yml'];
           bad = [f for f in files if pathlib.Path(f).read_bytes().count(36) > 0 or hp in pathlib.Path(f).read_text(encoding='utf-8')];
           raise SystemExit(1 if bad else 0)"
-      - name: Run PG-44 Verifier-First Unit & Hardening Suite (Warnings as Errors)
-        run: |
-          python3 -W error::DeprecationWarning -m unittest tests/test_proofgate_pg44_ci_multikernel_replay_gate.py -v
-          python3 -W error::DeprecationWarning -m unittest tests/test_pg44_multikernel_replay_gate.py -v
       - name: Replay 20-Theorem Pure-Init Lean 4.36.0 Soundness (--trust=0 + C++ leanchecker)
         run: |
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none --no-modify-path
@@ -67,6 +63,11 @@ jobs:
           mkdir -p /tmp/pg44_ci_olean
           ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg44_ci_olean/ProofGatePG44MultiKernelSoundness.olean formal/ProofGatePG44MultiKernelSoundness.lean
           LEAN_PATH=/tmp/pg44_ci_olean ~/.elan/bin/leanchecker ProofGatePG44MultiKernelSoundness
+      - name: Run PG-44 Verifier-First Unit & Live 4-Kernel 3-Runtime Suite (Warnings as Errors)
+        run: |
+          python3 -W error::DeprecationWarning -m unittest tests/test_proofgate_pg44_ci_multikernel_replay_gate.py -v
+          python3 -W error::DeprecationWarning -m unittest tests/test_pg44_multikernel_replay_gate.py -v
+          python3 -W error::DeprecationWarning -m unittest tools/konu12_pg44_multikernel_replay_gate.py -v
       - name: Generate and Validate PG-44 OASIS SARIF v2.1.0 Report
         run: |
           python3 tools/proofgate_pg44_ci_multikernel_replay_gate.py --self-test --format sarif --sarif-out proofgate-pg44.sarif
