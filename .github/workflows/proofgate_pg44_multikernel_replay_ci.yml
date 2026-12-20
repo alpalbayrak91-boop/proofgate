@@ -1,0 +1,81 @@
+name: ProofGate PG-44 4-Kernel 3-Runtime NDJSON Replay Gate
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+      - "fix/**"
+    paths:
+      - "proofgate/pg44_multikernel_replay_gate.py"
+      - "tools/proofgate_pg44_ci_multikernel_replay_gate.py"
+      - "tools/konu12_pg44_multikernel_replay_gate.py"
+      - "tests/test_proofgate_pg44_ci_multikernel_replay_gate.py"
+      - "tests/test_pg44_multikernel_replay_gate.py"
+      - "formal/ProofGatePG44MultiKernelSoundness.lean"
+      - ".github/workflows/proofgate_pg44_multikernel_replay_ci.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "proofgate/pg44_multikernel_replay_gate.py"
+      - "tools/proofgate_pg44_ci_multikernel_replay_gate.py"
+      - "tools/konu12_pg44_multikernel_replay_gate.py"
+      - "tests/test_proofgate_pg44_ci_multikernel_replay_gate.py"
+      - "tests/test_pg44_multikernel_replay_gate.py"
+      - "formal/ProofGatePG44MultiKernelSoundness.lean"
+      - ".github/workflows/proofgate_pg44_multikernel_replay_ci.yml"
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  pg44-multikernel-replay-gate:
+    name: ProofGate PG-44 Trap-1/2/3 + H1..H10 Preflight & SARIF v2.1.0 Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Enforce KURAL-3 Zero-Chr36 and Host-Path Hygiene on PG-44 Artifacts
+        run: >-
+          python3 -c "import pathlib; hp = '/' + 'home' + '/alp'; files = [
+          'proofgate/pg44_multikernel_replay_gate.py',
+          'tools/proofgate_pg44_ci_multikernel_replay_gate.py',
+          'tools/konu12_pg44_multikernel_replay_gate.py',
+          'tests/test_proofgate_pg44_ci_multikernel_replay_gate.py',
+          'tests/test_pg44_multikernel_replay_gate.py',
+          'formal/ProofGatePG44MultiKernelSoundness.lean',
+          '.github/workflows/proofgate_pg44_multikernel_replay_ci.yml'];
+          bad = [f for f in files if pathlib.Path(f).read_bytes().count(36) > 0 or hp in pathlib.Path(f).read_text(encoding='utf-8')];
+          raise SystemExit(1 if bad else 0)"
+      - name: Replay 20-Theorem Pure-Init Lean 4.36.0 Soundness (--trust=0 + C++ leanchecker)
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none --no-modify-path
+          ~/.elan/bin/elan toolchain install leanprover/lean4:v4.36.0
+          ~/.elan/bin/elan default leanprover/lean4:v4.36.0
+          mkdir -p /tmp/pg44_ci_olean
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg44_ci_olean/ProofGatePG44MultiKernelSoundness.olean formal/ProofGatePG44MultiKernelSoundness.lean
+          LEAN_PATH=/tmp/pg44_ci_olean ~/.elan/bin/leanchecker ProofGatePG44MultiKernelSoundness
+      - name: Run PG-44 Verifier-First Unit & Live 4-Kernel 3-Runtime Suite (Warnings as Errors)
+        run: |
+          python3 -W error::DeprecationWarning -m unittest tests/test_proofgate_pg44_ci_multikernel_replay_gate.py -v
+          python3 -W error::DeprecationWarning -m unittest tests/test_pg44_multikernel_replay_gate.py -v
+          python3 -W error::DeprecationWarning -m unittest tools/konu12_pg44_multikernel_replay_gate.py -v
+      - name: Generate and Validate PG-44 OASIS SARIF v2.1.0 Report
+        run: |
+          python3 tools/proofgate_pg44_ci_multikernel_replay_gate.py --self-test --format sarif --sarif-out proofgate-pg44.sarif
+          python3 -c "import json, pathlib; raw=pathlib.Path('proofgate-pg44.sarif').read_text(encoding='utf-8'); doc=json.loads(raw); uris=[r['locations'][0]['physicalLocation']['artifactLocation']['uri'] for r in doc['runs'][0]['results']]; ok=(raw.count(chr(36))==0 and doc['version']=='2.1.0' and len(doc['runs'][0]['tool']['driver']['rules'])==13 and len(doc['runs'][0]['results'])==4 and all(not u.startswith('/') for u in uris)); raise SystemExit(0 if ok else 1)"
+      - name: Upload PG-44 SARIF v2.1.0 to GitHub Code Scanning
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: proofgate-pg44.sarif
+          category: proofgate-pg44-multikernel-replay
