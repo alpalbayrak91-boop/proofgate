@@ -262,6 +262,17 @@ from .v210_sfdr_bose_bartroff_omnigate_auditor import (
     verify_sfdr_d1_d2_counterexamples,
 )
 
+from .rse_pin_circularity_gate import (
+    RSE_GATE_VERSION,
+    build_rse_pin_manifest,
+    extract_rse_tolerance_pins,
+    generate_scientific_ast_mutants,
+    probe_rse_circularity,
+    run_rse_circularity_self_test,
+    run_rse_pin_self_test,
+    verify_rse_pin_diff,
+)
+
 __version__ = "2.9.0"
 
 __all__ = [
@@ -327,6 +338,14 @@ __all__ = [
     "score_decl_axiom_parity_v8",
     "verify_proof_decl_axiom_parity_v8",
     "__version__",
+    "RSE_GATE_VERSION",
+    "build_rse_pin_manifest",
+    "extract_rse_tolerance_pins",
+    "generate_scientific_ast_mutants",
+    "probe_rse_circularity",
+    "run_rse_circularity_self_test",
+    "run_rse_pin_self_test",
+    "verify_rse_pin_diff",
     "alpha_canonicalize_signature",
     "audit_g46_v47_guardaware_bundle",
     "build_g46_v47_adversarial_d1_d5_demo_bundle",
