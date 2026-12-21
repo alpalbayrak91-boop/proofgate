@@ -1717,6 +1717,29 @@ def build_cli_parser() -> argparse.ArgumentParser:
         help="Return exit code 0 when verdict is CORE_CLEAN_WITH_EXCLUDED_EXPERIMENTAL",
     )
 
+    p_rse_pin = sub.add_parser(
+        "rse-pin",
+        help="Pin pre-edit scientific tolerances or verify candidate tests against a pin manifest",
+    )
+    p_rse_pin.add_argument("--self-test", action="store_true", help="Run deterministic B1/B2 RSE pin smoke test")
+    p_rse_pin.add_argument("--pin", type=pathlib.Path, default=None, help="Test source file to pin prior to AI edits")
+    p_rse_pin.add_argument("--out", type=pathlib.Path, default=None, help="Output path for canonical JSON pin manifest")
+    p_rse_pin.add_argument("--verify", type=pathlib.Path, default=None, help="Existing pin manifest JSON file")
+    p_rse_pin.add_argument("--candidate", type=pathlib.Path, default=None, help="Candidate test file after AI edits")
+    p_rse_pin.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file")
+    p_rse_pin.add_argument("--format", choices=("json", "sarif"), default="json")
+
+    p_rse_circ = sub.add_parser(
+        "check-circularity",
+        help="Probe scientific test suites with deterministic AST mutations to detect circular validation",
+    )
+    p_rse_circ.add_argument("--self-test", action="store_true", help="Run deterministic OOP/solver circularity smoke test")
+    p_rse_circ.add_argument("--impl", type=pathlib.Path, default=None, help="Scientific implementation Python source file")
+    p_rse_circ.add_argument("--tests", type=pathlib.Path, default=None, help="Scientific test suite Python source file")
+    p_rse_circ.add_argument("--max-mutants", type=int, default=24, help="Maximum deterministic AST mutants to probe")
+    p_rse_circ.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file")
+    p_rse_circ.add_argument("--format", choices=("json", "sarif"), default="json")
+
     return parser
 
 
@@ -5039,6 +5062,63 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.allow_excluded_experimental:
             ok_verdicts.add("CORE_CLEAN_WITH_EXCLUDED_EXPERIMENTAL")
         return 0 if cs_res.get("verdict") in ok_verdicts else 1
+
+    if args.cmd == "rse-pin":
+        from .rse_pin_circularity_gate import build_rse_pin_manifest, run_rse_pin_self_test, verify_rse_pin_diff
+        if args.self_test:
+            st_res = run_rse_pin_self_test()
+            print(_strip_chr36(json.dumps(st_res, indent=2, ensure_ascii=False)))
+            return 0 if st_res.get("verdict") == "ACCEPT" else 1
+        if args.pin is not None:
+            src_txt = args.pin.read_text(encoding="utf-8")
+            manifest = build_rse_pin_manifest(src_txt, source_path=args.pin.as_posix())
+            out_txt = _strip_chr36(json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False))
+            if args.out is not None:
+                args.out.parent.mkdir(parents=True, exist_ok=True)
+                args.out.write_text(out_txt + chr(10), encoding="utf-8")
+            print(out_txt)
+            return 0
+        if args.verify is not None and args.candidate is not None:
+            manifest_obj = json.loads(args.verify.read_text(encoding="utf-8"))
+            cand_txt = args.candidate.read_text(encoding="utf-8")
+            verdict = verify_rse_pin_diff(manifest_obj, cand_txt, source_path=args.candidate.as_posix())
+            sarif_txt = _strip_chr36(json.dumps(verdict["sarif"], indent=2, ensure_ascii=False))
+            if args.sarif_out is not None:
+                args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+                args.sarif_out.write_text(sarif_txt + chr(10), encoding="utf-8")
+            if args.format == "sarif":
+                print(sarif_txt)
+            else:
+                print(_strip_chr36(json.dumps(verdict, indent=2, ensure_ascii=False)))
+            return 0 if verdict["passed"] else 1
+        print(json.dumps({"verdict": "INPUT_INVALID", "error": "Specify --self-test, --pin, or --verify with --candidate"}))
+        return 2
+
+    if args.cmd == "check-circularity":
+        from .rse_pin_circularity_gate import probe_rse_circularity, run_rse_circularity_self_test
+        if args.self_test:
+            st_circ = run_rse_circularity_self_test()
+            print(_strip_chr36(json.dumps(st_circ, indent=2, ensure_ascii=False)))
+            return 0 if st_circ.get("verdict") == "ACCEPT" else 1
+        if args.impl is not None and args.tests is not None:
+            rep = probe_rse_circularity(
+                args.impl.read_text(encoding="utf-8"),
+                args.tests.read_text(encoding="utf-8"),
+                source_path=args.impl.as_posix(),
+                max_mutants=max(1, int(args.max_mutants)),
+            )
+            serializable = dict(rep, non_circularity_score=str(rep["non_circularity_score"]))
+            sarif_txt = _strip_chr36(json.dumps(rep["sarif"], indent=2, ensure_ascii=False))
+            if args.sarif_out is not None:
+                args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+                args.sarif_out.write_text(sarif_txt + chr(10), encoding="utf-8")
+            if args.format == "sarif":
+                print(sarif_txt)
+            else:
+                print(_strip_chr36(json.dumps(serializable, indent=2, ensure_ascii=False)))
+            return 0 if rep["passed"] else 1
+        print(json.dumps({"verdict": "INPUT_INVALID", "error": "Specify --self-test or --impl with --tests"}))
+        return 2
 
     return 2
 
