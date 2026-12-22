@@ -68,7 +68,7 @@ from .reporeuse_iai_vendi_gate import (
     iai_refactor_clone_to_delegation,
     run_reporeuse_benchmark,
 )
-from .sarif_export import export_sarif, findings_from_gate_result
+from .sarif_export import export_sarif, findings_from_gate_result, findings_from_precheck_receipts
 from .slsa_provenance import build_in_toto_slsa_statement, dsse_sign_hmac_sha256, verify_slsa_provenance
 from .substance_linter import audit_lean_substance
 try:
@@ -1774,6 +1774,17 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_edag.add_argument("--case-id", type=str, default="CLI-NDJSON-PAIR", help="Optional case identifier for NDJSON pair audit")
     p_edag.add_argument("--sarif", "--sarif-out", dest="sarif_out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path")
     p_edag.add_argument("--format", choices=("json", "sarif"), default="json")
+
+    p_pre = sub.add_parser(
+        "check-preproof",
+        help="Run Pre-Proof 3-state counterexample/data-snapshot checks and emit ProofGate SARIF 2.1.0 (exit 0/1/2)",
+    )
+    p_pre.add_argument("--demo", action="store_true", help="Run built-in U204 Pre-Proof demo runners (Erdos #11, Erdos #787, OEIS A403678)")
+    p_pre.add_argument("--check", choices=("all", "erdos11", "erdos787", "oeis"), default="all", help="Select demo runner subset (default: all)")
+    p_pre.add_argument("--strict-unverifiable", action="store_true", help="Promote UNVERIFIABLE_LOCAL_DATA to SARIF error and exit code 2")
+    p_pre.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Write GitHub Code Scanning compatible SARIF v2.1.0 via ProofGate bridge")
+    p_pre.add_argument("--kural3-zero-chr36", action="store_true", help="Emit KURAL-3 zero-chr36 SARIF (sarif_schema_uri instead of chr(36)+schema)")
+    p_pre.add_argument("--precheck-module", type=pathlib.Path, default=None, help="Optional explicit path to override bundled proofgate.precheck_receipt module")
 
     return parser
 
@@ -5304,7 +5315,70 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(json.dumps({"verdict": "INPUT_INVALID", "error": "Specify --self-test, --adversarial-demo, or --challenge-ndjson with --solution-ndjson"}))
         return 2
 
+    if args.cmd == "check-preproof":
+        return _dispatch_check_preproof(args)
+
     return 2
+
+
+def _load_precheck_receipt_module(explicit_path: Optional[pathlib.Path] = None):
+    if explicit_path is None:
+        from . import precheck_receipt as bundled_mod  # type: ignore
+
+        return bundled_mod
+
+    import importlib.util
+    import sys
+
+    if not explicit_path.is_file():
+        raise FileNotFoundError(f"Explicit --precheck-module not found: {explicit_path}")
+    spec = importlib.util.spec_from_file_location("proofgate_precheck_receipt_override", str(explicit_path))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load --precheck-module from {explicit_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["proofgate_precheck_receipt_override"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _dispatch_check_preproof(args: argparse.Namespace) -> int:
+    if not args.demo:
+        print(json.dumps({"error": "Pass --demo to run built-in Pre-Proof checks"}, indent=2))
+        return 2
+
+    pr = _load_precheck_receipt_module(args.precheck_module)
+    sel = args.check
+    receipts = []
+    if sel in ("all", "erdos11"):
+        receipts.append(pr.run_erdos11_small_odd_check())
+    if sel in ("all", "erdos787"):
+        receipts.append(pr.run_erdos787_a13_sym_check())
+    if sel in ("all", "oeis"):
+        receipts.append(pr.run_oeis_local_snapshot_check("A403678", {"A000045": "fibonacci"}))
+
+    findings = findings_from_precheck_receipts(
+        receipts,
+        artifact_uri="precheck_receipt.json",
+        strict_unverifiable=bool(args.strict_unverifiable),
+    )
+    sarif_doc = export_sarif(
+        findings,
+        kural3_zero_chr36=bool(args.kural3_zero_chr36),
+    )
+    if args.sarif_out is not None:
+        args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+        args.sarif_out.write_text(json.dumps(sarif_doc, indent=2, ensure_ascii=False) + chr(10), encoding="utf-8")
+
+    payload = {
+        "schema_version": "proofgate.precheck.cli.v1",
+        "strict_unverifiable": bool(args.strict_unverifiable),
+        "qed_accept_allowed": False,
+        "receipts": [r.to_dict() for r in receipts],
+        "sarif_rule_ids": [f.rule_id for f in findings],
+        "sarif_levels": [f.level for f in findings],
+    }
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    return int(pr.aggregate_exit_code(receipts, strict_unverifiable=bool(args.strict_unverifiable)))
 
 
 if __name__ == "__main__":
