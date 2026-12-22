@@ -30,6 +30,26 @@ python3 examples/verifiable_agent_stack_e2e.py --selftest   # Fast deterministic
 
 ---
 
+## Cryptographic Kernel Receipts (4-Command Quickstart)
+
+Bind a Lean 4 kernel replay to a specific source file with an offline **Ed25519** signature (Python 3.10+ stdlib + OpenSSL 3.x, zero extra Python packages) and emit GitHub Code Scanning **SARIF v2.1.0** (`PG-SIGN-001..005`, `PG-RCPT-001..003`, `PG-KERN-001`):
+
+```bash
+# 1. Generate an Ed25519 keypair (private key written atomically with mode 0600)
+proofgate keygen --priv-out keys/ci.key --pub-out keys/ci.pub
+
+# 2. Replay the Lean 4 file with explicit --jobs and --timeout and write a receipt
+proofgate check-kernel Proof.lean --jobs 1 --timeout 120 --receipt-out Proof.receipt.json
+
+# 3. Sign the domain-separated canonical JSON receipt
+proofgate sign-receipt Proof.receipt.json --privkey keys/ci.key --out Proof.receipt.signed.json
+
+# 4. Enforce static + signed kernel receipt binding in CI (JSON or SARIF v2.1.0)
+proofgate check-lean Proof.lean   --receipt Proof.receipt.signed.json   --pubkey keys/ci.pub   --require-signed-receipt   --format sarif --sarif-out proofgate.sarif
+```
+
+---
+
 ## Six-Layer Verification Architecture (`proofgate` v2.0.0)
 
 | Layer | Modules & CLI / MCP Entrypoints | Threat Class Closed | Mathematical / Standards Grounding |

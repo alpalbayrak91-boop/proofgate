@@ -185,6 +185,15 @@ _RULE_CATALOG: Dict[str, Tuple[str, str, str, str]] = {
     'REJECT_PG34_GATE_FLOOR': ('PG-PG34-009', 'PG-34 CI v2 6-ring supermodular gate floor rejection', 'error', '6-ring pure-AST supermodular certification score fell below mandatory 5600 bps acceptance floor.'),
     'REJECT_PG34_CI_V2_SELFTEST': ('PG-PG34-010', 'PG-34 CI v2 deterministic self-test failure', 'error', 'Built-in PG-34 CI v2 28-case matrix, Vendi/VAS_2 audit, or live .olean replay self-test failed.'),
     'REJECT_V210_OMNIGATE_SFDR': ('PG-SFDR-001', 'Omni-Gate v2.1.0 sFDR / Bose-Bartroff certification failure', 'error', 'Multi-pipeline sFDR allocation or Bose-Bartroff certified e-value gate failed threshold.'),
+    'REJECT_SIGNATURE_MISSING': ('PG-SIGN-001', 'Missing Ed25519 receipt signature', 'error', 'A signed kernel receipt was required, but signature_b64 is missing or empty.'),
+    'REJECT_SIGNATURE_MALFORMED': ('PG-SIGN-002', 'Malformed or malleable Ed25519 signature', 'error', 'Receipt signature_b64 failed canonical Base64, 64-byte length, or RFC 8032 scalar S < L checks.'),
+    'REJECT_SIGNATURE_INVALID': ('PG-SIGN-003', 'Ed25519 receipt signature verification failed', 'error', 'Ed25519 signature over the domain-separated canonical JSON receipt did not verify against the public key.'),
+    'REJECT_PUBKEY_INVALID': ('PG-SIGN-004', 'Invalid or non-Ed25519 public key', 'error', 'Supplied public key is missing, unreadable, not a single PEM PUBLIC KEY block, or not an Ed25519 SPKI key.'),
+    'REJECT_OPENSSL_UNAVAILABLE': ('PG-SIGN-005', 'OpenSSL Ed25519 backend unavailable', 'error', 'OpenSSL 3.x binary was not found, timed out, or resolved to an unsupported LibreSSL build.'),
+    'REJECT_RECEIPT_MALFORMED': ('PG-RCPT-001', 'Malformed or non-canonical kernel receipt JSON', 'error', 'Kernel receipt is missing, unreadable, non-UTF-8, has a BOM, duplicate keys, or NaN/Infinity values.'),
+    'REJECT_RECEIPT_UNBOUND': ('PG-RCPT-002', 'Receipt-to-file SHA-256 or size binding mismatch', 'error', 'Target file is a symlink/non-regular file or its SHA-256/byte size does not match the kernel receipt.'),
+    'REJECT_RECEIPT_KERNEL_FAILED': ('PG-RCPT-003', 'Kernel receipt indicates failed or timed-out run', 'error', 'Kernel receipt verdict is not passing, timed_out is not strict False, or exit status is not strict int 0.'),
+    'REJECT_KERNEL_INVALID_ARGS': ('PG-KERN-001', 'Invalid check-kernel jobs or timeout argument', 'error', 'check-kernel --jobs or --timeout failed strict positive integer validation (fail-closed).'),
 }
 
 

@@ -968,6 +968,11 @@ def build_cli_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional Lean 4 compiler binary path when --compile is enabled",
     )
+    p_lean.add_argument("--receipt", type=pathlib.Path, default=None, help="Path to a kernel replay JSON receipt to bind against this Lean file")
+    p_lean.add_argument("--require-receipt", action="store_true", help="Fail closed unless a valid kernel receipt bound to this file is provided")
+    p_lean.add_argument("--pubkey", type=pathlib.Path, default=None, help="Ed25519 PEM public key to verify the kernel receipt signature")
+    p_lean.add_argument("--require-signed-receipt", action="store_true", help="Fail closed unless the kernel receipt carries a valid Ed25519 signature")
+    p_lean.add_argument("--openssl-bin", type=str, default=None, help="Optional OpenSSL 3.x binary path for Ed25519 signature verification")
     p_lean.add_argument("--sarif-out", type=pathlib.Path, default=None)
     p_lean.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
@@ -1139,7 +1144,22 @@ def build_cli_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="When combined with --also-static-gate, accept minimal |MUS|>=2 curried `: False` refutations",
     )
+    p_kern.add_argument("--jobs", type=int, default=1, help="Worker threads passed to lean -j (strict integer 1..256, default 1)")
+    p_kern.add_argument("--timeout", type=int, default=None, help="Fail-closed subprocess timeout in seconds (strict positive integer)")
+    p_kern.add_argument("--receipt-out", type=pathlib.Path, default=None, help="Write kernel replay JSON receipt to this path (ready for sign-receipt)")
     p_kern.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_keygen = sub.add_parser("keygen", help="Generate an Ed25519 keypair (0600 private key) for signing kernel receipts")
+    p_keygen.add_argument("--priv-out", type=pathlib.Path, required=True, help="Output path for Ed25519 private key PEM (mode 0600)")
+    p_keygen.add_argument("--pub-out", type=pathlib.Path, required=True, help="Output path for Ed25519 public key PEM")
+    p_keygen.add_argument("--force", action="store_true", help="Overwrite existing key files")
+    p_keygen.add_argument("--openssl-bin", type=str, default=None, help="Optional OpenSSL 3.x binary path")
+
+    p_sign = sub.add_parser("sign-receipt", help="Sign a ProofGate kernel receipt JSON file with an Ed25519 private key")
+    p_sign.add_argument("receipt", type=pathlib.Path, help="Path to kernel receipt JSON file")
+    p_sign.add_argument("--privkey", type=pathlib.Path, required=True, help="Path to Ed25519 private key PEM")
+    p_sign.add_argument("--out", type=pathlib.Path, default=None, help="Output path for signed receipt JSON (defaults to overwriting input)")
+    p_sign.add_argument("--openssl-bin", type=str, default=None, help="Optional OpenSSL 3.x binary path")
 
     p_pg34 = sub.add_parser(
         "check-pg34-ci-v2",
@@ -2171,6 +2191,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 if res.verdict == "ACCEPT":
                     out_payload["primary_code"] = comp_code
                 out_payload["findings"] = [*out_payload["findings"], *comp_rep["findings"]]
+        from .signed_receipt import apply_check_lean_evidence_binding
+
+        apply_check_lean_evidence_binding(
+            out_payload,
+            args.path,
+            receipt_path=getattr(args, "receipt", None),
+            require_receipt=bool(getattr(args, "require_receipt", False)),
+            pubkey_path=getattr(args, "pubkey", None),
+            require_signed_receipt=bool(getattr(args, "require_signed_receipt", False)),
+            openssl_bin=getattr(args, "openssl_bin", None),
+        )
         _emit_gate_output(
             out_payload,
             fmt=args.format,
@@ -2575,11 +2606,45 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return _emit_eval_v3(err_rep, uri_s)
         return _emit_eval_v3(res, uri_s)
 
+    if args.cmd == "keygen":
+        from .signed_receipt import generate_ed25519_keypair
+
+        try:
+            rep = generate_ed25519_keypair(
+                args.priv_out,
+                args.pub_out,
+                force=bool(args.force),
+                openssl_bin=args.openssl_bin,
+            )
+        except Exception as exc:
+            print(json.dumps({"status": "ERROR", "error": str(exc)}, indent=2))
+            return 1
+        print(json.dumps(rep, indent=2))
+        return 0
+
+    if args.cmd == "sign-receipt":
+        from .signed_receipt import sign_receipt_file
+
+        try:
+            rep = sign_receipt_file(
+                args.receipt,
+                args.privkey,
+                out_path=args.out,
+                openssl_bin=args.openssl_bin,
+            )
+        except Exception as exc:
+            print(json.dumps({"status": "ERROR", "error": str(exc)}, indent=2))
+            return 1
+        print(json.dumps(rep, indent=2))
+        return 0
+
     if args.cmd == "check-kernel":
         res_obj = replay_lean_kernel(
             args.path,
             fresh=args.fresh,
             require_toolchain=args.require_toolchain,
+            timeout_sec=args.timeout,
+            jobs=args.jobs,
         )
         out_dict = res_obj.to_dict()
         src = args.path.read_text(encoding="utf-8") if args.path.is_file() else ""
@@ -2599,6 +2664,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 out_dict["primary_code"] = str(s_res.get("primary_code") or out_dict["primary_code"])
                 out_dict["violations"] = list(dict.fromkeys([*out_dict.get("violations", []), *s_res.get("violations", [])]))
                 out_dict["findings"] = [*out_dict.get("findings", []), *s_res.get("findings", [])]
+        if getattr(args, "receipt_out", None) is not None:
+            args.receipt_out.parent.mkdir(parents=True, exist_ok=True)
+            args.receipt_out.write_text(
+                json.dumps(out_dict, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n",
+                encoding="utf-8",
+            )
         _emit_gate_output(
             out_dict,
             fmt=args.format,
