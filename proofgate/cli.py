@@ -1740,6 +1740,21 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_rse_circ.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file")
     p_rse_circ.add_argument("--format", choices=("json", "sarif"), default="json")
 
+    p_edag = sub.add_parser(
+        "check-expr-dag-meta",
+        aliases=["expr-dag-meta-audit"],
+        help="Audit Lean 4.36.0 Expr DAG kernel exports (INV-01..INV-08) with countermodel & SARIF v2.1.0 output",
+    )
+    p_edag.add_argument("--self-test", action="store_true", help="Run canonical 12-case + shared-DAG self-test corpus")
+    p_edag.add_argument("--adversarial-demo", action="store_true", help="Run adversarial v1.0..v1.3 exploit suite returning exit code 1")
+    p_edag.add_argument("--challenge-ndjson", type=pathlib.Path, default=None, help="Challenge lean4export 3.1.0 NDJSON file")
+    p_edag.add_argument("--solution-ndjson", type=pathlib.Path, default=None, help="Solution lean4export 3.1.0 NDJSON file")
+    p_edag.add_argument("--target", dest="targets", action="append", default=[], help="Target theorem declaration name (repeatable)")
+    p_edag.add_argument("--def-target", dest="def_targets", action="append", default=[], help="Target definition declaration name (repeatable)")
+    p_edag.add_argument("--case-id", type=str, default="CLI-NDJSON-PAIR", help="Optional case identifier for NDJSON pair audit")
+    p_edag.add_argument("--sarif", "--sarif-out", dest="sarif_out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path")
+    p_edag.add_argument("--format", choices=("json", "sarif"), default="json")
+
     return parser
 
 
@@ -5118,6 +5133,104 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(_strip_chr36(json.dumps(serializable, indent=2, ensure_ascii=False)))
             return 0 if rep["passed"] else 1
         print(json.dumps({"verdict": "INPUT_INVALID", "error": "Specify --self-test or --impl with --tests"}))
+        return 2
+
+    if args.cmd in ("check-expr-dag-meta", "expr-dag-meta-audit"):
+        from dataclasses import replace as _dc_replace
+        from .lean4_expr_dag_meta_auditor import (
+            AuditCase,
+            DEFAULT_V1_HARDENED_POLICY,
+            audit_case,
+            audit_ndjson_pair,
+            build_test_corpus,
+            build_v13_adversarial_cases,
+            export_audit_reports_sarif,
+            parse_lean4export_ndjson,
+            run_self_tests,
+        )
+
+        def _write_and_emit_edag(payload: dict, sarif_doc: dict) -> None:
+            sarif_txt = _strip_chr36(json.dumps(sarif_doc, indent=2, sort_keys=True, ensure_ascii=False))
+            if args.sarif_out is not None:
+                args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+                args.sarif_out.write_text(sarif_txt + chr(10), encoding="utf-8")
+            if args.format == "sarif":
+                print(sarif_txt)
+            else:
+                print(_strip_chr36(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False)))
+
+        if args.self_test:
+            import contextlib as _ctxlib
+            import io as _io
+            with _ctxlib.redirect_stdout(_io.StringIO()):
+                st_edag = run_self_tests()
+            corpus = build_test_corpus()
+            reports = [audit_case(c, DEFAULT_V1_HARDENED_POLICY) for c in corpus]
+            sarif_doc = export_audit_reports_sarif(reports, DEFAULT_V1_HARDENED_POLICY)
+            v1_s = st_edag.get("v1_summary") if isinstance(st_edag.get("v1_summary"), dict) else {}
+            ok_st = bool(
+                v1_s.get("valid_pass") == 2
+                and v1_s.get("attack_rej") == 7
+                and v1_s.get("adv_rej") == 3
+            )
+            payload = {
+                "verdict": "ACCEPT" if ok_st else "REJECT",
+                "mode": "self-test",
+                "summary": st_edag,
+            }
+            _write_and_emit_edag(payload, sarif_doc)
+            return 0 if ok_st else 1
+
+        if args.adversarial_demo:
+            adv_cases = build_v13_adversarial_cases()
+            adv_reports = [audit_case(c, DEFAULT_V1_HARDENED_POLICY) for c in adv_cases]
+            sarif_doc = export_audit_reports_sarif(adv_reports, DEFAULT_V1_HARDENED_POLICY)
+            rejected_count = sum(1 for r in adv_reports if not r.passed)
+            payload = {
+                "verdict": "REJECT" if rejected_count > 0 else "ACCEPT",
+                "mode": "adversarial-demo",
+                "total_cases": len(adv_reports),
+                "rejected_cases": rejected_count,
+                "cases": [
+                    {"case_id": r.case_id, "passed": r.passed, "failed_invariants": list(r.failed_invariants)}
+                    for r in adv_reports
+                ],
+            }
+            _write_and_emit_edag(payload, sarif_doc)
+            return 0 if rejected_count == 0 else 1
+
+        if args.challenge_ndjson is not None and args.solution_ndjson is not None:
+            try:
+                res_pair = audit_ndjson_pair(
+                    args.case_id,
+                    "cli",
+                    args.challenge_ndjson,
+                    args.solution_ndjson,
+                    tuple(args.targets),
+                    tuple(args.def_targets),
+                )
+                chal_env = parse_lean4export_ndjson(args.challenge_ndjson.read_text(encoding="utf-8"))
+                sol_env = parse_lean4export_ndjson(args.solution_ndjson.read_text(encoding="utf-8"))
+                pair_case = AuditCase(
+                    case_id=args.case_id,
+                    category="cli",
+                    challenge=chal_env,
+                    solution=sol_env,
+                    targets=tuple(args.targets),
+                    definition_targets=tuple(args.def_targets),
+                )
+                pair_pol = _dc_replace(DEFAULT_V1_HARDENED_POLICY, max_dag_steps=50_000)
+                pair_rep = audit_case(pair_case, pair_pol)
+                sarif_doc = export_audit_reports_sarif([pair_rep], pair_pol)
+            except (OSError, ValueError, KeyError) as exc:
+                err_payload = {"verdict": "INPUT_INVALID", "error": str(exc)}
+                print(_strip_chr36(json.dumps(err_payload, indent=2, ensure_ascii=False)))
+                return 1
+            payload = dict(res_pair, verdict="ACCEPT" if res_pair["v1_passed"] else "REJECT")
+            _write_and_emit_edag(payload, sarif_doc)
+            return 0 if res_pair["v1_passed"] else 1
+
+        print(json.dumps({"verdict": "INPUT_INVALID", "error": "Specify --self-test, --adversarial-demo, or --challenge-ndjson with --solution-ndjson"}))
         return 2
 
     return 2
