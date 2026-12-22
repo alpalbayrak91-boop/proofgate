@@ -87,8 +87,6 @@ ALLOWED_ACTION_MODES = frozenset({
     "check-lean-deadend",
     "scan-lean-deadend",
     "lean-deadend",
-    "check-expr-dag-meta",
-    "expr-dag-meta-audit",
     "check-bha-whittle",
     "bha-whittle",
     "check-g67",
@@ -163,6 +161,8 @@ SARIF_OUT_MODES = frozenset({
     "check-packhallu",
     "g67",
     "packhallu",
+    "check-expr-dag-meta",
+    "expr-dag-meta-audit",
 })
 
 
@@ -468,6 +468,31 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         if not base_path:
             return _reject_json("REJECT_MISSING_BASE_PATH", "INPUT_BASE_PATH (--spec) is required for check-g72")
         args.extend(["--spec", base_path, "--test", target])
+    elif norm_mode in ("check-expr-dag-meta", "expr-dag-meta-audit"):
+        if not base_path:
+            return _reject_json(
+                "REJECT_MISSING_BASE_PATH",
+                "INPUT_BASE_PATH (--challenge-ndjson) is required for check-expr-dag-meta",
+            )
+        args.extend(["--challenge-ndjson", base_path, "--solution-ndjson", target])
+        raw_edag_targets = os.environ.get("INPUT_EXPR_DAG_TARGETS", "").strip()
+        if raw_edag_targets:
+            for decl_name in (t.strip() for t in raw_edag_targets.split(",") if t.strip()):
+                if decl_name.startswith("-"):
+                    return _reject_json(
+                        "REJECT_ACTION_OPTION_INJECTION",
+                        f"INPUT_EXPR_DAG_TARGETS entry must not start with '-': {decl_name!r}",
+                    )
+                args.extend(["--target", decl_name])
+        raw_edag_defs = os.environ.get("INPUT_EXPR_DAG_DEF_TARGETS", "").strip()
+        if raw_edag_defs:
+            for def_name in (t.strip() for t in raw_edag_defs.split(",") if t.strip()):
+                if def_name.startswith("-"):
+                    return _reject_json(
+                        "REJECT_ACTION_OPTION_INJECTION",
+                        f"INPUT_EXPR_DAG_DEF_TARGETS entry must not start with '-': {def_name!r}",
+                    )
+                args.extend(["--def-target", def_name])
     elif norm_mode == "check-reporeuse":
         if base_path:
             args.extend(["--incumbent", base_path])

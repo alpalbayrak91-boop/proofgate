@@ -5136,16 +5136,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
 
     if args.cmd in ("check-expr-dag-meta", "expr-dag-meta-audit"):
-        from dataclasses import replace as _dc_replace
         from .lean4_expr_dag_meta_auditor import (
-            AuditCase,
             DEFAULT_V1_HARDENED_POLICY,
             audit_case,
-            audit_ndjson_pair,
+            audit_ndjson_pair_with_report,
             build_test_corpus,
             build_v13_adversarial_cases,
             export_audit_reports_sarif,
-            parse_lean4export_ndjson,
             run_self_tests,
         )
 
@@ -5199,9 +5196,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             _write_and_emit_edag(payload, sarif_doc)
             return 0 if rejected_count == 0 else 1
 
+        if (args.challenge_ndjson is None) != (args.solution_ndjson is None):
+            print(
+                _strip_chr36(
+                    json.dumps(
+                        {
+                            "verdict": "INPUT_INVALID",
+                            "error": "Both --challenge-ndjson and --solution-ndjson are required together",
+                        },
+                        indent=2,
+                        ensure_ascii=False,
+                    )
+                )
+            )
+            return 2
+
         if args.challenge_ndjson is not None and args.solution_ndjson is not None:
             try:
-                res_pair = audit_ndjson_pair(
+                res_pair, pair_rep, pair_pol = audit_ndjson_pair_with_report(
                     args.case_id,
                     "cli",
                     args.challenge_ndjson,
@@ -5209,20 +5221,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     tuple(args.targets),
                     tuple(args.def_targets),
                 )
-                chal_env = parse_lean4export_ndjson(args.challenge_ndjson.read_text(encoding="utf-8"))
-                sol_env = parse_lean4export_ndjson(args.solution_ndjson.read_text(encoding="utf-8"))
-                pair_case = AuditCase(
-                    case_id=args.case_id,
-                    category="cli",
-                    challenge=chal_env,
-                    solution=sol_env,
-                    targets=tuple(args.targets),
-                    definition_targets=tuple(args.def_targets),
-                )
-                pair_pol = _dc_replace(DEFAULT_V1_HARDENED_POLICY, max_dag_steps=50_000)
-                pair_rep = audit_case(pair_case, pair_pol)
                 sarif_doc = export_audit_reports_sarif([pair_rep], pair_pol)
-            except (OSError, ValueError, KeyError) as exc:
+            except (OSError, ValueError, KeyError, TypeError) as exc:
                 err_payload = {"verdict": "INPUT_INVALID", "error": str(exc)}
                 print(_strip_chr36(json.dumps(err_payload, indent=2, ensure_ascii=False)))
                 return 1

@@ -917,5 +917,144 @@ class TestLean4ExprDagMetaAuditorV1(unittest.TestCase):
                 for ax in axs:
                     self.assertIn(ax, STANDARD_AXIOMS, f"Non-standard axiom {ax} in {fq}")
 
+    def test_29_malformed_ndjson_fails_closed_without_unhandled_crash(self) -> None:
+        import contextlib
+        import io
+        from proofgate import cli as pg_cli
+
+        malformed_streams = (
+            ("[1, 2, 3]\n", "top_level_list"),
+            ("null\n", "top_level_null"),
+            ('"hello"\n', "top_level_string"),
+            ('{"in": true, "str": {"pre": 0, "str": "A"}}\n', "bool_name_id"),
+            ('{"in": 1, "str": 123}\n', "non_dict_str"),
+            ('{"in": 1}\n', "unknown_in_record"),
+            ('{"in": 1, "str": {"pre": 0, "str": "A"}}\n{"in": 1, "str": {"pre": 0, "str": "B"}}\n', "dup_name_id"),
+            ('{"il": 1}\n', "unknown_il_record"),
+            ('{"il": 1, "max": [0]}\n', "short_max_pair"),
+            ('{"il": 1, "succ": 0}\n{"il": 1, "succ": 0}\n', "dup_level_id"),
+            ('{"ie": 1, "const": "bad"}\n', "non_dict_const"),
+            ('{"ie": 1, "bvar": 0}\n{"ie": 1, "bvar": 1}\n', "dup_expr_id"),
+            ('{"def": "bad"}\n', "non_dict_def"),
+            ('{"inductive": []}\n', "non_dict_inductive"),
+            ('{"meta": "bad"}\n', "non_dict_meta"),
+            ('{"axiom": {"name": 99, "type": 0}}\n', "unknown_name_ref"),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for payload_text, label in malformed_streams:
+                with self.subTest(case=label):
+                    with self.assertRaises(ValueError):
+                        parse_lean4export_ndjson(payload_text)
+                    bad_path = Path(tmpdir) / f"{label}.ndjson"
+                    bad_path.write_text(payload_text, encoding="utf-8")
+                    buf = io.StringIO()
+                    with contextlib.redirect_stdout(buf):
+                        rc = pg_cli.main([
+                            "check-expr-dag-meta",
+                            "--challenge-ndjson", str(bad_path),
+                            "--solution-ndjson", str(bad_path),
+                            "--target", "Foo.bar",
+                        ])
+                    self.assertEqual(rc, 1)
+                    parsed = json.loads(buf.getvalue())
+                    self.assertEqual(parsed.get("verdict"), "INPUT_INVALID")
+
+    def test_30_cli_partial_ndjson_flags_and_single_parse_sarif(self) -> None:
+        import contextlib
+        import io
+        from proofgate import cli as pg_cli
+
+        fixture_dir = Path(__file__).resolve().parent / "fixtures" / "expr_dag_meta_auditor_v1"
+        chal_path = fixture_dir / "ADV-PROJ68_chal.ndjson"
+        sol_path = fixture_dir / "ADV-PROJ68_sol.ndjson"
+
+        buf_partial = io.StringIO()
+        with contextlib.redirect_stdout(buf_partial):
+            rc_partial = pg_cli.main(["check-expr-dag-meta", "--challenge-ndjson", str(chal_path)])
+        self.assertEqual(rc_partial, 2)
+        self.assertEqual(json.loads(buf_partial.getvalue()).get("verdict"), "INPUT_INVALID")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sarif_file = Path(tmpdir) / "pair.sarif"
+            buf_pair = io.StringIO()
+            with contextlib.redirect_stdout(buf_pair):
+                rc_pair = pg_cli.main([
+                    "check-expr-dag-meta",
+                    "--challenge-ndjson", str(chal_path),
+                    "--solution-ndjson", str(sol_path),
+                    "--target", "AdvProj68.goal",
+                    "--sarif-out", str(sarif_file),
+                ])
+            self.assertEqual(rc_pair, 1)
+            out_obj = json.loads(buf_pair.getvalue())
+            self.assertEqual(out_obj.get("verdict"), "REJECT")
+            self.assertIn("INV-06", out_obj.get("v1_failed", []))
+            sarif_raw = sarif_file.read_text(encoding="utf-8")
+            self.assertEqual(sarif_raw.encode("utf-8").count(36), 0)
+            self.assertEqual(json.loads(sarif_raw).get("version"), "2.1.0")
+
+    def test_31_action_runner_expr_dag_meta_pair_and_sarif_modes(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+        from proofgate import action_runner
+
+        self.assertIn("check-expr-dag-meta", action_runner.ALLOWED_ACTION_MODES)
+        self.assertIn("expr-dag-meta-audit", action_runner.ALLOWED_ACTION_MODES)
+        self.assertIn("check-expr-dag-meta", action_runner.SARIF_OUT_MODES)
+        self.assertIn("expr-dag-meta-audit", action_runner.SARIF_OUT_MODES)
+
+        fixture_dir = Path(__file__).resolve().parent / "fixtures" / "expr_dag_meta_auditor_v1"
+        chal_path = str(fixture_dir / "ADV-PROJ68_chal.ndjson")
+        sol_path = str(fixture_dir / "ADV-PROJ68_sol.ndjson")
+
+        buf_miss = io.StringIO()
+        with mock.patch.dict(os.environ, {
+            "INPUT_MODE": "check-expr-dag-meta",
+            "INPUT_TARGET": sol_path,
+            "INPUT_BASE_PATH": "",
+            "INPUT_FORMAT": "json",
+        }, clear=False):
+            with contextlib.redirect_stdout(buf_miss):
+                rc_miss = action_runner.run_from_env()
+        self.assertEqual(rc_miss, 1)
+        self.assertEqual(json.loads(buf_miss.getvalue()).get("primary_code"), "REJECT_MISSING_BASE_PATH")
+
+        buf_inj = io.StringIO()
+        with mock.patch.dict(os.environ, {
+            "INPUT_MODE": "check-expr-dag-meta",
+            "INPUT_BASE_PATH": chal_path,
+            "INPUT_TARGET": sol_path,
+            "INPUT_EXPR_DAG_TARGETS": "--bad-flag",
+            "INPUT_FORMAT": "json",
+        }, clear=False):
+            with contextlib.redirect_stdout(buf_inj):
+                rc_inj = action_runner.run_from_env()
+        self.assertEqual(rc_inj, 1)
+        self.assertEqual(json.loads(buf_inj.getvalue()).get("primary_code"), "REJECT_ACTION_OPTION_INJECTION")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sarif_out = str(Path(tmpdir) / "action_pair.sarif")
+            buf_ok = io.StringIO()
+            with mock.patch.dict(os.environ, {
+                "INPUT_MODE": "check-expr-dag-meta",
+                "INPUT_BASE_PATH": chal_path,
+                "INPUT_TARGET": sol_path,
+                "INPUT_EXPR_DAG_TARGETS": "AdvProj68.goal",
+                "INPUT_SARIF_OUT": sarif_out,
+                "INPUT_FORMAT": "json",
+            }, clear=False):
+                with contextlib.redirect_stdout(buf_ok):
+                    rc_ok = action_runner.run_from_env()
+            self.assertEqual(rc_ok, 1)
+            self.assertEqual(json.loads(buf_ok.getvalue()).get("verdict"), "REJECT")
+            self.assertTrue(Path(sarif_out).exists())
+            self.assertEqual(json.loads(Path(sarif_out).read_text(encoding="utf-8")).get("version"), "2.1.0")
+
+    def test_32_action_yml_documents_check_expr_dag_meta(self) -> None:
+        action_yml = Path(__file__).resolve().parent.parent / "action.yml"
+        self.assertIn("check-expr-dag-meta", action_yml.read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()
