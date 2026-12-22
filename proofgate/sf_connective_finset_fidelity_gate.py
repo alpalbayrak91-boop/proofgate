@@ -882,7 +882,8 @@ def _trim_nl_lhs(raw_lhs: str) -> str:
     prose_words = {
         "that", "then", "prove", "show", "verify", "establish", "satisfies",
         "inequality", "the", "relation", "bound", "holds", "have", "for",
-        "all", "any", "real", "integer", "integers", "natural", "numbers",
+        "all", "any", "every", "if", "when", "whenever", "where", "provided",
+        "real", "integer", "integers", "natural", "numbers",
         "number", "positive", "nonnegative",
     }
     tokens = s.split()
@@ -913,6 +914,60 @@ def _trim_nl_rhs(raw_rhs: str) -> str:
     return s.strip()
 
 
+_INEQ_OP_RE = re.compile(r"<=|>=|(?<![<-])<(?!=)|(?<![-])>(?!=)")
+_QUALIFIER_HEAD_RE = re.compile(
+    r"(?:,\s*|\s+)\b(?:for\s+all|for\s+any|for\s+every|where|whenever|provided(?:\s+that)?|when|if)\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_trailing_qualifier_after_ineq(seg: str) -> str:
+    """Strip a trailing qualifier only when an inequality precedes it and no top-level comma follows it."""
+    first_op = _INEQ_OP_RE.search(seg)
+    if first_op is None:
+        return seg
+    for qm in _QUALIFIER_HEAD_RE.finditer(seg, pos=first_op.end()):
+        tail = seg[qm.end():]
+        depth = 0
+        has_top_comma = False
+        for ch in tail:
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}" and depth > 0:
+                depth -= 1
+            elif ch == "," and depth == 0:
+                has_top_comma = True
+                break
+        if not has_top_comma:
+            return seg[:qm.start()]
+    return seg
+
+
+def _split_nl_claim_clauses(seg: str) -> List[str]:
+    """Split claim segment on top-level commas, semicolons, and standalone 'and'."""
+    parts: List[str] = []
+    buf: List[str] = []
+    depth = 0
+    for ch in seg:
+        if ch in "([{":
+            depth += 1
+            buf.append(ch)
+        elif ch in ")]}" and depth > 0:
+            depth -= 1
+            buf.append(ch)
+        elif depth == 0 and ch in ",;":
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    if buf:
+        parts.append("".join(buf))
+    clauses: List[str] = []
+    for p in parts:
+        clauses.extend(re.split(r"\band\b", p, flags=re.IGNORECASE))
+    return clauses
+
+
 def extract_nl_claim_inequalities(natural_language: str) -> List[InequalitySpec]:
     """Extract candidate claim inequalities from natural language (excluding setup prose)."""
     norm = _normalize_nl_math_surface(natural_language)
@@ -923,12 +978,12 @@ def extract_nl_claim_inequalities(natural_language: str) -> List[InequalitySpec]
         then_m = list(re.finditer(r"\bthen\b", norm, flags=re.IGNORECASE))
         claim_seg = norm[then_m[-1].end():] if then_m else norm
 
-    claim_seg = _TRAILING_QUALIFIER_RE.sub("", claim_seg)
+    claim_seg = _strip_trailing_qualifier_after_ineq(claim_seg)
 
     specs: List[InequalitySpec] = []
-    clauses = re.split(r"\band\b|;", claim_seg, flags=re.IGNORECASE)
+    clauses = _split_nl_claim_clauses(claim_seg)
     for cl in clauses:
-        m = list(re.finditer(r"<=|>=|(?<![<-])<(?!=)|(?<![-])>(?!=)", cl))
+        m = list(_INEQ_OP_RE.finditer(cl))
         if len(m) == 1:
             op = m[0].group(0)
             lhs = _trim_nl_lhs(cl[:m[0].start()])
