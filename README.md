@@ -48,6 +48,13 @@ proofgate sign-receipt Proof.receipt.json --privkey keys/ci.key --out Proof.rece
 proofgate check-lean Proof.lean   --receipt Proof.receipt.signed.json   --pubkey keys/ci.pub   --require-signed-receipt   --format sarif --sarif-out proofgate.sarif
 ```
 
+### Pre-Proof Counterexample & Data-Snapshot Gate (`check-preproof`)
+
+```bash
+proofgate check-preproof --demo --sarif-out precheck.sarif
+proofgate check-preproof --demo --check oeis --strict-unverifiable --sarif-out precheck-strict.sarif
+```
+
 ---
 
 ## Six-Layer Verification Architecture (`proofgate` v2.0.0)
