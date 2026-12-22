@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Adversarial unit, CLI E2E, and SARIF 2.1.0 tests for Ed25519 signed receipts and check-kernel guards."""
 
 from __future__ import annotations

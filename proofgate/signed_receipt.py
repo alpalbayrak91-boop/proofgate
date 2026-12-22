@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Zero-dependency Ed25519 signed kernel-receipt verification and CLI helpers.
 
 Provides fail-closed canonical JSON signing/verification over OpenSSL 3.x CLI,
