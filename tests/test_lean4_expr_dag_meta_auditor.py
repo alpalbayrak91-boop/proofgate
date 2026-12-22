@@ -373,6 +373,9 @@ class TestLean4ExprDagMetaAuditorV1(unittest.TestCase):
 
             if leanchecker_bin is not None:
                 env = dict(os.environ)
+                lean_dir = str(Path(lean_bin).resolve().parent)
+                env["PATH"] = f"{lean_dir}{os.pathsep}{env.get('PATH', '')}"
+                env["LEAN_SYSROOT"] = str(Path(lean_bin).resolve().parent.parent)
                 env["LEAN_PATH"] = str(Path(tmpdir))
                 lc_proc = subprocess.run(
                     [leanchecker_bin, "ProofGateExprDagMetaAuditorV1Soundness"],
@@ -515,6 +518,9 @@ class TestLean4ExprDagMetaAuditorV1(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             if leanchecker_bin is not None:
                 env = dict(os.environ)
+                lean_dir = str(Path(lean_bin).resolve().parent)
+                env["PATH"] = f"{lean_dir}{os.pathsep}{env.get('PATH', '')}"
+                env["LEAN_SYSROOT"] = str(Path(lean_bin).resolve().parent.parent)
                 env["LEAN_PATH"] = str(Path(tmpdir))
                 lc_proc = subprocess.run(
                     [leanchecker_bin, "ProofGateExprDagMetaAuditorV11PatchSoundness"],
@@ -724,6 +730,9 @@ class TestLean4ExprDagMetaAuditorV1(unittest.TestCase):
                     self.assertIn(ax, STANDARD_AXIOMS, f"Non-standard axiom {ax} in {fq}")
             if leanchecker_bin is not None:
                 env = dict(os.environ)
+                lean_dir = str(Path(lean_bin).resolve().parent)
+                env["PATH"] = f"{lean_dir}{os.pathsep}{env.get('PATH', '')}"
+                env["LEAN_SYSROOT"] = str(Path(lean_bin).resolve().parent.parent)
                 env["LEAN_PATH"] = str(Path(tmpdir))
                 lc_proc = subprocess.run(
                     [leanchecker_bin, "ProofGateExprDagMetaAuditorV12Soundness"],
