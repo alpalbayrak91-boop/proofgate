@@ -11,6 +11,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import math
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -188,6 +189,32 @@ def invoke_check_lean_compiler(
         "lean_cli_flags": list(flags_tuple),
         "findings": [],
     }
+
+STATIC_ACCEPT_CODE = "STATIC_ACCEPT_NOT_COMPILED"
+STATIC_ONLY_NOTE = (
+    "proofgate: static checks only. Lean was not run, so this is not evidence that the file compiles or that its "
+    "theorems are proved. Add --compile, or bind a kernel receipt with --receipt."
+)
+
+
+def label_check_lean_evidence(payload: Dict[str, Any]) -> bool:
+    """Say what an ACCEPT rests on. Returns True when only the static gate ran.
+
+    The static gate cannot tell a proved theorem from a false one (`n + 0 = n + 1 := by rfl` passes it), so without a
+    successful compile or a verified kernel receipt the result must not carry the `QED_ACCEPT` code.
+    """
+    compiled = (payload.get("compiler_audit") or {}).get("verdict") == "ACCEPT"
+    receipt_bound = bool((payload.get("receipt_binding") or {}).get("verified"))
+    payload["kernel_checked"] = compiled or receipt_bound
+    if payload["kernel_checked"]:
+        payload.setdefault("evidence_level", "COMPILED")
+        return False
+    if payload.get("verdict") != "ACCEPT":
+        return False
+    payload["evidence_level"] = "STATIC_ONLY"
+    payload["primary_code"] = STATIC_ACCEPT_CODE
+    return True
+
 
 _BRANCH_SLUG_RE = re.compile(r"^feat/([A-Za-z0-9][A-Za-z0-9_-]*)-([a-z0-9][a-z0-9-]{2,})\Z")
 
@@ -2216,6 +2243,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             require_signed_receipt=bool(getattr(args, "require_signed_receipt", False)),
             openssl_bin=getattr(args, "openssl_bin", None),
         )
+        if label_check_lean_evidence(out_payload):
+            # stderr keeps stdout parseable; inside GitHub Actions the prefix turns the note into a visible annotation
+            prefix = "::warning title=ProofGate ran static checks only::" if os.environ.get("GITHUB_ACTIONS") == "true" else ""
+            print(prefix + STATIC_ONLY_NOTE, file=sys.stderr)
         _emit_gate_output(
             out_payload,
             fmt=args.format,
