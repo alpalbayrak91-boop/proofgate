@@ -516,5 +516,81 @@ class TestSignedReceiptAndKernelGuard(unittest.TestCase):
             self.assertIn("PG-RCPT-003", rule_ids)
 
 
+    def test_20_canon_v2_rejects_float_and_unsafe_int(self) -> None:
+        base_payload = self._base_receipt()
+        base_payload["canon_version"] = 2
+
+        for label, bad_wit in [
+            ("float_int_like", {"amount": 2000.0}),
+            ("float_neg_zero", {"delta": -0.0}),
+            ("float_halfway", {"ratio": 0.95525}),
+            ("unsafe_int_pos", {"big_id": (1 << 53) + 1}),
+            ("unsafe_int_neg", {"big_id": -((1 << 53) + 1)}),
+        ]:
+            payload = dict(base_payload)
+            payload["witness"] = bad_wit
+            p = self._write_receipt(payload, f"bad_v2_{label}.json")
+            with self.assertRaises(ValueError):
+                sign_receipt_file(p, self.priv)
+            payload["signature_alg"] = "Ed25519"
+            payload["signature_b64"] = "A" * 86 + "=="
+            p_raw = self._write_receipt(payload, f"bad_v2_raw_{label}.json")
+            env = load_and_verify_signed_receipt(p_raw, self.pub, target_path=self.lean_file)
+            self.assertFalse(env["ok"])
+            self.assertEqual(env["code"], "REJECT_RECEIPT_MALFORMED")
+
+    def test_21_canon_v2_sign_and_verify_float_free_roundtrip(self) -> None:
+        payload = self._base_receipt()
+        payload["canon_version"] = 2
+        payload["witness"] = {
+            "exact_ratio": "0.9552",
+            "amount_str": "2000.00",
+            "safe_max": (1 << 53) - 1,
+            "big_id_str": str((1 << 53) + 1),
+            "flag": True,
+            "empty": None,
+        }
+        p = self._write_receipt(payload, "good_v2.json")
+        res = sign_receipt_file(p, self.priv)
+        self.assertEqual(res["status"], "OK")
+        raw_obj = json.loads(p.read_text(encoding="utf-8"))
+        self.assertTrue(canonical_receipt_bytes(raw_obj).startswith(b"proofgate-receipt-v2\n"))
+        env = load_and_verify_signed_receipt(p, self.pub, target_path=self.lean_file)
+        self.assertTrue(env["ok"], env["message"])
+        self.assertEqual(env["code"], "SIGNED_RECEIPT_ENVELOPE_VERIFIED")
+        self.assertTrue(env["signature_verified"])
+        self.assertTrue(env["file_binding_verified"])
+
+    def test_22_canon_v2_rejects_invalid_version_and_cross_domain_tamper(self) -> None:
+        for idx, bad_ver in enumerate([0, 3, "2", True, 2.0, None]):
+            payload = self._base_receipt()
+            payload["canon_version"] = bad_ver
+            p = self._write_receipt(payload, f"bad_ver_{idx}.json")
+            with self.assertRaises(ValueError):
+                sign_receipt_file(p, self.priv)
+
+        payload = self._base_receipt()
+        payload["canon_version"] = 2
+        payload["witness"] = {"amount_str": "2000.00"}
+        p = self._write_receipt(payload, "v2_downgrade.json")
+        sign_receipt_file(p, self.priv)
+        tampered = json.loads(p.read_text(encoding="utf-8"))
+        del tampered["canon_version"]
+        p_tamp = self._write_receipt(tampered, "v2_downgrade_tampered.json")
+        env = load_and_verify_signed_receipt(p_tamp, self.pub, target_path=self.lean_file)
+        self.assertFalse(env["ok"])
+        self.assertEqual(env["code"], "REJECT_SIGNATURE_INVALID")
+
+    def test_23_v1_legacy_float_receipt_backward_compat(self) -> None:
+        payload = self._base_receipt()
+        payload["witness"] = {"legacy_amount": 2000.0, "legacy_conf": 0.74}
+        p = self._write_receipt(payload, "legacy_v1_float.json")
+        sign_receipt_file(p, self.priv)
+        raw_obj = json.loads(p.read_text(encoding="utf-8"))
+        self.assertTrue(canonical_receipt_bytes(raw_obj).startswith(b"proofgate-receipt-v1\n"))
+        env = load_and_verify_signed_receipt(p, self.pub, target_path=self.lean_file)
+        self.assertTrue(env["ok"], env["message"])
+        self.assertEqual(env["code"], "SIGNED_RECEIPT_ENVELOPE_VERIFIED")
+
 if __name__ == "__main__":
     unittest.main()

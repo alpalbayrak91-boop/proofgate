@@ -22,6 +22,9 @@ import tempfile
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 DOMAIN_PREFIX: bytes = b"proofgate-receipt-v1\n"
+DOMAIN_PREFIX_V2: bytes = b"proofgate-receipt-v2\n"
+SUPPORTED_CANON_VERSIONS = frozenset({1, 2})
+SAFE_JSON_INT_MAX: int = (1 << 53) - 1
 
 # ASN.1 SubjectPublicKeyInfo header for Ed25519 (OID 1.3.101.112, 32-byte key -> 44 bytes DER)
 _ED25519_SPKI_HEADER: bytes = bytes.fromhex("302a300506032b6570032100")
@@ -85,10 +88,53 @@ def _assert_ascii_keys(obj: Any) -> None:
             _assert_ascii_keys(item)
 
 
+def resolve_canon_version(receipt: Mapping[str, Any]) -> int:
+    """Resolve receipt canonicalization version (default 1 when omitted)."""
+    if "canon_version" not in receipt:
+        return 1
+    cv = receipt["canon_version"]
+    if not is_strict_int(cv) or cv not in SUPPORTED_CANON_VERSIONS:
+        raise ValueError(
+            f"Unsupported canon_version {cv!r} (expected strict int in {sorted(SUPPORTED_CANON_VERSIONS)})."
+        )
+    return cv
+
+
+def _validate_canon_v2_values(obj: Any, path: str = "root") -> None:
+    """Enforce float-free, IEEE-754-safe-int (|n| <= 2^53-1) JSON values for canon_version=2."""
+    if obj is None or type(obj) is bool or type(obj) is str:
+        return
+    if type(obj) is float:
+        raise ValueError(
+            f"canon_version=2 forbids JSON float at {path}: {obj!r} (use exact decimal string or integer)."
+        )
+    if type(obj) is int:
+        if abs(obj) > SAFE_JSON_INT_MAX:
+            raise ValueError(
+                f"canon_version=2 forbids unsafe integer (|n| > 2^53-1) at {path}: {obj} (encode as string)."
+            )
+        return
+    if isinstance(obj, Mapping):
+        for k, v in obj.items():
+            _validate_canon_v2_values(v, f"{path}.{k}")
+        return
+    if isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            _validate_canon_v2_values(item, f"{path}[{idx}]")
+        return
+    raise ValueError(f"Unsupported value type in canon_version=2 receipt at {path}: {type(obj).__name__}")
+
+
 def canonical_receipt_bytes(receipt: Mapping[str, Any]) -> bytes:
     """Return domain-separated canonical JSON bytes for signing/verifying."""
     payload = {k: v for k, v in receipt.items() if k not in _SIGNATURE_STRIP_KEYS}
     _assert_ascii_keys(payload)
+    cv = resolve_canon_version(payload)
+    if cv == 2:
+        _validate_canon_v2_values(payload)
+        prefix = DOMAIN_PREFIX_V2
+    else:
+        prefix = DOMAIN_PREFIX
     body = json.dumps(
         payload,
         sort_keys=True,
@@ -96,7 +142,7 @@ def canonical_receipt_bytes(receipt: Mapping[str, Any]) -> bytes:
         ensure_ascii=True,
         allow_nan=False,
     ).encode("utf-8")
-    return DOMAIN_PREFIX + body
+    return prefix + body
 
 
 def hash_regular_file(path: pathlib.Path) -> Tuple[str, int]:
