@@ -2,6 +2,16 @@
 
 All notable changes to ProofGate are documented in this file.
 
+## [2.10.0] - 2026-12-23
+
+### Added
+- **Unified `check-preproof` + OEIS Snapshot Gate & Signed Receipt Hardening (PR #153):** Adds the 3-state `check-preproof` counterexample and local OEIS JSON snapshot verification gate (SARIF `PG-PRE-000..002`), domain-agnostic `load_and_verify_signed_receipt` envelope hardening, and optional float-free `canon_version=2` domain separation.
+
+### Fixed
+- **Honest `check-lean` Static Evidence Labeling (PR #152):** `proofgate check-lean` no longer reports `QED_ACCEPT` when Lean was never executed; static-only passes now report `primary_code: "STATIC_ACCEPT_NOT_COMPILED"`, `evidence_level: "STATIC_ONLY"`, `kernel_checked: false`, and emit a stderr warning (`::warning` in GitHub Actions). `QED_ACCEPT` is reserved for verified `--compile` or `--receipt` runs. Note: `check-lean-v3` and library `check_lean_source()` static `QED_ACCEPT` behavior remain unchanged in this release.
+- **Safe Git-URL Install Documentation (PR #151):** Replaces unsourced PyPI install commands across docs with explicit `git+https://github.com/alpalbayrak91-boop/proofgate` install instructions and adds a regression guard (`tests/test_install_instructions.py`), noting that PyPI `proofgate` (`0.1.1`) belongs to an unrelated project.
+- **NDJSON Parser & Action Runner Hardening (PR #145):** Hardens `expr-dag-meta` NDJSON parsing, single-parse CLI handling, and Action Runner pair/SARIF wiring.
+
 ## [2.1.0] - 2026-11-29
 
 ### Added
