@@ -39,6 +39,11 @@ class KernelReplayResult:
     stderr_excerpt: str = ""
     stdout_full: str = ""
     static_gate: Optional[Dict[str, Any]] = None
+    worker_threads: int = 1
+    effective_timeout_sec: Optional[int] = None
+    timed_out: bool = False
+    file_sha256: str = ""
+    file_bytes: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -260,6 +265,7 @@ def replay_lean_kernel(
     fresh: bool = False,
     require_toolchain: bool = False,
     timeout_sec: Optional[int] = None,
+    jobs: int = 1,
     trust_level: int = 0,
     warning_as_error: bool = True,
     static_prescan: bool = False,
@@ -269,6 +275,39 @@ def replay_lean_kernel(
     enforce_axiom_whitelist: bool = True,
 ) -> KernelReplayResult:
     """Compile a standalone Lean 4 file into .olean and replay it through C++ `leanchecker`."""
+    from .signed_receipt import hash_regular_file, is_strict_int
+
+    if not is_strict_int(jobs) or jobs < 1 or jobs > 256:
+        msg = f"Invalid --jobs value: {jobs!r}; must be a strict integer in 1..256."
+        return KernelReplayResult(
+            verdict="REJECT",
+            primary_code="REJECT_KERNEL_INVALID_ARGS",
+            violations=["REJECT_KERNEL_INVALID_ARGS"],
+            lean_rc=None,
+            leanchecker_rc=None,
+            fresh=fresh,
+            findings=[{"code": "REJECT_KERNEL_INVALID_ARGS", "line": 1, "col": 1, "message": msg}],
+            stderr_excerpt=msg,
+            worker_threads=1,
+            effective_timeout_sec=None,
+            timed_out=False,
+        )
+    if timeout_sec is not None and (not is_strict_int(timeout_sec) or timeout_sec < 1):
+        msg = f"Invalid --timeout value: {timeout_sec!r}; must be a strict positive integer."
+        return KernelReplayResult(
+            verdict="REJECT",
+            primary_code="REJECT_KERNEL_INVALID_ARGS",
+            violations=["REJECT_KERNEL_INVALID_ARGS"],
+            lean_rc=None,
+            leanchecker_rc=None,
+            fresh=fresh,
+            findings=[{"code": "REJECT_KERNEL_INVALID_ARGS", "line": 1, "col": 1, "message": msg}],
+            stderr_excerpt=msg,
+            worker_threads=jobs,
+            effective_timeout_sec=None,
+            timed_out=False,
+        )
+
     src_path = pathlib.Path(lean_path)
     if not src_path.is_file():
         msg = f"Lean source file not found: {src_path}"
@@ -287,6 +326,23 @@ def replay_lean_kernel(
     if static_prescan_mode not in ("off", "warn", "reject"):
         raise ValueError(
             f"Unsupported static_prescan_mode: {static_prescan_mode!r}; expected 'off', 'warn', or 'reject'."
+        )
+    try:
+        file_sha256, file_bytes = hash_regular_file(src_path)
+    except ValueError as exc:
+        msg = str(exc)
+        return KernelReplayResult(
+            verdict="REJECT",
+            primary_code="REJECT_LEAN_COMPILE",
+            violations=["REJECT_LEAN_COMPILE"],
+            lean_rc=None,
+            leanchecker_rc=None,
+            fresh=fresh,
+            findings=[{"code": "REJECT_LEAN_COMPILE", "line": 1, "col": 1, "message": msg}],
+            stderr_excerpt=msg,
+            worker_threads=jobs,
+            effective_timeout_sec=timeout_sec,
+            timed_out=False,
         )
     src_text = src_path.read_text(encoding="utf-8")
     prescan_report: Optional[Dict[str, Any]] = None
@@ -392,7 +448,7 @@ def replay_lean_kernel(
             "-M",
             "1024",
             "-j",
-            "1",
+            str(jobs),
             "-R",
             tmpdir,
             "-o",
@@ -425,6 +481,11 @@ def replay_lean_kernel(
                 toolchain=tc.toolchain_name,
                 findings=[{"code": "REJECT_LEAN_COMPILE", "line": 1, "col": 1, "message": msg}],
                 stderr_excerpt=msg,
+                worker_threads=jobs,
+                effective_timeout_sec=eff_timeout,
+                timed_out=True,
+                file_sha256=file_sha256,
+                file_bytes=file_bytes,
             )
 
         if c_proc.returncode != 0 or not target_olean.is_file():
@@ -476,6 +537,11 @@ def replay_lean_kernel(
                 toolchain=tc.toolchain_name,
                 findings=[{"code": "REJECT_LEANCHECKER_REPLAY", "line": 1, "col": 1, "message": msg}],
                 stderr_excerpt=msg,
+                worker_threads=jobs,
+                effective_timeout_sec=eff_timeout,
+                timed_out=True,
+                file_sha256=file_sha256,
+                file_bytes=file_bytes,
             )
 
         if k_proc.returncode != 0:
@@ -532,4 +598,9 @@ def replay_lean_kernel(
         stderr_excerpt="",
         stdout_full=(c_proc.stdout or ""),
         static_gate=prescan_report,
+        worker_threads=jobs,
+        effective_timeout_sec=eff_timeout,
+        timed_out=False,
+        file_sha256=file_sha256,
+        file_bytes=file_bytes,
     )
