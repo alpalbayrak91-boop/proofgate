@@ -62,6 +62,11 @@ proofgate sign-receipt Proof.receipt.json --privkey keys/ci.key --out Proof.rece
 proofgate check-lean Proof.lean   --receipt Proof.receipt.signed.json   --pubkey keys/ci.pub   --require-signed-receipt   --format sarif --sarif-out proofgate.sarif
 ```
 
+> **`check-lean` on its own is a static gate; it does not run Lean.** A file can pass it and still not compile:
+> `theorem t (n : Nat) : n + 0 = n + 1 := by rfl` passes the static checks. Such a result is reported as
+> `STATIC_ACCEPT_NOT_COMPILED` with `"kernel_checked": false`. `QED_ACCEPT` is only used when Lean accepted the file
+> (`--compile`) or a kernel receipt was verified (`--receipt`).
+
 ### Pre-Proof Counterexample & Data-Snapshot Gate (`check-preproof`)
 
 ```bash
