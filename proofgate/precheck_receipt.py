@@ -18,6 +18,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import re
+import stat
 from dataclasses import asdict, dataclass
 from enum import Enum
 from itertools import combinations
@@ -335,6 +338,120 @@ def run_erdos787_a13_sym_check(claimed_max_f: int = 3, job_id: str = "u204_prech
     )
 
 
+MAX_OEIS_SNAPSHOT_BYTES = 10 * 1024 * 1024
+_OEIS_ID_RE = re.compile(r"A[0-9]{6}")
+_INT_TOKEN_RE = re.compile(r"-?[0-9]+")
+
+
+def validate_oeis_id(raw: str) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("OEIS ID must be a string")
+    s = raw.strip()
+    if not _OEIS_ID_RE.fullmatch(s):
+        raise ValueError(f"Invalid OEIS ID {raw!r}: expected format A###### (e.g. A000045)")
+    return s
+
+
+def parse_expected_prefix(raw: str) -> List[int]:
+    if not isinstance(raw, str):
+        raise ValueError("expected-prefix must be a non-empty comma-separated integer list")
+    s = raw.strip()
+    if not s:
+        raise ValueError("expected-prefix must be non-empty")
+    parts = s.split(",")
+    out: List[int] = []
+    for idx, part in enumerate(parts):
+        tok = part.strip()
+        if not tok or not _INT_TOKEN_RE.fullmatch(tok):
+            raise ValueError(f"Invalid integer token at position {idx} in expected-prefix: {part!r}")
+        out.append(int(tok))
+    if not out:
+        raise ValueError("expected-prefix must contain at least one integer")
+    return out
+
+
+def _reject_duplicate_json_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    obj: Dict[str, Any] = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValueError(f"Duplicate JSON key in OEIS snapshot: {k!r}")
+        obj[k] = v
+    return obj
+
+
+def _reject_nonfinite_json_constant(val: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant not allowed in OEIS snapshot: {val!r}")
+
+
+def load_oeis_snapshot_json(
+    path: Path,
+    *,
+    max_bytes: int = MAX_OEIS_SNAPSHOT_BYTES,
+) -> Dict[str, List[int]]:
+    """Load and strictly validate a local OEIS JSON snapshot (no symlinks, size-bounded, strict schema)."""
+    if type(max_bytes) is not int or max_bytes <= 0:
+        raise ValueError("max_bytes must be a positive integer")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        raise ValueError(f"Cannot open OEIS snapshot {path}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"OEIS snapshot must be a regular file: {path}")
+        if st.st_size <= 0:
+            raise ValueError(f"OEIS snapshot file is empty: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"OEIS snapshot exceeds maximum size ({st.st_size} > {max_bytes} bytes)")
+        chunks: List[bytes] = []
+        total = 0
+        while True:
+            buf = os.read(fd, min(65536, max_bytes - total + 1))
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise ValueError(f"OEIS snapshot exceeds maximum size ({max_bytes} bytes)")
+            chunks.append(buf)
+        raw_bytes = b"".join(chunks)
+    finally:
+        os.close(fd)
+
+    if raw_bytes.startswith(bytes([0xEF, 0xBB, 0xBF])):
+        raise ValueError("OEIS snapshot must be UTF-8 without BOM")
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"OEIS snapshot is not valid UTF-8: {exc}") from exc
+
+    try:
+        parsed = json.loads(
+            text,
+            object_pairs_hook=_reject_duplicate_json_keys,
+            parse_constant=_reject_nonfinite_json_constant,
+        )
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Malformed JSON in OEIS snapshot: {exc}") from exc
+
+    if not isinstance(parsed, dict):
+        raise ValueError("OEIS snapshot root must be a JSON object mapping A###### IDs to integer lists")
+
+    validated: Dict[str, List[int]] = {}
+    for key, val in parsed.items():
+        if not isinstance(key, str) or not _OEIS_ID_RE.fullmatch(key):
+            raise ValueError(f"Invalid OEIS snapshot key {key!r}: expected format A######")
+        if not isinstance(val, list) or len(val) == 0:
+            raise ValueError(f"OEIS snapshot entry {key} must be a non-empty list of integers")
+        seq: List[int] = []
+        for idx, item in enumerate(val):
+            if type(item) is not int:
+                raise ValueError(f"OEIS snapshot entry {key}[{idx}] must be a strict integer, got {type(item).__name__}")
+            seq.append(item)
+        validated[key] = seq
+    return validated
+
+
 def run_oeis_local_snapshot_check(
     a_number: str,
     local_index: Dict[str, List[int]],
@@ -357,20 +474,50 @@ def run_oeis_local_snapshot_check(
         )
 
     actual = local_index[a_number]
-    if expected_prefix is not None and actual[: len(expected_prefix)] != list(expected_prefix):
-        raw = f"COUNTEREXAMPLE {a_number} expected={list(expected_prefix)} actual={actual[:len(expected_prefix)]}"
-        return build_receipt(
-            claim_id=f"OEIS-REF-{a_number}",
-            job_id=job_id,
-            runner="oeis_local",
-            status=PrecheckStatus.COUNTEREXAMPLE_FOUND,
-            tested_domain=f"prefix length {len(expected_prefix)} of {a_number}",
-            data_snapshot=snapshot_label,
-            exit_code=1,
-            raw_stdout=raw,
-            summary=f"Prefix mismatch for {a_number}.",
-            witness={"a_number": a_number, "expected": list(expected_prefix), "actual": actual[: len(expected_prefix)]},
-        )
+    if expected_prefix is not None:
+        exp_list = list(expected_prefix)
+        overlap = min(len(actual), len(exp_list))
+        for idx in range(overlap):
+            if actual[idx] != exp_list[idx]:
+                raw = (
+                    f"COUNTEREXAMPLE {a_number} index={idx} "
+                    f"expected={exp_list[idx]} actual={actual[idx]}"
+                )
+                return build_receipt(
+                    claim_id=f"OEIS-REF-{a_number}",
+                    job_id=job_id,
+                    runner="oeis_local",
+                    status=PrecheckStatus.COUNTEREXAMPLE_FOUND,
+                    tested_domain=f"prefix length {len(exp_list)} of {a_number}",
+                    data_snapshot=snapshot_label,
+                    exit_code=1,
+                    raw_stdout=raw,
+                    summary=f"Prefix mismatch for {a_number} at index {idx}: expected {exp_list[idx]}, observed {actual[idx]}.",
+                    witness={
+                        "a_number": a_number,
+                        "mismatch_index": idx,
+                        "expected_value": exp_list[idx],
+                        "actual_value": actual[idx],
+                        "expected": exp_list,
+                        "actual": actual[: len(exp_list)],
+                    },
+                )
+        if len(actual) < len(exp_list):
+            raw = (
+                f"UNVERIFIABLE_LOCAL_DATA {a_number} snapshot has {len(actual)} terms < "
+                f"expected prefix length {len(exp_list)} in {snapshot_label}"
+            )
+            return build_receipt(
+                claim_id=f"OEIS-REF-{a_number}",
+                job_id=job_id,
+                runner="oeis_local",
+                status=PrecheckStatus.UNVERIFIABLE_LOCAL_DATA,
+                tested_domain=f"prefix length {len(exp_list)} of {a_number} (snapshot has {len(actual)} terms)",
+                data_snapshot=snapshot_label,
+                exit_code=0,
+                raw_stdout=raw,
+                summary=f"{a_number} matched all {len(actual)} available terms in {snapshot_label}, but requested prefix length is {len(exp_list)}.",
+            )
 
     raw = f"NO_COUNTEREXAMPLE {a_number} matched in {snapshot_label}"
     return build_receipt(
