@@ -22,6 +22,9 @@ import tempfile
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 DOMAIN_PREFIX: bytes = b"proofgate-receipt-v1\n"
+DOMAIN_PREFIX_V2: bytes = b"proofgate-receipt-v2\n"
+SUPPORTED_CANON_VERSIONS = frozenset({1, 2})
+SAFE_JSON_INT_MAX: int = (1 << 53) - 1
 
 # ASN.1 SubjectPublicKeyInfo header for Ed25519 (OID 1.3.101.112, 32-byte key -> 44 bytes DER)
 _ED25519_SPKI_HEADER: bytes = bytes.fromhex("302a300506032b6570032100")
@@ -32,6 +35,9 @@ _ED25519_L: int = (1 << 252) + 27742317777372353535851937790883648493
 
 _SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 _SIGNATURE_STRIP_KEYS = frozenset({"signature_b64", "signature_alg"})
+ALLOWED_SIGNATURE_ALGS = frozenset({"Ed25519"})
+MAX_RECEIPT_BYTES: int = 10 * 1024 * 1024
+MAX_PUBKEY_PEM_BYTES: int = 65536
 _OPENSSL_TIMEOUT_SEC: int = 15
 
 
@@ -82,10 +88,53 @@ def _assert_ascii_keys(obj: Any) -> None:
             _assert_ascii_keys(item)
 
 
+def resolve_canon_version(receipt: Mapping[str, Any]) -> int:
+    """Resolve receipt canonicalization version (default 1 when omitted)."""
+    if "canon_version" not in receipt:
+        return 1
+    cv = receipt["canon_version"]
+    if not is_strict_int(cv) or cv not in SUPPORTED_CANON_VERSIONS:
+        raise ValueError(
+            f"Unsupported canon_version {cv!r} (expected strict int in {sorted(SUPPORTED_CANON_VERSIONS)})."
+        )
+    return cv
+
+
+def _validate_canon_v2_values(obj: Any, path: str = "root") -> None:
+    """Enforce float-free, IEEE-754-safe-int (|n| <= 2^53-1) JSON values for canon_version=2."""
+    if obj is None or type(obj) is bool or type(obj) is str:
+        return
+    if type(obj) is float:
+        raise ValueError(
+            f"canon_version=2 forbids JSON float at {path}: {obj!r} (use exact decimal string or integer)."
+        )
+    if type(obj) is int:
+        if abs(obj) > SAFE_JSON_INT_MAX:
+            raise ValueError(
+                f"canon_version=2 forbids unsafe integer (|n| > 2^53-1) at {path}: {obj} (encode as string)."
+            )
+        return
+    if isinstance(obj, Mapping):
+        for k, v in obj.items():
+            _validate_canon_v2_values(v, f"{path}.{k}")
+        return
+    if isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            _validate_canon_v2_values(item, f"{path}[{idx}]")
+        return
+    raise ValueError(f"Unsupported value type in canon_version=2 receipt at {path}: {type(obj).__name__}")
+
+
 def canonical_receipt_bytes(receipt: Mapping[str, Any]) -> bytes:
     """Return domain-separated canonical JSON bytes for signing/verifying."""
     payload = {k: v for k, v in receipt.items() if k not in _SIGNATURE_STRIP_KEYS}
     _assert_ascii_keys(payload)
+    cv = resolve_canon_version(payload)
+    if cv == 2:
+        _validate_canon_v2_values(payload)
+        prefix = DOMAIN_PREFIX_V2
+    else:
+        prefix = DOMAIN_PREFIX
     body = json.dumps(
         payload,
         sort_keys=True,
@@ -93,7 +142,7 @@ def canonical_receipt_bytes(receipt: Mapping[str, Any]) -> bytes:
         ensure_ascii=True,
         allow_nan=False,
     ).encode("utf-8")
-    return DOMAIN_PREFIX + body
+    return prefix + body
 
 
 def hash_regular_file(path: pathlib.Path) -> Tuple[str, int]:
@@ -121,6 +170,46 @@ def hash_regular_file(path: pathlib.Path) -> Tuple[str, int]:
         os.close(fd)
 
 
+def _read_regular_file_bounded(
+    path: pathlib.Path,
+    *,
+    max_bytes: int = MAX_RECEIPT_BYTES,
+    label: str = "Receipt",
+) -> bytes:
+    """Read a non-empty regular file without following symlinks up to max_bytes."""
+    if not is_strict_int(max_bytes) or max_bytes <= 0:
+        raise ValueError("max_bytes must be a strict positive integer.")
+    p = pathlib.Path(path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(p), flags)
+    except OSError as exc:
+        raise ValueError(f"{label} file could not be opened safely (symlinks rejected): {p}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label} path is not a regular file: {p}")
+        if st.st_size <= 0:
+            raise ValueError(f"{label} file is empty: {p}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label} file exceeds maximum size ({st.st_size} > {max_bytes} bytes): {p}")
+        chunks: List[bytes] = []
+        total = 0
+        while True:
+            buf = os.read(fd, min(65536, max_bytes - total + 1))
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise ValueError(f"{label} file exceeds maximum size ({max_bytes} bytes): {p}")
+            chunks.append(buf)
+        if not chunks:
+            raise ValueError(f"{label} file is empty: {p}")
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 def decode_ed25519_signature_b64(sig_b64: Any) -> bytes:
     """Strictly validate canonical Base64 Ed25519 signature (64 bytes, S < L)."""
     if not isinstance(sig_b64, str) or not sig_b64:
@@ -142,19 +231,25 @@ def decode_ed25519_signature_b64(sig_b64: Any) -> bytes:
 
 def validate_ed25519_pubkey_pem(pem_bytes: bytes) -> bytes:
     """Strictly validate a single Ed25519 SubjectPublicKeyInfo PEM block in pure Python."""
+    if not isinstance(pem_bytes, (bytes, bytearray)):
+        raise ValueError("Public key PEM must be raw bytes.")
     try:
-        text = pem_bytes.decode("ascii").strip()
+        raw_text = bytes(pem_bytes).decode("ascii")
     except UnicodeDecodeError as exc:
         raise ValueError(f"Public key PEM must be ASCII: {exc}") from exc
     begin = "-----BEGIN PUBLIC KEY-----"
     end = "-----END PUBLIC KEY-----"
-    if text.count("-----BEGIN ") != 1 or text.count("-----END ") != 1:
+    if raw_text.count("-----BEGIN ") != 1 or raw_text.count("-----END ") != 1:
         raise ValueError("Public key file must contain exactly one PEM PUBLIC KEY block.")
-    if not (text.startswith(begin) and text.endswith(end)):
-        raise ValueError("Public key PEM must use PUBLIC KEY header/footer (private keys rejected).")
-    body_lines = [line.strip() for line in text.splitlines()[1:-1] if line.strip()]
-    if not body_lines:
-        raise ValueError("Empty PUBLIC KEY PEM body.")
+    raw_lines = raw_text.strip("\r\n").splitlines()
+    if len(raw_lines) < 3 or raw_lines[0] != begin or raw_lines[-1] != end:
+        raise ValueError(
+            "Public key PEM must have exact PUBLIC KEY header/footer lines "
+            "(private keys and extra header/footer text rejected)."
+        )
+    body_lines = raw_lines[1:-1]
+    if not body_lines or any(not line or line != line.strip() for line in body_lines):
+        raise ValueError("Empty or whitespace-padded line inside PUBLIC KEY PEM body.")
     b64_str = "".join(body_lines)
     try:
         der = base64.b64decode(b64_str.encode("ascii"), validate=True)
@@ -272,12 +367,13 @@ def sign_receipt_file(
     exe = exe_or_err
     rcpt_p = pathlib.Path(receipt_path)
     priv_p = pathlib.Path(privkey_path)
-    if not rcpt_p.is_file():
+    if not rcpt_p.exists() and not rcpt_p.is_symlink():
         raise FileNotFoundError(f"Receipt file not found: {rcpt_p}")
     if not priv_p.is_file():
         raise FileNotFoundError(f"Private key file not found: {priv_p}")
 
-    receipt = parse_receipt_json_strict(rcpt_p.read_bytes())
+    raw_rcpt = _read_regular_file_bounded(rcpt_p, max_bytes=MAX_RECEIPT_BYTES, label="Receipt")
+    receipt = parse_receipt_json_strict(raw_rcpt)
     msg_bytes = canonical_receipt_bytes(receipt)
 
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -342,25 +438,22 @@ def verify_ed25519_receipt_signature(
         return False, "REJECT_PUBKEY_INVALID", "--pubkey is required to verify a signed receipt."
     pub_p = pathlib.Path(pubkey_path)
     try:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(str(pub_p), flags)
-        try:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
-                return False, "REJECT_PUBKEY_INVALID", f"Public key path is not a regular file: {pub_p}"
-            pem_bytes = os.read(fd, 65536)
-        finally:
-            os.close(fd)
-    except OSError as exc:
-        return False, "REJECT_PUBKEY_INVALID", f"Public key file could not be read safely: {pub_p}: {exc}"
-
-    try:
+        pem_bytes = _read_regular_file_bounded(pub_p, max_bytes=MAX_PUBKEY_PEM_BYTES, label="Public key")
         validate_ed25519_pubkey_pem(pem_bytes)
     except ValueError as exc:
         return False, "REJECT_PUBKEY_INVALID", str(exc)
 
     if "signature_b64" not in receipt or receipt.get("signature_b64") in (None, ""):
         return False, "REJECT_SIGNATURE_MISSING", "Receipt is missing mandatory signature_b64 field."
+
+    if "signature_alg" in receipt:
+        sig_alg = receipt.get("signature_alg")
+        if type(sig_alg) is not str or sig_alg not in ALLOWED_SIGNATURE_ALGS:
+            return (
+                False,
+                "REJECT_SIGNATURE_MALFORMED",
+                f"Unsupported signature_alg {sig_alg!r} (expected 'Ed25519').",
+            )
 
     try:
         sig_raw = decode_ed25519_signature_b64(receipt.get("signature_b64"))
@@ -426,6 +519,202 @@ def _append_rejection(out_payload: Dict[str, Any], code: str, message: str) -> N
     out_payload["findings"] = findings
 
 
+def _envelope_result(
+    ok: bool,
+    code: str,
+    message: str,
+    *,
+    receipt: Optional[Dict[str, Any]] = None,
+    signature_verified: bool = False,
+    file_binding_verified: bool = False,
+    file_sha256: Optional[str] = None,
+    file_bytes: Optional[int] = None,
+) -> Dict[str, Any]:
+    return {
+        "ok": ok,
+        "code": code,
+        "message": message,
+        "receipt": receipt,
+        "signature_verified": signature_verified,
+        "file_binding_verified": file_binding_verified,
+        "file_sha256": file_sha256,
+        "file_bytes": file_bytes,
+    }
+
+
+def load_and_verify_signed_receipt(
+    receipt_path: Optional[pathlib.Path],
+    pubkey_path: Optional[pathlib.Path] = None,
+    *,
+    require_signed: bool = True,
+    target_path: Optional[pathlib.Path] = None,
+    require_file_binding: bool = False,
+    expected_file_sha256: Optional[str] = None,
+    expected_file_bytes: Optional[int] = None,
+    sha256_field: str = "file_sha256",
+    bytes_field: Optional[str] = "file_bytes",
+    max_receipt_bytes: int = MAX_RECEIPT_BYTES,
+    openssl_bin: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Domain-agnostic safe receipt loader, Ed25519 envelope verifier, and optional SHA-256 binder.
+
+    Enforces O_NOFOLLOW, regular-file check, strict max_receipt_bytes cap (default 10 MiB),
+    strict UTF-8/duplicate-key/NaN-free JSON parsing (PG-RCPT-001), Ed25519 signature &
+    signature_alg validation (PG-SIGN-001..005), and optional artifact SHA-256/size binding
+    (PG-RCPT-002) without imposing Lean-specific ACCEPT/rc==0 verdict policy (PG-RCPT-003).
+    """
+    if not is_strict_int(max_receipt_bytes) or max_receipt_bytes <= 0:
+        return _envelope_result(
+            False,
+            "REJECT_RECEIPT_MALFORMED",
+            "max_receipt_bytes must be a strict positive integer.",
+        )
+    if receipt_path is None:
+        return _envelope_result(
+            False,
+            "REJECT_RECEIPT_MALFORMED",
+            "Receipt path is required but was not provided.",
+        )
+
+    try:
+        raw_receipt = _read_regular_file_bounded(
+            pathlib.Path(receipt_path),
+            max_bytes=max_receipt_bytes,
+            label="Receipt",
+        )
+        receipt = parse_receipt_json_strict(raw_receipt)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        return _envelope_result(
+            False,
+            "REJECT_RECEIPT_MALFORMED",
+            f"Invalid receipt JSON: {exc}",
+        )
+
+    need_signed = bool(require_signed or pubkey_path is not None)
+    sig_verified = False
+    if need_signed:
+        sig_ok, sig_code, sig_msg = verify_ed25519_receipt_signature(
+            receipt,
+            pubkey_path,
+            openssl_bin=openssl_bin,
+        )
+        if not sig_ok:
+            return _envelope_result(False, sig_code, sig_msg)
+        sig_verified = True
+
+    want_binding = bool(
+        require_file_binding
+        or target_path is not None
+        or expected_file_sha256 is not None
+        or expected_file_bytes is not None
+    )
+    bound_verified = False
+    actual_sha256: Optional[str] = None
+    actual_bytes: Optional[int] = None
+    if want_binding:
+        if not isinstance(sha256_field, str) or not sha256_field:
+            return _envelope_result(
+                False,
+                "REJECT_RECEIPT_UNBOUND",
+                "sha256_field must be a non-empty string.",
+                signature_verified=sig_verified,
+            )
+        if bytes_field is not None and (not isinstance(bytes_field, str) or not bytes_field):
+            return _envelope_result(
+                False,
+                "REJECT_RECEIPT_UNBOUND",
+                "bytes_field must be None or a non-empty string.",
+                signature_verified=sig_verified,
+            )
+        if target_path is not None and (expected_file_sha256 is not None or expected_file_bytes is not None):
+            return _envelope_result(
+                False,
+                "REJECT_RECEIPT_UNBOUND",
+                "Specify either target_path or expected_file_sha256/expected_file_bytes, not both.",
+                signature_verified=sig_verified,
+            )
+        if target_path is not None:
+            try:
+                actual_sha256, actual_bytes = hash_regular_file(pathlib.Path(target_path))
+            except ValueError as exc:
+                return _envelope_result(
+                    False,
+                    "REJECT_RECEIPT_UNBOUND",
+                    str(exc),
+                    signature_verified=sig_verified,
+                )
+        elif expected_file_sha256 is not None:
+            if not isinstance(expected_file_sha256, str) or not _SHA256_HEX_RE.fullmatch(expected_file_sha256):
+                return _envelope_result(
+                    False,
+                    "REJECT_RECEIPT_UNBOUND",
+                    "expected_file_sha256 must be a lowercase 64-character hex SHA-256 digest.",
+                    signature_verified=sig_verified,
+                )
+            actual_sha256 = expected_file_sha256
+            if bytes_field is not None:
+                if not is_strict_int(expected_file_bytes) or expected_file_bytes < 0:
+                    return _envelope_result(
+                        False,
+                        "REJECT_RECEIPT_UNBOUND",
+                        "expected_file_bytes must be a strict non-negative integer when bytes_field is set.",
+                        signature_verified=sig_verified,
+                    )
+                actual_bytes = expected_file_bytes
+        else:
+            return _envelope_result(
+                False,
+                "REJECT_RECEIPT_UNBOUND",
+                "File binding required, but neither target_path nor expected_file_sha256 was provided.",
+                signature_verified=sig_verified,
+            )
+
+        r_sha = receipt.get(sha256_field)
+        if not isinstance(r_sha, str) or not _SHA256_HEX_RE.fullmatch(r_sha):
+            return _envelope_result(
+                False,
+                "REJECT_RECEIPT_UNBOUND",
+                f"Receipt {sha256_field} must be a lowercase 64-character hex SHA-256 digest.",
+                signature_verified=sig_verified,
+            )
+        if bytes_field is not None:
+            r_bytes = receipt.get(bytes_field)
+            if not is_strict_int(r_bytes) or r_bytes < 0:
+                return _envelope_result(
+                    False,
+                    "REJECT_RECEIPT_UNBOUND",
+                    f"Receipt {bytes_field} must be a strict non-negative integer (booleans rejected).",
+                    signature_verified=sig_verified,
+                )
+            if not hmac.compare_digest(r_sha, actual_sha256) or r_bytes != actual_bytes:
+                return _envelope_result(
+                    False,
+                    "REJECT_RECEIPT_UNBOUND",
+                    f"Receipt digest/size mismatch: receipt=({r_sha[:12]}..., {r_bytes}B) vs target=({actual_sha256[:12]}..., {actual_bytes}B).",
+                    signature_verified=sig_verified,
+                )
+        elif not hmac.compare_digest(r_sha, actual_sha256):
+            return _envelope_result(
+                False,
+                "REJECT_RECEIPT_UNBOUND",
+                f"Receipt digest mismatch: receipt={r_sha[:12]}... vs target={actual_sha256[:12]}...",
+                signature_verified=sig_verified,
+            )
+        bound_verified = True
+
+    ok_code = "SIGNED_RECEIPT_ENVELOPE_VERIFIED" if need_signed else "RECEIPT_ENVELOPE_VERIFIED"
+    return _envelope_result(
+        True,
+        ok_code,
+        "Receipt envelope verified.",
+        receipt=receipt,
+        signature_verified=sig_verified,
+        file_binding_verified=bound_verified,
+        file_sha256=actual_sha256,
+        file_bytes=actual_bytes,
+    )
+
+
 def apply_check_lean_evidence_binding(
     out_payload: Dict[str, Any],
     lean_path: pathlib.Path,
@@ -461,70 +750,27 @@ def apply_check_lean_evidence_binding(
         )
         return out_payload
 
-    rcpt_p = pathlib.Path(receipt_path)
-    try:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(str(rcpt_p), flags)
-        try:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
-                raise ValueError(f"Receipt path is not a regular file: {rcpt_p}")
-            chunks: List[bytes] = []
-            while True:
-                c = os.read(fd, 65536)
-                if not c:
-                    break
-                chunks.append(c)
-            raw_receipt = b"".join(chunks)
-        finally:
-            os.close(fd)
-        receipt = parse_receipt_json_strict(raw_receipt)
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
-        _append_rejection(out_payload, "REJECT_RECEIPT_MALFORMED", f"Invalid kernel receipt JSON: {exc}")
-        return out_payload
-
-    # Signature verification first when requested (fail-closed)
-    if need_signed:
-        sig_ok, sig_code, sig_msg = verify_ed25519_receipt_signature(
-            receipt,
-            pubkey_path,
-            openssl_bin=openssl_bin,
-        )
-        if not sig_ok:
-            _append_rejection(out_payload, sig_code, sig_msg)
-            return out_payload
+    env_res = load_and_verify_signed_receipt(
+        receipt_path,
+        pubkey_path,
+        require_signed=need_signed,
+        target_path=lean_path,
+        require_file_binding=True,
+        max_receipt_bytes=MAX_RECEIPT_BYTES,
+        openssl_bin=openssl_bin,
+    )
+    if env_res["signature_verified"]:
         binding_meta["signature_verified"] = True
-
-    # File hash + byte length binding (O_NOFOLLOW)
-    try:
-        actual_sha256, actual_bytes = hash_regular_file(lean_path)
-    except ValueError as exc:
-        _append_rejection(out_payload, "REJECT_RECEIPT_UNBOUND", str(exc))
+    if not env_res["ok"]:
+        _append_rejection(out_payload, str(env_res["code"]), str(env_res["message"]))
         return out_payload
 
-    r_sha = receipt.get("file_sha256")
-    r_bytes = receipt.get("file_bytes")
-    if not isinstance(r_sha, str) or not _SHA256_HEX_RE.fullmatch(r_sha):
-        _append_rejection(
-            out_payload,
-            "REJECT_RECEIPT_UNBOUND",
-            "Receipt file_sha256 must be a lowercase 64-character hex SHA-256 digest.",
-        )
+    receipt = env_res["receipt"]
+    if not isinstance(receipt, dict):
+        _append_rejection(out_payload, "REJECT_RECEIPT_MALFORMED", "Verified receipt payload is missing.")
         return out_payload
-    if not is_strict_int(r_bytes) or r_bytes < 0:
-        _append_rejection(
-            out_payload,
-            "REJECT_RECEIPT_UNBOUND",
-            "Receipt file_bytes must be a strict non-negative integer (booleans rejected).",
-        )
-        return out_payload
-    if not hmac.compare_digest(r_sha, actual_sha256) or r_bytes != actual_bytes:
-        _append_rejection(
-            out_payload,
-            "REJECT_RECEIPT_UNBOUND",
-            f"Receipt digest/size mismatch: receipt=({r_sha[:12]}..., {r_bytes}B) vs target=({actual_sha256[:12]}..., {actual_bytes}B).",
-        )
-        return out_payload
+    actual_sha256 = str(env_res["file_sha256"])
+    actual_bytes = int(env_res["file_bytes"])
 
     # Kernel verdict, timeout, and exit code policy checks (fail-closed)
     r_verdict = receipt.get("verdict")

@@ -48,6 +48,17 @@ proofgate sign-receipt Proof.receipt.json --privkey keys/ci.key --out Proof.rece
 proofgate check-lean Proof.lean   --receipt Proof.receipt.signed.json   --pubkey keys/ci.pub   --require-signed-receipt   --format sarif --sarif-out proofgate.sarif
 ```
 
+### Pre-Proof Counterexample & Data-Snapshot Gate (`check-preproof`)
+
+```bash
+# Built-in 3-state demo (Erdos #11, Erdos #787, OEIS A403678)
+proofgate check-preproof --demo --sarif-out precheck.sarif
+proofgate check-preproof --demo --check oeis --strict-unverifiable --sarif-out precheck-strict.sarif
+
+# Verify your own local OEIS JSON snapshot ({"A000045": [0, 1, 1, 2, 3, 5, 8]})
+proofgate check-preproof --oeis-snapshot oeis_local.json --oeis-id A000045 --expected-prefix 0,1,1,2,3,5 --snapshot-label "OEIS-2026-01" --sarif-out oeis-precheck.sarif
+```
+
 ---
 
 ## Six-Layer Verification Architecture (`proofgate` v2.0.0)

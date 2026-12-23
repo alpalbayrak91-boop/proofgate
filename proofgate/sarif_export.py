@@ -194,6 +194,9 @@ _RULE_CATALOG: Dict[str, Tuple[str, str, str, str]] = {
     'REJECT_RECEIPT_UNBOUND': ('PG-RCPT-002', 'Receipt-to-file SHA-256 or size binding mismatch', 'error', 'Target file is a symlink/non-regular file or its SHA-256/byte size does not match the kernel receipt.'),
     'REJECT_RECEIPT_KERNEL_FAILED': ('PG-RCPT-003', 'Kernel receipt indicates failed or timed-out run', 'error', 'Kernel receipt verdict is not passing, timed_out is not strict False, or exit status is not strict int 0.'),
     'REJECT_KERNEL_INVALID_ARGS': ('PG-KERN-001', 'Invalid check-kernel jobs or timeout argument', 'error', 'check-kernel --jobs or --timeout failed strict positive integer validation (fail-closed).'),
+    'PRECHECK_NO_COUNTEREXAMPLE': ('PG-PRE-000', 'Pre-proof check found no counterexample', 'note', 'Bounded pre-proof computational scan found no counterexample on the declared domain; this is not a formal QED proof.'),
+    'PRECHECK_COUNTEREXAMPLE_FOUND': ('PG-PRE-001', 'Pre-proof check found concrete counterexample', 'error', 'Pre-proof computational check produced a concrete counterexample witness refuting the candidate claim before Lean proof generation.'),
+    'PRECHECK_UNVERIFIABLE_LOCAL_DATA': ('PG-PRE-002', 'Pre-proof check unverifiable on local data snapshot', 'warning', 'Claim lies outside the verified local data snapshot or resource bound; advisory warning by default, error under --strict-unverifiable.'),
 }
 
 
@@ -759,3 +762,50 @@ def export_sarif(
             }
         ],
     }
+_PRECHECK_STATUS_TO_CODE: Dict[str, str] = {
+    "NO_COUNTEREXAMPLE": "PRECHECK_NO_COUNTEREXAMPLE",
+    "COUNTEREXAMPLE_FOUND": "PRECHECK_COUNTEREXAMPLE_FOUND",
+    "UNVERIFIABLE_LOCAL_DATA": "PRECHECK_UNVERIFIABLE_LOCAL_DATA",
+}
+
+
+def findings_from_precheck_receipts(
+    receipts: Sequence[Any],
+    artifact_uri: str = "precheck_receipt.json",
+    *,
+    strict_unverifiable: bool = False,
+) -> List[SarifFinding]:
+    """Convert ProofGate Pre-Proof 3-state receipts into GitHub-compliant SarifFinding items."""
+    out: List[SarifFinding] = []
+    for idx, item in enumerate(receipts, start=1):
+        rec = item.to_dict() if hasattr(item, "to_dict") else dict(item)
+        if rec.get("qed_accept_allowed") is not False:
+            raise ValueError(
+                f"Precheck receipt #{idx} violates epistemic invariant: qed_accept_allowed must be False"
+            )
+        status = str(rec.get("status") or "").strip()
+        if status not in _PRECHECK_STATUS_TO_CODE:
+            raise ValueError(f"Unsupported precheck status: {status!r}")
+        code = _PRECHECK_STATUS_TO_CODE[status]
+        rule_id = rule_id_for_violation(code)
+        default_level = _RULE_CATALOG[code][2]
+        level = "error" if (status == "UNVERIFIABLE_LOCAL_DATA" and strict_unverifiable) else default_level
+        claim_id = str(rec.get("claim_id") or f"precheck_claim_{idx}")
+        runner = str(rec.get("runner") or "precheck")
+        summary = str(rec.get("summary") or _RULE_CATALOG[code][3])
+        digest = str(rec.get("receipt_sha256") or "")[:16]
+        msg = f"[{claim_id} | {runner} | sha256:{digest}] {summary}"
+        out.append(
+            SarifFinding(
+                rule_id=rule_id,
+                violation_code=code,
+                message=msg,
+                artifact_uri=str(rec.get("artifact_uri") or artifact_uri),
+                start_line=1,
+                start_column=1,
+                level=_sanitize_sarif_level(level),
+                decl_name=claim_id,
+                error_name=status,
+            )
+        )
+    return out
