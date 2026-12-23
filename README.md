@@ -11,6 +11,20 @@ Every core gate in `ProofGate` runs purely on the Python 3.10+ standard library 
 
 ---
 
+## Installation
+
+Install ProofGate from this repository:
+
+```bash
+pip install "proofgate @ git+https://github.com/alpalbayrak91-boop/proofgate"
+pip install "proofgate[mcp] @ git+https://github.com/alpalbayrak91-boop/proofgate"   # with the optional MCP server
+```
+
+> **ProofGate is not on PyPI.** The `proofgate` package published there is an unrelated project, so a plain
+> `pip install proofgate` installs someone else's code.
+
+---
+
 ## 5-Repository Verifiable Agent Stack Quickstart (For Grant & Technical Reviewers)
 
 Run a deterministic **10-step autonomous AI R&D / coding agent episode** across all five zero-dependency verification layers in `< 0.5 seconds` (`~22 ms`, `0` external packages, `0` network calls) and verify the unified **RFC 8785 JCS + RFC 6962 Merkle** transparency bundle (`docs/VERIFIABLE_AGENT_STACK_ARCHITECTURE.md`):
@@ -163,7 +177,7 @@ python3 bench/trajectory_difc_v0/run_benchmark.py
 
 ### MCP Tools Exposed
 - **`proofgate-goose-mcp` (`proofgate.goose_mcp_stdio`, zero dependencies):** `proofgate_goose_scan_recipe` (Operation Pale Fire invisible-Unicode/homoglyph pre-gate), `proofgate_goose_pre_tool_call`, `proofgate_goose_verify_lean`, `proofgate_goose_merkle_receipt`, and `check_trajectory_difc`.
-- **`proofgate-mcp` (`proofgate.mcp_server`, optional `pip install proofgate[mcp]`):** `proofgate_check_lean`, `proofgate_replay_kernel`, `proofgate_audit_spec_diff`, `proofgate_export_sarif`, `proofgate_check_substance`, and `check_trajectory_difc`.
+- **`proofgate-mcp` (`proofgate.mcp_server`, optional `pip install "proofgate[mcp] @ git+https://github.com/alpalbayrak91-boop/proofgate"`):** `proofgate_check_lean`, `proofgate_replay_kernel`, `proofgate_audit_spec_diff`, `proofgate_export_sarif`, `proofgate_check_substance`, and `check_trajectory_difc`.
 
 ---
 
