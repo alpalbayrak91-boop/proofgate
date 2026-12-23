@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """ProofGate Pre-Proof v2.2 — Domain-Agnostic `finite_orbit_exhaustion` Gate & CLI.
 
 Stdlib-only, zero `assert` statements (`python3 -O -IB -W error` safe).

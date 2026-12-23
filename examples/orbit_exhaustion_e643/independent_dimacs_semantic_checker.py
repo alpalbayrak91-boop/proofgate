@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Independent DIMACS Semantic-Encoding Sidecar Checker for Erdős #643 c0_a00 (2,0,0).
 
 ZERO imports from `orbit_exhaustion_gate.py` or `e643_c0_a00_adapter.py`.

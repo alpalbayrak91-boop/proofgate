@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Erdős #643 c0_a00 (2,0,0) Domain Adapter & 8-Cell Fixture Runner for ProofGate v2.2.
 
 Stdlib-only, zero `assert` statements (`python3 -O -IB -W error` safe).

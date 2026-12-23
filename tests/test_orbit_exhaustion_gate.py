@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Unit tests for ProofGate v2.2 finite_orbit_exhaustion gate, schema, CLI & trust boundary."""
 
 from __future__ import annotations
