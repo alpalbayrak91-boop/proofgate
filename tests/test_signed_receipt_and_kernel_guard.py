@@ -15,15 +15,19 @@ import tempfile
 import unittest
 
 from proofgate.leanchecker_bridge import replay_lean_kernel
+from proofgate.precheck_receipt import PrecheckStatus, build_receipt
 from proofgate.signed_receipt import (
+    MAX_RECEIPT_BYTES,
     _ED25519_L,
     canonical_receipt_bytes,
     decode_ed25519_signature_b64,
     generate_ed25519_keypair,
     hash_regular_file,
+    load_and_verify_signed_receipt,
     parse_receipt_json_strict,
     sign_receipt_file,
     validate_ed25519_pubkey_pem,
+    verify_ed25519_receipt_signature,
 )
 
 VALID_LEAN = (
@@ -312,6 +316,204 @@ class TestSignedReceiptAndKernelGuard(unittest.TestCase):
         data = json.loads(proc.stdout)
         self.assertEqual(data["verdict"], "ACCEPT")
         self.assertEqual(data["evidence_level"], "SIGNED_KERNEL_VERIFIED")
+
+
+    def test_14_pem_line_boundary_garbage_rejected_pg_sign_004(self) -> None:
+        rcpt = self._write_receipt(self._base_receipt(), "pem_bound_rcpt.json")
+        sign_receipt_file(rcpt, self.priv)
+        pub_lines = self.pub.read_text(encoding="ascii").strip("\r\n").splitlines()
+        body = "\n".join(pub_lines[1:-1])
+        bad_pems = [
+            f"-----BEGIN PUBLIC KEY-----EXTRA\n{body}\n-----END PUBLIC KEY-----\n",
+            f"-----BEGIN PUBLIC KEY----- \n{body}\n-----END PUBLIC KEY-----\n",
+            f"-----BEGIN PUBLIC KEY-----\n{body}\nEXTRA-----END PUBLIC KEY-----\n",
+            f"# comment\n-----BEGIN PUBLIC KEY-----\n{body}\n-----END PUBLIC KEY-----\n",
+            f"-----BEGIN PUBLIC KEY-----\n{body}\n-----END PUBLIC KEY-----\ntrailing\n",
+            f"-----BEGIN PUBLIC KEY-----\n\n{body}\n-----END PUBLIC KEY-----\n",
+        ]
+        for idx, pem_txt in enumerate(bad_pems):
+            bad_pub = self.root / f"bad_pub_{idx}.pem"
+            bad_pub.write_text(pem_txt, encoding="ascii")
+            with self.assertRaises(ValueError):
+                validate_ed25519_pubkey_pem(bad_pub.read_bytes())
+            env = load_and_verify_signed_receipt(rcpt, bad_pub)
+            self.assertFalse(env["ok"])
+            self.assertEqual(env["code"], "REJECT_PUBKEY_INVALID")
+            rc, out, _ = _run_cli([
+                "check-lean", str(self.lean_file),
+                "--receipt", str(rcpt),
+                "--pubkey", str(bad_pub),
+                "--require-signed-receipt",
+                "--format", "sarif",
+            ])
+            self.assertEqual(rc, 1)
+            rule_ids = [r["ruleId"] for r in json.loads(out)["runs"][0]["results"]]
+            self.assertIn("PG-SIGN-004", rule_ids)
+            self.assertNotIn("PG-SIGN-003", rule_ids)
+
+    def test_15_signature_alg_allowlist_fail_closed_pg_sign_002(self) -> None:
+        rcpt = self._write_receipt(self._base_receipt(), "alg_rcpt.json")
+        sign_receipt_file(rcpt, self.priv)
+        signed_obj = json.loads(rcpt.read_text(encoding="utf-8"))
+
+        omitted_obj = {k: v for k, v in signed_obj.items() if k != "signature_alg"}
+        ok_omit, code_omit, _ = verify_ed25519_receipt_signature(omitted_obj, self.pub)
+        self.assertTrue(ok_omit)
+        self.assertEqual(code_omit, "SIGNED_KERNEL_VERIFIED")
+
+        for idx, bad_alg in enumerate(["RSA-SHA256", "Ed25519ph", "ed25519", "none", "", None, 123, True]):
+            mutated = dict(signed_obj)
+            mutated["signature_alg"] = bad_alg
+            bad_p = self._write_receipt(mutated, f"bad_alg_{idx}.json")
+            env = load_and_verify_signed_receipt(bad_p, self.pub)
+            self.assertFalse(env["ok"])
+            self.assertEqual(env["code"], "REJECT_SIGNATURE_MALFORMED")
+            rc, out, _ = _run_cli([
+                "check-lean", str(self.lean_file),
+                "--receipt", str(bad_p),
+                "--pubkey", str(self.pub),
+                "--require-signed-receipt",
+                "--format", "sarif",
+            ])
+            self.assertEqual(rc, 1)
+            rule_ids = [r["ruleId"] for r in json.loads(out)["runs"][0]["results"]]
+            self.assertIn("PG-SIGN-002", rule_ids)
+
+    def test_16_receipt_10mib_cap_and_empty_rejected_pg_rcpt_001(self) -> None:
+        oversized = self.root / "oversized_10mib.json"
+        with oversized.open("wb") as fh:
+            fh.write(b"{\"pad\":\"")
+            fh.write(b"a" * (MAX_RECEIPT_BYTES + 1))
+            fh.write(b"\"}")
+        env_big = load_and_verify_signed_receipt(oversized, self.pub)
+        self.assertFalse(env_big["ok"])
+        self.assertEqual(env_big["code"], "REJECT_RECEIPT_MALFORMED")
+        rc_big, out_big, _ = _run_cli([
+            "check-lean", str(self.lean_file),
+            "--receipt", str(oversized),
+            "--pubkey", str(self.pub),
+            "--require-signed-receipt",
+            "--format", "sarif",
+        ])
+        self.assertEqual(rc_big, 1)
+        self.assertIn("PG-RCPT-001", [r["ruleId"] for r in json.loads(out_big)["runs"][0]["results"]])
+
+        empty_p = self.root / "empty_rcpt.json"
+        empty_p.write_bytes(b"")
+        env_empty = load_and_verify_signed_receipt(empty_p, self.pub)
+        self.assertFalse(env_empty["ok"])
+        self.assertEqual(env_empty["code"], "REJECT_RECEIPT_MALFORMED")
+
+        small_p = self._write_receipt(self._base_receipt(), "small_cap.json")
+        sign_receipt_file(small_p, self.priv)
+        env_cap = load_and_verify_signed_receipt(small_p, self.pub, max_receipt_bytes=32)
+        self.assertFalse(env_cap["ok"])
+        self.assertEqual(env_cap["code"], "REJECT_RECEIPT_MALFORMED")
+        for bad_max in (0, -1, True):
+            env_bad_max = load_and_verify_signed_receipt(small_p, self.pub, max_receipt_bytes=bad_max)  # type: ignore[arg-type]
+            self.assertFalse(env_bad_max["ok"])
+            self.assertEqual(env_bad_max["code"], "REJECT_RECEIPT_MALFORMED")
+
+    def test_17_symlink_receipt_pubkey_and_target_rejected(self) -> None:
+        rcpt = self._write_receipt(self._base_receipt(), "real_rcpt.json")
+        sign_receipt_file(rcpt, self.priv)
+
+        rcpt_link = self.root / "link_rcpt.json"
+        rcpt_link.symlink_to(rcpt)
+        env1 = load_and_verify_signed_receipt(rcpt_link, self.pub, target_path=self.lean_file)
+        self.assertFalse(env1["ok"])
+        self.assertEqual(env1["code"], "REJECT_RECEIPT_MALFORMED")
+
+        pub_link = self.root / "link_pub.pem"
+        pub_link.symlink_to(self.pub)
+        env2 = load_and_verify_signed_receipt(rcpt, pub_link, target_path=self.lean_file)
+        self.assertFalse(env2["ok"])
+        self.assertEqual(env2["code"], "REJECT_PUBKEY_INVALID")
+
+        target_link = self.root / "link_target.lean"
+        target_link.symlink_to(self.lean_file)
+        env3 = load_and_verify_signed_receipt(rcpt, self.pub, target_path=target_link)
+        self.assertFalse(env3["ok"])
+        self.assertEqual(env3["code"], "REJECT_RECEIPT_UNBOUND")
+
+    def test_18_wrong_file_sha256_and_size_rejected_pg_rcpt_002(self) -> None:
+        rcpt = self._write_receipt(self._base_receipt(), "bind_rcpt.json")
+        sign_receipt_file(rcpt, self.priv)
+
+        other = self.root / "OtherSameLen.lean"
+        other.write_text(SAME_LEN_LEAN, encoding="utf-8")
+        env_target = load_and_verify_signed_receipt(rcpt, self.pub, target_path=other)
+        self.assertFalse(env_target["ok"])
+        self.assertTrue(env_target["signature_verified"])
+        self.assertEqual(env_target["code"], "REJECT_RECEIPT_UNBOUND")
+
+        wrong_sha = "0" * 64 if self.sha != "0" * 64 else "f" * 64
+        env_sha = load_and_verify_signed_receipt(
+            rcpt,
+            self.pub,
+            expected_file_sha256=wrong_sha,
+            expected_file_bytes=self.nbytes,
+        )
+        self.assertFalse(env_sha["ok"])
+        self.assertEqual(env_sha["code"], "REJECT_RECEIPT_UNBOUND")
+
+        env_bytes = load_and_verify_signed_receipt(
+            rcpt,
+            self.pub,
+            expected_file_sha256=self.sha,
+            expected_file_bytes=self.nbytes + 1,
+        )
+        self.assertFalse(env_bytes["ok"])
+        self.assertEqual(env_bytes["code"], "REJECT_RECEIPT_UNBOUND")
+
+        env_missing = load_and_verify_signed_receipt(rcpt, self.pub, require_file_binding=True)
+        self.assertFalse(env_missing["ok"])
+        self.assertEqual(env_missing["code"], "REJECT_RECEIPT_UNBOUND")
+
+    def test_19_domain_agnostic_3state_envelopes_verified_while_lean_gate_preserves_accept_policy(self) -> None:
+        cases = [
+            (PrecheckStatus.NO_COUNTEREXAMPLE, 0, None),
+            (PrecheckStatus.COUNTEREXAMPLE_FOUND, 1, {"mismatch_index": 0, "expected": 1, "actual": 2}),
+            (PrecheckStatus.UNVERIFIABLE_LOCAL_DATA, 2, {"missing_snapshot": "A403678"}),
+        ]
+        for st, code_int, wit in cases:
+            pre_rcpt = build_receipt(
+                claim_id=f"CLAIM-{st.value}",
+                job_id=f"JOB-{st.value}",
+                runner="precheck_unit",
+                status=st,
+                tested_domain="bounded finite scan",
+                data_snapshot=f"sha256:{self.sha}",
+                exit_code=code_int,
+                stdout_sha256=self.sha,
+                summary=f"3-state envelope check {st.value}",
+                witness=wit,
+                qed_accept_allowed=False,
+            )
+            payload = pre_rcpt.to_dict()
+            payload["file_sha256"] = self.sha
+            payload["file_bytes"] = self.nbytes
+            p = self._write_receipt(payload, f"pre_{st.value}.json")
+            sign_receipt_file(p, self.priv)
+
+            env = load_and_verify_signed_receipt(p, self.pub, target_path=self.lean_file)
+            self.assertTrue(env["ok"], env["message"])
+            self.assertEqual(env["code"], "SIGNED_RECEIPT_ENVELOPE_VERIFIED")
+            self.assertTrue(env["signature_verified"])
+            self.assertTrue(env["file_binding_verified"])
+            self.assertEqual(env["receipt"]["status"], st.value)
+            self.assertIs(env["receipt"]["qed_accept_allowed"], False)
+
+            rc_lean, out_lean, _ = _run_cli([
+                "check-lean", str(self.lean_file),
+                "--receipt", str(p),
+                "--pubkey", str(self.pub),
+                "--require-signed-receipt",
+                "--format", "sarif",
+            ])
+            self.assertEqual(rc_lean, 1)
+            rule_ids = [r["ruleId"] for r in json.loads(out_lean)["runs"][0]["results"]]
+            self.assertIn("PG-RCPT-003", rule_ids)
 
 
 if __name__ == "__main__":
