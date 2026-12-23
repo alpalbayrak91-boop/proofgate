@@ -112,5 +112,50 @@ class TestSf039InequalityStrictnessV2(unittest.TestCase):
         self.assertEqual(eq_locus_hits, 199)
 
 
+    def test_06_leading_qualifier_and_comma_clause_regression(self) -> None:
+        # (a) Leading 'for all x > 0,' after 'Show that': strict NL weakened to >= must be UNFAITHFUL
+        nl_strict = "Show that for all x > 0, x + 1/x > 1."
+        lean_weak = "theorem t3 (x : ℝ) (hx : x > 0) : x + 1 / x ≥ 1 := by sorry"
+        r_weak = audit_nl_to_lean_statement_fidelity(nl_strict, lean_weak, example_id="sf039-lead-weak")
+        self.assertEqual(r_weak["verdict"], "UNFAITHFUL")
+        self.assertTrue(
+            any("NL_INEQUALITY_STRICTNESS_MISMATCH" in x for x in r_weak["reasons"]),
+            str(r_weak["reasons"]),
+        )
+        self.assertIsNotNone(r_weak["suggested_patch"])
+
+        # (b) Same leading 'for all x > 0,' with faithful strict goal > must be FAITHFUL
+        lean_strict = "theorem t3_ok (x : ℝ) (hx : x > 0) : x + 1 / x > 1 := by sorry"
+        r_ok = audit_nl_to_lean_statement_fidelity(nl_strict, lean_strict, example_id="sf039-lead-ok")
+        self.assertEqual(r_ok["verdict"], "FAITHFUL")
+
+        # (c) Weak NL strengthened to > with leading 'for all x > 0,' must be UNFAITHFUL
+        nl_weak = "Show that for all x > 0, x + 1/x >= 1."
+        r_str = audit_nl_to_lean_statement_fidelity(nl_weak, lean_strict, example_id="sf039-lead-str")
+        self.assertEqual(r_str["verdict"], "UNFAITHFUL")
+
+        # (d) Trailing 'for all' forms must have zero regression
+        nl_trail1 = "Show that x^2 >= 0 for all real x."
+        nl_trail2 = "Show that x^2 >= 0, for all x > 0."
+        lean_sq_ok = "theorem t_sq_ok (x : ℝ) (hx : x > 0) : x ^ 2 ≥ 0 := by sorry"
+        lean_sq_bad = "theorem t_sq_bad (x : ℝ) (hx : x > 0) : x ^ 2 > 0 := by sorry"
+        self.assertEqual(
+            audit_nl_to_lean_statement_fidelity(nl_trail1, lean_sq_ok, example_id="sf039-trail1-ok")["verdict"],
+            "FAITHFUL",
+        )
+        self.assertEqual(
+            audit_nl_to_lean_statement_fidelity(nl_trail1, lean_sq_bad, example_id="sf039-trail1-bad")["verdict"],
+            "UNFAITHFUL",
+        )
+        self.assertEqual(
+            audit_nl_to_lean_statement_fidelity(nl_trail2, lean_sq_ok, example_id="sf039-trail2-ok")["verdict"],
+            "FAITHFUL",
+        )
+        self.assertEqual(
+            audit_nl_to_lean_statement_fidelity(nl_trail2, lean_sq_bad, example_id="sf039-trail2-bad")["verdict"],
+            "UNFAITHFUL",
+        )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
