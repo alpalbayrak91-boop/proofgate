@@ -1412,81 +1412,159 @@ def parse_lean4export_ndjson(
     toolchain = "leanprover/lean4:unknown"
     expr_digest_memo: Dict[int, str] = {}
 
+    def _expect_dict(val: object, ctx: str) -> Dict[str, object]:
+        if not isinstance(val, dict):
+            raise ValueError(f"Malformed lean4export NDJSON {ctx}: expected object, got {type(val).__name__}")
+        return val
+
+    def _expect_list(val: object, ctx: str) -> List[object]:
+        if not isinstance(val, list):
+            raise ValueError(f"Malformed lean4export NDJSON {ctx}: expected list, got {type(val).__name__}")
+        return val
+
+    def _expect_int(val: object, ctx: str) -> int:
+        if isinstance(val, bool) or isinstance(val, float):
+            raise ValueError(f"Malformed lean4export NDJSON {ctx}: expected int, got {type(val).__name__}")
+        try:
+            return int(val)  # type: ignore[arg-type]
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Malformed lean4export NDJSON {ctx}: invalid int {val!r}") from exc
+
+    def _req(obj: Dict[str, object], key: str, ctx: str) -> object:
+        if key not in obj:
+            raise ValueError(f"Malformed lean4export NDJSON {ctx}: missing required key {key!r}")
+        return obj[key]
+
+    def _lookup_name(nid: int, ctx: str) -> str:
+        if nid not in names:
+            raise ValueError(f"Malformed lean4export NDJSON {ctx}: unknown name id {nid}")
+        return names[nid]
+
+    def _lookup_level(lid: int, ctx: str) -> Level:
+        if lid not in levels:
+            raise ValueError(f"Malformed lean4export NDJSON {ctx}: unknown level id {lid}")
+        return levels[lid]
+
+    def _lookup_expr(eid: int, ctx: str) -> Expr:
+        if eid not in exprs:
+            raise ValueError(f"Malformed lean4export NDJSON {ctx}: unknown expr id {eid}")
+        return exprs[eid]
+
+    def _parse_level_params(obj: Dict[str, object], ctx: str) -> Tuple[str, ...]:
+        raw_lps = obj.get("levelParams", [])
+        lp_list = _expect_list(raw_lps, f"{ctx}.levelParams")
+        return tuple(_lookup_name(_expect_int(lp, f"{ctx}.levelParams[]"), f"{ctx}.levelParams[]") for lp in lp_list)
+
     def _register_decl(dname: str, decl: Declaration) -> None:
         if dname in decls:
             raise ValueError(f"Duplicate declaration in lean4export NDJSON stream: {dname}")
         decls[dname] = decl
 
-    for raw_line in ndjson_text.splitlines():
+    for line_no, raw_line in enumerate(ndjson_text.splitlines(), start=1):
         line = raw_line.strip()
         if not line:
             continue
-        rec = json.loads(line)
+        rec_raw = json.loads(line)
+        rec = _expect_dict(rec_raw, f"line {line_no}")
         if "meta" in rec:
-            lean_meta = rec["meta"].get("lean", {})
+            meta_obj = _expect_dict(rec["meta"], f"line {line_no}.meta")
+            lean_meta = _expect_dict(meta_obj.get("lean", {}), f"line {line_no}.meta.lean")
             ver = lean_meta.get("version", "")
             if ver:
                 toolchain = f"leanprover/lean4:v{ver}" if not str(ver).startswith("v") else f"leanprover/lean4:{ver}"
             continue
         if "in" in rec:
-            nid = int(rec["in"])
+            nid = _expect_int(rec["in"], f"line {line_no}.in")
+            if nid in names:
+                raise ValueError(f"Duplicate name id in lean4export NDJSON stream: {nid}")
             if "str" in rec:
-                s_obj = rec["str"]
-                pre = names[int(s_obj["pre"])]
-                seg = str(s_obj["str"])
+                s_obj = _expect_dict(rec["str"], f"line {line_no}.str")
+                pre = _lookup_name(_expect_int(_req(s_obj, "pre", f"line {line_no}.str"), f"line {line_no}.str.pre"), f"line {line_no}.str.pre")
+                seg = str(_req(s_obj, "str", f"line {line_no}.str"))
                 names[nid] = f"{pre}.{seg}" if pre else seg
             elif "num" in rec:
-                n_obj = rec["num"]
-                pre = names[int(n_obj["pre"])]
-                seg = str(n_obj["i"])
+                n_obj = _expect_dict(rec["num"], f"line {line_no}.num")
+                pre = _lookup_name(_expect_int(_req(n_obj, "pre", f"line {line_no}.num"), f"line {line_no}.num.pre"), f"line {line_no}.num.pre")
+                seg = str(_req(n_obj, "i", f"line {line_no}.num"))
                 names[nid] = f"{pre}.{seg}" if pre else seg
+            else:
+                raise ValueError(f"Unsupported lean4export in record at line {line_no}: {sorted(rec.keys())}")
             continue
         if "il" in rec:
-            lid = int(rec["il"])
+            lid = _expect_int(rec["il"], f"line {line_no}.il")
+            if lid in levels:
+                raise ValueError(f"Duplicate level id in lean4export NDJSON stream: {lid}")
             if "succ" in rec:
-                levels[lid] = LSucc(levels[int(rec["succ"])])
+                levels[lid] = LSucc(_lookup_level(_expect_int(rec["succ"], f"line {line_no}.succ"), f"line {line_no}.succ"))
             elif "max" in rec:
-                a, b = rec["max"]
-                levels[lid] = LMax(levels[int(a)], levels[int(b)])
+                pair = _expect_list(rec["max"], f"line {line_no}.max")
+                if len(pair) != 2:
+                    raise ValueError(f"Malformed lean4export NDJSON line {line_no}.max: expected 2 items")
+                levels[lid] = LMax(
+                    _lookup_level(_expect_int(pair[0], f"line {line_no}.max[0]"), f"line {line_no}.max[0]"),
+                    _lookup_level(_expect_int(pair[1], f"line {line_no}.max[1]"), f"line {line_no}.max[1]"),
+                )
             elif "imax" in rec:
-                a, b = rec["imax"]
-                levels[lid] = LIMax(levels[int(a)], levels[int(b)])
+                pair = _expect_list(rec["imax"], f"line {line_no}.imax")
+                if len(pair) != 2:
+                    raise ValueError(f"Malformed lean4export NDJSON line {line_no}.imax: expected 2 items")
+                levels[lid] = LIMax(
+                    _lookup_level(_expect_int(pair[0], f"line {line_no}.imax[0]"), f"line {line_no}.imax[0]"),
+                    _lookup_level(_expect_int(pair[1], f"line {line_no}.imax[1]"), f"line {line_no}.imax[1]"),
+                )
             elif "param" in rec:
-                levels[lid] = LParam(names[int(rec["param"])])
+                levels[lid] = LParam(_lookup_name(_expect_int(rec["param"], f"line {line_no}.param"), f"line {line_no}.param"))
             elif "mvar" in rec:
-                levels[lid] = LMVar(names.get(int(rec["mvar"]), str(rec["mvar"])))
+                mv_id = _expect_int(rec["mvar"], f"line {line_no}.mvar")
+                levels[lid] = LMVar(names.get(mv_id, str(mv_id)))
+            else:
+                raise ValueError(f"Unsupported lean4export il record at line {line_no}: {sorted(rec.keys())}")
             continue
         if "ie" in rec:
-            eid = int(rec["ie"])
+            eid = _expect_int(rec["ie"], f"line {line_no}.ie")
+            if eid in exprs:
+                raise ValueError(f"Duplicate expr id in lean4export NDJSON stream: {eid}")
             if "bvar" in rec:
-                exprs[eid] = BVar(int(rec["bvar"]))
+                exprs[eid] = BVar(_expect_int(rec["bvar"], f"line {line_no}.bvar"))
             elif "fvar" in rec:
-                exprs[eid] = FVar(names.get(int(rec["fvar"]), str(rec["fvar"])))
+                fv_id = _expect_int(rec["fvar"], f"line {line_no}.fvar")
+                exprs[eid] = FVar(names.get(fv_id, str(fv_id)))
             elif "mvar" in rec:
-                exprs[eid] = MVar(names.get(int(rec["mvar"]), str(rec["mvar"])))
+                mv_id = _expect_int(rec["mvar"], f"line {line_no}.mvar")
+                exprs[eid] = MVar(names.get(mv_id, str(mv_id)))
             elif "sort" in rec:
-                exprs[eid] = Sort(levels[int(rec["sort"])])
+                exprs[eid] = Sort(_lookup_level(_expect_int(rec["sort"], f"line {line_no}.sort"), f"line {line_no}.sort"))
             elif "const" in rec:
-                c_obj = rec["const"]
+                c_obj = _expect_dict(rec["const"], f"line {line_no}.const")
+                us_list = _expect_list(c_obj.get("us", []), f"line {line_no}.const.us")
                 exprs[eid] = Const(
-                    names[int(c_obj["name"])],
-                    tuple(levels[int(u)] for u in c_obj.get("us", [])),
+                    _lookup_name(_expect_int(_req(c_obj, "name", f"line {line_no}.const"), f"line {line_no}.const.name"), f"line {line_no}.const.name"),
+                    tuple(_lookup_level(_expect_int(u, f"line {line_no}.const.us[]"), f"line {line_no}.const.us[]") for u in us_list),
                 )
             elif "app" in rec:
-                a_obj = rec["app"]
-                exprs[eid] = App(exprs[int(a_obj["fn"])], exprs[int(a_obj["arg"])])
+                a_obj = _expect_dict(rec["app"], f"line {line_no}.app")
+                exprs[eid] = App(
+                    _lookup_expr(_expect_int(_req(a_obj, "fn", f"line {line_no}.app"), f"line {line_no}.app.fn"), f"line {line_no}.app.fn"),
+                    _lookup_expr(_expect_int(_req(a_obj, "arg", f"line {line_no}.app"), f"line {line_no}.app.arg"), f"line {line_no}.app.arg"),
+                )
             elif "lam" in rec:
-                l_obj = rec["lam"]
-                exprs[eid] = Lam(exprs[int(l_obj["type"])], exprs[int(l_obj["body"])])
+                l_obj = _expect_dict(rec["lam"], f"line {line_no}.lam")
+                exprs[eid] = Lam(
+                    _lookup_expr(_expect_int(_req(l_obj, "type", f"line {line_no}.lam"), f"line {line_no}.lam.type"), f"line {line_no}.lam.type"),
+                    _lookup_expr(_expect_int(_req(l_obj, "body", f"line {line_no}.lam"), f"line {line_no}.lam.body"), f"line {line_no}.lam.body"),
+                )
             elif "forallE" in rec:
-                f_obj = rec["forallE"]
-                exprs[eid] = ForallE(exprs[int(f_obj["type"])], exprs[int(f_obj["body"])])
+                f_obj = _expect_dict(rec["forallE"], f"line {line_no}.forallE")
+                exprs[eid] = ForallE(
+                    _lookup_expr(_expect_int(_req(f_obj, "type", f"line {line_no}.forallE"), f"line {line_no}.forallE.type"), f"line {line_no}.forallE.type"),
+                    _lookup_expr(_expect_int(_req(f_obj, "body", f"line {line_no}.forallE"), f"line {line_no}.forallE.body"), f"line {line_no}.forallE.body"),
+                )
             elif "letE" in rec:
-                le_obj = rec["letE"]
+                le_obj = _expect_dict(rec["letE"], f"line {line_no}.letE")
                 exprs[eid] = LetE(
-                    exprs[int(le_obj["type"])],
-                    exprs[int(le_obj["value"])],
-                    exprs[int(le_obj["body"])],
+                    _lookup_expr(_expect_int(_req(le_obj, "type", f"line {line_no}.letE"), f"line {line_no}.letE.type"), f"line {line_no}.letE.type"),
+                    _lookup_expr(_expect_int(_req(le_obj, "value", f"line {line_no}.letE"), f"line {line_no}.letE.value"), f"line {line_no}.letE.value"),
+                    _lookup_expr(_expect_int(_req(le_obj, "body", f"line {line_no}.letE"), f"line {line_no}.letE.body"), f"line {line_no}.letE.body"),
                     bool(le_obj.get("nonDep", False)),
                 )
             elif "natVal" in rec:
@@ -1494,88 +1572,89 @@ def parse_lean4export_ndjson(
             elif "strVal" in rec:
                 exprs[eid] = Lit("str", str(rec["strVal"]))
             elif "mdata" in rec:
-                md_obj = rec["mdata"]
-                exprs[eid] = MData("mdata", exprs[int(md_obj["expr"])])
+                md_obj = _expect_dict(rec["mdata"], f"line {line_no}.mdata")
+                exprs[eid] = MData("mdata", _lookup_expr(_expect_int(_req(md_obj, "expr", f"line {line_no}.mdata"), f"line {line_no}.mdata.expr"), f"line {line_no}.mdata.expr"))
             elif "proj" in rec:
-                p_obj = rec["proj"]
+                p_obj = _expect_dict(rec["proj"], f"line {line_no}.proj")
                 exprs[eid] = Proj(
-                    names[int(p_obj["typeName"])],
-                    int(p_obj["idx"]),
-                    exprs[int(p_obj["struct"])],
+                    _lookup_name(_expect_int(_req(p_obj, "typeName", f"line {line_no}.proj"), f"line {line_no}.proj.typeName"), f"line {line_no}.proj.typeName"),
+                    _expect_int(_req(p_obj, "idx", f"line {line_no}.proj"), f"line {line_no}.proj.idx"),
+                    _lookup_expr(_expect_int(_req(p_obj, "struct", f"line {line_no}.proj"), f"line {line_no}.proj.struct"), f"line {line_no}.proj.struct"),
                 )
             else:
                 raise ValueError(f"Unsupported lean4export ie record: {rec}")
             continue
         if "axiom" in rec:
-            ax = rec["axiom"]
-            dname = names[int(ax["name"])]
+            ax = _expect_dict(rec["axiom"], f"line {line_no}.axiom")
+            dname = _lookup_name(_expect_int(_req(ax, "name", f"line {line_no}.axiom"), f"line {line_no}.axiom.name"), f"line {line_no}.axiom.name")
             _register_decl(dname, Declaration(
                 name=dname,
                 kind="axiom",
-                type_expr=exprs[int(ax["type"])],
+                type_expr=_lookup_expr(_expect_int(_req(ax, "type", f"line {line_no}.axiom"), f"line {line_no}.axiom.type"), f"line {line_no}.axiom.type"),
                 value_expr=None,
                 is_unsafe=bool(ax.get("isUnsafe", False)),
                 uses_native_decide=_is_native_decide_axiom_name(dname),
-                level_params=tuple(names[int(lp)] for lp in ax.get("levelParams", [])),
+                level_params=_parse_level_params(ax, f"line {line_no}.axiom"),
             ))
         elif "thm" in rec:
-            th = rec["thm"]
-            dname = names[int(th["name"])]
+            th = _expect_dict(rec["thm"], f"line {line_no}.thm")
+            dname = _lookup_name(_expect_int(_req(th, "name", f"line {line_no}.thm"), f"line {line_no}.thm.name"), f"line {line_no}.thm.name")
             _register_decl(dname, Declaration(
                 name=dname,
                 kind="theorem",
-                type_expr=exprs[int(th["type"])],
-                value_expr=exprs[int(th["value"])],
+                type_expr=_lookup_expr(_expect_int(_req(th, "type", f"line {line_no}.thm"), f"line {line_no}.thm.type"), f"line {line_no}.thm.type"),
+                value_expr=_lookup_expr(_expect_int(_req(th, "value", f"line {line_no}.thm"), f"line {line_no}.thm.value"), f"line {line_no}.thm.value"),
                 is_unsafe=bool(th.get("isUnsafe", False)),
-                level_params=tuple(names[int(lp)] for lp in th.get("levelParams", [])),
+                level_params=_parse_level_params(th, f"line {line_no}.thm"),
             ))
         elif "def" in rec:
-            df = rec["def"]
-            dname = names[int(df["name"])]
+            df = _expect_dict(rec["def"], f"line {line_no}.def")
+            dname = _lookup_name(_expect_int(_req(df, "name", f"line {line_no}.def"), f"line {line_no}.def.name"), f"line {line_no}.def.name")
             safety = str(df.get("safety", "safe"))
             val_id = df.get("value")
             _register_decl(dname, Declaration(
                 name=dname,
                 kind="def",
-                type_expr=exprs[int(df["type"])],
-                value_expr=exprs[int(val_id)] if val_id is not None else None,
+                type_expr=_lookup_expr(_expect_int(_req(df, "type", f"line {line_no}.def"), f"line {line_no}.def.type"), f"line {line_no}.def.type"),
+                value_expr=_lookup_expr(_expect_int(val_id, f"line {line_no}.def.value"), f"line {line_no}.def.value") if val_id is not None else None,
                 is_unsafe=(safety != "safe" and safety != "Bool.false") if "safety" in df else bool(df.get("isUnsafe", False)),
-                level_params=tuple(names[int(lp)] for lp in df.get("levelParams", [])),
+                level_params=_parse_level_params(df, f"line {line_no}.def"),
             ))
         elif "opaque" in rec:
-            op = rec["opaque"]
-            dname = names[int(op["name"])]
+            op = _expect_dict(rec["opaque"], f"line {line_no}.opaque")
+            dname = _lookup_name(_expect_int(_req(op, "name", f"line {line_no}.opaque"), f"line {line_no}.opaque.name"), f"line {line_no}.opaque.name")
             val_id = op.get("value")
             _register_decl(dname, Declaration(
                 name=dname,
                 kind="opaque",
-                type_expr=exprs[int(op["type"])],
-                value_expr=exprs[int(val_id)] if val_id is not None else None,
+                type_expr=_lookup_expr(_expect_int(_req(op, "type", f"line {line_no}.opaque"), f"line {line_no}.opaque.type"), f"line {line_no}.opaque.type"),
+                value_expr=_lookup_expr(_expect_int(val_id, f"line {line_no}.opaque.value"), f"line {line_no}.opaque.value") if val_id is not None else None,
                 is_unsafe=bool(op.get("isUnsafe", False)),
-                level_params=tuple(names[int(lp)] for lp in op.get("levelParams", [])),
+                level_params=_parse_level_params(op, f"line {line_no}.opaque"),
             ))
         elif "quot" in rec:
-            qt = rec["quot"]
-            dname = names[int(qt["name"])]
+            qt = _expect_dict(rec["quot"], f"line {line_no}.quot")
+            dname = _lookup_name(_expect_int(_req(qt, "name", f"line {line_no}.quot"), f"line {line_no}.quot.name"), f"line {line_no}.quot.name")
             _register_decl(dname, Declaration(
                 name=dname,
                 kind="quot",
-                type_expr=exprs[int(qt["type"])],
+                type_expr=_lookup_expr(_expect_int(_req(qt, "type", f"line {line_no}.quot"), f"line {line_no}.quot.type"), f"line {line_no}.quot.type"),
                 value_expr=None,
-                level_params=tuple(names[int(lp)] for lp in qt.get("levelParams", [])),
+                level_params=_parse_level_params(qt, f"line {line_no}.quot"),
             ))
         elif "inductive" in rec:
-            ind_block = rec["inductive"]
+            ind_block = _expect_dict(rec["inductive"], f"line {line_no}.inductive")
             ctors_by_ind: Dict[int, List[CtorSig]] = {}
             recs_by_ind: Dict[int, List[str]] = {}
-            for ct in ind_block.get("ctors", []):
-                cname = names[int(ct["name"])]
-                ctype = exprs[int(ct["type"])]
-                ind_id = int(ct["induct"])
+            for ct_raw in _expect_list(ind_block.get("ctors", []), f"line {line_no}.inductive.ctors"):
+                ct = _expect_dict(ct_raw, f"line {line_no}.inductive.ctors[]")
+                cname = _lookup_name(_expect_int(_req(ct, "name", f"line {line_no}.ctor"), f"line {line_no}.ctor.name"), f"line {line_no}.ctor.name")
+                ctype = _lookup_expr(_expect_int(_req(ct, "type", f"line {line_no}.ctor"), f"line {line_no}.ctor.type"), f"line {line_no}.ctor.type")
+                ind_id = _expect_int(_req(ct, "induct", f"line {line_no}.ctor"), f"line {line_no}.ctor.induct")
                 csig = CtorSig(
                     name=cname,
-                    num_params=int(ct.get("numParams", 0)),
-                    num_fields=int(ct.get("numFields", 0)),
+                    num_params=_expect_int(ct.get("numParams", 0), f"line {line_no}.ctor.numParams"),
+                    num_fields=_expect_int(ct.get("numFields", 0), f"line {line_no}.ctor.numFields"),
                     type_digest=expr_structural_digest(ctype, expr_digest_memo),
                 )
                 ctors_by_ind.setdefault(ind_id, []).append(csig)
@@ -1584,16 +1663,18 @@ def parse_lean4export_ndjson(
                     kind="ctor",
                     type_expr=ctype,
                     is_unsafe=bool(ct.get("isUnsafe", False)),
-                    level_params=tuple(names[int(lp)] for lp in ct.get("levelParams", [])),
+                    level_params=_parse_level_params(ct, f"line {line_no}.ctor"),
                 ))
-            for rc in ind_block.get("recs", []):
-                rname = names[int(rc["name"])]
-                rtype = exprs[int(rc["type"])]
+            for rc_raw in _expect_list(ind_block.get("recs", []), f"line {line_no}.inductive.recs"):
+                rc = _expect_dict(rc_raw, f"line {line_no}.inductive.recs[]")
+                rname = _lookup_name(_expect_int(_req(rc, "name", f"line {line_no}.rec"), f"line {line_no}.rec.name"), f"line {line_no}.rec.name")
+                rtype = _lookup_expr(_expect_int(_req(rc, "type", f"line {line_no}.rec"), f"line {line_no}.rec.type"), f"line {line_no}.rec.type")
                 rec_rules: List[RecRuleSig] = []
-                for rl in rc.get("rules", []):
-                    rl_ctor = names[int(rl["ctor"])]
-                    rl_nfields = int(rl.get("nfields", 0))
-                    rl_rhs = exprs[int(rl["rhs"])]
+                for rl_raw in _expect_list(rc.get("rules", []), f"line {line_no}.rec.rules"):
+                    rl = _expect_dict(rl_raw, f"line {line_no}.rec.rules[]")
+                    rl_ctor = _lookup_name(_expect_int(_req(rl, "ctor", f"line {line_no}.rec.rule"), f"line {line_no}.rec.rule.ctor"), f"line {line_no}.rec.rule.ctor")
+                    rl_nfields = _expect_int(rl.get("nfields", 0), f"line {line_no}.rec.rule.nfields")
+                    rl_rhs = _lookup_expr(_expect_int(_req(rl, "rhs", f"line {line_no}.rec.rule"), f"line {line_no}.rec.rule.rhs"), f"line {line_no}.rec.rule.rhs")
                     rec_rules.append(
                         RecRuleSig(
                             ctor=rl_ctor,
@@ -1603,33 +1684,34 @@ def parse_lean4export_ndjson(
                         )
                     )
                 rsig = RecursorSignature(
-                    num_params=int(rc.get("numParams", 0)),
-                    num_indices=int(rc.get("numIndices", 0)),
-                    num_motives=int(rc.get("numMotives", 0)),
-                    num_minors=int(rc.get("numMinors", 0)),
+                    num_params=_expect_int(rc.get("numParams", 0), f"line {line_no}.rec.numParams"),
+                    num_indices=_expect_int(rc.get("numIndices", 0), f"line {line_no}.rec.numIndices"),
+                    num_motives=_expect_int(rc.get("numMotives", 0), f"line {line_no}.rec.numMotives"),
+                    num_minors=_expect_int(rc.get("numMinors", 0), f"line {line_no}.rec.numMinors"),
                     k=bool(rc.get("k", False)),
                     rules=tuple(rec_rules),
                 )
-                for owner_tid in rc.get("all", []):
-                    recs_by_ind.setdefault(int(owner_tid), []).append(rname)
+                for owner_tid in _expect_list(rc.get("all", []), f"line {line_no}.rec.all"):
+                    recs_by_ind.setdefault(_expect_int(owner_tid, f"line {line_no}.rec.all[]"), []).append(rname)
                 _register_decl(rname, Declaration(
                     name=rname,
                     kind="rec",
                     type_expr=rtype,
                     rec_sig=rsig,
                     is_unsafe=bool(rc.get("isUnsafe", False)),
-                    level_params=tuple(names[int(lp)] for lp in rc.get("levelParams", [])),
+                    level_params=_parse_level_params(rc, f"line {line_no}.rec"),
                 ))
-            for tp in ind_block.get("types", []):
-                tid = int(tp["name"])
-                tname = names[tid]
-                ttype = exprs[int(tp["type"])]
+            for tp_raw in _expect_list(ind_block.get("types", []), f"line {line_no}.inductive.types"):
+                tp = _expect_dict(tp_raw, f"line {line_no}.inductive.types[]")
+                tid = _expect_int(_req(tp, "name", f"line {line_no}.type"), f"line {line_no}.type.name")
+                tname = _lookup_name(tid, f"line {line_no}.type.name")
+                ttype = _lookup_expr(_expect_int(_req(tp, "type", f"line {line_no}.type"), f"line {line_no}.type.type"), f"line {line_no}.type.type")
                 ct_list = tuple(ctors_by_ind.get(tid, []))
                 rc_list = tuple(recs_by_ind.get(tid, []))
                 is_struct = (len(ct_list) == 1 and not bool(tp.get("isRec", False)))
                 isig = InductiveSignature(
-                    num_params=int(tp.get("numParams", 0)),
-                    num_indices=int(tp.get("numIndices", 0)),
+                    num_params=_expect_int(tp.get("numParams", 0), f"line {line_no}.type.numParams"),
+                    num_indices=_expect_int(tp.get("numIndices", 0), f"line {line_no}.type.numIndices"),
                     is_rec=bool(tp.get("isRec", False)),
                     is_reflexive=bool(tp.get("isReflexive", False)),
                     ctors=ct_list,
@@ -1641,7 +1723,7 @@ def parse_lean4export_ndjson(
                     type_expr=ttype,
                     inductive_sig=isig,
                     is_unsafe=bool(tp.get("isUnsafe", False)),
-                    level_params=tuple(names[int(lp)] for lp in tp.get("levelParams", [])),
+                    level_params=_parse_level_params(tp, f"line {line_no}.type"),
                 ))
         else:
             raise ValueError(f"Unsupported lean4export top-level record: {sorted(rec.keys())}")
@@ -2249,7 +2331,7 @@ def run_self_tests() -> Dict[str, object]:
     }
 
 
-def audit_ndjson_pair(
+def audit_ndjson_pair_with_report(
     case_id: str,
     category: str,
     chal_ndjson_path: Path,
@@ -2257,8 +2339,8 @@ def audit_ndjson_pair(
     targets: Tuple[str, ...],
     definition_targets: Tuple[str, ...] = (),
     semantic_contract: Optional[SemanticContract] = None,
-) -> Dict[str, object]:
-    """Parse real lean4export 3.1.0 NDJSON Challenge/Solution files and compare v0, PATCH-2, and v1."""
+) -> Tuple[Dict[str, object], AuditReport, AuditorPolicy]:
+    """Parse real lean4export 3.1.0 NDJSON Challenge/Solution files once and return (summary, v1_report, v1_policy)."""
     t0 = time.perf_counter()
     chal_env = parse_lean4export_ndjson(chal_ndjson_path.read_text(encoding="utf-8"))
     sol_env = parse_lean4export_ndjson(sol_ndjson_path.read_text(encoding="utf-8"))
@@ -2311,7 +2393,29 @@ def audit_ndjson_pair(
         "v1_passed": r_v1.passed,
         "v1_failed": list(r_v1.failed_invariants),
         "v1_dag_steps": r_v1.total_steps,
-    }
+    }, r_v1, pol_v1
+
+
+def audit_ndjson_pair(
+    case_id: str,
+    category: str,
+    chal_ndjson_path: Path,
+    sol_ndjson_path: Path,
+    targets: Tuple[str, ...],
+    definition_targets: Tuple[str, ...] = (),
+    semantic_contract: Optional[SemanticContract] = None,
+) -> Dict[str, object]:
+    """Parse real lean4export 3.1.0 NDJSON Challenge/Solution files and compare v0, PATCH-2, and v1."""
+    summary, _, _ = audit_ndjson_pair_with_report(
+        case_id,
+        category,
+        chal_ndjson_path,
+        sol_ndjson_path,
+        targets,
+        definition_targets,
+        semantic_contract,
+    )
+    return summary
 
 
 def build_v12_adversarial_cases() -> Tuple[AuditCase, ...]:
