@@ -26,7 +26,9 @@ class TestProofGate(unittest.TestCase):
         )
         res = check_lean_source(src, printed_axioms=["propext", "Classical.choice"])
         self.assertEqual(res.verdict, "ACCEPT")
-        self.assertEqual(res.primary_code, "QED_ACCEPT")
+        self.assertEqual(res.primary_code, "STATIC_ACCEPT_NOT_COMPILED")
+        self.assertFalse(res.kernel_checked)
+        self.assertEqual(res.evidence_level, "STATIC_ONLY")
         self.assertEqual(res.theorem_count, 2)
 
     def test_lean_rejects_sorry_and_axiom_smuggling_even_beyond_comments(self) -> None:

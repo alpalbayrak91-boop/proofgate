@@ -49,7 +49,8 @@ except ImportError:
         return {"verdict": "ACCEPT", "primary_code": "AST_V32_PASS", "violations": []}
 from .diff_gate import diff_lean_sources
 from .claim_scope_audit import audit_claim_scope_vs_reality
-from .lean_gate import audit_lean_cli_flags, check_lean_source
+from . import __version__
+from .lean_gate import STATIC_ACCEPT_CODE, audit_lean_cli_flags, check_lean_source
 from .leanchecker_bridge import replay_lean_kernel
 from .pg34_ci_v2_olean_replay_vendi_gate import (
     audit_pg34_ci_v2_bundle,
@@ -190,7 +191,6 @@ def invoke_check_lean_compiler(
         "findings": [],
     }
 
-STATIC_ACCEPT_CODE = "STATIC_ACCEPT_NOT_COMPILED"
 STATIC_ONLY_NOTE = (
     "proofgate: static checks only. Lean was not run, so this is not evidence that the file compiles or that its "
     "theorems are proved. Add --compile, or bind a kernel receipt with --receipt."
@@ -207,7 +207,10 @@ def label_check_lean_evidence(payload: Dict[str, Any]) -> bool:
     receipt_bound = bool((payload.get("receipt_binding") or {}).get("verified"))
     payload["kernel_checked"] = compiled or receipt_bound
     if payload["kernel_checked"]:
-        payload.setdefault("evidence_level", "COMPILED")
+        if payload.get("verdict") == "ACCEPT":
+            payload["primary_code"] = "QED_ACCEPT"
+        if not payload.get("evidence_level") or payload.get("evidence_level") == "STATIC_ONLY":
+            payload["evidence_level"] = "COMPILED"
         return False
     if payload.get("verdict") != "ACCEPT":
         return False
@@ -947,7 +950,7 @@ def _dispatch_check_spec_diff_hardened(args: Any) -> int:
 
 
 def build_cli_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="proofgate", description="ProofGate v2.1.0 Omni-Gate Verifier")
+    parser = argparse.ArgumentParser(prog="proofgate", description=f"ProofGate v{__version__} Omni-Gate Verifier")
 
     parser.add_argument("--self-test", action="store_true", help="Run built-in deterministic self-test")
     sub = parser.add_subparsers(dest="cmd", required=False)
@@ -2105,6 +2108,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     res_v3_dict["gate_bps"] = min(int(res_v3_dict.get("gate_bps", -27200)), -27200)
                     res_v3_dict["findings"] = [*res_v3_dict["findings"], *comp_rep_v3["findings"]]
 
+        if label_check_lean_evidence(res_v3_dict):
+            prefix = "::warning title=ProofGate ran static checks only::" if os.environ.get("GITHUB_ACTIONS") == "true" else ""
+            print(prefix + STATIC_ONLY_NOTE, file=sys.stderr)
         if chr(36) in json.dumps(res_v3_dict, ensure_ascii=False):
             return _emit_cli_error(
                 "REJECT_CHR36_POLICY",
