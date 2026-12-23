@@ -1,0 +1,159 @@
+{
+  "title": "ProofGate Pre-Proof v2.2 Finite Orbit-Exhaustion Receipt",
+  "description": "Fail-closed receipt schema for symmetry-reduced finite orbit-exhaustion claims. TRUST BOUNDARY: A DRAT/LRAT completeness_certificate proves ONLY UNSAT of the bound DIMACS CNF (cnf_sha256); it does NOT prove faithful semantic encoding of the missing-orbit query. Without independent semantic encoding verification, qed_accept_allowed MUST remain false and scope remains open.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "claim_id",
+    "status",
+    "qed_accept_allowed",
+    "domain_spec"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": [
+        "proofgate.precheck.v2",
+        "proofgate.precheck.v2.2"
+      ]
+    },
+    "claim_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "NO_COUNTEREXAMPLE",
+        "COUNTEREXAMPLE_FOUND",
+        "INCOMPLETE"
+      ]
+    },
+    "qed_accept_allowed": {
+      "const": false,
+      "description": "Mandatory epistemic guard: precheck / DRAT-only receipts never authorize QED acceptance."
+    },
+    "trust_boundary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "drat_lrat_proves_cnf_unsat_only",
+        "semantic_encoding_verified",
+        "scope_note"
+      ],
+      "properties": {
+        "drat_lrat_proves_cnf_unsat_only": {
+          "const": true
+        },
+        "semantic_encoding_verified": {
+          "type": "boolean"
+        },
+        "scope_note": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "domain_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "group_order",
+        "coverage_mode",
+        "generation_method",
+        "hereditary_closure_proved",
+        "declared_orbit_count",
+        "declared_labeled_count",
+        "canonical_orbit_masks"
+      ],
+      "properties": {
+        "kind": {
+          "const": "finite_orbit_exhaustion"
+        },
+        "group_order": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "coverage_mode": {
+          "type": "string",
+          "enum": [
+            "exhaustive",
+            "partial_superset_only",
+            "bounded_sample"
+          ]
+        },
+        "generation_method": {
+          "type": "string",
+          "enum": [
+            "direct_exact",
+            "optimal_base_superset",
+            "heuristic"
+          ]
+        },
+        "hereditary_closure_proved": {
+          "type": "boolean"
+        },
+        "declared_orbit_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "declared_labeled_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "canonical_orbit_masks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "completeness_certificate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "format",
+            "cnf_sha256",
+            "proof_sha256",
+            "verifier_cmd"
+          ],
+          "properties": {
+            "format": {
+              "type": "string",
+              "enum": [
+                "drat",
+                "lrat"
+              ]
+            },
+            "cnf_sha256": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64,
+              "description": "64-char lowercase hexadecimal SHA-256 digest"
+            },
+            "proof_sha256": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64,
+              "description": "64-char lowercase hexadecimal SHA-256 digest"
+            },
+            "verifier_cmd": {
+              "const": "drat-trim -L"
+            },
+            "lrat_sha256": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64,
+              "description": "64-char lowercase hexadecimal SHA-256 digest"
+            }
+          }
+        }
+      }
+    }
+  },
+  "schema_draft": "https://json-schema.org/draft/2020-12/schema",
+  "schema_id": "https://alplab.local/schemas/proofgate/finite_orbit_exhaustion_receipt.v2.2.schema.json"
+}

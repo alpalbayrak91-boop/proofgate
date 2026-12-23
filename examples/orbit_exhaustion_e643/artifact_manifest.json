@@ -1,0 +1,40 @@
+{
+  "pack_version": "proofgate.precheck.v2.2",
+  "claim_id": "ERDOS-643-N13-C0-A00-200",
+  "note": "Path+SHA manifest only; multi-MB CNF/DRAT/LRAT files are NOT copied into workspace.",
+  "trust_boundary": "DRAT/LRAT proves ONLY UNSAT of the bound DIMACS CNF (cnf_sha256); it does NOT prove faithful semantic encoding of the 'missing orbit exists' query. Without independent semantic encoding verification, qed_accept_allowed remains false and scope remains open.",
+  "artifacts": {
+    "cnf_889": {
+      "reproducible_generator": "fixtures/e643_c0_a00_adapter.py::build_missing_orbit_cnf(889)",
+      "num_vars": 1296,
+      "num_clauses": 25510,
+      "bytes": 1646129,
+      "sha256": "488f41ed8f188f7aa362a196cadfe4864633a5baf5094584fbe340843bd63a80",
+      "kissat_rc": 10,
+      "kissat_sat": true
+    },
+    "cnf_1474": {
+      "reproducible_generator": "fixtures/e643_c0_a00_adapter.py::build_missing_orbit_cnf(1474)",
+      "num_vars": 1296,
+      "num_clauses": 39766,
+      "bytes": 2653121,
+      "sha256": "4a0c019204b8d4a89f53a39a9a4d1f8155255625b4a85fae9317033e1c104e54"
+    },
+    "cnf_1474_drat": {
+      "generator_cmd": "kissat --no-binary cnf_1474.cnf cnf_1474.drat",
+      "kissat_bin": "kissat (4.0.2-1)",
+      "kissat_rc": 20,
+      "kissat_elapsed_s": 4.291,
+      "bytes": 8512721,
+      "sha256": "45d571a698cd78a79b40056a04d715269ef915382f60c1d3aedfad86ff7abd6f"
+    },
+    "cnf_1474_lrat": {
+      "verifier_cmd": "drat-trim cnf_1474.cnf cnf_1474.drat -L cnf_1474.lrat",
+      "drat_trim_bin": "drat-trim",
+      "drat_trim_rc": 0,
+      "drat_trim_elapsed_s": 9.468,
+      "bytes": 5619392,
+      "sha256": "70350d6bba8ef00729bda007fc4cb9adade22d1866a7fb992257d5e1c3b2aff6"
+    }
+  }
+}
