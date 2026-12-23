@@ -309,6 +309,9 @@ def audit_lean_cli_flags(lean_cli_flags: Sequence[str]) -> List[Dict[str, str]]:
     return issues
 
 
+STATIC_ACCEPT_CODE = "STATIC_ACCEPT_NOT_COMPILED"
+
+
 @dataclass(frozen=True)
 class LeanGateResult:
     verdict: str
@@ -321,6 +324,8 @@ class LeanGateResult:
     vacuous_theorems: List[str] = field(default_factory=list)
     findings: List[Dict[str, Any]] = field(default_factory=list)
     lean_cli_flags: Tuple[str, ...] = HARDENED_LEAN_CLI_FLAGS
+    kernel_checked: bool = False
+    evidence_level: str = "STATIC_ONLY"
 
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -2655,7 +2660,7 @@ def check_lean_source(
         )
     return LeanGateResult(
         verdict="ACCEPT",
-        primary_code="QED_ACCEPT",
+        primary_code=STATIC_ACCEPT_CODE,
         violations=[],
         theorem_count=len(theorems),
         cov_bps=cov_bps,
@@ -2664,6 +2669,8 @@ def check_lean_source(
         vacuous_theorems=[],
         findings=[],
         lean_cli_flags=resolved_cli_flags,
+        kernel_checked=False,
+        evidence_level="STATIC_ONLY",
     )
 
 

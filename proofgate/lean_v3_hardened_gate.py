@@ -42,6 +42,7 @@ except ImportError:
 try:
     from .lean_gate import (
         HARDENED_LEAN_CLI_FLAGS,
+    STATIC_ACCEPT_CODE,
         LeanGateResult,
         STANDARD_AXIOMS,
         TAINT_CLEAN,
@@ -665,6 +666,8 @@ class LeanGateV3Result:
     findings: List[Dict[str, Any]] = field(default_factory=list)
     source_sha256: str = ""
     lean_cli_flags: Tuple[str, ...] = HARDENED_LEAN_CLI_FLAGS
+    kernel_checked: bool = False
+    evidence_level: str = "STATIC_ONLY"
 
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -884,7 +887,7 @@ def check_lean_source_v3(
     else:
         gate_bps = proofgate_leangate_v3_6ring_gate_bps(*r_scores)
         verdict = "ACCEPT"
-        primary_code = "QED_ACCEPT"
+        primary_code = STATIC_ACCEPT_CODE
 
     return LeanGateV3Result(
         verdict=verdict,
@@ -901,6 +904,8 @@ def check_lean_source_v3(
         findings=findings,
         source_sha256=hashlib.sha256(src.encode("utf-8")).hexdigest(),
         lean_cli_flags=resolved_cli_flags,
+        kernel_checked=False,
+        evidence_level="STATIC_ONLY",
     )
 
 

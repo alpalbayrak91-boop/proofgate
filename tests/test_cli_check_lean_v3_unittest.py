@@ -22,7 +22,9 @@ class TestCliCheckLeanV3Unittest(unittest.TestCase):
         self.assertNotIn(chr(36), out)
         parsed = json.loads(out)
         self.assertEqual(parsed["verdict"], "ACCEPT")
-        self.assertEqual(parsed["primary_code"], "QED_ACCEPT")
+        self.assertEqual(parsed["primary_code"], "STATIC_ACCEPT_NOT_COMPILED")
+        self.assertFalse(parsed["kernel_checked"])
+        self.assertEqual(parsed["evidence_level"], "STATIC_ONLY")
         self.assertEqual(parsed["gate_bps"], 65400)
 
     def test_adversarial_demo_reject_d1_d6(self) -> None:
