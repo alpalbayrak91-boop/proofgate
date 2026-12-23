@@ -126,7 +126,7 @@ class TestLeancheckerAndMcp(unittest.TestCase):
         if importlib.util.find_spec("mcp") is None:
             if _require_mcp_tests():
                 self.fail("Expected optional [mcp] extra installed (PROOFGATE_REQUIRE_MCP_TESTS=1)")
-            self.skipTest("Optional [mcp] extra not installed (pip install 'proofgate[mcp]')")
+            self.skipTest("Optional [mcp] extra not installed (pip install -e '.[mcp]')")
         srv = create_fastmcp_server()
         tools = asyncio.run(srv.list_tools())
         names = sorted(t.name for t in tools)

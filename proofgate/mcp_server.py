@@ -117,7 +117,10 @@ def create_fastmcp_server() -> Any:
         try:
             from mcp.server.mcpserver import MCPServer as FastMCP
         except ImportError as exc:  # pragma: no cover
-            raise RuntimeError("Optional dependency `mcp` is required; install via `pip install proofgate[mcp]`") from exc
+            raise RuntimeError(
+                "Optional dependency `mcp` is required; install via "
+                '`pip install "proofgate[mcp] @ git+https://github.com/alpalbayrak91-boop/proofgate"`'
+            ) from exc
 
     server = FastMCP("proofgate-v2.0")
     server.tool()(proofgate_check_lean)

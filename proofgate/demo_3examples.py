@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """ProofGate One-Command 3-Example Demo Runner & Executed Notebook Builder (IS-PG-04).
 
-Demonstrates ProofGate from `pip install proofgate` + a single CLI/Python command across
+Demonstrates ProofGate from a fresh install of this repository + a single CLI/Python command across
 three canonical Lean 4 verification scenarios backed by live `hub_sandbox_lean` receipts:
   1. EX1_FAITHFUL_ZERO_SORRY: Constructive 0-sorry, 0-Classical.choice theorem pair
      (`tc_deficit_join_zero`, `tc_weakening_monotone`) -> ACCEPT (+20000 / +20005 bps).
