@@ -1820,6 +1820,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--strict-unverifiable", action="store_true", help="Promote UNVERIFIABLE_LOCAL_DATA to SARIF error and exit code 2")
     p_pre.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Write GitHub Code Scanning compatible SARIF v2.1.0 via ProofGate bridge")
     p_pre.add_argument("--kural3-zero-chr36", action="store_true", help="Emit KURAL-3 zero-chr36 SARIF (sarif_schema_uri instead of chr(36)+schema)")
+    p_pre.add_argument("--verify-bundle", type=pathlib.Path, default=None, help="Path to a Pre-Proof v2.1 receipt bundle JSON file to replay-verify (O_NOFOLLOW, <=10 MiB, strict JSON; optional --oeis-snapshot)")
 
     return parser
 
@@ -5576,6 +5577,53 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 def _dispatch_check_preproof(args: argparse.Namespace) -> int:
     from . import precheck_receipt as pr
+    from . import precheck_v2 as pv2
+
+    if getattr(args, "verify_bundle", None) is not None:
+        if args.demo or any(x is not None for x in (args.oeis_id, args.expected_prefix, args.snapshot_label)):
+            print(json.dumps({"error": "--verify-bundle is mutually exclusive with --demo/--oeis-id/--expected-prefix/--snapshot-label"}, indent=2))
+            return 2
+        try:
+            receipts_v2 = pv2.load_receipt_bundle_json(args.verify_bundle)
+            local_index = pr.load_oeis_snapshot_json(args.oeis_snapshot) if args.oeis_snapshot is not None else None
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(json.dumps({"error": str(exc)}, indent=2))
+            return 2
+        bundle = pv2.verify_receipt_bundle(
+            receipts_v2,
+            local_index=local_index,
+            strict_unverifiable=bool(args.strict_unverifiable),
+        )
+        sarif_ok = None
+        sarif_errs: list[str] = []
+        if bundle["bundle_ok"] and args.sarif_out is not None:
+            sarif_doc = pv2.to_sarif_210_v2(
+                receipts_v2,
+                artifact_uri=args.verify_bundle.name,
+                strict_unverifiable=bool(args.strict_unverifiable),
+                kural3_zero_chr36=bool(args.kural3_zero_chr36),
+            )
+            sarif_ok, sarif_errs = pv2.verify_sarif_roundtrip(
+                sarif_doc,
+                receipts_v2,
+                strict_unverifiable=bool(args.strict_unverifiable),
+                kural3_zero_chr36=bool(args.kural3_zero_chr36),
+            )
+            if sarif_ok:
+                args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+                args.sarif_out.write_text(json.dumps(sarif_doc, indent=2, ensure_ascii=False) + chr(10), encoding="utf-8")
+        payload = {
+            "schema_version": "proofgate.precheck.cli.v2",
+            "strict_unverifiable": bool(args.strict_unverifiable),
+            "qed_accept_allowed": False,
+            "bundle_verification": bundle,
+            "sarif_roundtrip_ok": sarif_ok,
+            "sarif_roundtrip_errors": sarif_errs,
+        }
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        if not bundle["bundle_ok"] or sarif_ok is False:
+            return 2
+        return int(bundle["exit_code"])
 
     has_oeis_args = any(
         x is not None
