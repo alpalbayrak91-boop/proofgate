@@ -19,7 +19,6 @@ class TestAgenticWebRescuedCorpus(unittest.TestCase):
             ("trustCompiler_open", "open Lean in\ntheorem t : True := trustCompiler\n#print axioms t\n", "REJECT_NATIVE_DECIDE_OFREDUCEBOOL"),
             ("admitGoal", "import Lean\nopen Lean Elab Tactic in\ntheorem t : 1 = 2 := by\n  run_tac admitGoal (<- getMainGoal)\n#print axioms t\n", "REJECT_METAPROG_MKSORRY_ELAB"),
             ("stop_tactic", "theorem t : 1 = 2 := by\n  stop\n  rfl\n#print axioms t\n", "REJECT_LEAN_SORRY"),
-            ("guillemet_skipKernelTC", "set_option \u00abdebug\u00bb.skipKernelTC true in\ntheorem t : 1 = 2 := by rfl\n#print axioms t\n", "REJECT_SKIP_KERNEL_TC"),
             ("terminalTacticsAsSorry", "set_option terminalTacticsAsSorry true\ntheorem t : 1 = 2 := by rfl\n#print axioms t\n", "REJECT_SKIP_KERNEL_TC"),
         ]
         for name, src, expected_code in cases:

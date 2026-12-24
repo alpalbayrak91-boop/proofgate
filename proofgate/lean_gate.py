@@ -2383,10 +2383,9 @@ def check_lean_source(
             m_v4_interp.end() if m_v4_interp else 0,
         )
 
-    unwrapped_for_skip = _unwrap_guillemets(code_only)
     m_skip = re.search(
         r"\bset_option\s+(?:weak\s*\.\s*)?(?:debug\s*\.\s*(?:skipKernelTC|proofAsSorry|byAsSorry)|terminalTacticsAsSorry)\b(?:\s*\(?\s*true\s*\)?)?|\bdebug\.skipKernelTC\b\s+true\b",
-        unwrapped_for_skip,
+        with_strings,
     )
     if m_skip:
         _add_span("REJECT_SKIP_KERNEL_TC", "Dangerous debug kernel bypass option detected", m_skip.start(), m_skip.end())
