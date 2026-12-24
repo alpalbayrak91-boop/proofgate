@@ -197,6 +197,9 @@ _RULE_CATALOG: Dict[str, Tuple[str, str, str, str]] = {
     'PRECHECK_NO_COUNTEREXAMPLE': ('PG-PRE-000', 'Pre-proof check found no counterexample', 'note', 'Bounded pre-proof computational scan found no counterexample on the declared domain; this is not a formal QED proof.'),
     'PRECHECK_COUNTEREXAMPLE_FOUND': ('PG-PRE-001', 'Pre-proof check found concrete counterexample', 'error', 'Pre-proof computational check produced a concrete counterexample witness refuting the candidate claim before Lean proof generation.'),
     'PRECHECK_UNVERIFIABLE_LOCAL_DATA': ('PG-PRE-002', 'Pre-proof check unverifiable on local data snapshot', 'warning', 'Claim lies outside the verified local data snapshot or resource bound; advisory warning by default, error under --strict-unverifiable.'),
+    'REJECT_TOTAL_TIMEOUT_EXCEEDED': ('PG-OLEAN-001', 'Strict .olean policy shared wall-clock budget exceeded', 'error', 'Multi-module check-olean-policy execution exceeded its shared monotonic total wall-clock timeout budget.'),
+    'REJECT_INVALID_TIMEOUT_BUDGET': ('PG-OLEAN-002', 'Invalid check-olean-policy timeout budget', 'error', 'check-olean-policy --timeout-sec or --total-timeout-sec failed strict finite positive number validation.'),
+    'REJECT_OLEAN_TARGET_OUTSIDE_ROOT': ('PG-OLEAN-003', 'Target .olean/.lean path is outside --root directory', 'error', 'Target path supplied to check-olean-policy is not located within the specified --root project directory.'),
 }
 
 

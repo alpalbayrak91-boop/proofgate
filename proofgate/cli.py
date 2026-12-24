@@ -316,6 +316,13 @@ def _emit_gate_output(
         print(_strip_chr36(out_json) if do_strip else out_json)
 
 
+def _read_cli_text(path: pathlib.Path, label: str = "file") -> Tuple[Optional[str], Optional[str]]:
+    try:
+        return path.read_text(encoding="utf-8"), None
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"Cannot read {label} {path}: {exc}"
+
+
 def _emit_cli_error(
     code: str,
     message: str,
@@ -1842,6 +1849,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    try:
+        return _main_impl(argv)
+    except BrokenPipeError:
+        try:
+            devnull = open(os.devnull, "w", encoding="utf-8")
+            sys.stdout = devnull
+        except OSError:
+            pass
+        return 0
+
+
+def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_cli_parser()
 
     args = parser.parse_args(argv)
@@ -2158,7 +2177,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         proj_root = args.root.resolve() if args.root else (target_p if target_p.is_dir() else target_p.parent)
         mod_name = args.module
         if not mod_name:
-            rel = target_p.relative_to(proj_root)
+            try:
+                rel = target_p.relative_to(proj_root)
+            except ValueError:
+                return _emit_cli_error(
+                    "REJECT_OLEAN_TARGET_OUTSIDE_ROOT",
+                    f"Target path {args.path} is outside --root {args.root}",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.StrictOleanPolicyV2",
+                    sarif_out=args.sarif_out,
+                )
             mod_name = ".".join(rel.with_suffix("").parts) if rel.parts else target_p.stem
         from dataclasses import replace as _dc_replace
         pol_cfg = _dc_replace(StrictOleanAuditPolicyV2.zero_axiom(), trusted_olean_roots=tuple(args.trusted_root or ()))
@@ -2190,7 +2219,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.cmd in ("check-g61-dbm", "g61-dbm"):
         from .g61_dbm_hardening import audit_g61_dbm_source
 
-        src_g61 = args.path.read_text(encoding="utf-8")
+        src_g61, err_g61 = _read_cli_text(args.path, "Lean file")
+        if err_g61 is not None or src_g61 is None:
+            return _emit_cli_error(
+                "REJECT_FILE_READ_ERROR",
+                err_g61 or f"Cannot read Lean file {args.path}",
+                fmt=args.format,
+                artifact_uri=str(args.path),
+                suite_name="ProofGate.G61DbmHardening",
+                sarif_out=args.sarif_out,
+            )
         g61_payload = audit_g61_dbm_source(src_g61)
         _emit_gate_output(
             g61_payload,
@@ -2205,10 +2243,39 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.cmd in ("check-spec-bridge", "spec-bridge"):
         from .spec_bridge_audit_gate import audit_spec_bridge
 
-        src_sb = args.path.read_text(encoding="utf-8")
+        src_sb, err_sb = _read_cli_text(args.path, "Lean file")
+        if err_sb is not None or src_sb is None:
+            return _emit_cli_error(
+                "REJECT_FILE_READ_ERROR",
+                err_sb or f"Cannot read Lean file {args.path}",
+                fmt=args.format,
+                artifact_uri=str(args.path),
+                suite_name="ProofGate.SpecBridgeAudit",
+                sarif_out=args.sarif_out,
+            )
         ax_map = None
         if getattr(args, "axioms_json", None) is not None:
-            ax_raw = json.loads(args.axioms_json.read_text(encoding="utf-8"))
+            ax_txt, err_ax = _read_cli_text(args.axioms_json, "axioms JSON")
+            if err_ax is not None or ax_txt is None:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    err_ax or f"Cannot read axioms JSON {args.axioms_json}",
+                    fmt=args.format,
+                    artifact_uri=str(args.axioms_json),
+                    suite_name="ProofGate.SpecBridgeAudit",
+                    sarif_out=args.sarif_out,
+                )
+            try:
+                ax_raw = json.loads(ax_txt)
+            except ValueError as exc:
+                return _emit_cli_error(
+                    "REJECT_INVALID_JSON",
+                    f"Malformed axioms JSON {args.axioms_json}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(args.axioms_json),
+                    suite_name="ProofGate.SpecBridgeAudit",
+                    sarif_out=args.sarif_out,
+                )
             if isinstance(ax_raw, dict):
                 ax_map = ax_raw
         sb_payload = audit_spec_bridge(src_sb, theorem_axioms=ax_map)
@@ -3062,7 +3129,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 suite_name="ProofGate.PG34CiV2",
                 sarif_out=args.sarif_out,
             )
-        raw_target = args.path.read_text(encoding="utf-8")
+        raw_target, err_pg34 = _read_cli_text(args.path, "target file")
+        if err_pg34 is not None or raw_target is None:
+            return _emit_cli_error(
+                "REJECT_FILE_READ_ERROR",
+                err_pg34 or f"Cannot read target file {args.path}",
+                fmt=args.format,
+                artifact_uri=str(args.path),
+                suite_name="ProofGate.PG34CiV2",
+                sarif_out=args.sarif_out,
+            )
         if args.path.suffix.lower() == ".json":
             try:
                 bundle_obj = _strict_json_loads_cli(raw_target)
@@ -3102,9 +3178,39 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 0 if b_res.verdict == "ACCEPT" else 1
 
         if args.pins_json is not None:
-            pins_map = _strict_json_loads_cli(args.pins_json.read_text(encoding="utf-8"))
+            pins_txt, err_pins = _read_cli_text(args.pins_json, "pins JSON")
+            if err_pins is not None or pins_txt is None:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    err_pins or f"Cannot read pins JSON {args.pins_json}",
+                    fmt=args.format,
+                    artifact_uri=str(args.pins_json),
+                    suite_name="ProofGate.PG34CiV2",
+                    sarif_out=args.sarif_out,
+                )
+            try:
+                pins_map = _strict_json_loads_cli(pins_txt)
+            except ValueError as exc:
+                return _emit_cli_error(
+                    "REJECT_PG34_INVALID_JSON",
+                    f"Malformed pins JSON {args.pins_json}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(args.pins_json),
+                    suite_name="ProofGate.PG34CiV2",
+                    sarif_out=args.sarif_out,
+                )
         elif args.base_lean is not None:
-            pins_map = extract_lean_statement_pins(args.base_lean.read_text(encoding="utf-8"))
+            base_txt, err_base = _read_cli_text(args.base_lean, "base Lean file")
+            if err_base is not None or base_txt is None:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    err_base or f"Cannot read base Lean file {args.base_lean}",
+                    fmt=args.format,
+                    artifact_uri=str(args.base_lean),
+                    suite_name="ProofGate.PG34CiV2",
+                    sarif_out=args.sarif_out,
+                )
+            pins_map = extract_lean_statement_pins(base_txt)
         else:
             pins_map = extract_lean_statement_pins(raw_target)
 
@@ -3944,7 +4050,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             else:
                 print(json.dumps(rep, indent=2, ensure_ascii=False))
             return 0
-        raw_c = args.path.read_text(encoding="utf-8")
+        raw_c, err_c = _read_cli_text(args.path, "Lean file")
+        if err_c is not None or raw_c is None:
+            return _emit_cli_error(
+                "REJECT_FILE_READ_ERROR",
+                err_c or f"Cannot read Lean file {args.path}",
+                fmt=args.format,
+                artifact_uri=str(args.path),
+                suite_name="ProofGate.DecidableCliqueUnroller",
+                sarif_out=args.sarif_out,
+            )
         res_c = audit_lean_clique_bottlenecks(raw_c)
         sarif_c = export_clique_unroller_sarif_v210(res_c, artifact_uri=args.path.name)
         if args.sarif_out is not None:
@@ -3978,9 +4093,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             g46_obj = build_g46_v47_selftest_bundle()
             g46_uri = "formal/g46_v47_selftest_portfolio.lean"
         else:
-            raw_g46 = args.path.read_text(encoding="utf-8")
+            raw_g46, err_g46 = _read_cli_text(args.path, "input file")
+            if err_g46 is not None or raw_g46 is None:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    err_g46 or f"Cannot read input file {args.path}",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.G46GuardAwareSchurVendiGate",
+                    sarif_out=args.sarif_out,
+                )
             if args.path.suffix.lower() == ".json":
-                g46_obj = strict_json_loads_g46_v47(raw_g46)
+                try:
+                    g46_obj = strict_json_loads_g46_v47(raw_g46)
+                except ValueError as exc:
+                    return _emit_cli_error(
+                        "REJECT_INVALID_JSON",
+                        f"Malformed G46 JSON {args.path}: {exc}",
+                        fmt=args.format,
+                        artifact_uri=str(args.path),
+                        suite_name="ProofGate.G46GuardAwareSchurVendiGate",
+                        sarif_out=args.sarif_out,
+                    )
                 g46_uri = str(g46_obj.get("artifact_uri", args.path.name))
             else:
                 g46_obj = {"lean_source": raw_g46, "artifact_uri": args.path.name}
@@ -4004,8 +4138,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if res_g46.get("verdict") == "ACCEPT" else 1
 
     if args.cmd in ("check-parity-v8", "check-decl-axiom-parity-v8", "decl-axiom-parity-v8"):
-        lean_src = args.path.read_text(encoding="utf-8")
-        axioms_out = args.axioms_stdout.read_text(encoding="utf-8") if args.axioms_stdout is not None else ""
+        lean_src, err_pv8 = _read_cli_text(args.path, "Lean file")
+        if err_pv8 is not None or lean_src is None:
+            return _emit_cli_error(
+                "REJECT_FILE_READ_ERROR",
+                err_pv8 or f"Cannot read Lean file {args.path}",
+                fmt=args.format,
+                artifact_uri=str(args.path),
+                suite_name="ProofGate.DeclAxiomParityV8",
+                sarif_out=getattr(args, "sarif_out", None),
+            )
+        axioms_out = ""
+        if args.axioms_stdout is not None:
+            axioms_out_opt, err_ax8 = _read_cli_text(args.axioms_stdout, "axioms stdout file")
+            if err_ax8 is not None or axioms_out_opt is None:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    err_ax8 or f"Cannot read axioms stdout file {args.axioms_stdout}",
+                    fmt=args.format,
+                    artifact_uri=str(args.axioms_stdout),
+                    suite_name="ProofGate.DeclAxiomParityV8",
+                    sarif_out=getattr(args, "sarif_out", None),
+                )
+            axioms_out = axioms_out_opt
         p_res = verify_proof_decl_axiom_parity_v8(
             lean_src,
             axioms_out,
@@ -4691,7 +4846,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             cg31_src = DEFAULT_ADVERSARIAL_LEAN_SOURCE
             cg31_uri = "formal/AdversarialCompassG31Demo.lean"
         elif args.path is not None:
-            cg31_src = args.path.read_text(encoding="utf-8")
+            cg31_src, err_cg31 = _read_cli_text(args.path, "Lean file")
+            if err_cg31 is not None or cg31_src is None:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    err_cg31 or f"Cannot read Lean file {args.path}",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.CompassG31",
+                    sarif_out=args.sarif_out,
+                )
             cg31_uri = str(args.path)
         else:
             cg31_src = DEFAULT_CLEAN_LEAN_SOURCE
@@ -5297,9 +5461,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             res_78 = audit_g78_v2_bundle(b_78)
             uri_78 = str(res_78.get("artifact_uri", FORMAL_G78_V2_LEAN_PATH))
         else:
-            raw_78 = args.path.read_text(encoding="utf-8")
+            raw_78, err_78 = _read_cli_text(args.path, "input file")
+            if err_78 is not None or raw_78 is None:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    err_78 or f"Cannot read input file {args.path}",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.G78FlashProveV2",
+                    sarif_out=args.sarif_out,
+                )
             if args.path.suffix.lower() == ".json":
-                req_78 = json.loads(raw_78)
+                try:
+                    req_78 = json.loads(raw_78)
+                except ValueError as exc:
+                    return _emit_cli_error(
+                        "REJECT_INVALID_JSON",
+                        f"Malformed G78 JSON {args.path}: {exc}",
+                        fmt=args.format,
+                        artifact_uri=str(args.path),
+                        suite_name="ProofGate.G78FlashProveV2",
+                        sarif_out=args.sarif_out,
+                    )
             else:
                 req_78 = {"artifact_uri": args.path.name, "lean_source": raw_78}
             res_78 = audit_g78_v2_bundle(req_78)
@@ -5445,7 +5628,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(_strip_chr36(json.dumps(st_res, indent=2, ensure_ascii=False)))
             return 0 if st_res.get("verdict") == "ACCEPT" else 1
         if args.pin is not None:
-            src_txt = args.pin.read_text(encoding="utf-8")
+            src_txt, err_pin = _read_cli_text(args.pin, "pin source file")
+            if err_pin is not None or src_txt is None:
+                print(json.dumps({"verdict": "INPUT_INVALID", "error": err_pin or f"Cannot read {args.pin}"}))
+                return 2
             manifest = build_rse_pin_manifest(src_txt, source_path=args.pin.as_posix())
             out_txt = _strip_chr36(json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False))
             if args.out is not None:
@@ -5454,8 +5640,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(out_txt)
             return 0
         if args.verify is not None and args.candidate is not None:
-            manifest_obj = json.loads(args.verify.read_text(encoding="utf-8"))
-            cand_txt = args.candidate.read_text(encoding="utf-8")
+            man_txt, err_man = _read_cli_text(args.verify, "pin manifest")
+            if err_man is not None or man_txt is None:
+                print(json.dumps({"verdict": "INPUT_INVALID", "error": err_man or f"Cannot read {args.verify}"}))
+                return 2
+            try:
+                manifest_obj = json.loads(man_txt)
+            except ValueError as exc:
+                print(json.dumps({"verdict": "INPUT_INVALID", "error": f"Malformed pin manifest JSON {args.verify}: {exc}"}))
+                return 2
+            cand_txt, err_cand = _read_cli_text(args.candidate, "candidate file")
+            if err_cand is not None or cand_txt is None:
+                print(json.dumps({"verdict": "INPUT_INVALID", "error": err_cand or f"Cannot read {args.candidate}"}))
+                return 2
             verdict = verify_rse_pin_diff(manifest_obj, cand_txt, source_path=args.candidate.as_posix())
             sarif_txt = _strip_chr36(json.dumps(verdict["sarif"], indent=2, ensure_ascii=False))
             if args.sarif_out is not None:
@@ -5476,9 +5673,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(_strip_chr36(json.dumps(st_circ, indent=2, ensure_ascii=False)))
             return 0 if st_circ.get("verdict") == "ACCEPT" else 1
         if args.impl is not None and args.tests is not None:
+            impl_txt, err_impl = _read_cli_text(args.impl, "impl file")
+            if err_impl is not None or impl_txt is None:
+                print(json.dumps({"verdict": "INPUT_INVALID", "error": err_impl or f"Cannot read {args.impl}"}))
+                return 2
+            tests_txt, err_tests = _read_cli_text(args.tests, "tests file")
+            if err_tests is not None or tests_txt is None:
+                print(json.dumps({"verdict": "INPUT_INVALID", "error": err_tests or f"Cannot read {args.tests}"}))
+                return 2
             rep = probe_rse_circularity(
-                args.impl.read_text(encoding="utf-8"),
-                args.tests.read_text(encoding="utf-8"),
+                impl_txt,
+                tests_txt,
                 source_path=args.impl.as_posix(),
                 max_mutants=max(1, int(args.max_mutants)),
             )

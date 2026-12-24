@@ -159,7 +159,7 @@ class TestCliCheckPreproofCleanRoom(unittest.TestCase):
         self.assertEqual(rec["data_snapshot"], "OEIS-2026-01")
         sarif_doc = json.loads(sarif_path.read_text(encoding="utf-8"))
         run0 = sarif_doc["runs"][0]
-        self.assertEqual(len({r["id"] for r in run0["tool"]["driver"]["rules"]}), 126)
+        self.assertEqual(len({r["id"] for r in run0["tool"]["driver"]["rules"]}), 129)
         self.assertEqual(len(run0["results"]), 1)
         self.assertEqual(run0["results"][0]["ruleId"], "PG-PRE-000")
         self.assertEqual(run0["results"][0]["level"], "note")
@@ -198,7 +198,7 @@ class TestCliCheckPreproofCleanRoom(unittest.TestCase):
         self.assertEqual(witness["actual_value"], 3)
         sarif_doc = json.loads(sarif_path.read_text(encoding="utf-8"))
         run0 = sarif_doc["runs"][0]
-        self.assertEqual(len({r["id"] for r in run0["tool"]["driver"]["rules"]}), 126)
+        self.assertEqual(len({r["id"] for r in run0["tool"]["driver"]["rules"]}), 129)
         self.assertEqual(len(run0["results"]), 1)
         self.assertEqual(run0["results"][0]["ruleId"], "PG-PRE-001")
         self.assertEqual(run0["results"][0]["level"], "error")
@@ -228,7 +228,7 @@ class TestCliCheckPreproofCleanRoom(unittest.TestCase):
         self.assertEqual(p_norm["sarif_rule_ids"], ["PG-PRE-002"])
         self.assertEqual(p_norm["sarif_levels"], ["warning"])
         s_norm = json.loads(sarif_norm.read_text(encoding="utf-8"))
-        self.assertEqual(len({r["id"] for r in s_norm["runs"][0]["tool"]["driver"]["rules"]}), 126)
+        self.assertEqual(len({r["id"] for r in s_norm["runs"][0]["tool"]["driver"]["rules"]}), 129)
         self.assertEqual(len(s_norm["runs"][0]["results"]), 1)
         self.assertEqual(s_norm["runs"][0]["results"][0]["ruleId"], "PG-PRE-002")
         self.assertEqual(s_norm["runs"][0]["results"][0]["level"], "warning")
@@ -253,7 +253,7 @@ class TestCliCheckPreproofCleanRoom(unittest.TestCase):
         self.assertFalse(p_strict["qed_accept_allowed"])
         self.assertEqual(p_strict["sarif_levels"], ["error"])
         s_strict = json.loads(sarif_strict.read_text(encoding="utf-8"))
-        self.assertEqual(len({r["id"] for r in s_strict["runs"][0]["tool"]["driver"]["rules"]}), 126)
+        self.assertEqual(len({r["id"] for r in s_strict["runs"][0]["tool"]["driver"]["rules"]}), 129)
         self.assertEqual(s_strict["runs"][0]["results"][0]["ruleId"], "PG-PRE-002")
         self.assertEqual(s_strict["runs"][0]["results"][0]["level"], "error")
 

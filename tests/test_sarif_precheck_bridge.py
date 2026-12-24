@@ -33,7 +33,7 @@ class TestSarifPrecheckBridge(unittest.TestCase):
         all_rule_ids = [meta[0] for meta in se._RULE_CATALOG.values()]
         for rid in ("PG-PRE-000", "PG-PRE-001", "PG-PRE-002"):
             self.assertEqual(all_rule_ids.count(rid), 1, f"Unexpected collision for {rid}")
-        self.assertEqual(len(set(all_rule_ids)), 126)
+        self.assertEqual(len(set(all_rule_ids)), 129)
 
     def test_demo_receipts_bridge_to_github_sarif_and_kural3(self) -> None:
         receipts = [
@@ -52,7 +52,7 @@ class TestSarifPrecheckBridge(unittest.TestCase):
         run0 = sarif_gh["runs"][0]
         self.assertEqual(run0["tool"]["driver"]["name"], "ProofGate")
         self.assertEqual(run0["columnKind"], "utf16CodeUnits")
-        self.assertEqual(len(run0["tool"]["driver"]["rules"]), 126)
+        self.assertEqual(len(run0["tool"]["driver"]["rules"]), 129)
         self.assertEqual(len(run0["results"]), 3)
         for res in run0["results"]:
             self.assertIn("locations", res)
