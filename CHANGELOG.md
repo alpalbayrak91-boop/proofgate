@@ -2,6 +2,15 @@
 
 All notable changes to ProofGate are documented in this file.
 
+## [2.13.1] - 2026-12-24
+
+### Fixed
+- **`check-olean-policy --root` outside-root path handling (PR #176):** Passing a target path outside `--root` now fails closed with structured `REJECT_OLEAN_TARGET_OUTSIDE_ROOT` (`RC=1`) across JSON, SARIF, and JUnit instead of raising an unhandled `ValueError` traceback.
+- **`check-olean-policy` SARIF rule catalog (PR #176):** Registered `PG-OLEAN-001` (`REJECT_TOTAL_TIMEOUT_EXCEEDED`), `PG-OLEAN-002` (`REJECT_INVALID_TIMEOUT_BUDGET`), and `PG-OLEAN-003` (`REJECT_OLEAN_TARGET_OUTSIDE_ROOT`) in `_RULE_CATALOG` instead of falling back to generic `PG-LEAN-999`.
+- **Fail-closed file and JSON reads across 10 CLI subcommands (PR #176):** `check-g61-dbm`, `check-spec-bridge`, `check-pg34-ci-v2`, `check-clique-unroll`, `check-g46-guardaware`, `check-parity-v8`, `check-compass-g31`, `check-g78-v2`, `rse-pin`, and `check-circularity` emit structured fail-closed errors without raw Python tracebacks on missing, directory, non-UTF-8, or malformed JSON inputs.
+- **Clean UNIX pipe handling (PR #176):** Suppresses raw `BrokenPipeError` tracebacks when piping CLI output to short-reading consumers such as `head`.
+- **README Layer 5 version parity (PR #176, updated for v2.13.1):** Aligned Layer 5 reference link to the current release.
+
 ## [2.10.1] - 2026-12-24
 
 ### Added
