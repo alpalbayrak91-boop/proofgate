@@ -752,5 +752,233 @@ class TestPrecheckV2ProofGateIntegration(unittest.TestCase):
         self.assertEqual(res_mutex.returncode, 2)
 
 
+    def test_u201_revise_findings_oeis_fail_closed_claim_binding_summary_and_dos(self) -> None:
+        # ATK-21 (Bulgu #1 / P0): Forged OEIS COUNTEREXAMPLE_FOUND without --oeis-snapshot
+        forged_oeis_ce = _forge_self_consistent_receipt(
+            {
+                "claim_id": "OEIS-REF-A000045",
+                "runner": "oeis_prefix_check",
+                "status": "COUNTEREXAMPLE_FOUND",
+                "tested_domain": "OEIS A000045 prefix [0, 1, 1]",
+                "domain_spec": {
+                    "kind": "oeis_prefix_lookup",
+                    "a_number": "A000045",
+                    "expected_prefix": [0, 1, 1],
+                    "checked_count": 3,
+                    "full_conjecture_covered": False,
+                },
+                "witness": {
+                    "a_number": "A000045",
+                    "expected": [0, 1, 1],
+                    "actual": [999, 1, 1],
+                    "mismatch_index": 0,
+                },
+                "exit_code": 1,
+                "evidence_level": "PRECHECK_REFUTED_COUNTEREXAMPLE",
+                "summary": "Forged OEIS mismatch without snapshot",
+            }
+        )
+        for strict_flag in (False, True):
+            b_res = v2.verify_receipt_bundle(
+                [forged_oeis_ce], local_index=None, strict_unverifiable=strict_flag
+            )
+            self.assertFalse(b_res["bundle_ok"])
+            self.assertEqual(b_res["exit_code"], 2)
+            self.assertEqual(b_res["reason"], "REPLAY_UNVERIFIED_CLAIM")
+            self.assertEqual(
+                b_res["per_receipt"][0]["reasons"],
+                ["OEIS_REPLAY_LOCAL_INDEX_NOT_PROVIDED"],
+            )
+
+        atk21_path = self.work / "atk21_forged_oeis_ce.json"
+        atk21_path.write_text(json.dumps({"receipts": [forged_oeis_ce]}), encoding="utf-8")
+        for extra in ([], ["--strict-unverifiable"]):
+            sarif_p = self.work / f"atk21_{len(extra)}.sarif"
+            res21 = self._run_cli(
+                [
+                    "check-preproof",
+                    "--verify-bundle",
+                    str(atk21_path),
+                    *extra,
+                    "--kural3-zero-chr36",
+                    "--sarif-out",
+                    str(sarif_p),
+                ]
+            )
+            self.assertEqual(res21.returncode, 2, msg=res21.stderr + res21.stdout)
+            out21 = json.loads(res21.stdout)
+            self.assertFalse(out21["bundle_verification"]["bundle_ok"])
+            self.assertEqual(out21["bundle_verification"]["reason"], "REPLAY_UNVERIFIED_CLAIM")
+
+        # ATK-22 (Bulgu #2 / P1): Claim-ID impersonation, bogus domain_spec kind, and OEIS claim/a_number mismatch
+        probe_2a = _forge_self_consistent_receipt(
+            {
+                "claim_id": "ARBITRARY-UNKNOWN-CLAIM-XYZ",
+                "status": "COUNTEREXAMPLE_FOUND",
+                "tested_domain": "impersonated finite subset",
+                "domain_spec": {
+                    "kind": "finite_subset_exhaustive",
+                    "elements": [1, 3, 5, 7],
+                    "claimed_max_f": 1,
+                    "checked_count": 1,
+                    "full_conjecture_covered": False,
+                },
+                "witness": {"A": [1, 3, 5, 7], "B": [1, 3], "size": 2, "claimed_max_f": 1},
+                "exit_code": 1,
+                "evidence_level": "PRECHECK_REFUTED_COUNTEREXAMPLE",
+                "summary": "Probe 2A",
+            }
+        )
+        probe_2b = _forge_self_consistent_receipt(
+            {
+                "claim_id": "OM86-ERDOS-787-A13-SYM-F-LE-3",
+                "status": "COUNTEREXAMPLE_FOUND",
+                "tested_domain": "bogus domain kind",
+                "domain_spec": {
+                    "kind": "bogus_kind_bypass",
+                    "checked_count": 1,
+                    "full_conjecture_covered": False,
+                },
+                "witness": {"A": [1, 3, 5, 7], "B": [1, 3], "size": 2, "claimed_max_f": 1},
+                "exit_code": 1,
+                "evidence_level": "PRECHECK_REFUTED_COUNTEREXAMPLE",
+                "summary": "Probe 2B",
+            }
+        )
+        probe_2c_ce = _forge_self_consistent_receipt(
+            {
+                "claim_id": "OEIS-REF-A000001",
+                "status": "COUNTEREXAMPLE_FOUND",
+                "tested_domain": "mismatched OEIS claim_id",
+                "domain_spec": {
+                    "kind": "oeis_prefix_lookup",
+                    "a_number": "A000045",
+                    "expected_prefix": [0, 1, 9],
+                    "checked_count": 3,
+                    "full_conjecture_covered": False,
+                },
+                "witness": {
+                    "a_number": "A000045",
+                    "expected": [0, 1, 9],
+                    "actual": [0, 1, 1],
+                    "mismatch_index": 2,
+                },
+                "exit_code": 1,
+                "evidence_level": "PRECHECK_REFUTED_COUNTEREXAMPLE",
+                "summary": "Probe 2C CE",
+            }
+        )
+        probe_2c_nce = _forge_self_consistent_receipt(
+            {
+                "claim_id": "OEIS-REF-A000001",
+                "status": "NO_COUNTEREXAMPLE",
+                "tested_domain": "mismatched OEIS claim_id NCE",
+                "domain_spec": {
+                    "kind": "oeis_prefix_lookup",
+                    "a_number": "A000045",
+                    "expected_prefix": [0, 1, 1],
+                    "checked_count": 3,
+                    "full_conjecture_covered": False,
+                },
+                "exit_code": 0,
+                "evidence_level": "PRECHECK_BOUNDED_NO_COUNTEREXAMPLE",
+                "summary": "Probe 2C NCE",
+            }
+        )
+        snap_idx = {"A000045": [0, 1, 1, 2, 3, 5]}
+        for label, rec in (
+            ("2a", probe_2a),
+            ("2b", probe_2b),
+            ("2c_ce", probe_2c_ce),
+            ("2c_nce", probe_2c_nce),
+        ):
+            b_res = v2.verify_receipt_bundle([rec], local_index=snap_idx, strict_unverifiable=False)
+            self.assertFalse(b_res["bundle_ok"], msg=label)
+            self.assertEqual(b_res["exit_code"], 2, msg=label)
+            self.assertEqual(b_res["reason"], "REPLAY_UNVERIFIED_CLAIM", msg=label)
+
+        # ATK-23 (Bulgu #3 / P1): Missing or non-str summary must fail-closed cleanly with rc=2 (no KeyError)
+        base_rec = v2.run_erdos11_small_odd_check(n_max=51).to_dict()
+        no_summary = dict(base_rec)
+        del no_summary["summary"]
+        no_summary["receipt_sha256"] = v2.compute_receipt_sha256(no_summary)
+        ok_s, errs_s = v2.verify_receipt_structure_and_hash(no_summary)
+        self.assertFalse(ok_s)
+        self.assertIn("INVALID_OR_MISSING_SUMMARY", errs_s)
+
+        non_str_summary = dict(base_rec)
+        non_str_summary["summary"] = 12345
+        non_str_summary["receipt_sha256"] = v2.compute_receipt_sha256(non_str_summary)
+        ok_ns, errs_ns = v2.verify_receipt_structure_and_hash(non_str_summary)
+        self.assertFalse(ok_ns)
+        self.assertIn("INVALID_OR_MISSING_SUMMARY", errs_ns)
+
+        p23 = self.work / "atk23_no_summary.json"
+        p23.write_text(json.dumps({"receipts": [no_summary]}), encoding="utf-8")
+        sarif23 = self.work / "atk23.sarif"
+        res23 = self._run_cli(
+            ["check-preproof", "--verify-bundle", str(p23), "--sarif-out", str(sarif23)]
+        )
+        self.assertEqual(res23.returncode, 2, msg=res23.stderr + res23.stdout)
+        out23 = json.loads(res23.stdout)
+        self.assertFalse(out23["bundle_verification"]["bundle_ok"])
+        self.assertEqual(out23["bundle_verification"]["reason"], "RECEIPT_VERIFICATION_REJECTED")
+
+        # ATK-24 (Bulgu #4 / P2): verify_witness CPU DoS budget bounds
+        huge_odd = (10 ** 40) + 1
+        dos_e11 = _forge_self_consistent_receipt(
+            {
+                "claim_id": "ERDOS-11-SQUAREFREE-PLUS-POW2",
+                "status": "COUNTEREXAMPLE_FOUND",
+                "tested_domain": "huge odd witness",
+                "domain_spec": {
+                    "kind": "odd_integer_range",
+                    "n_min": 3,
+                    "n_max": huge_odd,
+                    "step": 2,
+                    "checked_count": ((huge_odd - 3) // 2) + 1,
+                    "full_conjecture_covered": False,
+                },
+                "witness": {"odd_n": huge_odd},
+                "exit_code": 1,
+                "evidence_level": "PRECHECK_REFUTED_COUNTEREXAMPLE",
+                "summary": "Huge odd_n DoS witness",
+            }
+        )
+        res_dos11 = v2.verify_receipt_bundle([dos_e11], strict_unverifiable=False)
+        self.assertFalse(res_dos11["bundle_ok"])
+        self.assertEqual(res_dos11["exit_code"], 2)
+        self.assertEqual(res_dos11["reason"], "REPLAY_UNVERIFIED_CLAIM")
+        self.assertTrue(
+            res_dos11["per_receipt"][0]["reasons"][0].startswith("WITNESS_BUDGET_EXCEEDED:")
+        )
+
+        big_a = list(range(1, 200))
+        dos_e787 = _forge_self_consistent_receipt(
+            {
+                "claim_id": "OM86-ERDOS-787-A13-SYM-F-LE-3",
+                "status": "COUNTEREXAMPLE_FOUND",
+                "tested_domain": "huge finite subset witness",
+                "domain_spec": {
+                    "kind": "finite_subset_exhaustive",
+                    "elements": big_a,
+                    "claimed_max_f": 1,
+                    "checked_count": 1,
+                    "full_conjecture_covered": False,
+                },
+                "witness": {"A": big_a, "B": big_a, "size": len(big_a), "claimed_max_f": 1},
+                "exit_code": 1,
+                "evidence_level": "PRECHECK_REFUTED_COUNTEREXAMPLE",
+                "summary": "Huge Erdős-787 DoS witness",
+            }
+        )
+        res_dos787 = v2.verify_receipt_bundle([dos_e787], strict_unverifiable=False)
+        self.assertFalse(res_dos787["bundle_ok"])
+        self.assertEqual(res_dos787["exit_code"], 2)
+        self.assertEqual(res_dos787["reason"], "REPLAY_UNVERIFIED_CLAIM")
+        self.assertTrue(
+            res_dos787["per_receipt"][0]["reasons"][0].startswith("WITNESS_BUDGET_EXCEEDED:")
+        )
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

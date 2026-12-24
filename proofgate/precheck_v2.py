@@ -39,6 +39,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 SCHEMA_VERSION_V2 = "proofgate.precheck.v2"
 DEFAULT_ERDOS11_REPLAY_BUDGET = 250_000
 DEFAULT_ERDOS787_MAX_SET_SIZE = 16
+DEFAULT_MAX_ERDOS11_WITNESS_N = 10_000_000_000
 
 OEIS_ID_RE = re.compile(r"\AA[0-9]{6}\Z")
 
@@ -298,6 +299,9 @@ def verify_witness(
     witness: Any,
     *,
     local_index: Optional[Mapping[str, Sequence[int]]] = None,
+    require_local_index: bool = False,
+    max_erdos11_witness_n: int = DEFAULT_MAX_ERDOS11_WITNESS_N,
+    erdos787_max_set_size: int = DEFAULT_ERDOS787_MAX_SET_SIZE,
 ) -> Tuple[bool, str]:
     """Independent status-specific verifier for COUNTEREXAMPLE_FOUND witnesses."""
     if not isinstance(witness, dict) or not witness:
@@ -305,7 +309,7 @@ def verify_witness(
 
     kind = domain_spec.get("kind")
 
-    if claim_id == "ERDOS-11-SQUAREFREE-PLUS-POW2" or kind == "odd_integer_range":
+    if claim_id == "ERDOS-11-SQUAREFREE-PLUS-POW2" and kind == "odd_integer_range":
         odd_n = witness.get("odd_n")
         if not _is_strict_int(odd_n):
             return False, "ERDOS11_WITNESS_NON_INT"
@@ -316,6 +320,8 @@ def verify_witness(
         if _is_strict_int(n_min) and _is_strict_int(n_max):
             if not (n_min <= odd_n <= n_max):
                 return False, f"ERDOS11_WITNESS_OUT_OF_DOMAIN:{odd_n}"
+        if odd_n > max_erdos11_witness_n:
+            return False, f"WITNESS_BUDGET_EXCEEDED:odd_n={odd_n}>{max_erdos11_witness_n}"
         a = 1
         while (1 << a) < odd_n:
             rem = odd_n - (1 << a)
@@ -324,13 +330,15 @@ def verify_witness(
             a += 1
         return True, "ERDOS11_WITNESS_VERIFIED"
 
-    if claim_id == "OM86-ERDOS-787-A13-SYM-F-LE-3" or kind == "finite_subset_exhaustive":
+    if claim_id == "OM86-ERDOS-787-A13-SYM-F-LE-3" and kind == "finite_subset_exhaustive":
         A = witness.get("A")
         B = witness.get("B")
         size = witness.get("size")
         claimed_max_f = witness.get("claimed_max_f")
         if not (isinstance(A, list) and isinstance(B, list) and _is_strict_int(size) and _is_strict_int(claimed_max_f)):
             return False, "ERDOS787_WITNESS_MALFORMED_TYPES"
+        if len(A) > erdos787_max_set_size or len(B) > erdos787_max_set_size:
+            return False, f"WITNESS_BUDGET_EXCEEDED:|A|={len(A)},|B|={len(B)}>{erdos787_max_set_size}"
         if not (all(_is_strict_int(x) for x in A) and all(_is_strict_int(x) for x in B)):
             return False, "ERDOS787_WITNESS_NON_INT_ELEMENTS"
         if domain_spec.get("elements") is not None and sorted(A) != sorted(domain_spec["elements"]):
@@ -352,7 +360,13 @@ def verify_witness(
                     return False, f"ERDOS787_WITNESS_SUM_CONFLICT:{B[i]}+{B[j]}={B[i]+B[j]}_in_A"
         return True, "ERDOS787_WITNESS_VERIFIED"
 
-    if kind == "oeis_prefix_lookup" or claim_id.startswith("OEIS-REF-"):
+    a_num_spec = domain_spec.get("a_number")
+    if (
+        kind == "oeis_prefix_lookup"
+        and isinstance(a_num_spec, str)
+        and OEIS_ID_RE.match(a_num_spec)
+        and claim_id == f"OEIS-REF-{a_num_spec}"
+    ):
         a_number = witness.get("a_number")
         expected = witness.get("expected")
         actual = witness.get("actual")
@@ -373,7 +387,10 @@ def verify_witness(
             return False, "OEIS_WITNESS_A_NUMBER_DOMAIN_MISMATCH"
         if domain_spec.get("expected_prefix") and expected != domain_spec["expected_prefix"]:
             return False, "OEIS_WITNESS_EXPECTED_PREFIX_MISMATCH"
-        if local_index is not None:
+        if local_index is None:
+            if require_local_index:
+                return False, "OEIS_REPLAY_LOCAL_INDEX_NOT_PROVIDED"
+        else:
             if a_number not in local_index:
                 return False, "OEIS_WITNESS_ABSENT_FROM_REPLAY_SNAPSHOT"
             live_actual = local_index[a_number]
@@ -518,6 +535,9 @@ def verify_receipt_structure_and_hash(receipt: PrecheckReceiptV2 | Mapping[str, 
         if not isinstance(val, str) or not val.strip():
             errors.append(f"EMPTY_FIELD:{field}")
 
+    if "summary" not in rec or not isinstance(rec.get("summary"), str):
+        errors.append("INVALID_OR_MISSING_SUMMARY")
+
     if not is_hex64(rec.get("stdout_sha256")):
         errors.append("INVALID_STDOUT_SHA256")
 
@@ -558,6 +578,7 @@ def replay_and_verify_receipt(
     local_index: Optional[Mapping[str, Sequence[int]]] = None,
     erdos11_replay_budget: int = DEFAULT_ERDOS11_REPLAY_BUDGET,
     erdos787_max_set_size: int = DEFAULT_ERDOS787_MAX_SET_SIZE,
+    max_erdos11_witness_n: int = DEFAULT_MAX_ERDOS11_WITNESS_N,
 ) -> Dict[str, Any]:
     """Independent replay & verification engine for Pre-Proof v2 receipts.
 
@@ -583,9 +604,21 @@ def replay_and_verify_receipt(
 
     # Case 1: COUNTEREXAMPLE_FOUND -> independent witness verification
     if st == PrecheckStatus.COUNTEREXAMPLE_FOUND:
-        ok_w, reason_w = verify_witness(claim_id, domain_spec, rec["witness"], local_index=local_index)
+        ok_w, reason_w = verify_witness(
+            claim_id,
+            domain_spec,
+            rec["witness"],
+            local_index=local_index,
+            require_local_index=True,
+            max_erdos11_witness_n=max_erdos11_witness_n,
+            erdos787_max_set_size=erdos787_max_set_size,
+        )
         if not ok_w:
-            if reason_w.startswith("UNKNOWN_WITNESS_VERIFIER:"):
+            if (
+                reason_w.startswith("UNKNOWN_WITNESS_VERIFIER:")
+                or reason_w == "OEIS_REPLAY_LOCAL_INDEX_NOT_PROVIDED"
+                or reason_w.startswith("WITNESS_BUDGET_EXCEEDED:")
+            ):
                 return {
                     "outcome": ReplayOutcome.UNVERIFIABLE_LOCAL_DATA.value,
                     "reasons": [reason_w],
@@ -687,7 +720,13 @@ def replay_and_verify_receipt(
             "u205_mapping": u205_map,
         }
 
-    if kind == "oeis_prefix_lookup":
+    a_num_spec = domain_spec.get("a_number")
+    if (
+        kind == "oeis_prefix_lookup"
+        and isinstance(a_num_spec, str)
+        and OEIS_ID_RE.match(a_num_spec)
+        and claim_id == f"OEIS-REF-{a_num_spec}"
+    ):
         if local_index is None:
             return {
                 "outcome": ReplayOutcome.UNVERIFIABLE_LOCAL_DATA.value,
