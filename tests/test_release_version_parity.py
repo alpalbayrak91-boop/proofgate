@@ -51,6 +51,11 @@ def _make_minimal_repo(root: pathlib.Path, version: str = "2.13.1") -> None:
         encoding="utf-8",
     )
 
+    (root / "README.md").write_text(
+        f"# ProofGate v{version} — Suite\n\n`ProofGate` (`v{version}`)\n",
+        encoding="utf-8",
+    )
+
 
 class TestReleaseVersionParityGate(unittest.TestCase):
     def test_01_repo_metadata_parity_passes(self) -> None:
@@ -89,6 +94,8 @@ class TestReleaseVersionParityGate(unittest.TestCase):
             (".zenodo.json", '"version": "2.13.1"', '"version": "2.10.1"', "ZENODO_VERSION_MISMATCH"),
             ("docs/index.html", "v2.13.1", "v2.10.1", "DOCS_INDEX_VERSION_MISMATCH"),
             ("llms.txt", "Version: 2.13.1", "Version: 2.10.1", "LLMS_TXT_VERSION_MISMATCH"),
+            ("README.md", "# ProofGate v2.13.1", "# ProofGate v2.10.1", "README_TITLE_VERSION_MISMATCH"),
+            ("README.md", "`ProofGate` (`v2.13.1`)", "`ProofGate` (`v2.10.1`)", "README_INTRO_VERSION_MISMATCH"),
         ]
         for rel, old, new, expected_code in cases:
             with self.subTest(file=rel):
