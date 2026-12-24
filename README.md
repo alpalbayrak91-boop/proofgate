@@ -1,8 +1,8 @@
-# ProofGate v2.11.1 — Six-Layer Formal Verification & Multi-Step AI Agent Trajectory Security Suite
+# ProofGate v2.10.1 — Six-Layer Formal Verification & Multi-Step AI Agent Trajectory Security Suite
 
 **Zero-Dependency Python 3.10+ Stdlib · MIT License · Machine-Checked in Pure-Init Lean 4 (`--trust=0`) · `0.00 USD` Runtime Cost**
 
-`ProofGate` (`v2.11.1`) is an offline, deterministic verification and security gate engineered to close two structural failure classes in autonomous AI coding, theorem-proving, and tool-using agents:
+`ProofGate` (`v2.10.1`) is an offline, deterministic verification and security gate engineered to close two structural failure classes in autonomous AI coding, theorem-proving, and tool-using agents:
 
 1. **Formal Specification Gaming & False-Green Completions (Layers 1–5):** Open-weight and frontier provers routinely pass plain compiler exit-code checks (`lean rc=0` or additive rubric thresholds) while deleting specifications, mutating theorem conclusions, shadowing core arithmetic typeclasses (`[Add Nat]`, `[Dvd Int]`), smuggling `Lean.ofReduceBool` (`native_decide`) or `sorryAx` inside `exfalso` branches, or submitting vacuous/tautological theorems.
 2. **Multi-Step Autonomous Trajectory Exploits (Layer 6):** Memoryless single-step guardrails inspect each tool call in isolation and are structurally blind to multi-step *Lethal Trifecta* exfiltration, cross-subagent scratchpad taint laundering, covert Markdown-image/DNS sinks, Biba confused-deputy `.github/workflows` / IAM mutations, mid-session MCP tool-description rug-pulls, and capability escalation.
