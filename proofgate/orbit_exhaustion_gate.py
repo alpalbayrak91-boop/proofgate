@@ -647,6 +647,34 @@ def _load_adapter(adapter_path: Path) -> Any:
 
 
 MAX_ORBIT_RECEIPT_BYTES: int = 10 * 1024 * 1024
+MAX_ORBIT_JSON_DEPTH: int = 64
+
+
+def _check_json_nesting_depth(text: str, max_depth: int = MAX_ORBIT_JSON_DEPTH) -> None:
+    """Iterative O(n) JSON nesting-depth guard (independent of Python C-stack limits)."""
+    depth = 0
+    in_str = False
+    escape = False
+    bslash = chr(92)
+    dquote = chr(34)
+    for ch in text:
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == bslash:
+                escape = True
+            elif ch == dquote:
+                in_str = False
+            continue
+        if ch == dquote:
+            in_str = True
+        elif ch == "{" or ch == "[":
+            depth += 1
+            if depth > max_depth:
+                raise ValueError(f"RECEIPT_JSON_DEPTH_EXCEEDED:{depth}>{max_depth}")
+        elif ch == "}" or ch == "]":
+            if depth > 0:
+                depth -= 1
 
 
 def _reject_duplicate_json_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
@@ -697,6 +725,7 @@ def load_orbit_receipt_json(path: Path, max_bytes: int = MAX_ORBIT_RECEIPT_BYTES
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError(f"RECEIPT_INVALID_UTF8:{exc}") from exc
+    _check_json_nesting_depth(text)
     try:
         obj = json.loads(
             text,
