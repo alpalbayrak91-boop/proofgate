@@ -1146,6 +1146,9 @@ def audit_and_seal_olean_project(
             return payload
 
         replay_modules: List[str] = [target_module]
+        for amod in dec.audited_modules:
+            if amod not in replay_modules:
+                replay_modules.append(amod)
         for op in sorted(compiled_oleans):
             mod_i = _module_name_from_relpath(op.relative_to(proj))
             if mod_i not in replay_modules:
