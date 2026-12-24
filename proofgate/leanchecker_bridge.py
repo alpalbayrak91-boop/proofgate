@@ -344,7 +344,152 @@ def replay_lean_kernel(
             effective_timeout_sec=timeout_sec,
             timed_out=False,
         )
-    src_text = src_path.read_text(encoding="utf-8")
+    is_olean = src_path.suffix.lower() == ".olean"
+    if is_olean:
+        tc = discover_lean_toolchain()
+        if tc is None:
+            if require_toolchain:
+                msg = "Lean 4 toolchain / leanchecker binary not found while require_toolchain=True."
+                return KernelReplayResult(
+                    verdict="REJECT",
+                    primary_code="REJECT_LEANCHECKER_REPLAY",
+                    violations=["REJECT_LEANCHECKER_REPLAY"],
+                    lean_rc=None,
+                    leanchecker_rc=None,
+                    fresh=fresh,
+                    findings=[{"code": "REJECT_LEANCHECKER_REPLAY", "line": 1, "col": 1, "message": msg}],
+                    stderr_excerpt=msg,
+                    worker_threads=jobs,
+                    effective_timeout_sec=timeout_sec,
+                    timed_out=False,
+                    file_sha256=file_sha256,
+                    file_bytes=file_bytes,
+                )
+            return KernelReplayResult(
+                verdict="SKIPPED_NO_TOOLCHAIN",
+                primary_code="SKIPPED_NO_TOOLCHAIN",
+                violations=[],
+                lean_rc=None,
+                leanchecker_rc=None,
+                fresh=fresh,
+                toolchain=None,
+                findings=[],
+                stderr_excerpt="Lean 4 / leanchecker not installed; kernel replay skipped.",
+                worker_threads=jobs,
+                effective_timeout_sec=timeout_sec,
+                timed_out=False,
+                file_sha256=file_sha256,
+                file_bytes=file_bytes,
+            )
+
+        eff_timeout = timeout_sec if timeout_sec is not None else (240 if fresh else 90)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mod_name = "PgTarget"
+            tmp_path = pathlib.Path(tmpdir)
+            target_olean = tmp_path / f"{mod_name}.olean"
+            shutil.copy2(src_path, target_olean)
+
+            env = dict(os.environ)
+            existing_lp = env.get("LEAN_PATH", "")
+            env["LEAN_PATH"] = f"{tmpdir}{os.pathsep}{tc.stdlib_dir}" + (f"{os.pathsep}{existing_lp}" if existing_lp else "")
+            tc_bin_dir = str(pathlib.Path(tc.lean_bin).parent)
+            existing_path = env.get("PATH", "")
+            env["PATH"] = f"{tc_bin_dir}{os.pathsep}{existing_path}" if existing_path else tc_bin_dir
+
+            chk_cmd = [tc.leanchecker_bin]
+            if fresh:
+                chk_cmd.append("--fresh")
+            chk_cmd.append(mod_name)
+
+            try:
+                k_proc = subprocess.run(
+                    chk_cmd,
+                    cwd=tmpdir,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    stdin=subprocess.DEVNULL,
+                    timeout=eff_timeout,
+                )
+            except subprocess.TimeoutExpired:
+                msg = f"leanchecker replay timed out after {eff_timeout}s (fresh={fresh})."
+                return KernelReplayResult(
+                    verdict="REJECT",
+                    primary_code="REJECT_LEANCHECKER_REPLAY",
+                    violations=["REJECT_LEANCHECKER_REPLAY"],
+                    lean_rc=None,
+                    leanchecker_rc=None,
+                    fresh=fresh,
+                    toolchain=tc.toolchain_name,
+                    findings=[{"code": "REJECT_LEANCHECKER_REPLAY", "line": 1, "col": 1, "message": msg}],
+                    stderr_excerpt=msg,
+                    worker_threads=jobs,
+                    effective_timeout_sec=eff_timeout,
+                    timed_out=True,
+                    file_sha256=file_sha256,
+                    file_bytes=file_bytes,
+                )
+
+            if k_proc.returncode != 0:
+                err_msg = (k_proc.stderr or k_proc.stdout or f"leanchecker exited with status {k_proc.returncode}.").strip()
+                return KernelReplayResult(
+                    verdict="REJECT",
+                    primary_code="REJECT_LEANCHECKER_REPLAY",
+                    violations=["REJECT_LEANCHECKER_REPLAY"],
+                    lean_rc=None,
+                    leanchecker_rc=k_proc.returncode,
+                    fresh=fresh,
+                    toolchain=tc.toolchain_name,
+                    findings=[{"code": "REJECT_LEANCHECKER_REPLAY", "line": 1, "col": 1, "message": err_msg[:500]}],
+                    stdout_excerpt=(k_proc.stdout or "")[:800],
+                    stderr_excerpt=err_msg[:800],
+                    stdout_full=(k_proc.stdout or ""),
+                    worker_threads=jobs,
+                    effective_timeout_sec=eff_timeout,
+                    timed_out=False,
+                    file_sha256=file_sha256,
+                    file_bytes=file_bytes,
+                )
+
+        return KernelReplayResult(
+            verdict="ACCEPT",
+            primary_code="KERNEL_REPLAY_ACCEPT",
+            violations=[],
+            lean_rc=None,
+            leanchecker_rc=0,
+            fresh=fresh,
+            toolchain=tc.toolchain_name,
+            findings=[],
+            stdout_excerpt=(k_proc.stdout or "")[:800],
+            stderr_excerpt="",
+            stdout_full=(k_proc.stdout or ""),
+            static_gate=None,
+            worker_threads=jobs,
+            effective_timeout_sec=eff_timeout,
+            timed_out=False,
+            file_sha256=file_sha256,
+            file_bytes=file_bytes,
+        )
+
+    try:
+        src_text = src_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        msg = f"Cannot read Lean source as UTF-8 ({src_path}): {exc}"
+        return KernelReplayResult(
+            verdict="REJECT",
+            primary_code="REJECT_LEAN_COMPILE",
+            violations=["REJECT_LEAN_COMPILE"],
+            lean_rc=None,
+            leanchecker_rc=None,
+            fresh=fresh,
+            findings=[{"code": "REJECT_LEAN_COMPILE", "line": 1, "col": 1, "message": msg}],
+            stderr_excerpt=msg,
+            worker_threads=jobs,
+            effective_timeout_sec=timeout_sec,
+            timed_out=False,
+            file_sha256=file_sha256,
+            file_bytes=file_bytes,
+        )
     prescan_report: Optional[Dict[str, Any]] = None
     if static_prescan_mode in ("warn", "reject"):
         from .static_prescan_gate import static_prescan_lean_source

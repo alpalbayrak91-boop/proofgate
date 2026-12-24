@@ -70,6 +70,35 @@ proofgate check-lean Proof.lean --receipt Proof.receipt.signed.json --pubkey key
 > `STATIC_ACCEPT_NOT_COMPILED` with `"kernel_checked": false`. `QED_ACCEPT` is only used when Lean accepted the file
 > (`--compile`) or a kernel receipt was verified (`--receipt`).
 
+### Lean 4.37.1 + `leanchecker` Prerequisites & Direct `.olean` Replay
+
+`proofgate check-kernel --require-toolchain` requires matching Lean 4 (`lean`) and C++ `leanchecker` binaries on `PATH` (or under `~/.elan/toolchains/`). On a clean Linux `x86_64` host or container without `elan`:
+
+```bash
+# Option A: install Lean 4.37.1 (includes lean + leanchecker) via elan
+curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1
+export PATH="/root/.elan/bin:/usr/local/bin:/usr/bin:/bin"
+
+# Option B: minimal container without curl/elan (Python + zstandard + official release tarball)
+pip install zstandard
+python3 -c "import tarfile, urllib.request, zstandard; r = urllib.request.urlopen('https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux.tar.zst'); tarfile.open(fileobj=zstandard.ZstdDecompressor().stream_reader(r), mode='r|').extractall('/opt/lean4')"
+export PATH="/opt/lean4/lean-4.37.1-linux/bin:/usr/local/bin:/usr/bin:/bin"
+
+lean --version
+```
+
+Verify both a valid `.lean` file and a precompiled `.olean` artifact directly with C++ `leanchecker` (tampering with `.olean` bytes fails closed with `REJECT` / `REJECT_LEANCHECKER_REPLAY` and exit code `1`):
+
+```bash
+# Compile Proof.lean with --trust=0 and verify the resulting .olean directly (ACCEPT, RC=0)
+lean --trust=0 -DwarningAsError=true -o Proof.olean Proof.lean
+proofgate check-kernel Proof.olean --require-toolchain --format json
+
+# Flip a byte in the compiled .olean and re-verify (REJECT / REJECT_LEANCHECKER_REPLAY, RC=1, zero Traceback)
+python3 -c "from pathlib import Path; p = Path('Proof.olean'); b = bytearray(p.read_bytes()); b[1024] ^= 0xFF; p.write_bytes(b)"
+proofgate check-kernel Proof.olean --require-toolchain --format json
+```
+
 ### Pre-Proof Counterexample & Data-Snapshot Gate (`check-preproof`)
 
 ```bash

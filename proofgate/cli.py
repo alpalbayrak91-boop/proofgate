@@ -2840,8 +2840,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             jobs=args.jobs,
         )
         out_dict = res_obj.to_dict()
-        src = args.path.read_text(encoding="utf-8") if args.path.is_file() else ""
-        if args.also_static_gate and args.path.is_file():
+        is_olean_target = args.path.suffix.lower() == ".olean"
+        if is_olean_target:
+            src = ""
+            if args.also_static_gate:
+                return _emit_cli_error(
+                    "REJECT_KERNEL_INVALID_ARGS",
+                    "--also-static-gate requires a .lean source file and cannot be combined with a binary .olean input.",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.KernelReplay",
+                )
+        elif args.path.is_file():
+            try:
+                src = args.path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                src = ""
+        else:
+            src = ""
+        if args.also_static_gate and args.path.is_file() and not is_olean_target:
             s_res = check_lean_source(
                 src,
                 require_print_axioms=True,
