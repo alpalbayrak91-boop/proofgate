@@ -1018,6 +1018,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_op.add_argument("--no-compile", action="store_true", help="Audit existing .olean files without recompiling (runs fail-closed leanchecker kernel replay)")
     p_op.add_argument("--no-seal", action="store_true", help="Skip RFC-6962 Merkle sealing")
     p_op.add_argument("--trusted-root", action="append", default=[], help="Additional allowlisted trusted .olean root path")
+    p_op.add_argument("--timeout-sec", type=float, default=120.0, help="Per-subprocess timeout in seconds (must be finite > 0, default: 120)")
+    p_op.add_argument("--total-timeout-sec", type=float, default=None, help="Shared monotonic wall-clock deadline across all modules/subprocesses (defaults to --timeout-sec)")
     p_op.add_argument("--sarif-out", type=pathlib.Path, default=None)
     p_op.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
@@ -2166,6 +2168,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             policy=pol_cfg,
             compile_sources=not args.no_compile,
             seal_olean=not args.no_seal,
+            timeout_sec=args.timeout_sec,
+            total_timeout_sec=args.total_timeout_sec,
         )
         op_source = ""
         if target_p.is_file() and target_p.suffix != ".olean":

@@ -169,7 +169,7 @@ class TestStrictOleanPolicyV21Unit(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             proj = pathlib.Path(td)
             with patch("proofgate.strict_olean_policy._discover_lean_binary", return_value="/usr/bin/lean"), \
-                 patch("proofgate.strict_olean_policy.subprocess.run", return_value=_FakeProc()):
+                 patch("proofgate.strict_olean_policy._run_subprocess_with_deadline", return_value=(_FakeProc(), False)):
                 res_unsealed = audit_and_seal_olean_project(
                     proj,
                     "GhostMod",

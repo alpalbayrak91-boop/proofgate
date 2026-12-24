@@ -33,6 +33,9 @@ import os
 import pathlib
 import shutil
 import subprocess
+import time
+import signal
+import math
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -807,6 +810,161 @@ def _module_name_from_relpath(rel_path: pathlib.Path) -> str:
     return ".".join(rel_path.with_suffix("").parts)
 
 
+
+def _terminate_process_group(proc: subprocess.Popen[str]) -> None:
+    """Kill the entire child process group (POSIX), reap the child, and close pipes."""
+    if proc.returncode is None:
+        if os.name != "nt":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                if proc.returncode is None:
+                    try:
+                        proc.kill()
+                    except (ProcessLookupError, OSError):
+                        pass
+        else:
+            try:
+                proc.kill()
+            except (ProcessLookupError, OSError):
+                pass
+    try:
+        proc.communicate(timeout=1.0)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        try:
+            proc.wait(timeout=1.0)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
+    finally:
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except (OSError, ValueError):
+                    pass
+
+
+def _run_subprocess_with_deadline(
+    cmd: Sequence[str],
+    *,
+    env: Dict[str, str],
+    deadline: float,
+    per_call_timeout_sec: float,
+    stdin_devnull: bool = False,
+) -> Tuple[Optional[subprocess.CompletedProcess[str]], bool]:
+    """Run a command bounded by min(per_call_timeout_sec, remaining monotonic deadline).
+
+    Returns (CompletedProcess, False) on normal exit, or (None, True) on timeout
+    after killing the child process group and reaping.
+    """
+    remaining = deadline - time.monotonic()
+    if remaining <= 0.0:
+        return None, True
+    eff_timeout = min(float(per_call_timeout_sec), remaining)
+    popen_kwargs: Dict[str, Any] = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "env": env,
+    }
+    if stdin_devnull:
+        popen_kwargs["stdin"] = subprocess.DEVNULL
+    if os.name != "nt":
+        popen_kwargs["start_new_session"] = True
+    proc = subprocess.Popen(list(cmd), **popen_kwargs)
+    try:
+        stdout, stderr = proc.communicate(timeout=eff_timeout)
+    except subprocess.TimeoutExpired:
+        _terminate_process_group(proc)
+        return None, True
+    except BaseException:
+        _terminate_process_group(proc)
+        raise
+    return subprocess.CompletedProcess(list(cmd), proc.returncode, stdout, stderr), False
+
+
+def _build_timeout_rejection(
+    *,
+    target_module: str,
+    interrupted_module: str,
+    interrupted_stage: str,
+    total_timeout_sec: float,
+    start_monotonic: float,
+    completed_replay_modules: Optional[Sequence[str]] = None,
+    base_payload: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    elapsed = round(max(0.0, time.monotonic() - start_monotonic), 4)
+    code = "REJECT_TOTAL_TIMEOUT_EXCEEDED"
+    msg = (
+        f"[{interrupted_stage}] {interrupted_module}: exceeded total wall-clock "
+        f"budget of {total_timeout_sec:g}s (elapsed {elapsed:.3f}s)."
+    )
+    payload = dict(base_payload) if base_payload is not None else {
+        "target_module": target_module,
+        "policy_version": POLICY_VERSION,
+    }
+    payload["verdict"] = "REJECT"
+    payload["passed"] = False
+    payload["primary_code"] = code
+    payload["violations"] = [code]
+    payload["target_module"] = target_module
+    payload["policy_version"] = POLICY_VERSION
+    payload["sealed"] = False
+    payload["merkle_root_sha256"] = None
+    payload["olean_artifacts"] = []
+    payload["kernel_replay_verified"] = False
+    payload["kernel_replay_modules"] = list(completed_replay_modules or ())
+    payload["leanchecker_rc"] = None
+    payload["timeout_scope"] = "total_wall_clock"
+    payload["total_timeout_sec"] = total_timeout_sec
+    payload["elapsed_sec"] = elapsed
+    payload["remaining_sec"] = 0.0
+    payload["interrupted_module"] = interrupted_module
+    payload["interrupted_stage"] = interrupted_stage
+    payload["findings"] = [
+        {
+            "code": code,
+            "kind": "TOTAL_TIMEOUT_EXCEEDED",
+            "decl": interrupted_module,
+            "stage": interrupted_stage,
+            "total_timeout_sec": total_timeout_sec,
+            "elapsed_sec": elapsed,
+            "detail": msg,
+            "message": msg,
+            "line": 1,
+            "col": 1,
+        }
+    ]
+    return payload
+
+
+def _validate_timeout_value(value: Any, *, label: str) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        fval = float(value)
+    except (OverflowError, ValueError):
+        return None
+    if not math.isfinite(fval) or fval <= 0.0:
+        return None
+    return fval
+
+
+def _sanitize_timeout_for_json(value: Any) -> Any:
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, float) and not math.isfinite(value):
+        return repr(value)
+    if isinstance(value, int):
+        try:
+            fval = float(value)
+        except OverflowError:
+            return repr(value)
+        if not math.isfinite(fval):
+            return repr(value)
+    return value
+
+
 def audit_and_seal_olean_project(
     project_dir: pathlib.Path,
     target_module: str,
@@ -817,7 +975,8 @@ def audit_and_seal_olean_project(
     lean_bin: Optional[str] = None,
     leanchecker_bin: Optional[str] = None,
     verify_kernel_replay: Optional[bool] = None,
-    timeout_sec: int = 120,
+    timeout_sec: float = 120,
+    total_timeout_sec: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Compile (optional) and audit a Lean 4.36.0 project with PG-STRICT-OLEAN-V2,
     then seal verified .olean artifacts with RFC-6962 Merkle root.
@@ -825,6 +984,42 @@ def audit_and_seal_olean_project(
     proj = pathlib.Path(project_dir).resolve()
     eff_policy = policy if policy is not None else StrictOleanAuditPolicyV2.zero_axiom()
     _validate_lean_name(target_module, label="target_module")
+    start_monotonic = time.monotonic()
+    per_call_timeout = _validate_timeout_value(timeout_sec, label="timeout_sec")
+    eff_total_budget = (
+        per_call_timeout
+        if total_timeout_sec is None
+        else _validate_timeout_value(total_timeout_sec, label="total_timeout_sec")
+    )
+    if per_call_timeout is None or eff_total_budget is None:
+        return {
+            "verdict": "REJECT",
+            "passed": False,
+            "primary_code": "REJECT_INVALID_TIMEOUT_BUDGET",
+            "violations": ["REJECT_INVALID_TIMEOUT_BUDGET"],
+            "target_module": target_module,
+            "policy_version": POLICY_VERSION,
+            "sealed": False,
+            "merkle_root_sha256": None,
+            "olean_artifacts": [],
+            "kernel_replay_verified": False,
+            "kernel_replay_modules": [],
+            "total_timeout_sec": _sanitize_timeout_for_json(total_timeout_sec if total_timeout_sec is not None else timeout_sec),
+            "elapsed_sec": 0.0,
+            "interrupted_module": target_module,
+            "findings": [
+                {
+                    "code": "REJECT_INVALID_TIMEOUT_BUDGET",
+                    "kind": "INVALID_TIMEOUT_BUDGET",
+                    "decl": target_module,
+                    "detail": f"timeout_sec ({timeout_sec!r}) and total_timeout_sec ({total_timeout_sec!r}) must be finite positive numbers",
+                    "message": f"Invalid timeout budget: timeout_sec={timeout_sec!r}, total_timeout_sec={total_timeout_sec!r}",
+                    "line": 1,
+                    "col": 1,
+                }
+            ],
+        }
+    deadline = start_monotonic + eff_total_budget
 
     resolved_lean = _discover_lean_binary(lean_bin)
     if resolved_lean is None:
@@ -929,14 +1124,20 @@ def audit_and_seal_olean_project(
         existing_lp = env.get("LEAN_PATH", "")
         env["LEAN_PATH"] = f"{proj}{os.pathsep}{lib_dir}" + (f"{os.pathsep}{existing_lp}" if existing_lp else "")
 
-        r_lib = subprocess.run(
+        r_lib, lib_timed_out = _run_subprocess_with_deadline(
             [resolved_lean, "-R", str(lib_dir), "-o", str(lib_olean), str(lib_lean)],
-            capture_output=True,
-            text=True,
             env=env,
-            timeout=timeout_sec,
-            check=False,
+            deadline=deadline,
+            per_call_timeout_sec=per_call_timeout,
         )
+        if lib_timed_out or r_lib is None:
+            return _build_timeout_rejection(
+                target_module=target_module,
+                interrupted_module="PgStrictAuditLibV2",
+                interrupted_stage="lib_compile",
+                total_timeout_sec=eff_total_budget,
+                start_monotonic=start_monotonic,
+            )
         if r_lib.returncode != 0:
             return {
                 "verdict": "REJECT",
@@ -961,14 +1162,21 @@ def audit_and_seal_olean_project(
             ordered = sorted(lean_files, key=lambda p: (p.relative_to(proj) == target_rel, len(p.relative_to(proj).parts), str(p)))
             for lf in ordered:
                 out_olean = lf.with_suffix(".olean")
-                r_mod = subprocess.run(
+                mod_i = _module_name_from_relpath(lf.relative_to(proj))
+                r_mod, mod_timed_out = _run_subprocess_with_deadline(
                     [resolved_lean, "--trust=0", "-DwarningAsError=true", "-R", str(proj), "-o", str(out_olean), str(lf)],
-                    capture_output=True,
-                    text=True,
                     env=env,
-                    timeout=timeout_sec,
-                    check=False,
+                    deadline=deadline,
+                    per_call_timeout_sec=per_call_timeout,
                 )
+                if mod_timed_out or r_mod is None:
+                    return _build_timeout_rejection(
+                        target_module=target_module,
+                        interrupted_module=mod_i,
+                        interrupted_stage="module_compile",
+                        total_timeout_sec=eff_total_budget,
+                        start_monotonic=start_monotonic,
+                    )
                 if r_mod.returncode != 0:
                     return {
                         "verdict": "REJECT",
@@ -991,20 +1199,34 @@ def audit_and_seal_olean_project(
             build_strict_olean_audit_runner_v2(target_module, eff_policy),
             encoding="utf-8",
         )
-        r_run = subprocess.run(
+        r_run, run_timed_out = _run_subprocess_with_deadline(
             [resolved_lean, "-R", str(lib_dir), str(runner_lean)],
-            capture_output=True,
-            text=True,
             env=env,
-            timeout=timeout_sec,
-            check=False,
+            deadline=deadline,
+            per_call_timeout_sec=per_call_timeout,
         )
+        if run_timed_out or r_run is None:
+            return _build_timeout_rejection(
+                target_module=target_module,
+                interrupted_module=target_module,
+                interrupted_stage="policy_audit",
+                total_timeout_sec=eff_total_budget,
+                start_monotonic=start_monotonic,
+            )
         dec = evaluate_strict_olean_policy_v2(
             r_run.stdout,
             r_run.stderr,
             r_run.returncode,
             policy=eff_policy,
         )
+        if time.monotonic() >= deadline:
+            return _build_timeout_rejection(
+                target_module=target_module,
+                interrupted_module=target_module,
+                interrupted_stage="policy_audit",
+                total_timeout_sec=eff_total_budget,
+                start_monotonic=start_monotonic,
+            )
 
     passed = dec.verdict == "ACCEPT"
     payload = dec.to_dict()
@@ -1160,35 +1382,25 @@ def audit_and_seal_olean_project(
         existing_lp = replay_env.get("LEAN_PATH", "")
         replay_env["LEAN_PATH"] = str(proj) + (f"{os.pathsep}{existing_lp}" if existing_lp else "")
 
+        completed_replays: List[str] = []
         for rmod in replay_modules:
-            try:
-                r_lc = subprocess.run(
-                    [resolved_lc, rmod],
-                    capture_output=True,
-                    text=True,
-                    env=replay_env,
-                    stdin=subprocess.DEVNULL,
-                    timeout=timeout_sec,
-                    check=False,
+            r_lc, lc_timed_out = _run_subprocess_with_deadline(
+                [resolved_lc, rmod],
+                env=replay_env,
+                deadline=deadline,
+                per_call_timeout_sec=per_call_timeout,
+                stdin_devnull=True,
+            )
+            if lc_timed_out or r_lc is None:
+                return _build_timeout_rejection(
+                    target_module=target_module,
+                    interrupted_module=rmod,
+                    interrupted_stage="leanchecker_replay",
+                    total_timeout_sec=eff_total_budget,
+                    start_monotonic=start_monotonic,
+                    completed_replay_modules=completed_replays,
+                    base_payload=payload,
                 )
-            except subprocess.TimeoutExpired:
-                payload["verdict"] = "REJECT"
-                payload["passed"] = False
-                payload["primary_code"] = "REJECT_LEANCHECKER_REPLAY"
-                payload["violations"] = ["REJECT_LEANCHECKER_REPLAY"]
-                payload["leanchecker_rc"] = None
-                payload["findings"] = [
-                    {
-                        "code": "REJECT_LEANCHECKER_REPLAY",
-                        "kind": "LEANCHECKER_REPLAY",
-                        "decl": rmod,
-                        "detail": f"leanchecker timed out after {timeout_sec}s while replaying {rmod}",
-                        "message": f"[LEANCHECKER_REPLAY] {rmod}: leanchecker timed out after {timeout_sec}s.",
-                        "line": 1,
-                        "col": 1,
-                    }
-                ]
-                return payload
 
             if r_lc.returncode != 0:
                 lc_err = (r_lc.stderr or r_lc.stdout or f"leanchecker exited with rc={r_lc.returncode}").strip()[:400]
@@ -1210,18 +1422,61 @@ def audit_and_seal_olean_project(
                 ]
                 return payload
 
+            completed_replays.append(rmod)
+
+        if time.monotonic() >= deadline:
+            return _build_timeout_rejection(
+                target_module=target_module,
+                interrupted_module=replay_modules[-1] if replay_modules else target_module,
+                interrupted_stage="leanchecker_replay",
+                total_timeout_sec=eff_total_budget,
+                start_monotonic=start_monotonic,
+                completed_replay_modules=completed_replays,
+                base_payload=payload,
+            )
+
         payload["kernel_replay_verified"] = True
-        payload["kernel_replay_modules"] = replay_modules
+        payload["kernel_replay_modules"] = completed_replays
         payload["leanchecker_rc"] = 0
 
     if passed and seal_olean and compiled_oleans:
         from .rfc6962_olean_merkle import RFC6962MerkleTree, hash_olean_file
 
-        artifacts = [
-            hash_olean_file(op, theorem_id=_module_name_from_relpath(op.relative_to(proj)))
-            for op in sorted(compiled_oleans)
-        ]
+        artifacts = []
+        for op in sorted(compiled_oleans):
+            mod_i = _module_name_from_relpath(op.relative_to(proj))
+            if time.monotonic() >= deadline:
+                return _build_timeout_rejection(
+                    target_module=target_module,
+                    interrupted_module=mod_i,
+                    interrupted_stage="merkle_seal",
+                    total_timeout_sec=eff_total_budget,
+                    start_monotonic=start_monotonic,
+                    completed_replay_modules=payload.get("kernel_replay_modules"),
+                    base_payload=payload,
+                )
+            artifacts.append(hash_olean_file(op, theorem_id=mod_i))
+        if time.monotonic() >= deadline:
+            return _build_timeout_rejection(
+                target_module=target_module,
+                interrupted_module=target_module,
+                interrupted_stage="merkle_seal",
+                total_timeout_sec=eff_total_budget,
+                start_monotonic=start_monotonic,
+                completed_replay_modules=payload.get("kernel_replay_modules"),
+                base_payload=payload,
+            )
         tree = RFC6962MerkleTree.from_olean_artifacts(artifacts)
+        if time.monotonic() >= deadline:
+            return _build_timeout_rejection(
+                target_module=target_module,
+                interrupted_module=target_module,
+                interrupted_stage="merkle_seal",
+                total_timeout_sec=eff_total_budget,
+                start_monotonic=start_monotonic,
+                completed_replay_modules=payload.get("kernel_replay_modules"),
+                base_payload=payload,
+            )
         payload["sealed"] = True
         payload["merkle_root_sha256"] = tree.root_hex
         payload["olean_artifacts"] = [
@@ -1233,4 +1488,14 @@ def audit_and_seal_olean_project(
             }
             for art in artifacts
         ]
+    if passed and time.monotonic() >= deadline:
+        return _build_timeout_rejection(
+            target_module=target_module,
+            interrupted_module=target_module,
+            interrupted_stage="final_accept",
+            total_timeout_sec=eff_total_budget,
+            start_monotonic=start_monotonic,
+            completed_replay_modules=payload.get("kernel_replay_modules"),
+            base_payload=payload,
+        )
     return payload
