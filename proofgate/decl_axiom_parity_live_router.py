@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """ProofGate-Live /v2/decl-axiom-parity ASGI 3.0 + FastAPI SARIF Router (v4.0.0).
 
-IS-AMAHOKA-94CC33 deliverable for KONU-4-ONCU-ARGE-VITRIN.
+IS-TASK-94CC33 deliverable for KONU-4-ONCU-ARGE-VITRIN.
 Wraps `proofgate.decl_axiom_parity_gate` (v4.0.0 Hardened, D1..D16, mirrored by
 `formal/ProofGateDeclAxiomParitySoundness.lean` 24/24 Lean 4.36.0 0-sorry theorems)
 as a zero-dependency ASGI 3.0 application and an optional FastAPI APIRouter.

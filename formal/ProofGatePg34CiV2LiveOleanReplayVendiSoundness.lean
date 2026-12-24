@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 AlpLab Research
 -- SPDX-License-Identifier: MIT
 -- ProofGate CI v2.2: Certified .olean Cache, Live leanchecker Replay, StatementPin & Vendi Soundness
--- Task: IS-AGUGILO-BDFA5E | Topic: KONU-4-ONCU-ARGE-VITRIN
+-- Task: IS-TASK-BDFA5E | Topic: KONU-4-ONCU-ARGE-VITRIN
 -- Pure Lean 4.36.0 Core (22 public theorems, zero non-standard axioms, --trust=0 -DwarningAsError=true)
 
 set_option autoImplicit false

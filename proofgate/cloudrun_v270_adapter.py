@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Zero-deletion Cloud Run adapter for ProofGate-Live v2.7.0 Unified Router.
 
-Package: SAAT-fsporkulubu9-202611300135 | Topic: KONU-4-ONCU-ARGE-VITRIN
+Package: SAAT-workerh-202611300135 | Topic: KONU-4-ONCU-ARGE-VITRIN
 KURAL-3 compliant: zero ASCII-36 bytes (USD only).
 """
 from __future__ import annotations

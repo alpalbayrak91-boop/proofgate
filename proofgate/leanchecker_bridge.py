@@ -322,7 +322,7 @@ def replay_lean_kernel(
             stderr_excerpt=msg,
         )
 
-    # faruki985310 2026-12-05: support both static_prescan_mode (658b5db) and static_prescan (0c08f7c)
+    # 2026-12-05: support both static_prescan_mode (658b5db) and static_prescan (0c08f7c)
     if static_prescan_mode not in ("off", "warn", "reject"):
         raise ValueError(
             f"Unsupported static_prescan_mode: {static_prescan_mode!r}; expected 'off', 'warn', or 'reject'."

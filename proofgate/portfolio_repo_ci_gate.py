@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """ProofGate v2.7.2 Composite Action & Scientific Portfolio Repository CI Gate.
 
-Package: SAAT-fsporkulubu9-202611300735 | Topic: KONU-4-ONCU-ARGE-VITRIN
+Package: SAAT-workerh-202611300735 | Topic: KONU-4-ONCU-ARGE-VITRIN
 Work Item: IS-K4-PROOFGATE-V272-COMPOSITE-PORTFOLIO-CI-CLOUDRUN-20261130
 
 Closes 6 empirical cross-repository CI & Cloud Run defects (PG-PORTFOLIO-V272-D1..D6):

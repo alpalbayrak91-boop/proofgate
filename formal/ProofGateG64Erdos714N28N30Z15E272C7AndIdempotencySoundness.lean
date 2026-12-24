@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT
 /-!
 Copyright (c) 2026 AlpLab (DunyaLab). All rights reserved.
-ProofGate G6.4 (KONU-3-LEAN4-META-DENETIM / IS-BLG-508F364B / SAAT-parska97-202612032105):
+ProofGate G6.4 (KONU-3-LEAN4-META-DENETIM / IS-BLG-508F364B / SAAT-workerq-202612032105):
 1. What IS proved:
    - Erdos #714 n=28..30 dual witnesses and degree-triple capacity checks (`decide`):
      * Path A (2-block Z_12 LNS tower 1-vertex extensions from n=28, 144 edges):

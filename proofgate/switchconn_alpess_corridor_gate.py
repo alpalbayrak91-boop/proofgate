@@ -3,7 +3,7 @@
 r"""SwitchConn-Gate k=1 Matroid Intersection, Vendi VS_2 Diversity Optimizer,
 and Alpess Continuous-Pricing Corridor Backup Router (Zero-Dependency ProofGate Module).
 
-Paket : FLEX-202611290432-E9C3AA (packaged from KOTA-K4-keremp309-202611290335 / IS-AKEREMP-F825B7)
+Paket : FLEX-202611290432-E9C3AA (packaged from KOTA-K4-workerk-202611290335 / IS-TASK-F825B7)
 Konu  : KONU-4-ONCU-ARGE-VITRIN
 Sources:
   - Kern, Firbas, Sorge (2026), 'Algorithms and Complexity of Connectivity Switching in Graphs',
@@ -893,7 +893,7 @@ def evaluate_corridor_failover_plan(
     payload: Dict[str, Any] = {
         "module": "proofgate.switchconn_alpess_corridor_gate",
         "paket_kodu": "FLEX-202611290432-E9C3AA",
-        "source_is_id": "IS-AKEREMP-F825B7",
+        "source_is_id": "IS-TASK-F825B7",
         "currency": "USD",
         "failed_edge_ids": list(failed_edge_ids),
         "failed_switch_ids": list(failed_switch_ids),

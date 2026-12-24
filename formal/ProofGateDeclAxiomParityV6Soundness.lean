@@ -4,7 +4,7 @@ set_option warningAsError true
 
 /-
 ProofGate Declaration-Count & Axiom-Safety Parity Gate v6.0.0 Formal Soundness.
-KONU-3-LEAN4-META-DENETIM (IS-K3-PG-DECL-AXIOM-PARITY-V6-20261128 / IS-AMAHOKA-2A91A7).
+KONU-3-LEAN4-META-DENETIM (IS-K3-PG-DECL-AXIOM-PARITY-V6-20261128 / IS-TASK-2A91A7).
 Pure-Init Lean 4.36.0 (0 sorry, 0 Mathlib imports, zero chr(36)).
 Bit-exact mirror of `github/proofgate/proofgate/decl_axiom_parity_v6_hardened_gate.py`.
 Closes D23..D28 on top of v5.0.0 (D1..D22).

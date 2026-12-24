@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Unit & Adversarial Tests for Alpess GIB UBL-TR 2.1 -> ThreeWayEvidence & ProofGate Merkle Bridge.
 
-Task ID : IS-AALPESS-6198F1 / EYLEM-15365-12021350
+Task ID : IS-TASK-6198F1 / EYLEM-15365-12021350
 Currency: Strictly USD / integer micro_usd (0 chr(36))
 """
 

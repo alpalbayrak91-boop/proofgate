@@ -3,7 +3,7 @@
 """ProofGate CI v2.2 (PG-34): Certified .olean SHA-256 Cache, Kernel StatementPin,
 Live C++ leanchecker Replay, TOCTOU Guard & KONU-4 Quality-Gated Vendi/VAS_2 Engine.
 
-Resolves IS-AGUGILO-BDFA5E under KONU-4-ONCU-ARGE-VITRIN and closes:
+Resolves IS-TASK-BDFA5E under KONU-4-ONCU-ARGE-VITRIN and closes:
   - DEADEND-K3-PG34-V2-5DEFECTS-ENVFLAGS-EXTCASCADE-CYCLE-EMPTYPIN-20261127 (D1..D5)
   - PG34-CIV2-D1: Out-of-root `-R <tmpdir>` + `<tmpdir>:<stdlib>` LEAN_PATH containment
   - PG34-CIV2-D2: Lean 4.36.0 `linter.defProp` + `-DwarningAsError=true` StatementPin theorem witness

@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT
 /-!
 # ProofGate v2.7.1 CI, SARIF v2.1.0 Strict Root & Action Hook Soundness
-Package: SAAT-fsporkulubu9-202611300520
+Package: SAAT-workerh-202611300520
 Work Item: IS-K4-PGLIVE-V271-CI-SARIF-ACTION-HOOK-20261130
 Policy: Pure-Init Lean 4.36.0 (--trust=0 -DwarningAsError=true), zero sorryAx,
 zero Classical.choice, zero ASCII-36 bytes (USD only).

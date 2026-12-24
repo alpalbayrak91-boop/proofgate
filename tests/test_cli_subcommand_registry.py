@@ -183,8 +183,8 @@ class TestCliSubcommandRegistry(unittest.TestCase):
 
     def test_trt_ef93a815_unique_feat_branch_slug_validator(self) -> None:
         ok = validate_unique_feat_branch_slug(
-            "feat/SAAT-fsporkulubu9-202611290020-ast-v3-cli-action",
-            paket_kodu="SAAT-fsporkulubu9-202611290020",
+            "feat/SAAT-workerh-202611290020-ast-v3-cli-action",
+            paket_kodu="SAAT-workerh-202611290020",
         )
         self.assertEqual(ok["verdict"], "ACCEPT")
         self.assertEqual(ok["code"], "BRANCH_SLUG_OK")
@@ -193,26 +193,26 @@ class TestCliSubcommandRegistry(unittest.TestCase):
         ok_auto = validate_unique_feat_branch_slug("feat/FLEX-202611290236-38B4D0-cloak-v31")
         self.assertEqual(ok_auto["verdict"], "ACCEPT")
 
-        ok_pglive = validate_unique_feat_branch_slug("feat/SAAT-fsporkulubu9-202611290335-pglive-g77v2-hrdv211-exgym")
+        ok_pglive = validate_unique_feat_branch_slug("feat/SAAT-workerh-202611290335-pglive-g77v2-hrdv211-exgym")
         self.assertEqual(ok_pglive["verdict"], "ACCEPT")
 
         bad_bare = validate_unique_feat_branch_slug(
-            "feat/SAAT-fsporkulubu9-202611290020",
-            paket_kodu="SAAT-fsporkulubu9-202611290020",
+            "feat/SAAT-workerh-202611290020",
+            paket_kodu="SAAT-workerh-202611290020",
         )
         self.assertEqual(bad_bare["verdict"], "REJECT")
         self.assertEqual(bad_bare["code"], "REJECT_MISSING_PAKET_KODU_PREFIX")
 
         for bad in (
             "main",
-            "fix/SAAT-fsporkulubu9-202611290020-ast-v3",
-            "feat/SAAT-fsporkulubu9-202611290020-x",
-            "feat/SAAT-fsporkulubu9-202611290020-BadCaps",
-            "feat/SAAT-fsporkulubu9-202611290020-bad..slug",
-            "feat/SAAT-fsporkulubu9-202611290020-bad slug",
+            "fix/SAAT-workerh-202611290020-ast-v3",
+            "feat/SAAT-workerh-202611290020-x",
+            "feat/SAAT-workerh-202611290020-BadCaps",
+            "feat/SAAT-workerh-202611290020-bad..slug",
+            "feat/SAAT-workerh-202611290020-bad slug",
             "feat/SAAT-" + chr(36) + "-ast-v3",
         ):
-            res = validate_unique_feat_branch_slug(bad, paket_kodu="SAAT-fsporkulubu9-202611290020")
+            res = validate_unique_feat_branch_slug(bad, paket_kodu="SAAT-workerh-202611290020")
             self.assertEqual(res["verdict"], "REJECT", bad)
             self.assertNotIn(chr(36), json.dumps(res))
 

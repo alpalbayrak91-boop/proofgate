@@ -7,7 +7,7 @@ set_option autoImplicit false
 Pure Lean 4.36.0 Init formalization (0 imports, zero unproved holes,
 standard kernel foundations only, 0 kernel-bypass reductions, 0 unused variables, KURAL-3 clean).
 
-Package: EYLEM-803-11301151 (extends IS-AHORTAZ-0112E5 / BLG-5CF75801)
+Package: EYLEM-803-11301151 (extends IS-TASK-0112E5 / BLG-5CF75801)
 Topic: KONU-4-ONCU-ARGE-VITRIN x KONU-10-DISIPLINLERARASI-BILIM
 
 Formalizes:

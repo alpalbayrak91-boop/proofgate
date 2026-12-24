@@ -4,7 +4,7 @@
   ProofGate LeanGate v3.0.0 Hardened Soundness (D1-D6 Closure & 6-Ring Supermodular Gate)
   Pure-Init Lean 4.36.0 (0 imports, set_option autoImplicit false, --trust=0 -DwarningAsError=true,
   0 sorryAx, 18 theorems + 18 #print axioms).
-  Package: KOTA-K3-mahokardas-202611281805 | Account: mahokardas1@gmail.com | Cost: 0.0000 USD
+  Package: KOTA-K3-workerm-202611281805 | Cost: 0.0000 USD
 -/
 
 set_option autoImplicit false

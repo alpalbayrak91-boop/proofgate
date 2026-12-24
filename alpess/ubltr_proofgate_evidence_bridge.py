@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Alpess GIB UBL-TR 2.1 Invoice/DespatchAdvice -> ThreeWayEvidence & ProofGate Merkle Tree Bridge.
 
-Task ID       : IS-AALPESS-6198F1
-Package       : SAAT-taylanyaylan-202611302020
+Task ID       : IS-TASK-6198F1
+Package       : SAAT-workers-202611302020
 Topic         : KONU-9-MIKRO-URUN-KREDI / DünyaLab Bilim
 Cross-Findings: BLG-63619F21, BLG-11485CF9, BLG-81F11F44
 Currency      : Strictly USD / integer micro_usd (1 USD = 1_000_000 micro_usd, zero chr(36))

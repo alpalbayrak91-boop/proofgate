@@ -3,7 +3,7 @@ set_option autoImplicit false
 
 /-
   AlpessFreightGraph50BaileyCavalloOmega.lean
-  Package: HIBRIT-KESIF-202611301335-FB72E1 | Topic: KONU-8-ALPESS-PLATFORM | Account: faruki985310
+  Package: HIBRIT-KESIF-202611301335-FB72E1 | Topic: KONU-8-ALPESS-PLATFORM
   Pure-Init Lean 4 (--trust=0 -DwarningAsError=true, zero custom axioms, zero ASCII 36).
   Monetary unit: integer USD cents and 1/50-cent integer basis shares (explicit USD only).
 

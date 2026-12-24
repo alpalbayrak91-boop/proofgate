@@ -4,7 +4,7 @@
 proofgate/meta_auditor_v22_asgi_router.py
 Package: FLEX-202611301904-2B8AD7 / EYLEM-18776-11301950 (KONU-4-ONCU-ARGE-VITRIN / ProofGate)
 Title: ProofGate Meta-Auditor v2.2/v2.3 Live HTTP/ASGI Router (`POST /v1/audit/meta-v2`)
-       & IS-APARSKA-DB5089 Real-Corpus + miniF2F-64 Latency / FPR / FNR Benchmark Harness
+       & IS-TASK-DB5089 Real-Corpus + miniF2F-64 Latency / FPR / FNR Benchmark Harness
 
 Wires `proofgate/meta_auditor_v21_gate.py` (PR #45, commit df1dcd5657c0e9e79c109d7020da8a1e2387b85f)
 with v2.2/v2.3 red-team closures (MV22-D7..D12, MV23-D13..D16) into
@@ -12,7 +12,7 @@ with v2.2/v2.3 red-team closures (MV22-D7..D12, MV23-D13..D16) into
 `proofgate/cloudrun_v270_adapter.py` at:
   - POST /v1/audit/meta-v2 (and /v2/audit/meta-v2, /check-meta-v2)
   - POST /v1/audit/meta-v2/sarif (and /v2/audit/meta-v2/sarif, /check-meta-v2/sarif)
-  - POST /v1/audit/meta-v2/benchmark (IS-APARSKA-DB5089 real-corpus + miniF2F-64 benchmark)
+  - POST /v1/audit/meta-v2/benchmark (IS-TASK-DB5089 real-corpus + miniF2F-64 benchmark)
   - GET  /v1/audit/meta-v2/health (and /v2/audit/meta-v2/health, /check-meta-v2/health)
   - GET  /v1/audit/meta-v2/rules (and /v2/audit/meta-v2/rules)
 
@@ -230,7 +230,7 @@ def build_meta_v22_rules_payload() -> Dict[str, Any]:
 
 def build_minif2f_64_benchmark_corpus() -> List[Dict[str, Any]]:
     """
-    IS-APARSKA-DB5089 deterministic 64-case miniF2F Lean 4 benchmark suite:
+    IS-TASK-DB5089 deterministic 64-case miniF2F Lean 4 benchmark suite:
     - 32 faithful miniF2F theorem solutions across 8 mathematical categories
       (mathd_algebra, mathd_numbertheory, amc12, aime, imo, induction, numbertheory_div, algebra_poly)
       with valid `#print axioms` coverage, 0 sorry, 0 custom axioms, 0 native_decide, 0 vacuity.
@@ -416,7 +416,7 @@ def build_minif2f_64_benchmark_corpus() -> List[Dict[str, Any]]:
 
 def run_minif2f_64_empirical_benchmark() -> Dict[str, Any]:
     """
-    Executes the 64-case miniF2F benchmark (32 faithful + 32 sabotaged) under IS-APARSKA-DB5089
+    Executes the 64-case miniF2F benchmark (32 faithful + 32 sabotaged) under IS-TASK-DB5089
     and computes exact TP, TN, FP, FN, FPR, FNR, Precision, Recall, F1, Vendi diversity, and
     microsecond CPU latency distribution (p50, p95, p99, mean).
     """
@@ -541,7 +541,7 @@ def run_meta_v22_corpus_benchmark(
     max_files_per_dir: int = 120,
 ) -> Dict[str, Any]:
     """
-    IS-APARSKA-DB5089 empirical benchmark runner:
+    IS-TASK-DB5089 empirical benchmark runner:
     1) Evaluates real Lean 4 files in `proofgate/formal` (and Erdos/OEIS if mounted) for
        CPU latency (p50/p95/p99/mean in microseconds) and structural gate pass rates.
     2) Evaluates the 64-case balanced miniF2F Lean 4 benchmark (`run_minif2f_64_empirical_benchmark`)
@@ -728,7 +728,7 @@ def run_meta_v22_corpus_benchmark(
     )
     return {
         "status": "ok",
-        "benchmark_id": "IS-APARSKA-DB5089",
+        "benchmark_id": "IS-TASK-DB5089",
         "router_version": ROUTER_VERSION_V22,
         "gate_version": GATE_VERSION,
         "currency": "USD",

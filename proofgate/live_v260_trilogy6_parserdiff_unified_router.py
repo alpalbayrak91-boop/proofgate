@@ -4,7 +4,7 @@
 
 Package: FLEX-202611291416-EEA09B
 Topic: KONU-4-ONCU-ARGE-VITRIN
-Work Items: IS-SEVKIYAT-01-PROOFGATE-V21-ACTION, IS-AGUGILO-417DD3
+Work Items: IS-SEVKIYAT-01-PROOFGATE-V21-ACTION, IS-TASK-417DD3
 Formal Proof: formal/ProofGateLiveV260Trilogy6RouterSoundness.lean (24/24 Pure-Init Lean 4.36.0,
               0 sorryAx, 0 Classical.choice, 0 Quot.sound)
 Policy: KURAL-3 strict compliance — zero ASCII-36 bytes anywhere (USD only).
@@ -76,7 +76,7 @@ ENGINE_NAME_TRILOGY6_V260: str = "ProofGate-Core-v2.1.3-Trilogy6-ParserDiff-Dyad
 ENGINE_VERSION_TRILOGY6_V260: str = "2.1.3"
 PACKAGE_CODE_V260: str = "FLEX-202611291416-EEA09B"
 WORK_ITEM_ID_V260: str = "IS-SEVKIYAT-01-PROOFGATE-V21-ACTION"
-ORIGIN_WORK_ITEM_V260: str = "IS-AGUGILO-417DD3"
+ORIGIN_WORK_ITEM_V260: str = "IS-TASK-417DD3"
 OPERATOR_ID_V260: str = "OP-K4-PGLIVE-V260-TRILOGY6-PARSERDIFF-DYADICSYBIL-6RING-20261130"
 FORMAL_LEAN_PROOF_V260: str = "formal/ProofGateLiveV260Trilogy6RouterSoundness.lean"
 SAFE_FALLBACK_URI_V260: str = "formal/ProofGateCoreV21Trilogy6Soundness.lean"

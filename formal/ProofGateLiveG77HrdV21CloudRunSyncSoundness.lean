@@ -8,7 +8,7 @@
     4. Cross-Finding Bridge (BLG-BF595DAC): Alpess Continuous Veron Tariff No-Cliff & Subadditivity
     5. Unified 6-Ring Supermodular Cloud Run Sync Readiness Gate
 
-  Package: SAAT-fsporkulubu9-202611290335 | KONU-4-ONCU-ARGE-VITRIN
+  Package: SAAT-workerh-202611290335 | KONU-4-ONCU-ARGE-VITRIN
   Compliance: Pure Lean 4 Init (zero external imports), zero unproved axioms, 0 ASCII-36 bytes (USD only).
 -/
 

@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: MIT
 /-!
 # Dosya: github/proofgate/formal/ProofGateInventaJevrsiAutoqsV2Soundness.lean
-# Paket: SAAT-fsporkulubu9-202611272150 | Konu: KONU-4-ONCU-ARGE-VITRIN
-# Is ID: IS-AFSPORK-A4EA21
+# Paket: SAAT-workerh-202611272150 | Konu: KONU-4-ONCU-ARGE-VITRIN
+# Is ID: IS-TASK-A4EA21
 # Uyumluluk: Saf Init Lean 4.36.0 (--trust=0, -DwarningAsError=true, 0 import, 0 sorry, 0 ozel aksiyom, 0 chr(36)).
 # Para Birimi: Yalniz USD (KURAL-3).
 -/

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Unit tests for Alpess VAIEG + Zenodo 20109048 4D Che-VCG + Multimodal Law-as-Math (faruki985310)."""
+"""Unit tests for Alpess VAIEG + Zenodo 20109048 4D Che-VCG + Multimodal Law-as-Math (worker-g)."""
 
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ for candidate in (ROOT, ROOT / "alpess"):
         sys.path.insert(0, str(candidate))
 
 try:
-    from alpess import vaieg_zenodo20109048_che_vcg_multimodal_faruki_e8cd36 as mod
+    from alpess import vaieg_zenodo20109048_che_vcg_multimodal_task_e8cd36 as mod
 except ImportError:
-    import vaieg_zenodo20109048_che_vcg_multimodal_faruki_e8cd36 as mod  # type: ignore[no-redef]
+    import vaieg_zenodo20109048_che_vcg_multimodal_task_e8cd36 as mod  # type: ignore[no-redef]
 
 
 class TestVaiegZenodo20109048CheVcgMultimodal(unittest.TestCase):

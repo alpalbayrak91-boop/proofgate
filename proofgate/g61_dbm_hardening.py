@@ -9,7 +9,7 @@ Kernel + Yu et al. (2026) GapScore + Ma et al. (2026) Schur-Lev Selector,
 SARIF v2.1.0 Exporter, and Zero-Dunder Supermodular Gate.
 
 Closes all 5 constructively refuted ProofGate G6.0 defect classes (G60-D1..D5)
-from selmanbey72 Madde #3 (id e7726c6a815f33a7), plus residual gaps in earlier
+from worker-r Madde #3 (id e7726c6a815f33a7), plus residual gaps in earlier
 G6.1 prototypes:
   - G60-D1: Attribute-prefix-aware (@[simp], @[inline, reducible]) and `abbrev`
             declaration splitting; 4-layer De Bruijn lexical shadowing eviction

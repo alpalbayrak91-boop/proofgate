@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """ProofGate G91 ASGI 3.0 + FastAPI + OASIS SARIF v2.1.0 Router & CLI.
 
-Package   : KOTA-K4-fsporkulub-202611300450
+Package   : KOTA-K4-workerh-202611300450
 Work Item : IS-K4-PGLIVE-V270-G91-SARIF-CI-20261130
 Topic     : KONU-4-ONCU-ARGE-VITRIN
 Compliance: Pure Python 3.11+ stdlib (optional FastAPI hook), zero ASCII-36 bytes (USD only).

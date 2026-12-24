@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """ProxyShift-SLOT v1.0: Sparse Lifted Optimal Transport (SinkSLOT) Transfer-Rank & Monitor-Evasion Auditor.
 
-Interdisciplinary synthesis for KONU-12-NE-YAPABILIRIZ & KONU-4-ONCU-ARGE-VITRIN (IS-AMULAYI-B8B21D):
+Interdisciplinary synthesis for KONU-12-NE-YAPABILIRIZ & KONU-4-ONCU-ARGE-VITRIN (IS-TASK-B8B21D):
   1. arXiv:2611.34934v1 (Griffin, Abate, Gal et al., 25 Nov 2026) — Attack Policy Selection can Mislead Monitor Evaluators
   2. arXiv:2611.34894v1 (Peng, Freeman, Feng et al., 25 Nov 2026) — What a Drop Reveals (PhysReader Sim-to-Real Inversion)
   3. arXiv:2608.28262v1 (28 Aug 2026) — SinkSLOT: Sinkhorn via Sparse Lifted Optimal Transport O(L*N)

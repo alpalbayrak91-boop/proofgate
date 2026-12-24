@@ -4,7 +4,6 @@
 
 Package: HIBRIT-KESIF-202612040735-E8CD36
 Topic: KONU-8-ALPESS-PLATFORM
-Account: faruki985310
 Currency policy: strictly USD and integer USD cents (zero forbidden currency symbols).
 """
 
@@ -1042,7 +1041,7 @@ def run_1000_iteration_benchmark(
         "package_code": "HIBRIT-KESIF-202612040735-E8CD36",
         "is_id": "IS-K8-VAIEG-ZENODO20109048-CHE4D-MULTIMODAL-E8CD36",
         "topic": "KONU-8-ALPESS-PLATFORM",
-        "account": "faruki985310",
+        "account": "worker-g",
         "zenodo_20109048_ed25519_edge_guard": {
             "doi": ZENODO_20109048_RECORD["doi"],
             "record_url": ZENODO_20109048_RECORD["record_url"],

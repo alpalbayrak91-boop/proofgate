@@ -6,7 +6,6 @@ ProofGate trust=0 + OMEGA-LEAN Z-Eulerian Hierarchy + RFC 8032 Ed25519 Artifact.
 
 Package: HIBRIT-KESIF-202611301335-FB72E1
 Topic:   KONU-8-ALPESS-PLATFORM
-Account: faruki985310
 
 Monetary unit: integer USD cents / 1/50-cent basis shares and explicit 'USD' only (zero ASCII 36).
 """
@@ -559,7 +558,7 @@ def build_signed_proof_artifact(repo_root: pathlib.Path = REPO_ROOT) -> Dict[str
         "schema": "alplab.proofgate.ed25519.bailey_cavallo.v1",
         "package_code": "HIBRIT-KESIF-202611301335-FB72E1",
         "topic_id": "KONU-8-ALPESS-PLATFORM",
-        "account": "faruki985310",
+        "account": "worker-g",
         "runtime_cost_usd": "0.00 USD",
         "signature_algorithm": "RFC8032-Ed25519",
         "canonicalization": "RFC8785-JCS",

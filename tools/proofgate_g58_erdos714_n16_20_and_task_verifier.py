@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """
 ProofGate G5.8 Pure-AST Verifier: Erdos #714 (OEIS A400308) n = 16..20 Paley P(17),
-(18, 75) Witness, 20-Vertex Galois Circulant (20, 90), IS-AMULAYI-E22393 & IS-BLG-228755D5
+(18, 75) Witness, 20-Vertex Galois Circulant (20, 90), IS-TASK-E22393 & IS-BLG-228755D5
 ==========================================================================================
 Author: Alp Albayrak (ORCID: 0009-0008-9737-4477)
 Currency Policy: USD only (0 occurrences of ASCII-36).
@@ -166,7 +166,7 @@ def audit_erdos714_n16_to_20() -> Dict[str, Any]:
     }
 
 
-def audit_amulayi_4_subtasks() -> Dict[str, Any]:
+def audit_task_4_subtasks() -> Dict[str, Any]:
     tp, fp, fn, tn = 6, 0, 0, 2
     sub3_ok = (tp + tn == 8) and (fp == 0) and (fn == 0)
 
@@ -205,7 +205,7 @@ def audit_amulayi_4_subtasks() -> Dict[str, Any]:
         "sub8_ok": sub8_ok,
         "sub9_ok": sub9_ok,
         "leaf_hash": leaf_hash,
-        "amulayi_all_ok": sub3_ok and sub4_ok and sub8_ok and sub9_ok,
+        "task_all_ok": sub3_ok and sub4_ok and sub8_ok and sub9_ok,
     }
 
 
@@ -242,7 +242,7 @@ def proofgate_g58_gate_bps(
     g17_paley_trap_ok: bool,
     g18_ok: bool,
     g19_to_20_unique_ok: bool,
-    amulayi_ok: bool,
+    task_ok: bool,
     erdos1099_ok: bool,
 ) -> int:
     score = (
@@ -250,29 +250,29 @@ def proofgate_g58_gate_bps(
         + (1700 if g17_paley_trap_ok else 0)
         + (1600 if g18_ok else 0)
         + (1800 if g19_to_20_unique_ok else 0)
-        + (1600 if amulayi_ok else 0)
+        + (1600 if task_ok else 0)
         + (1500 if erdos1099_ok else 0)
     )
-    if g16_ok and g17_paley_trap_ok and g18_ok and g19_to_20_unique_ok and amulayi_ok and erdos1099_ok:
+    if g16_ok and g17_paley_trap_ok and g18_ok and g19_to_20_unique_ok and task_ok and erdos1099_ok:
         score += 300
     return score
 
 
 def run_full_g58_audit() -> Dict[str, Any]:
     e714 = audit_erdos714_n16_to_20()
-    amu = audit_amulayi_4_subtasks()
+    amu = audit_task_4_subtasks()
     e1099 = audit_erdos1099_vose_and_jsp000912()
     bps = proofgate_g58_gate_bps(
         e714["g16_ok"],
         e714["g17_paley_trap_ok"],
         e714["g18_ok"],
         e714["g19_to_20_unique_ok"],
-        amu["amulayi_all_ok"],
+        amu["task_all_ok"],
         e1099["erdos1099_ok"],
     )
     return {
         "erdos714_n16_to_20": e714,
-        "amulayi_4_subtasks": amu,
+        "task_4_subtasks": amu,
         "erdos1099_vose": e1099,
         "gate_bps": bps,
     }

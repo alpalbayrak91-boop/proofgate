@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """
 tools/proofgate_meta_auditor_v2_minif2f_benchmark.py
-Work Item: IS-APARSKA-DB5089 / EYLEM-18777-12010150 (KONU-4-ONCU-ARGE-VITRIN / ProofGate)
+Work Item: IS-TASK-DB5089 / EYLEM-18777-12010150 (KONU-4-ONCU-ARGE-VITRIN / ProofGate)
 
 Reproducible CPU overhead (uninstrumented wall/CPU time), memory overhead
 (isolated tracemalloc + ru_maxrss pass), and error-rate benchmark for
@@ -343,7 +343,7 @@ def run_benchmark(
 
     result: Dict[str, Any] = {
         "schema_version": "proofgate.meta_auditor_v2.minif2f_benchmark.v1",
-        "work_item": "IS-APARSKA-DB5089",
+        "work_item": "IS-TASK-DB5089",
         "package_id": "EYLEM-18777-12010150",
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "auditor": {

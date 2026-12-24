@@ -22,7 +22,7 @@ class TestMetaAuditorV2MiniF2FBenchmark(unittest.TestCase):
         data = json.loads(raw)
 
         self.assertEqual(data["schema_version"], "proofgate.meta_auditor_v2.minif2f_benchmark.v1")
-        self.assertEqual(data["work_item"], "IS-APARSKA-DB5089")
+        self.assertEqual(data["work_item"], "IS-TASK-DB5089")
         self.assertEqual(data["package_id"], "EYLEM-18777-12010150")
         self.assertTrue(data["auditor"]["differential_64_parity"])
         self.assertEqual(data["auditor"]["clopper_pearson_first_passing_n"], 59)

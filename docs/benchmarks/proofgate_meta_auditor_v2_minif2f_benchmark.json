@@ -1,11 +1,11 @@
 {
   "schema_version": "proofgate.meta_auditor_v2.minif2f_benchmark.v1",
-  "work_item": "IS-APARSKA-DB5089",
+  "work_item": "IS-TASK-DB5089",
   "package_id": "EYLEM-18777-12010150",
   "generated_at_utc": "2026-12-04T14:30:51Z",
   "auditor": {
     "module": "tools/proofgate_meta_auditor_v2.py",
-    "sha256": "c06472c328574c2af1ac344962657e9ec42989deceb012d26dcb9449c85b9874",
+    "sha256": "3bc26109e6723cad114fdcaddd8c1f285dd70f7e14bbf916b9ade4b5fe534b27",
     "differential_64_parity": true,
     "differential_64_sum_bitmasks": 1950,
     "differential_64_sum_scores": -1629000,

@@ -196,7 +196,7 @@ class TestRepoReuseV23HardeningAndQVS(unittest.TestCase):
 
     def test_feat_branch_slug_and_lean436_v23_10000bps_kernel_replay(self) -> None:
         slug_res = validate_unique_feat_branch_slug(
-            "feat/SAAT-fsporkulubu9-202611290450-reporeuse-v23-hardened-qvs"
+            "feat/SAAT-workerh-202611290450-reporeuse-v23-hardened-qvs"
         )
         self.assertEqual(slug_res["verdict"], "ACCEPT")
         lean_file = REPO_ROOT / "formal" / "ProofGateRepoReuseCliSarifV23Soundness.lean"

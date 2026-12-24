@@ -5,7 +5,7 @@
 Depictive-vs-Propositional AST Taint Auditor, Lineage Residual-IaI Synthesizer,
 and ProofGate-Live Cloud Run /v2/audit/briar-rts SARIF v2.1.0 Router.
 
-Package   : KOTA-K4-keremp309-202611290450 | Topic: KONU-4-ONCU-ARGE-VITRIN
+Package   : KOTA-K4-workerk-202611290450 | Topic: KONU-4-ONCU-ARGE-VITRIN
 Work Item : IS-K4-G84-BRIAR-DEPICTIVE-CLOUDRUN-V84-20261129
 Cross-Refs: BLG-BF595DAC, BLG-DC5842AF, BLG-D4A9869E, BLG-81F11F44
 Grounded in:
@@ -39,7 +39,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, 
 from urllib.parse import parse_qs, urlparse
 
 ENGINE_VERSION_G84 = "8.4.0"
-PACKAGE_CODE_G84 = "KOTA-K4-keremp309-202611290450"
+PACKAGE_CODE_G84 = "KOTA-K4-workerk-202611290450"
 WORK_ITEM_ID_G84 = "IS-K4-G84-BRIAR-DEPICTIVE-CLOUDRUN-V84-20261129"
 CLOSED_DEADEND_G84 = "DEADEND-K4-PG80-NANPASS-UNOBSEDGE-CHAINRUM-ANTIPODAL-BOOLOBS-20261129"
 OPERATOR_ID_G84 = "OP-K4-G84-BRIAR-DEPICTIVE-CLOUDRUN-6RING-GATE-20261129"

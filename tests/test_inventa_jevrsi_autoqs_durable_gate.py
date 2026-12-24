@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Unit and regression tests for ProofGate Harness-RPC-Durable v2.1 (IS-AFSPORK-A4EA21)."""
+"""Unit and regression tests for ProofGate Harness-RPC-Durable v2.1 (IS-TASK-A4EA21)."""
 from __future__ import annotations
 
 import io

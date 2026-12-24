@@ -22,7 +22,7 @@ Security & Fail-Closed Guarantees:
   - Domain-separated RFC 6962 SHA-256 Merkle certificate (0x00 leaf, 0x01 node).
   - Zero external runtime deps for HTTP/ASGI; lazy FastAPI APIRouter factory.
 
-Work Item : IS-AKEREMP-A53BDF
+Work Item : IS-TASK-A53BDF
 Topic     : KONU-4-ONCU-ARGE-VITRIN
 """
 from __future__ import annotations
@@ -43,7 +43,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 ROUTER_NAME_G82 = "ProofGate-Live-G82-Spectrum-Gacha-Router"
 ROUTER_VERSION_G82 = "1.1.0"
-WORK_ITEM_ID_G82 = "IS-AKEREMP-A53BDF"
+WORK_ITEM_ID_G82 = "IS-TASK-A53BDF"
 TOPIC_ID_G82 = "KONU-4-ONCU-ARGE-VITRIN"
 G82_BASE_PATH = "/audit/g82"
 MAX_HTTP_BODY_BYTES_G82 = 262_144  # 256 KiB fail-closed cap

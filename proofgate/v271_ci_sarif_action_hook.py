@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """ProofGate-Live v2.7.1 Unified CI Regression, Action Runner & Strict OASIS SARIF v2.1.0 Hook.
 
-Package: SAAT-fsporkulubu9-202611300520
+Package: SAAT-workerh-202611300520
 Work Item: IS-K4-PGLIVE-V271-CI-SARIF-ACTION-HOOK-20261130
 Closes:
   - PG-CI-V271-D1: Optional dollar-schema key in funding.json causing KURAL-3 chr(36)=1 CI failure.

@@ -2,7 +2,7 @@
 SPDX-FileCopyrightText: 2026 Mehmet Alp Albayrak & AlpLab Bulut v15 Research
 SPDX-License-Identifier: MIT
 Module: ProofGateTvgV33WlEqNormQvsSoundness
-Package: KOTA-K4-fsporkulub-202611281350 (IS-K4-PG-TVGV33-WLEQNORM-QVS-CLI-20261128)
+Package: KOTA-K4-workerh-202611281350 (IS-K4-PG-TVGV33-WLEQNORM-QVS-CLI-20261128)
 Toolchain: Pure-Init Lean 4.36.0 (--trust=0 -DwarningAsError=true, 0 sorryAx, 0 chr36, USD only)
 -/
 

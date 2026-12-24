@@ -144,7 +144,7 @@ try:
 except Exception:
     _TOPIC_GUARD = None
 
-# hortazork 2026-12-04: EYLEM-82-11302350 — ProofGate v12.1 SpacedInterp/InChain/StrictOrder/ZeroCtor/Escape/FailClosed-Sealer Gate (replaces v12.0)
+# 2026-12-04: EYLEM-82-11302350 — ProofGate v12.1 SpacedInterp/InChain/StrictOrder/ZeroCtor/Escape/FailClosed-Sealer Gate (replaces v12.0)
 try:
     import proofgate_v121_spacedinterp_inchain_forall_order_voidind_sealer_gate as _V121_GATE  # type: ignore[import-not-found]
 except Exception:
@@ -154,7 +154,7 @@ except Exception:
         _V121_GATE = None
 _V120_GATE = _V121_GATE
 
-# gugilokan7 2026-12-01: IS-AGUGILO-8445DB — ProofGate INV-10 v8.0.0 Hardened Auditor MCP & CI Integration
+# 2026-12-01: IS-TASK-8445DB — ProofGate INV-10 v8.0.0 Hardened Auditor MCP & CI Integration
 try:
     import proofgate_inv10_v8_hardened_auditor as _INV10_V8  # type: ignore[import-not-found]
 except Exception:
@@ -163,19 +163,19 @@ except Exception:
     except Exception:
         _INV10_V8 = None
 
-# mahokardas1 2026-11-30: IS-AGUGILO-4D0B4F — ProofGate v12.7 ArrowAlias/IndCtor/PrefixLogic/DiffDBM/RootExt/ParamLemma + SARIF v2.1.0
+# 2026-11-30: IS-TASK-4D0B4F — ProofGate v12.7 ArrowAlias/IndCtor/PrefixLogic/DiffDBM/RootExt/ParamLemma + SARIF v2.1.0
 try:
     import proofgate_v127_arrowalias_indctor_prefixlogic_diffdbm_rootext_paramlemma_gate as _V127_GATE  # type: ignore[import-not-found]
 except Exception:
     _V127_GATE = None
 
-# keremp309 2026-11-29: IS-AGUGILO-721154 — ProofGate v13.0 LocalInst/RecVoid/ArrowBEq/Multimod/CharLex + SARIF v2.1.0
+# 2026-11-29: IS-TASK-721154 — ProofGate v13.0 LocalInst/RecVoid/ArrowBEq/Multimod/CharLex + SARIF v2.1.0
 try:
     import proofgate_v130_localinst_recvoid_arrowbeq_multimod_charlex_gate as _V130_GATE  # type: ignore[import-not-found]
 except Exception:
     _V130_GATE = None
 
-# hortazork/alchengtang7 2026-11-29: IS-AHORTAZ-0112E5 / IS-K10-SAKAGUCHI-LEAN-01 — 2-round Sakaguchi-Kuramoto phase-drift guard
+# 2026-11-29: IS-TASK-0112E5 / IS-K10-SAKAGUCHI-LEAN-01 — 2-round Sakaguchi-Kuramoto phase-drift guard
 try:
     import konu10_kuramoto_sakaguchi_consensus_lab as _SAKAGUCHI_GUARD  # type: ignore[import-not-found]
 except Exception:
@@ -2440,7 +2440,7 @@ def evaluate_pitstop_handoff(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def evaluate_sakaguchi_drift_guard(params: dict[str, Any]) -> dict[str, Any]:
-    """IS-AHORTAZ-0112E5 / IS-K10-SAKAGUCHI-LEAN-01: Two-round Sakaguchi-Kuramoto frustrated phase-drift guard."""
+    """IS-TASK-0112E5 / IS-K10-SAKAGUCHI-LEAN-01: Two-round Sakaguchi-Kuramoto frustrated phase-drift guard."""
     if _SAKAGUCHI_GUARD is None:
         return {
             "verdict": "invalidDomain",
@@ -2622,7 +2622,7 @@ def preflight_live_mcp_call(params: dict[str, Any]) -> dict[str, Any]:
 
 def replay_live_audit_distribution(
     aggregate_rows: Sequence[dict[str, Any]],
-    owner_account: str = "alchengtang7@gmail.com",
+    owner_account: str = "owner@example.org",
 ) -> dict[str, Any]:
     if _GUARD_V210 is not None:
         return _GUARD_V210.replay_live_audit_distribution(aggregate_rows, owner_account=owner_account)
@@ -3766,7 +3766,7 @@ def dispatch_proofgate_oku(
     if islem == "replay_live_audit_distribution":
         return replay_live_audit_distribution(
             list(params.get("aggregate_rows", [])),
-            owner_account=str(params.get("owner_account", "alchengtang7@gmail.com")),
+            owner_account=str(params.get("owner_account", "owner@example.org")),
         )
     if islem == "v29_parity_score":
         s_val = _require_strict_int(
@@ -4194,28 +4194,28 @@ def run_self_test() -> dict[str, Any]:
     pf_cte = dispatch_proofgate_oku("preflight_live_mcp_call", {
         "gate_name": "alplab_oku_kapi", "inner_tool": "postgres_sql",
         "current_token": 10, "candidate_token": 10,
-        "owner_account": "alchengtang7@gmail.com", "caller_account": "alchengtang7@gmail.com",
+        "owner_account": "owner@example.org", "caller_account": "owner@example.org",
         "cdp_rss_mb": 1990, "sql_query": "WITH d AS (DELETE FROM alplab_episodes RETURNING id) SELECT * FROM d",
     })
     assert not pf_cte["allowed"] and pf_cte["reason_code"] == "DENY_SQL_WRITABLE_CTE_OR_DML" and pf_cte["pitstop_required"] is False
     pf_dosya = dispatch_proofgate_oku("preflight_live_mcp_call", {
         "gate_name": "alplab_oku_kapi", "inner_tool": "dosya_oku",
         "current_token": 10, "candidate_token": 10,
-        "owner_account": "alchengtang7@gmail.com", "caller_account": "alchengtang7@gmail.com",
+        "owner_account": "owner@example.org", "caller_account": "owner@example.org",
         "cdp_rss_mb": 1990, "target_path": "tools/proofgate_mcp_server.py",
     })
     assert not pf_dosya["allowed"] and pf_dosya["reason_code"] == "DENY_WORKSPACE_PATH_ON_DOSYA_OKU" and pf_dosya["pitstop_required"] is False
     pf_dk = dispatch_proofgate_oku("preflight_live_mcp_call", {
         "gate_name": "alplab_oku_kapi", "inner_tool": "postgres_sql",
         "current_token": 10, "candidate_token": 10,
-        "owner_account": "alchengtang7@gmail.com", "caller_account": "alchengtang7@gmail.com",
+        "owner_account": "owner@example.org", "caller_account": "owner@example.org",
         "cdp_rss_mb": 1990, "sql_query": "SELECT ozet, baslik FROM alplab_denetim_kanitlari LIMIT 5",
     })
     assert not pf_dk["allowed"] and pf_dk["reason_code"] == "DENY_SQL_SCHEMA_DRIFT_DENETIM_KANITLARI" and pf_dk["pitstop_required"] is False
     pf_wt = dispatch_proofgate_oku("preflight_live_mcp_call", {
         "gate_name": "alplab_yaz_kapi", "inner_tool": "hesap_tur_teslim_et",
         "current_token": 10, "candidate_token": 10,
-        "owner_account": "alchengtang7@gmail.com", "caller_account": "alchengtang7@gmail.com",
+        "owner_account": "owner@example.org", "caller_account": "owner@example.org",
         "cdp_rss_mb": 1990, "raw_json_payload": json.dumps({"uyandir_hedef": "host_lean_verifier", "ozet": "KONU-4 test"}),
     })
     assert not pf_wt["allowed"] and pf_wt["reason_code"] == "DENY_INVALID_WAKEUP_TARGET" and pf_wt["pitstop_required"] is False

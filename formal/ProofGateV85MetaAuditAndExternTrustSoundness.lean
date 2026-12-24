@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 AlpLab Research
 -- SPDX-License-Identifier: MIT
 -- ProofGate v8.5 Unified MetaM + Conjunctive/Negation/Arithmetic Constraint + INV-10b Extern/ImplementedBy Soundness
--- Paket: KOTA-K3-parska97-202611281450 (KONU-3-LEAN4-META-DENETIM)
+-- Paket: KOTA-K3-workerq-202611281450 (KONU-3-LEAN4-META-DENETIM)
 -- Refs: BLG-81F11F44, BLG-D4A9869E, BLG-2FF06701, ProofGateV84UnifiedMetaInv10FreshSoundness.lean
 -- Pure Lean 4 Core + Meta (0 Mathlib, 0 sorry, warningAsError=true, KURAL-3 chr(36)=0).
 

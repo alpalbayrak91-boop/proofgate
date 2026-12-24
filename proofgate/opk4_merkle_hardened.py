@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """OP-K4 Hardened Odd-Batch Merkle & Ed25519 Subgroup-R Verifier (V73).
 
-Addresses selmanbey72 kapanis hasadi Madde #4 (id 834e28cdb6a518f3):
+Addresses worker-r kapanis hasadi Madde #4 (id 834e28cdb6a518f3):
   1. Reproduces and closes the legacy odd-batch two-signature s-cancellation
      forgery (missing s_i / full-transcript Fiat-Shamir binding).
   2. Reproduces and closes the paired R_i' = [r_i]B + T_2 torsion cancellation
