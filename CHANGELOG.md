@@ -2,6 +2,16 @@
 
 All notable changes to ProofGate are documented in this file.
 
+## [2.10.1] - 2026-12-24
+
+### Added
+- **CLI `-V` / `--version` Flag (PR #157):** Adds standard top-level `proofgate --version` / `-V` reporting `proofgate 2.10.1` dynamically from `proofgate.__version__`.
+
+### Fixed
+- **Honest Static Evidence Labels Across `check-lean-v3` & `check_lean_source()` (PR #156):** Aligns `check-lean-v3` and library `check_lean_source()` static-only passes with `STATIC_ACCEPT_NOT_COMPILED` / `evidence_level: "STATIC_ONLY"` and uses dynamic CLI version in parser description.
+- **First-Run UX, Dynamic `--self-test` Version & `check-kernel` Warning (PR #157):** Fixes hardcoded `"2.1.0"` in `--self-test`, emits an actionable `stderr` warning when `check-kernel --receipt-out` writes a `SKIPPED_NO_TOOLCHAIN` receipt without Lean 4, updates `README.md` quickstarts with copy-pasteable `Proof.lean`, `--require-toolchain`, and `oeis_local.json` setup, and fixes `tests/test_docs_and_hygiene.py` to match `docs/index.html` dynamically against `proofgate.__version__`.
+- **GitHub Pages Version Alignment (`312f9c7`):** Updates `docs/index.html` version headers to match the current release.
+
 ## [2.10.0] - 2026-12-23
 
 ### Added
