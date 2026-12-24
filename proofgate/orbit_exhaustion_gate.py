@@ -40,6 +40,27 @@ TRUST_BOUNDARY_NOTE: str = (
     "scope remains open."
 )
 
+ALLOWED_TRUST_BOUNDARY_KEYS: Set[str] = {
+    "drat_lrat_proves_cnf_unsat_only",
+    "semantic_encoding_verified",
+    "scope_note",
+}
+ALLOWED_CERT_KEYS: Set[str] = {
+    "format",
+    "cnf_sha256",
+    "proof_sha256",
+    "verifier_cmd",
+    "certificate_scope",
+    "lrat_sha256",
+    "problem_status",
+    "certified_leaves",
+    "bnb_only_leaves",
+    "total_canonical_leaves",
+}
+ALLOWED_DRAT_VERIFIERS: Tuple[str, ...] = ("drat-trim", "drat-trim -L")
+ALLOWED_LRAT_VERIFIERS: Tuple[str, ...] = ("lrat-check", "cake_lpr")
+ALLOWED_CERT_SCOPES: Tuple[str, ...] = ("exhaustive_missing_orbit", "per_leaf_partial")
+
 
 def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -98,6 +119,21 @@ def validate_receipt_schema(receipt: Any) -> List[str]:
     if receipt.get("qed_accept_allowed") is not False:
         errs.append("EPISTEMIC_VIOLATION_QED_ACCEPT_ALLOWED")
 
+    tb = receipt.get("trust_boundary")
+    if tb is not None:
+        if not isinstance(tb, Mapping):
+            errs.append("TRUST_BOUNDARY_NOT_MAPPING")
+        else:
+            unknown_tb = sorted(set(tb.keys()) - ALLOWED_TRUST_BOUNDARY_KEYS)
+            if unknown_tb:
+                errs.append(f"UNKNOWN_TRUST_BOUNDARY_KEYS:{','.join(unknown_tb)}")
+            if tb.get("drat_lrat_proves_cnf_unsat_only") is not True:
+                errs.append("INVALID_TRUST_BOUNDARY_UNSAT_ONLY_FLAG")
+            if not isinstance(tb.get("semantic_encoding_verified"), bool):
+                errs.append("INVALID_TRUST_BOUNDARY_SEMANTIC_FLAG")
+            if not isinstance(tb.get("scope_note"), str) or not tb.get("scope_note"):
+                errs.append("INVALID_TRUST_BOUNDARY_SCOPE_NOTE")
+
     ds = receipt.get("domain_spec")
     if not isinstance(ds, Mapping) or ds.get("kind") != "finite_orbit_exhaustion":
         errs.append("INVALID_DOMAIN_KIND")
@@ -129,20 +165,55 @@ def validate_receipt_schema(receipt: Any) -> List[str]:
         if not isinstance(cert, Mapping):
             errs.append("CERT_NOT_MAPPING")
         else:
-            if cert.get("format") not in ("drat", "lrat"):
-                errs.append(f"UNSUPPORTED_CERT_FORMAT:{cert.get('format')}")
+            unknown_keys = sorted(set(cert.keys()) - ALLOWED_CERT_KEYS)
+            if unknown_keys:
+                errs.append(f"UNKNOWN_CERT_KEYS:{','.join(unknown_keys)}")
+            fmt = cert.get("format")
+            if fmt not in ("drat", "lrat"):
+                errs.append(f"UNSUPPORTED_CERT_FORMAT:{fmt}")
             if not is_sha256_hex(cert.get("cnf_sha256")):
                 errs.append("INVALID_CNF_SHA256")
             if not is_sha256_hex(cert.get("proof_sha256")):
                 errs.append("INVALID_PROOF_SHA256")
-            if cert.get("verifier_cmd") != "drat-trim -L":
-                errs.append(f"INVALID_VERIFIER_CMD:{cert.get('verifier_cmd')}")
+            vcmd = cert.get("verifier_cmd")
+            if fmt == "drat":
+                if vcmd not in ALLOWED_DRAT_VERIFIERS:
+                    errs.append(f"INCOMPATIBLE_VERIFIER_CMD_FOR_DRAT:{vcmd}")
+            elif fmt == "lrat":
+                if vcmd not in ALLOWED_LRAT_VERIFIERS:
+                    errs.append(f"INCOMPATIBLE_VERIFIER_CMD_FOR_LRAT:{vcmd}")
+            else:
+                if vcmd not in ALLOWED_DRAT_VERIFIERS + ALLOWED_LRAT_VERIFIERS:
+                    errs.append(f"INVALID_VERIFIER_CMD:{vcmd}")
+            cscope = cert.get("certificate_scope")
+            if not isinstance(cscope, str) or not cscope:
+                errs.append("MISSING_CERTIFICATE_SCOPE")
+            elif cscope not in ALLOWED_CERT_SCOPES:
+                errs.append(f"INVALID_CERTIFICATE_SCOPE:{cscope}")
+            elif ds.get("coverage_mode") == "exhaustive" and cscope != "exhaustive_missing_orbit":
+                errs.append(f"PARTIAL_CERTIFICATE_SCOPE_FOR_EXHAUSTIVE:{cscope}")
+            if "lrat_sha256" in cert and not is_sha256_hex(cert.get("lrat_sha256")):
+                errs.append("INVALID_LRAT_SHA256")
+            for opt_int in ("certified_leaves", "bnb_only_leaves"):
+                if opt_int in cert:
+                    iv = cert.get(opt_int)
+                    if not isinstance(iv, int) or isinstance(iv, bool) or iv < 0:
+                        errs.append(f"INVALID_{opt_int.upper()}:{iv}")
+            if "total_canonical_leaves" in cert:
+                tv = cert.get("total_canonical_leaves")
+                if not isinstance(tv, int) or isinstance(tv, bool) or tv < 1:
+                    errs.append(f"INVALID_TOTAL_CANONICAL_LEAVES:{tv}")
+            if "problem_status" in cert:
+                ps = cert.get("problem_status")
+                if not isinstance(ps, str) or not ps:
+                    errs.append("INVALID_PROBLEM_STATUS")
     return errs
 
 
 def verify_drat_lrat_completeness_certificate(
     cert: Mapping[str, Any],
     *,
+    coverage_mode: str = "exhaustive",
     seen_reps: Set[int],
     expand_orbits_fn: Optional[Callable[[Sequence[int]], List[int]]] = None,
     build_missing_orbit_cnf_fn: Optional[Callable[[Sequence[int]], Mapping[str, Any]]] = None,
@@ -158,11 +229,35 @@ def verify_drat_lrat_completeness_certificate(
     """Concrete DRAT/LRAT completeness certificate verifier (domain-agnostic)."""
     meta: Dict[str, Any] = {
         "drat_trim_live": False,
+        "subprocess_called": False,
         "semantic_encoding_verified": False,
         "trust_boundary": TRUST_BOUNDARY_NOTE,
     }
     if not isinstance(cert, Mapping):
         return "REJECTED", "CERT_NOT_MAPPING", meta
+
+    unknown_keys = sorted(set(cert.keys()) - ALLOWED_CERT_KEYS)
+    if unknown_keys:
+        return "REJECTED", f"UNKNOWN_CERT_KEYS:{','.join(unknown_keys)}", meta
+
+    # Fail-closed scope guard BEFORE subprocess spawn (no default to exhaustive)
+    cert_scope = cert.get("certificate_scope")
+    if not isinstance(cert_scope, str) or not cert_scope:
+        return (
+            "REJECTED",
+            "MISSING_CERTIFICATE_SCOPE_FOR_EXHAUSTIVE" if coverage_mode == "exhaustive" else "MISSING_CERTIFICATE_SCOPE",
+            meta,
+        )
+    if cert_scope not in ALLOWED_CERT_SCOPES:
+        return "REJECTED", f"INVALID_CERTIFICATE_SCOPE:{cert_scope}", meta
+    if coverage_mode == "exhaustive":
+        if cert_scope != "exhaustive_missing_orbit":
+            return "REJECTED", f"PARTIAL_CERTIFICATE_SCOPE_FOR_EXHAUSTIVE:{cert_scope}", meta
+        if cert.get("problem_status") == "BNB_COMPLETE_PARTIAL_LRAT":
+            return "REJECTED", "PARTIAL_PROBLEM_STATUS_FOR_EXHAUSTIVE:BNB_COMPLETE_PARTIAL_LRAT", meta
+        bnb_only = cert.get("bnb_only_leaves")
+        if isinstance(bnb_only, int) and not isinstance(bnb_only, bool) and bnb_only > 0:
+            return "REJECTED", f"UNCERTIFIED_BNB_LEAVES_PRESENT:{bnb_only}", meta
 
     fmt = cert.get("format")
     if fmt not in ("lrat", "drat"):
@@ -175,8 +270,14 @@ def verify_drat_lrat_completeness_certificate(
         return "REJECTED", "INVALID_CNF_SHA256", meta
     if not is_sha256_hex(proof_sha):
         return "REJECTED", "INVALID_PROOF_SHA256", meta
-    if verifier_cmd != "drat-trim -L":
-        return "REJECTED", f"INVALID_VERIFIER_CMD:{verifier_cmd}", meta
+
+    # Strict format <-> verifier_cmd split BEFORE subprocess spawn
+    if fmt == "drat":
+        if verifier_cmd not in ALLOWED_DRAT_VERIFIERS:
+            return "REJECTED", f"INCOMPATIBLE_VERIFIER_CMD_FOR_DRAT:{verifier_cmd}", meta
+    else:
+        if verifier_cmd not in ALLOWED_LRAT_VERIFIERS:
+            return "REJECTED", f"INCOMPATIBLE_VERIFIER_CMD_FOR_LRAT:{verifier_cmd}", meta
 
     if proof_path is not None:
         if not proof_path.is_file():
@@ -196,8 +297,18 @@ def verify_drat_lrat_completeness_certificate(
         bundle = build_missing_orbit_cnf_fn(labeled_masks)
 
     if bundle is not None:
+        if not is_sha256_hex(bundle.get("cnf_sha256")):
+            return "REJECTED", "MISSING_ORBIT_CNF_BINDING_REQUIRED", meta
         if bundle["cnf_sha256"] != cnf_sha:
-            return "REJECTED", f"CNF_SHA256_MISMATCH:expected={bundle['cnf_sha256']},got={cnf_sha}", meta
+            return "REJECTED", f"CNF_NOT_BOUND_TO_MISSING_ORBIT_CNF:expected={bundle['cnf_sha256']},got={cnf_sha}", meta
+        if cnf_path is not None:
+            if not cnf_path.is_file():
+                return "REJECTED", "CNF_PATH_MISSING", meta
+            actual_cnf_sha = sha256_file(cnf_path)
+            if actual_cnf_sha != bundle["cnf_sha256"]:
+                return "REJECTED", f"CNF_PATH_MISMATCH_WITH_MISSING_ORBIT_CNF:expected={bundle['cnf_sha256']},got={actual_cnf_sha}", meta
+    elif coverage_mode == "exhaustive":
+        return "REJECTED", "MISSING_ORBIT_CNF_BINDING_REQUIRED", meta
     elif cnf_path is not None:
         if not cnf_path.is_file():
             return "REJECTED", "CNF_PATH_MISSING", meta
@@ -217,9 +328,13 @@ def verify_drat_lrat_completeness_certificate(
                 meta,
             )
 
-    drat_bin = find_binary("drat-trim")
-    if drat_bin is not None and (proof_path is not None or proof_text is not None):
-        with tempfile.TemporaryDirectory(prefix="proofgate_drat_") as tmpdir:
+    bin_name = "drat-trim" if verifier_cmd in ALLOWED_DRAT_VERIFIERS else str(verifier_cmd)
+    verifier_bin = find_binary(bin_name)
+    if verifier_bin is None and (proof_path is not None or proof_text is not None):
+        return "UNVERIFIABLE", f"VERIFIER_BINARY_UNAVAILABLE:{verifier_cmd}", meta
+
+    if verifier_bin is not None and (proof_path is not None or proof_text is not None):
+        with tempfile.TemporaryDirectory(prefix="proofgate_verify_") as tmpdir:
             tmp = Path(tmpdir)
             if cnf_path is not None and cnf_path.is_file():
                 cnf_file = cnf_path
@@ -229,40 +344,71 @@ def verify_drat_lrat_completeness_certificate(
                 if written_cnf_sha != cnf_sha:
                     return "REJECTED", "WRITTEN_CNF_SHA256_MISMATCH", meta
             else:
-                return "UNVERIFIABLE", "CNF_UNAVAILABLE_FOR_DRAT_TRIM", meta
+                return "UNVERIFIABLE", "CNF_UNAVAILABLE_FOR_VERIFIER", meta
 
             if proof_path is not None:
                 p_file = proof_path
             else:
                 p_file = tmp / f"proof.{fmt}"
                 p_file.write_text(proof_text or "", encoding="ascii")
+            emit_lrat = verifier_cmd == "drat-trim -L"
             lrat_out = tmp / "verified_core.lrat"
+            argv = [verifier_bin, str(cnf_file), str(p_file)]
+            if emit_lrat:
+                argv.extend(["-L", str(lrat_out)])
+            meta["subprocess_called"] = True
+            meta["verifier_cmd"] = verifier_cmd
+            meta["verifier_bin"] = verifier_bin
             t_dt = time.time()
             try:
                 proc = subprocess.run(
-                    [drat_bin, str(cnf_file), str(p_file), "-L", str(lrat_out)],
+                    argv,
                     capture_output=True,
                     text=True,
                     timeout=drat_trim_timeout_s,
                     check=False,
                 )
             except subprocess.TimeoutExpired:
-                return "UNVERIFIABLE", f"DRAT_TRIM_TIMEOUT:{drat_trim_timeout_s}s", meta
+                return "UNVERIFIABLE", f"VERIFIER_TIMEOUT:{verifier_cmd}:{drat_trim_timeout_s}s", meta
             dt_elapsed = round(time.time() - t_dt, 3)
-            meta["drat_trim_bin"] = drat_bin
-            meta["drat_trim_rc"] = proc.returncode
-            meta["drat_trim_elapsed_s"] = dt_elapsed
-            if proc.returncode == 0 and "s VERIFIED" in proc.stdout and lrat_out.is_file() and lrat_out.stat().st_size > 0:
-                lrat_sha = sha256_file(lrat_out)
-                meta["drat_trim_live"] = True
-                meta["lrat_sha256"] = lrat_sha
-                meta["lrat_bytes"] = lrat_out.stat().st_size
+            meta["verifier_rc"] = proc.returncode
+            meta["verifier_elapsed_s"] = dt_elapsed
+            if fmt == "drat":
+                meta["drat_trim_bin"] = verifier_bin
+                meta["drat_trim_rc"] = proc.returncode
+                meta["drat_trim_elapsed_s"] = dt_elapsed
+            if emit_lrat:
+                if proc.returncode == 0 and "s VERIFIED" in proc.stdout and lrat_out.is_file() and lrat_out.stat().st_size > 0:
+                    lrat_sha = sha256_file(lrat_out)
+                    meta["drat_trim_live"] = True
+                    meta["lrat_sha256"] = lrat_sha
+                    meta["lrat_bytes"] = lrat_out.stat().st_size
+                    return (
+                        "VERIFIED",
+                        f"{fmt}:drat-trim_-L_live_verified:rc=0:cnf={cnf_sha[:12]}:proof={proof_sha[:12]}:lrat={lrat_sha[:12]}",
+                        meta,
+                    )
+                return "REJECTED", f"DRAT_TRIM_REJECTED:rc={proc.returncode}", meta
+            if fmt == "drat":
+                if proc.returncode == 0 and "s VERIFIED" in proc.stdout:
+                    meta["drat_trim_live"] = True
+                    return (
+                        "VERIFIED",
+                        f"{fmt}:drat-trim_live_verified:rc=0:cnf={cnf_sha[:12]}:proof={proof_sha[:12]}",
+                        meta,
+                    )
+                return "REJECTED", f"DRAT_TRIM_REJECTED:rc={proc.returncode}", meta
+            if (
+                proc.returncode == 0
+                and "NOT VERIFIED" not in proc.stdout.upper()
+                and any(ln.strip() in ("c VERIFIED", "s VERIFIED") for ln in proc.stdout.splitlines())
+            ):
                 return (
                     "VERIFIED",
-                    f"{fmt}:drat-trim_-L_live_verified:rc=0:cnf={cnf_sha[:12]}:proof={proof_sha[:12]}:lrat={lrat_sha[:12]}",
+                    f"{fmt}:{verifier_cmd}_live_verified:rc=0:cnf={cnf_sha[:12]}:proof={proof_sha[:12]}",
                     meta,
                 )
-            return "REJECTED", f"DRAT_TRIM_REJECTED:rc={proc.returncode}", meta
+            return "REJECTED", f"LRAT_VERIFIER_REJECTED:{verifier_cmd}:rc={proc.returncode}", meta
 
     if exact_valid_space_masks is not None and expand_orbits_fn is not None:
         if labeled_masks is None:
@@ -308,6 +454,15 @@ def verify_orbit_exhaustion_receipt(
     errors: List[str] = []
     if receipt.get("qed_accept_allowed") is not False:
         errors.append("EPISTEMIC_VIOLATION_QED_ACCEPT_ALLOWED")
+
+    tb = receipt.get("trust_boundary")
+    if tb is not None:
+        if not isinstance(tb, Mapping) or tb.get("drat_lrat_proves_cnf_unsat_only") is not True:
+            errors.append("INVALID_TRUST_BOUNDARY_UNSAT_ONLY_FLAG")
+        elif not isinstance(tb.get("semantic_encoding_verified"), bool):
+            errors.append("INVALID_TRUST_BOUNDARY_SEMANTIC_FLAG")
+        elif not isinstance(tb.get("scope_note"), str) or not tb.get("scope_note"):
+            errors.append("INVALID_TRUST_BOUNDARY_SCOPE_NOTE")
 
     ds = receipt.get("domain_spec")
     if not isinstance(ds, Mapping) or ds.get("kind") != "finite_orbit_exhaustion":
@@ -399,7 +554,7 @@ def verify_orbit_exhaustion_receipt(
         else:
             completeness_proof_source = "independent_bounded_replay"
 
-    if completeness_proof_source is None and status == "NO_COUNTEREXAMPLE":
+    if completeness_proof_source is None and status in ("NO_COUNTEREXAMPLE", "INCOMPLETE"):
         cert = ds.get("completeness_certificate")
         if cert is not None:
             if completeness_certificate_verifier is not None:
@@ -407,6 +562,7 @@ def verify_orbit_exhaustion_receipt(
             else:
                 cert_status, cert_reason, cert_meta = verify_drat_lrat_completeness_certificate(
                     cert,
+                    coverage_mode=str(coverage_mode or ""),
                     seen_reps=seen_reps,
                     expand_orbits_fn=expand_orbits_fn,
                     build_missing_orbit_cnf_fn=build_missing_orbit_cnf_fn,

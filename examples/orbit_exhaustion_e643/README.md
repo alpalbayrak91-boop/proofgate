@@ -53,3 +53,9 @@ python3 -O -IB -W error orbit_exhaustion_gate.py verify \
   --adapter fixtures/e643_c0_a00_adapter.py \
   --cnf /tmp/cnf_1474.cnf --proof /tmp/cnf_1474.drat
 ```
+
+## Verifier & Scope Contract (v2.2 Hardened)
+
+- `format="drat"` requires `verifier_cmd` in `{"drat-trim", "drat-trim -L"}`; `format="lrat"` requires `verifier_cmd` in `{"lrat-check", "cake_lpr"}` (`drat-trim -L` emits LRAT and does not verify `.lrat` inputs).
+- `certificate_scope` is required (`exhaustive_missing_orbit` or `per_leaf_partial`). Under `coverage_mode="exhaustive"`, `certificate_scope="exhaustive_missing_orbit"` and adapter `build_missing_orbit_cnf_fn` hash binding are mandatory before any subprocess runs.
+- `pr86_s11_ext_ge11_partial_lrat_receipt.json` provides a real `per_leaf_partial` (`BNB_COMPLETE_PARTIAL_LRAT`, `14/296,463` LRAT leaves) reference fixture.

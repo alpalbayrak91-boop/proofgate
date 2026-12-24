@@ -1497,7 +1497,8 @@
       "cnf_sha256": "4a0c019204b8d4a89f53a39a9a4d1f8155255625b4a85fae9317033e1c104e54",
       "proof_sha256": "45d571a698cd78a79b40056a04d715269ef915382f60c1d3aedfad86ff7abd6f",
       "verifier_cmd": "drat-trim -L",
-      "lrat_sha256": "70350d6bba8ef00729bda007fc4cb9adade22d1866a7fb992257d5e1c3b2aff6"
+      "lrat_sha256": "70350d6bba8ef00729bda007fc4cb9adade22d1866a7fb992257d5e1c3b2aff6",
+      "certificate_scope": "exhaustive_missing_orbit"
     }
   }
 }

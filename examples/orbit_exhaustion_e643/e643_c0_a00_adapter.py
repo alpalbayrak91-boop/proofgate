@@ -441,6 +441,7 @@ def run_8cell_suite(*, write_fixtures: bool = False) -> Dict[str, Any]:
             "cnf_sha256": cnf_889["cnf_sha256"],
             "proof_sha256": gate.sha256_text(forged_drat),
             "verifier_cmd": "drat-trim -L",
+            "certificate_scope": "exhaustive_missing_orbit",
         },
     )
     cells["ATK-25"] = {
@@ -518,6 +519,7 @@ def run_8cell_suite(*, write_fixtures: bool = False) -> Dict[str, Any]:
                     "cnf_sha256": cnf_1474["cnf_sha256"],
                     "proof_sha256": drat_sha,
                     "verifier_cmd": "drat-trim -L",
+            "certificate_scope": "exhaustive_missing_orbit",
                 },
             )
             res_ref05 = gate.verify_orbit_exhaustion_receipt(

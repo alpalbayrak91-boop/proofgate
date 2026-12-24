@@ -118,7 +118,8 @@
             "format",
             "cnf_sha256",
             "proof_sha256",
-            "verifier_cmd"
+            "verifier_cmd",
+            "certificate_scope"
           ],
           "properties": {
             "format": {
@@ -141,17 +142,121 @@
               "description": "64-char lowercase hexadecimal SHA-256 digest"
             },
             "verifier_cmd": {
-              "const": "drat-trim -L"
+              "type": "string",
+              "enum": [
+                "drat-trim",
+                "drat-trim -L",
+                "lrat-check",
+                "cake_lpr"
+              ]
             },
             "lrat_sha256": {
               "type": "string",
               "minLength": 64,
               "maxLength": 64,
               "description": "64-char lowercase hexadecimal SHA-256 digest"
+            },
+            "certificate_scope": {
+              "type": "string",
+              "enum": [
+                "exhaustive_missing_orbit",
+                "per_leaf_partial"
+              ]
+            },
+            "problem_status": {
+              "type": "string",
+              "minLength": 1
+            },
+            "certified_leaves": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "bnb_only_leaves": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "total_canonical_leaves": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "format": {
+                    "const": "drat"
+                  }
+                },
+                "required": [
+                  "format"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "verifier_cmd": {
+                    "enum": [
+                      "drat-trim",
+                      "drat-trim -L"
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "format": {
+                    "const": "lrat"
+                  }
+                },
+                "required": [
+                  "format"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "verifier_cmd": {
+                    "enum": [
+                      "lrat-check",
+                      "cake_lpr"
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "coverage_mode": {
+                "const": "exhaustive"
+              }
+            },
+            "required": [
+              "coverage_mode",
+              "completeness_certificate"
+            ]
+          },
+          "then": {
+            "properties": {
+              "completeness_certificate": {
+                "properties": {
+                  "certificate_scope": {
+                    "const": "exhaustive_missing_orbit"
+                  }
+                },
+                "required": [
+                  "certificate_scope"
+                ]
+              }
             }
           }
         }
-      }
+      ]
     }
   },
   "schema_draft": "https://json-schema.org/draft/2020-12/schema",
