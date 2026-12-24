@@ -1129,7 +1129,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_slsa = sub.add_parser("slsa-attest", help="Build in-toto SLSA v1.0 Provenance & DSSEv1 envelope")
     p_slsa.add_argument("paths", nargs="+", type=pathlib.Path)
     p_slsa.add_argument("--hmac-key", default=None, help="HMAC signing secret string (avoid in shell history; prefer --hmac-key-env)")
-    p_slsa.add_argument("--hmac-key-env", default="PROOFGATE_HMAC_KEY", help="Env var holding HMAC signing secret")
+    p_slsa.add_argument("--hmac-key-env", default=None, help="Env var holding HMAC signing secret (default fallback: PROOFGATE_HMAC_KEY)")
     p_slsa.add_argument("--ephemeral-key", action="store_true", help="Generate random ephemeral HMAC key for local test envelopes")
     p_slsa.add_argument("--merkle", action="store_true", help="Include RFC 6962 Merkle root in externalParameters")
     p_slsa.add_argument("--handoff-debt-json", default=None, help="JSON object string carrying the 5 Handoff Debt fields")
@@ -2417,8 +2417,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if res.verdict == "ACCEPT" else 1
 
     if args.cmd == "diff-lean":
-        base_src = args.base_path.read_text(encoding="utf-8")
-        head_src = args.head_path.read_text(encoding="utf-8")
+        try:
+            base_src = args.base_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return _emit_cli_error(
+                "REJECT_FILE_READ_ERROR",
+                f"Cannot read base Lean file {args.base_path}: {exc}",
+                fmt=args.format,
+                artifact_uri=str(args.base_path),
+                suite_name="ProofGate.DiffGate",
+                sarif_out=args.sarif_out,
+            )
+        try:
+            head_src = args.head_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return _emit_cli_error(
+                "REJECT_FILE_READ_ERROR",
+                f"Cannot read head Lean file {args.head_path}: {exc}",
+                fmt=args.format,
+                artifact_uri=str(args.head_path),
+                suite_name="ProofGate.DiffGate",
+                sarif_out=args.sarif_out,
+            )
         res = diff_lean_sources(
             base_src,
             head_src,
@@ -2439,7 +2459,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.cmd == "merkle-root":
         payloads: List[bytes] = []
         for p in args.paths:
-            raw = p.read_bytes()
+            try:
+                raw = p.read_bytes()
+            except OSError as exc:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    f"Cannot read input file {p}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(p),
+                    suite_name="ProofGate.Merkle",
+                )
             if p.suffix.lower() == ".json":
                 try:
                     parsed_j = _strict_json_loads_cli(raw.decode("utf-8"))
@@ -2488,7 +2517,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         raw_payloads: List[bytes] = []
         seen_names: Dict[str, int] = {}
         for p in args.paths:
-            raw = p.read_bytes()
+            try:
+                raw = p.read_bytes()
+            except OSError as exc:
+                return _emit_cli_error(
+                    "REJECT_FILE_READ_ERROR",
+                    f"Cannot read artifact file {p}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(p),
+                    suite_name="ProofGate.SLSA",
+                )
             raw_payloads.append(raw)
             base_nm = p.name
             if base_nm in seen_names:
@@ -2555,10 +2593,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     suite_name="ProofGate.SLSA",
                 )
             key_bytes = args.hmac_key.encode("utf-8")
-        elif args.hmac_key_env and os.environ.get(args.hmac_key_env):
-            key_bytes = os.environ[args.hmac_key_env].encode("utf-8")
+        elif args.hmac_key_env is not None:
+            env_secret = os.environ.get(args.hmac_key_env, "")
+            if not env_secret:
+                return _emit_cli_error(
+                    "REJECT_EMPTY_HMAC_KEY",
+                    f"Environment variable {args.hmac_key_env!r} is unset or empty (fail-closed)",
+                    fmt=args.format,
+                    artifact_uri=str(args.paths[0]),
+                    suite_name="ProofGate.SLSA",
+                )
+            key_bytes = env_secret.encode("utf-8")
         elif args.ephemeral_key:
             key_bytes = os.urandom(32)
+        elif os.environ.get("PROOFGATE_HMAC_KEY"):
+            key_bytes = os.environ["PROOFGATE_HMAC_KEY"].encode("utf-8")
+
+        if args.verify and key_bytes is None:
+            return _emit_cli_error(
+                "REJECT_VERIFY_WITHOUT_KEY",
+                "--verify requires a signing key (--hmac-key-env, --hmac-key, or --ephemeral-key)",
+                fmt=args.format,
+                artifact_uri=str(args.paths[0]),
+                suite_name="ProofGate.SLSA",
+            )
 
         if key_bytes is not None:
             envelope = dsse_sign_hmac_sha256(stmt_bytes, key_bytes)
