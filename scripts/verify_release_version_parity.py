@@ -139,6 +139,14 @@ def verify_repo_version_parity(
         if f"/releases/tag/v{canonical}" not in llms:
             errors.append(f"LLMS_TXT_RELEASE_URL_MISMATCH: expected /releases/tag/v{canonical}")
 
+    readme_md = root / "README.md"
+    if readme_md.is_file() and canonical:
+        readme_text = readme_md.read_text(encoding="utf-8")
+        if f"# ProofGate v{canonical}" not in readme_text:
+            errors.append(f"README_TITLE_VERSION_MISMATCH: expected # ProofGate v{canonical}")
+        if f"`ProofGate` (`v{canonical}`)" not in readme_text:
+            errors.append(f"README_INTRO_VERSION_MISMATCH: expected `ProofGate` (`v{canonical}`)")
+
     effective_tag = resolve_effective_tag(expected_tag, env=env)
     tag_version: str | None = None
     if effective_tag is not None:
