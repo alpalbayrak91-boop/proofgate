@@ -197,6 +197,35 @@ proofgate-goose-mcp --self-test
 python3 bench/trajectory_difc_v0/run_benchmark.py
 ```
 
+### Independent SLSA DSSE Verification (`--verify-envelope`)
+
+`slsa-attest --ephemeral-key --verify` is a one-shot local smoke test that signs and self-verifies in the same process. To verify a saved attestation later against an artifact (in CI or on a consumer machine), sign with a persistent HMAC key and verify via `--verify-envelope`:
+
+```bash
+# 1. Sign an artifact with a persistent HMAC key and save both full output and raw DSSE envelope
+printf 'theorem demo : 1 + 1 = 2 := rfl\n' > artifact.lean
+export PROOFGATE_HMAC_KEY="demo-persistent-hmac-key"
+proofgate slsa-attest artifact.lean --merkle --hmac-key-env PROOFGATE_HMAC_KEY --verify > attestation.json
+python3 -c 'import json; json.dump(json.load(open("attestation.json"))["dsse"], open("dsse.json", "w"))'
+
+# 2. Verify later against either the full slsa-attest JSON or the raw DSSE envelope (ACCEPT, exit code 0)
+proofgate slsa-attest artifact.lean --verify-envelope attestation.json --hmac-key-env PROOFGATE_HMAC_KEY
+proofgate slsa-attest artifact.lean --verify-envelope dsse.json --hmac-key-env PROOFGATE_HMAC_KEY
+
+# 3. Modify the artifact after signing -> fail-closed REJECT (exit code 1, REJECT_SLSA_SUBJECT_DIGEST_MISMATCH)
+printf 'theorem demo : 1 + 1 = 2 := by sorry\n' > artifact.lean
+proofgate slsa-attest artifact.lean --verify-envelope attestation.json --hmac-key-env PROOFGATE_HMAC_KEY
+
+# 4. SARIF v2.1.0 and JUnit XML reject outputs include the exact violations (exit code 1)
+proofgate slsa-attest artifact.lean --verify-envelope attestation.json --hmac-key-env PROOFGATE_HMAC_KEY --format sarif
+proofgate slsa-attest artifact.lean --verify-envelope attestation.json --hmac-key-env PROOFGATE_HMAC_KEY --format junit
+```
+
+- **Valid envelope (`ACCEPT`, exit code `0`):** `--verify-envelope` accepts either the full `slsa-attest` JSON (`{"statement": ..., "dsse": ...}`) or a standalone raw DSSE envelope JSON (`{"payloadType": ..., "payload": ..., "signatures": [...]}`).
+- **Tampered artifact or envelope (`REJECT`, exit code `1`, zero traceback):** Modifying the artifact after signing fails closed with `REJECT_SLSA_SUBJECT_DIGEST_MISMATCH`; a wrong HMAC key or tampered/corrupted DSSE fails closed with `REJECT_SLSA_DSSE_SIGNATURE` (or `REJECT_ENVELOPE_INVALID_JSON` / `REJECT_ENVELOPE_READ_ERROR`).
+- **Non-empty SARIF & JUnit reject output:** On rejection, `--format sarif` populates `runs[0].results` with the exact violation rule IDs and `--format junit` emits non-empty `<failure>` entries rather than an empty pass report.
+- **Why `--ephemeral-key` is rejected with `--verify-envelope`:** `--ephemeral-key` generates a fresh random 32-byte key on every invocation, so it can never verify a previously signed external envelope; passing both flags fails closed immediately with `REJECT_VERIFY_WITH_EPHEMERAL_KEY` (exit code `1`).
+
 ### MCP Tools Exposed
 - **`proofgate-goose-mcp` (`proofgate.goose_mcp_stdio`, zero dependencies):** `proofgate_goose_scan_recipe` (Operation Pale Fire invisible-Unicode/homoglyph pre-gate), `proofgate_goose_pre_tool_call`, `proofgate_goose_verify_lean`, `proofgate_goose_merkle_receipt`, and `check_trajectory_difc`.
 - **`proofgate-mcp` (`proofgate.mcp_server`, optional `pip install "proofgate[mcp] @ git+https://github.com/alpalbayrak91-boop/proofgate"`):** `proofgate_check_lean`, `proofgate_replay_kernel`, `proofgate_audit_spec_diff`, `proofgate_export_sarif`, `proofgate_check_substance`, and `check_trajectory_difc`.

@@ -2710,15 +2710,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             }
             print(export_junit_xml(gate, suite_name="ProofGate.SLSA"))
         elif args.format == "sarif":
-            sarif_findings = [
-                {
-                    "rule_id": v,
-                    "level": "error",
-                    "message": v,
-                    "artifact_uri": str(args.verify_envelope or args.paths[0]),
-                }
-                for v in v_violations
-            ]
+            sarif_findings = findings_from_gate_result(
+                {"violations": v_violations},
+                artifact_uri=str(args.verify_envelope or args.paths[0]),
+            )
             print(json.dumps(export_sarif(sarif_findings), indent=2))
         else:
             print(json.dumps(out_obj, indent=2, ensure_ascii=False))
