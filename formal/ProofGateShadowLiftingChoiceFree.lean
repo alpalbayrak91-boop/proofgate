@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-!
 ProofGateShadowLiftingChoiceFree.lean
 Pure-Init Lean 4 Formalization (0 Mathlib, 0 Classical.choice, 0 Quot.sound, 0 decide, 0 omega, 0 sorry)

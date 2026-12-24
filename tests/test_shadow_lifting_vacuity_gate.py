@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Comprehensive unit tests for shadow_lifting_vacuity_gate (>= 35 tests, python3 -O safe)."""
 from __future__ import annotations
 
