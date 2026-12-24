@@ -318,5 +318,79 @@ class TestOleanPolicyTotalTimeout(unittest.TestCase):
             self.assertFalse(out["sealed"])
 
 
+    def test_invalid_timeout_strict_json_and_overflow_int(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pg_to_nan_") as td_str:
+            proj = pathlib.Path(td_str)
+            (proj / "ModA.olean").write_bytes(b"fake")
+            for bad_val in (float("nan"), float("inf"), float("-inf"), 10**400):
+                with self.subTest(bad_val=repr(bad_val)):
+                    res = audit_and_seal_olean_project(
+                        proj,
+                        "ModA",
+                        compile_sources=False,
+                        seal_olean=False,
+                        verify_kernel_replay=False,
+                        total_timeout_sec=bad_val,
+                    )
+                    self.assertEqual(res["verdict"], "REJECT")
+                    self.assertEqual(res["primary_code"], "REJECT_INVALID_TIMEOUT_BUDGET")
+                    self.assertFalse(res["sealed"])
+                    encoded = json.dumps(res, allow_nan=False)
+                    parsed = json.loads(encoded)
+                    self.assertEqual(parsed["primary_code"], "REJECT_INVALID_TIMEOUT_BUDGET")
+
+    def test_deadline_expired_during_merkle_seal_rejects_unsealed(self) -> None:
+        from unittest import mock
+        import proofgate.rfc6962_olean_merkle as merkle_mod
+        import proofgate.strict_olean_policy as sop
+
+        with tempfile.TemporaryDirectory(prefix="pg_to_seal_") as td_str:
+            td = pathlib.Path(td_str)
+            proj = td / "proj"
+            proj.mkdir()
+            (proj / "ModA.olean").write_bytes(b"fake-a")
+            fake_lean = _write_fake_lean(td, ["ModA"], sleep_sec=0.0)
+            real_hash = merkle_mod.hash_olean_file
+
+            def slow_hash(*args, **kwargs):
+                time.sleep(0.35)
+                return real_hash(*args, **kwargs)
+
+            with mock.patch.object(merkle_mod, "hash_olean_file", side_effect=slow_hash):
+                res = sop.audit_and_seal_olean_project(
+                    proj,
+                    "ModA",
+                    compile_sources=False,
+                    seal_olean=True,
+                    lean_bin=str(fake_lean),
+                    verify_kernel_replay=False,
+                    timeout_sec=5.0,
+                    total_timeout_sec=0.25,
+                )
+            self.assertEqual(res["verdict"], "REJECT")
+            self.assertEqual(res["primary_code"], "REJECT_TOTAL_TIMEOUT_EXCEEDED")
+            self.assertEqual(res["interrupted_stage"], "merkle_seal")
+            self.assertFalse(res["sealed"])
+            self.assertIsNone(res["merkle_root_sha256"])
+            self.assertEqual(res["olean_artifacts"], [])
+
+    def test_terminate_process_group_closes_pipes_and_skips_killpg_when_exited(self) -> None:
+        from unittest import mock
+        import proofgate.strict_olean_policy as sop
+
+        fake_proc = mock.MagicMock()
+        fake_proc.returncode = 0
+        fake_proc.pid = 99999
+        fake_proc.stdin = mock.MagicMock()
+        fake_proc.stdout = mock.MagicMock()
+        fake_proc.stderr = mock.MagicMock()
+        with mock.patch.object(sop.os, "killpg") as m_killpg:
+            sop._terminate_process_group(fake_proc)
+        m_killpg.assert_not_called()
+        fake_proc.stdin.close.assert_called_once()
+        fake_proc.stdout.close.assert_called_once()
+        fake_proc.stderr.close.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
