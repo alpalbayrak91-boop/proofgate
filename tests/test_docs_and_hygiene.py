@@ -89,7 +89,7 @@ class TestDocsAndHygiene(unittest.TestCase):
     def test_docs_index_html_studio_sections_present(self) -> None:
         html_text = (REPO_ROOT / "docs" / "index.html").read_text(encoding="utf-8")
         for marker in (
-            "ProofGate v1.0 Omni-Gate",
+            f"ProofGate v{proofgate.__version__} Omni-Gate",
             "panelLean",
             "panelAst",
             "panelCrypto",
