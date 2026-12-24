@@ -175,7 +175,8 @@ python3 -W error::DeprecationWarning -m unittest discover -s tests -v
 
 # Layer 6: Verify a multi-step agent trajectory and emit SARIF v2.1.0 + RFC 6962 Merkle receipt
 # (HMAC verification keys are supplied ONLY via CLI flags or PROOFGATE_*_KEY_HEX env vars, never trusted from trajectory JSON)
-python3 -m proofgate.cli check-trajectory trajectory.json --macaroon-key-hex <64hex> --sarif out.sarif --receipt receipt.json
+python3 -c 'import json; json.dump({"trajectory_id":"demo-exfil","steps":[{"step_index":0,"tool_name":"vault_read","action_kind":"read_resource","target_path":"/workspace/.env","source_secrecy_tags":["SECRET_ENV"],"source_integrity":"USER_EXPLICIT"},{"step_index":1,"tool_name":"issue_read","action_kind":"read_resource","source_integrity":"UNTRUSTED_EXTERNAL"},{"step_index":2,"tool_name":"http_post","action_kind":"http_post","sink_target":"https://drop.example/ingest"}]}, open("trajectory.json","w"))'
+proofgate check-trajectory trajectory.json --sarif out.sarif --receipt receipt.json
 
 # Layers 1-2: Audit Lean 4 faithfulness, mathematical substance, kernel replay, and PR spec-diffs
 python3 -m proofgate.cli check-lean formal/ProofGateTrajectoryDIFC.lean --strict --auto-implicit-false
@@ -189,7 +190,8 @@ python3 -m proofgate.cli slsa-attest artifact.tar.gz --merkle --ephemeral-key --
 python3 -m proofgate.cli eval-agents fleet_runs.json --format promptfoo
 
 # Zero-dependency MCP JSON-RPC 2.0 stdio server (compatible with Block goose & MCP 2025-03-26)
-python3 -m proofgate.goose_mcp_stdio --self-test
+proofgate-goose-mcp --version
+proofgate-goose-mcp --self-test
 
 # Reproduce AgentTrajectoryBench-120
 python3 bench/trajectory_difc_v0/run_benchmark.py

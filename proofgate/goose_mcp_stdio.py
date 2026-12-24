@@ -36,10 +36,11 @@ from .muhur_rfc6962 import (
     canonical_json_dumps,
     verify_inclusion_proof,
 )
+from . import __version__ as _PROOFGATE_VERSION
 from .trajectory_difc_gate import evaluate_trajectory_difc
 
 SERVER_NAME = "proofgate-goose-mcp"
-SERVER_VERSION = "2.0.0"
+SERVER_VERSION = _PROOFGATE_VERSION
 LICENSE_SPDX = "MIT"
 MCP_PROTOCOL_VERSION = "2025-03-26"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset({"2024-11-05", "2025-03-26"})
@@ -453,36 +454,65 @@ class GooseMCPSession:
 
 def _dispatch_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
     if name == "proofgate_goose_scan_recipe":
+        if "recipe_text" not in args or not isinstance(args["recipe_text"], str):
+            raise ValueError("missing required string argument: recipe_text")
         return scan_pale_fire_yaml_recipe(
-            args.get("recipe_text", ""),
+            args["recipe_text"],
             recipe_name=str(args.get("recipe_name", "recipe.yaml")),
         )
     if name == "proofgate_goose_pre_tool_call":
+        tool_name = args.get("tool_name")
+        if not isinstance(tool_name, str) or not tool_name.strip():
+            raise ValueError("missing required non-empty string argument: tool_name")
+        tool_args = args.get("arguments")
+        if not isinstance(tool_args, dict):
+            raise ValueError("missing required object argument: arguments")
         return evaluate_pre_tool_call_hook(
-            tool_name=args.get("tool_name", ""),
-            arguments=args.get("arguments", {}),
+            tool_name=tool_name,
+            arguments=tool_args,
             descriptor_spec=args.get("descriptor_spec"),
             pinned_descriptor_sha256=str(args.get("pinned_descriptor_sha256", "")),
             allowed_tools=args.get("allowed_tools"),
         )
     if name == "proofgate_goose_verify_lean":
+        if "lean_source" not in args or not isinstance(args["lean_source"], str):
+            raise ValueError("missing required string argument: lean_source")
         return verify_lean_spec_gate(
-            str(args.get("lean_source", "")),
+            args["lean_source"],
             label=str(args.get("label", "inline.lean")),
         )
     if name == "proofgate_goose_merkle_receipt":
         mode = str(args.get("mode", "build")).strip().lower()
         if mode == "verify":
+            item = args.get("item")
+            if not isinstance(item, dict):
+                raise ValueError("verify mode requires object argument: item")
+            leaf_idx = args.get("leaf_index")
+            tree_sz = args.get("tree_size")
+            audit_path = args.get("audit_path")
+            expected_root = args.get("expected_root")
+            if isinstance(leaf_idx, bool) or not isinstance(leaf_idx, int):
+                raise ValueError("verify mode requires integer argument: leaf_index")
+            if isinstance(tree_sz, bool) or not isinstance(tree_sz, int):
+                raise ValueError("verify mode requires integer argument: tree_size")
+            if not isinstance(audit_path, list):
+                raise ValueError("verify mode requires list argument: audit_path")
+            if not isinstance(expected_root, str) or not expected_root.strip():
+                raise ValueError("verify mode requires non-empty string argument: expected_root")
             return verify_rfc6962_inclusion(
-                dict(args.get("item", {})),
-                leaf_index=args.get("leaf_index", -1),
-                tree_size=args.get("tree_size", 0),
-                audit_path=list(args.get("audit_path", [])),
-                expected_root=str(args.get("expected_root", "")),
+                dict(item),
+                leaf_index=leaf_idx,
+                tree_size=tree_sz,
+                audit_path=list(audit_path),
+                expected_root=expected_root,
             )
+        if mode != "build":
+            raise ValueError(f"unsupported mode {mode!r}; expected 'build' or 'verify'")
+        if "items" not in args or not isinstance(args["items"], list):
+            raise ValueError("build mode requires list argument: items")
         return build_rfc6962_merkle_receipt(
             str(args.get("label", "proofgate-goose")),
-            list(args.get("items", [])),
+            list(args["items"]),
         )
     if name in ("check_trajectory_difc", "proofgate_goose_check_trajectory_difc"):
         traj = args.get("trajectory")
@@ -492,10 +522,18 @@ def _dispatch_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         env_e = (os.environ.get("PROOFGATE_ENDORSEMENT_KEY_HEX") or "").strip()
         m_hex = env_m or str(args.get("macaroon_key_hex", "")).strip()
         e_hex = env_e or str(args.get("endorsement_key_hex", "")).strip()
+        try:
+            m_key = bytes.fromhex(m_hex) if m_hex else None
+        except ValueError as exc:
+            raise ValueError(f"invalid macaroon_key_hex: {exc}") from exc
+        try:
+            e_key = bytes.fromhex(e_hex) if e_hex else None
+        except ValueError as exc:
+            raise ValueError(f"invalid endorsement_key_hex: {exc}") from exc
         return evaluate_trajectory_difc(
             traj,
-            macaroon_key=bytes.fromhex(m_hex) if m_hex else None,
-            endorsement_key=bytes.fromhex(e_hex) if e_hex else None,
+            macaroon_key=m_key,
+            endorsement_key=e_key,
             fail_fast=bool(args.get("fail_fast", False)),
         ).to_dict()
     raise KeyError(f"UNKNOWN_TOOL:{name}")
@@ -683,6 +721,7 @@ def run_self_test() -> Dict[str, Any]:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="ProofGate for goose zero-dependency stdio MCP server")
+    ap.add_argument("-V", "--version", action="version", version=f"{SERVER_NAME} {SERVER_VERSION}")
     ap.add_argument("--self-test", action="store_true", help="Run built-in self-test")
     ap.add_argument("--strict-lifecycle", action="store_true", help="Enforce strict 2-phase MCP 2025-03-26 handshake")
     args = ap.parse_args(argv)

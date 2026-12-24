@@ -769,7 +769,7 @@ class TrajectoryGateResult:
         *,
         artifact_uri: str = "trajectory.json",
         source: str = "",
-        tool_version: str = "2.0.0",
+        tool_version: Optional[str] = None,
     ) -> Dict[str, Any]:
         sarif_findings = findings_from_gate_result(
             self.to_dict(),

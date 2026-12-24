@@ -744,3 +744,59 @@ class TestTrajectoryDIFCGate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestCheckTrajectoryCLIErrorHandlingAndVersion(unittest.TestCase):
+    def test_check_trajectory_clean_errors_without_traceback(self) -> None:
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            missing = Path(td) / "does_not_exist.json"
+            p_miss = subprocess.run(
+                [sys.executable, "-m", "proofgate.cli", "check-trajectory", str(missing)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(p_miss.returncode, 1)
+            self.assertNotIn("Traceback", p_miss.stderr)
+            self.assertEqual(json.loads(p_miss.stdout)["primary_code"], "TRAJECTORY_FILE_READ_ERROR")
+
+            bad_json = Path(td) / "bad.json"
+            bad_json.write_text("{not json", encoding="utf-8")
+            p_json = subprocess.run(
+                [sys.executable, "-m", "proofgate.cli", "check-trajectory", str(bad_json)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(p_json.returncode, 1)
+            self.assertNotIn("Traceback", p_json.stderr)
+            self.assertEqual(json.loads(p_json.stdout)["primary_code"], "TRAJECTORY_INVALID_JSON")
+
+            valid_traj = Path(td) / "traj.json"
+            valid_traj.write_text(json.dumps({"trajectory_id": "t", "steps": []}), encoding="utf-8")
+            p_hex = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "proofgate.cli",
+                    "check-trajectory",
+                    str(valid_traj),
+                    "--macaroon-key-hex",
+                    "not-hex",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(p_hex.returncode, 1)
+            self.assertNotIn("Traceback", p_hex.stderr)
+            self.assertEqual(json.loads(p_hex.stdout)["primary_code"], "TRAJECTORY_INVALID_INPUT")
+
+    def test_check_trajectory_sarif_semantic_version_matches_package(self) -> None:
+        import proofgate
+        from proofgate.trajectory_difc_gate import evaluate_trajectory_difc
+
+        res = evaluate_trajectory_difc({"trajectory_id": "ver-check", "steps": []})
+        sarif = res.to_sarif()
+        self.assertEqual(sarif["runs"][0]["tool"]["driver"]["semanticVersion"], proofgate.__version__)
