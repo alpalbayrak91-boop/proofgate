@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 type: software
 message: "If you use ProofGate in academic research, AI safety evaluations, or formal verification pipelines, please cite it below."
-title: "ProofGate v2.10.1: Six-Layer Formal Verification, Spec-Gaming Defense, and Multi-Step DIFC Trajectory Security for Autonomous AI Agents"
+title: "ProofGate v2.11.1: Six-Layer Formal Verification, Spec-Gaming Defense, and Multi-Step DIFC Trajectory Security for Autonomous AI Agents"
 abstract: "Zero-dependency MIT verification and AI agent trajectory security suite uniting Lean 4 faithfulness/vacuity/substance/spec-diff/kernel-replay verification, Decentralized Information-Flow Control (DIFC) + HMAC-SHA256 Macaroon capability attenuation + MCP tool-schema epoch pinning, Python AST sandboxing, OASIS SARIF v2.1.0 export, RFC 8785 JCS + RFC 6962 inclusion/consistency Merkle logs, in-toto SLSA v1.0 DSSEv1 attestations, non-compensatory multi-agent evaluation, and Pure-Init Lean 4.36.0 soundness proofs."
 authors:
   - family-names: "Albayrak"
@@ -11,12 +11,12 @@ authors:
 license: "MIT"
 repository-code: "https://github.com/alpalbayrak91-boop/proofgate"
 url: "https://alpalbayrak91-boop.github.io/proofgate/"
-version: "2.10.1"
+version: "2.11.1"
 date-released: "2026-12-24"
 identifiers:
   - type: url
-    value: "https://github.com/alpalbayrak91-boop/proofgate/releases/tag/v2.10.1"
-    description: "Canonical GitHub Release v2.10.1 (no minted Zenodo DOI yet)"
+    value: "https://github.com/alpalbayrak91-boop/proofgate/releases/tag/v2.11.1"
+    description: "Canonical GitHub Release v2.11.1 (no minted Zenodo DOI yet)"
 keywords:
   - "Lean 4"
   - "formal verification"
