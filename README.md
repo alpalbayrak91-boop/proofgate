@@ -124,6 +124,23 @@ printf '{"A000045": [0, 1, 1, 2, 3, 5, 8]}\n' > oeis_local.json
 proofgate check-preproof --oeis-snapshot oeis_local.json --oeis-id A000045 --expected-prefix 0,1,1,2,3,5 --snapshot-label "OEIS-2026-01" --sarif-out oeis-precheck.sarif
 ```
 
+### Finite Orbit Exhaustion & DRAT/LRAT Completeness Gate (`check-orbit`)
+
+Verify symmetry-reduced finite orbit exhaustion receipts (Orbit-Stabilizer accounting + independent bounded replay or live `drat-trim -L` / `lrat-check` UNSAT certificates) with fail-closed receipt loading (`O_NOFOLLOW`, regular-file check, 10 MiB cap, strict JSON without BOM/duplicates/NaN):
+
+```bash
+# Zero-setup built-in C4 self-test (valid exhaustive replay + fail-closed tamper checks)
+proofgate check-orbit --self-test
+
+# Validate a v2.2 receipt against the JSON schema
+proofgate check-orbit --validate-schema --receipt examples/orbit_exhaustion_e643/e643_c0_a00_ref05_receipt.json
+
+# Verify a receipt against a domain adapter with independent bounded replay
+proofgate check-orbit --verify --receipt examples/orbit_exhaustion_e643/e643_c0_a00_ref05_receipt.json --adapter examples/orbit_exhaustion_e643/e643_c0_a00_adapter.py --replay-from-adapter
+```
+
+> **Trust Boundary:** A verified DRAT/LRAT `completeness_certificate` proves only that the bound DIMACS CNF (`cnf_sha256`) is UNSAT; it does not prove semantic encoding faithfulness. `qed_accept_allowed` remains `false` until independent semantic encoding verification is completed.
+
 ---
 
 ## Six-Layer Verification Architecture (`proofgate` v2.0.0)

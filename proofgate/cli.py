@@ -1822,6 +1822,20 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--kural3-zero-chr36", action="store_true", help="Emit KURAL-3 zero-chr36 SARIF (sarif_schema_uri instead of chr(36)+schema)")
     p_pre.add_argument("--verify-bundle", type=pathlib.Path, default=None, help="Path to a Pre-Proof v2.1 receipt bundle JSON file to replay-verify (O_NOFOLLOW, <=10 MiB, strict JSON; optional --oeis-snapshot)")
 
+    p_orbit = sub.add_parser(
+        "check-orbit",
+        help="Validate or verify a finite_orbit_exhaustion v2.2 receipt (DRAT/LRAT or bounded replay) or run --self-test",
+    )
+    p_orbit.add_argument("--self-test", action="store_true", help="Run built-in zero-setup C4 finite_orbit_exhaustion self-test")
+    p_orbit.add_argument("--validate-schema", action="store_true", help="Validate a receipt JSON file against ProofGate v2.2 orbit_exhaustion schema")
+    p_orbit.add_argument("--verify", action="store_true", help="Verify a receipt JSON file using a domain adapter (with optional replay or DRAT/LRAT certificate)")
+    p_orbit.add_argument("--receipt", type=pathlib.Path, default=None, help="Path to finite_orbit_exhaustion receipt JSON (O_NOFOLLOW, <=10 MiB, strict JSON)")
+    p_orbit.add_argument("--adapter", type=pathlib.Path, default=None, help="Python adapter file exporting build_domain_adapter() (required for --verify)")
+    p_orbit.add_argument("--cnf", type=pathlib.Path, default=None, help="Optional pre-generated DIMACS CNF file for --verify")
+    p_orbit.add_argument("--proof", type=pathlib.Path, default=None, help="Optional DRAT/LRAT proof file for live verifier replay")
+    p_orbit.add_argument("--witness-mask", type=int, default=None, help="Optional challenge witness mask")
+    p_orbit.add_argument("--replay-from-adapter", action="store_true", help="Run adapter's independent bounded replay as completeness proof")
+
     return parser
 
 
@@ -5574,6 +5588,87 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         print(json.dumps({"verdict": "INPUT_INVALID", "error": "Specify --self-test, --adversarial-demo, or --challenge-ndjson with --solution-ndjson"}))
         return 2
+
+    if args.cmd == "check-orbit":
+        from . import orbit_exhaustion_gate as og
+
+        modes = [bool(args.self_test), bool(args.validate_schema), bool(args.verify)]
+        if sum(modes) != 1:
+            print(json.dumps({
+                "error": "Specify exactly one mode: --self-test, --validate-schema, or --verify",
+                "qed_accept_allowed": False,
+                "trust_boundary": og.TRUST_BOUNDARY_NOTE,
+            }, indent=2, ensure_ascii=True))
+            return 2
+
+        if args.self_test:
+            st = og.run_orbit_self_test()
+            print(json.dumps(st, indent=2, ensure_ascii=True))
+            return 0 if st["all_pass"] else 2
+
+        if args.receipt is None:
+            print(json.dumps({
+                "error": "--receipt is required for --validate-schema and --verify",
+                "qed_accept_allowed": False,
+                "trust_boundary": og.TRUST_BOUNDARY_NOTE,
+            }, indent=2, ensure_ascii=True))
+            return 2
+
+        try:
+            receipt = og.load_orbit_receipt_json(args.receipt)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(json.dumps({
+                "error": str(exc),
+                "qed_accept_allowed": False,
+                "trust_boundary": og.TRUST_BOUNDARY_NOTE,
+            }, indent=2, ensure_ascii=True))
+            return 2
+
+        if args.validate_schema:
+            errs = og.validate_receipt_schema(receipt)
+            out = {
+                "schema_valid": len(errs) == 0,
+                "errors": errs,
+                "qed_accept_allowed": False,
+                "trust_boundary": og.TRUST_BOUNDARY_NOTE,
+            }
+            print(json.dumps(out, indent=2, ensure_ascii=True))
+            return 0 if not errs else 2
+
+        if args.adapter is None:
+            print(json.dumps({
+                "error": "--adapter is required for --verify",
+                "qed_accept_allowed": False,
+                "trust_boundary": og.TRUST_BOUNDARY_NOTE,
+            }, indent=2, ensure_ascii=True))
+            return 2
+
+        try:
+            adapter = og._load_adapter(args.adapter)
+            expected_full = adapter["replay_full_orbits"]() if args.replay_from_adapter else None
+            res = og.verify_orbit_exhaustion_receipt(
+                receipt,
+                group_order_expected=adapter["group_order"],
+                is_valid_fn=adapter["is_valid_fn"],
+                canonical_and_stab_fn=adapter["canonical_and_stab_fn"],
+                expand_orbits_fn=adapter.get("expand_orbits_fn"),
+                build_missing_orbit_cnf_fn=adapter.get("build_missing_orbit_cnf_fn"),
+                eval_cnf_on_mask_fn=adapter.get("eval_cnf_on_mask_fn"),
+                expected_full_orbits=expected_full,
+                challenge_witness_mask=args.witness_mask,
+                cnf_path=args.cnf,
+                proof_path=args.proof,
+            )
+        except (OSError, ValueError, KeyError, RuntimeError, TypeError) as exc:
+            print(json.dumps({
+                "error": str(exc),
+                "qed_accept_allowed": False,
+                "trust_boundary": og.TRUST_BOUNDARY_NOTE,
+            }, indent=2, ensure_ascii=True))
+            return 2
+
+        print(json.dumps(res, indent=2, ensure_ascii=True))
+        return int(res["exit_code"])
 
     if args.cmd == "check-preproof":
         return _dispatch_check_preproof(args)
