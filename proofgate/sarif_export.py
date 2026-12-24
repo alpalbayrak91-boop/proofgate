@@ -656,11 +656,14 @@ def findings_from_g78_report(
 def export_sarif(
     findings: Sequence[SarifFinding],
     *,
-    tool_version: str = "2.1.0",
+    tool_version: Optional[str] = None,
     kural3_zero_chr36: bool = False,
     elide_lake_wrappers: bool = False,
 ) -> Dict[str, Any]:
     """Export findings as a GitHub Code Scanning / VS Code compliant SARIF v2.1.0 dictionary."""
+    if tool_version is None:
+        from . import __version__ as _pg_ver
+        tool_version = _pg_ver
     active_findings = filter_sarif_lake_wrappers(findings) if elide_lake_wrappers else list(findings)
     rules_by_id: Dict[str, Dict[str, Any]] = {}
     for code, (rid, short_desc, default_lvl, full_desc) in _RULE_CATALOG.items():

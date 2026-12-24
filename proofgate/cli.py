@@ -2755,17 +2755,47 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if res_dict["verdict"] == "ACCEPT" else 1
 
     if args.cmd == "check-trajectory":
-        raw_text = args.trajectory_json.read_text(encoding="utf-8")
-        traj_doc = json.loads(raw_text)
-        m_key = bytes.fromhex(args.macaroon_key_hex) if args.macaroon_key_hex else None
-        e_key = bytes.fromhex(args.endorsement_key_hex) if args.endorsement_key_hex else None
-        t_res = evaluate_trajectory_difc(
-            traj_doc,
-            macaroon_key=m_key,
-            endorsement_key=e_key,
-            fail_fast=args.fail_fast,
-            source_text=raw_text,
-        )
+        try:
+            raw_text = args.trajectory_json.read_text(encoding="utf-8")
+        except OSError as exc:
+            return _emit_cli_error(
+                "TRAJECTORY_FILE_READ_ERROR",
+                f"Cannot read trajectory file {args.trajectory_json}: {exc}",
+                fmt=args.format,
+                artifact_uri=str(args.trajectory_json),
+                suite_name="ProofGate.TrajectoryDIFC",
+                sarif_out=args.sarif,
+            )
+        try:
+            traj_doc = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            return _emit_cli_error(
+                "TRAJECTORY_INVALID_JSON",
+                f"Invalid JSON in {args.trajectory_json}: {exc}",
+                fmt=args.format,
+                artifact_uri=str(args.trajectory_json),
+                suite_name="ProofGate.TrajectoryDIFC",
+                sarif_out=args.sarif,
+            )
+        try:
+            m_key = bytes.fromhex(args.macaroon_key_hex) if args.macaroon_key_hex else None
+            e_key = bytes.fromhex(args.endorsement_key_hex) if args.endorsement_key_hex else None
+            t_res = evaluate_trajectory_difc(
+                traj_doc,
+                macaroon_key=m_key,
+                endorsement_key=e_key,
+                fail_fast=args.fail_fast,
+                source_text=raw_text,
+            )
+        except (TypeError, ValueError) as exc:
+            return _emit_cli_error(
+                "TRAJECTORY_INVALID_INPUT",
+                f"Invalid trajectory input or HMAC key: {exc}",
+                fmt=args.format,
+                artifact_uri=str(args.trajectory_json),
+                suite_name="ProofGate.TrajectoryDIFC",
+                sarif_out=args.sarif,
+            )
         t_dict = t_res.to_dict()
         if args.sarif is not None:
             sarif_obj = t_res.to_sarif(artifact_uri=str(args.trajectory_json), source=raw_text)

@@ -102,3 +102,42 @@ class TestGooseMCPStdio(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestGooseMCPFailClosedAndVersion(unittest.TestCase):
+    def test_server_version_matches_package_version_and_cli_version_flag(self) -> None:
+        import contextlib
+        import proofgate
+        from proofgate.goose_mcp_stdio import SERVER_VERSION, main as goose_main
+
+        self.assertEqual(SERVER_VERSION, proofgate.__version__)
+        self.assertEqual(run_self_test()["version"], proofgate.__version__)
+        buf = io.StringIO()
+        with self.assertRaises(SystemExit) as cm:
+            with contextlib.redirect_stdout(buf):
+                goose_main(["--version"])
+        self.assertEqual(cm.exception.code, 0)
+        self.assertIn(proofgate.__version__, buf.getvalue())
+
+    def test_missing_required_arguments_fail_closed_with_is_error(self) -> None:
+        cases = [
+            ("proofgate_goose_scan_recipe", {"content": "hello ‮ world"}, "recipe_text"),
+            ("proofgate_goose_verify_lean", {"source": "theorem t : True := by sorry"}, "lean_source"),
+            ("proofgate_goose_pre_tool_call", {"arguments": {}}, "tool_name"),
+            ("proofgate_goose_pre_tool_call", {"tool_name": "shell"}, "arguments"),
+            ("proofgate_goose_merkle_receipt", {"records": [{"a": 1}]}, "items"),
+            ("proofgate_goose_merkle_receipt", {"mode": "verify", "item": {"a": 1}}, "leaf_index"),
+            ("proofgate_goose_merkle_receipt", {"mode": "bogus", "items": []}, "unsupported mode"),
+            ("check_trajectory_difc", {"trajectory": {"steps": []}, "macaroon_key_hex": "not-hex"}, "macaroon_key_hex"),
+        ]
+        for idx, (tool_name, args, expected_substr) in enumerate(cases, start=100):
+            resp = handle_jsonrpc_message({
+                "jsonrpc": "2.0",
+                "id": idx,
+                "method": "tools/call",
+                "params": {"name": tool_name, "arguments": args},
+            })
+            self.assertIsNotNone(resp)
+            assert resp is not None
+            res = resp["result"]
+            self.assertTrue(res["isError"], f"{tool_name}({args}) must fail closed")
+            self.assertIn(expected_substr, res["content"][0]["text"])
