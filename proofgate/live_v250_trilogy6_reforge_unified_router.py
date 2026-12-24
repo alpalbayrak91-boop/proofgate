@@ -32,7 +32,7 @@ Closes 6 verified defects (`PGLIVE-V25-D1..D6`) across Cloud Run `proofgate-live
          https://arxiv.org/abs/2611.29603v1 — catching uncurried/permuted theorem Sybils).
 
 Work Item : IS-K4-PGLIVE-V250-TRILOGY6-REFORGE-ROUTER-20261130
-Package   : SAAT-fsporkulubu9-202611300035 | Topic: KONU-4-ONCU-ARGE-VITRIN
+Package   : SAAT-workerh-202611300035 | Topic: KONU-4-ONCU-ARGE-VITRIN
 Compliance: Pure Python 3.11+ stdlib only (0 external packages), KURAL-3 (0 ASCII-36 bytes, USD only).
 """
 from __future__ import annotations
@@ -57,7 +57,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 ROUTER_NAME_V250: str = "ProofGate-Live-Unified-ASGI-Router"
 ROUTER_VERSION_V250: str = "2.5.0"
 WORK_ITEM_ID_V250: str = "IS-K4-PGLIVE-V250-TRILOGY6-REFORGE-ROUTER-20261130"
-PACKAGE_CODE_V250: str = "SAAT-fsporkulubu9-202611300035"
+PACKAGE_CODE_V250: str = "SAAT-workerh-202611300035"
 TOPIC_ID_V250: str = "KONU-4-ONCU-ARGE-VITRIN"
 OPERATOR_ID_V250: str = "OP-K4-PGLIVE-V250-TRILOGY6-REFORGE-6RING-GATE-20261130"
 DEADEND_ID_V250: str = "DEADEND-K4-PGLIVE-V240-TRILOGY6-404-VACUOUS67720-DOUBLEENC36-BRIARORDER-20261130"

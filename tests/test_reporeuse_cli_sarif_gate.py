@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Tests for ProofGate PG-REPOR-001..004 RepoReuse AST Gate, IaI Operator, CLI & SARIF Catalog (IS-AFSPORK-63C21B)."""
+"""Tests for ProofGate PG-REPOR-001..004 RepoReuse AST Gate, IaI Operator, CLI & SARIF Catalog (IS-TASK-63C21B)."""
 from __future__ import annotations
 
 import ast

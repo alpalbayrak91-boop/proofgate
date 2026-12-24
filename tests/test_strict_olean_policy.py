@@ -2,7 +2,7 @@
 """Verifier-First unit + live Lean 4.36.0 .olean suite for strict_olean_policy v2.1.
 
 Zero external dependencies, zero ast.Assert (python3 -O safe), zero ASCII-36.
-Covers K1-K4 (BLG-8E5B3CEE / selmanbey72 ad19cbba6318c283) and K5-K6
+Covers K1-K4 (BLG-8E5B3CEE / worker-r ad19cbba6318c283) and K5-K6
 (transitive AXIOM_DECL + trusted-prefix .olean origin spoofing).
 """
 from __future__ import annotations

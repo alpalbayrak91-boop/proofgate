@@ -3,7 +3,7 @@
 
 /-
 ================================================================================
-IS-AALPESS-8D3FFF — ProofGate TryStar ContextVar Isolation & Worktree PR Hygiene
+IS-TASK-8D3FFF — ProofGate TryStar ContextVar Isolation & Worktree PR Hygiene
 ================================================================================
 
 NEYI KANITLAR (WHAT THIS FILE PROVES):

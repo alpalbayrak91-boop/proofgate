@@ -4,7 +4,7 @@
 
 Package: FLEX-202611291416-EEA09B
 Topic: KONU-4-ONCU-ARGE-VITRIN
-Work Item: IS-SEVKIYAT-01-PROOFGATE-V21-ACTION / IS-AGUGILO-417DD3
+Work Item: IS-SEVKIYAT-01-PROOFGATE-V21-ACTION / IS-TASK-417DD3
 Policy: Zero sorryAx, Zero Classical.choice, Zero Quot.sound, Zero ASCII-36 bytes (USD only).
 
 Formalizes the exact mathematical invariants closing PGLIVE-V26-T6-D01..D12 on

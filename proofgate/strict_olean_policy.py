@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Hardened v2.1 policy-parameterized strict Lean 4.36.0 .olean auditor for ProofGate.
 
-Closes K1-K4 from TRT-7125C0D9 (BLG-8E5B3CEE / selmanbey72 ad19cbba6318c283) AND
+Closes K1-K4 from TRT-7125C0D9 (BLG-8E5B3CEE / worker-r ad19cbba6318c283) AND
 two additional live-reproduced v2 bypasses (K5-K6):
 - K1: Spec-implementation parity for ``partial def`` (``reject_partial``, Lean
   ``info.isPartial`` / ``v.safety == .partial`` -> ``PARTIAL_DECL``).

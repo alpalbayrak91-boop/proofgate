@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Alp Albayrak
 # SPDX-License-Identifier: MIT
-"""Unit, Red-Team (MV22-D7..D11 & MV23-D13..D16), ASGI/CloudRun `/v1/audit/meta-v2`, and IS-APARSKA-DB5089 miniF2F-64 Benchmark Tests."""
+"""Unit, Red-Team (MV22-D7..D11 & MV23-D13..D16), ASGI/CloudRun `/v1/audit/meta-v2`, and IS-TASK-DB5089 miniF2F-64 Benchmark Tests."""
 
 from __future__ import annotations
 
@@ -305,7 +305,7 @@ class TestMetaAuditorV22AsgiMinif2f(unittest.TestCase):
         self.assertEqual(doc["verdict"], "ACCEPT")
         self.assertEqual(doc["score_bps"], 20000)
 
-    def test_10_is_aparska_db5089_real_corpus_latency_and_zero_vacuity_fpr(self) -> None:
+    def test_10_is_task_db5089_real_corpus_latency_and_zero_vacuity_fpr(self) -> None:
         bench_body = json.dumps({"max_files_per_dir": 80}).encode("utf-8")
         st_b, _, raw_b = handle_unified_v270_http(
             "POST",
@@ -510,7 +510,7 @@ class TestMetaAuditorV22AsgiMinif2f(unittest.TestCase):
         self.assertEqual(st_nan, 400)
         self.assertEqual(json.loads(b_nan.decode("utf-8"))["primary_code"], "BAD_JSON_400")
 
-    def test_16_is_aparska_db5089_minif2f_64_empirical_confusion_matrix_and_latency(self) -> None:
+    def test_16_is_task_db5089_minif2f_64_empirical_confusion_matrix_and_latency(self) -> None:
         corpus = build_minif2f_64_benchmark_corpus()
         self.assertEqual(len(corpus), 64)
         mrep = run_minif2f_64_empirical_benchmark()

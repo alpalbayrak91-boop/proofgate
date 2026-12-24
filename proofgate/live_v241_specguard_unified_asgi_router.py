@@ -3,9 +3,9 @@
 # SPDX-License-Identifier: MIT
 """ProofGate-Live v2.4.1 Hardened Unified Zero-Dependency Cloud Run HTTP & ASGI 3.0 Router.
 
-KONU-4-ONCU-ARGE-VITRIN | Package: KOMUTAN-DALGA-20261130-00-fsporkulubu9
+KONU-4-ONCU-ARGE-VITRIN | Package: KOMUTAN-DALGA-20261130-00-workerh
 
-Builds directly on `vitrin/proofgate_live_v220_unified_asgi_router.py` (v2.3.0) per fsporkulubu9
+Builds directly on `vitrin/proofgate_live_v220_unified_asgi_router.py` (v2.3.0) per worker-h
 primary directive #1 and closes all 10 live adversarial HTTP/SARIF defects (UR-V241-D01..D10)
 while uniting 5 formal-statistical audit engines under a single zero-dependency ASGI 3.0 surface:
   1. BRIAR v8.4 (`/v2/audit/briar-rts`, `/v2/audit/briar-rts/sarif`, `/check-briar-rts`)
@@ -45,7 +45,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 ROUTER_NAME_V241 = "ProofGate-Live-Hardened-Unified-ASGI-Router"
 ROUTER_VERSION_V241 = "2.4.1"
-PACKAGE_CODE_V241 = "KOMUTAN-DALGA-20261130-00-fsporkulubu9"
+PACKAGE_CODE_V241 = "KOMUTAN-DALGA-20261130-00-workerh"
 WORK_ITEM_ID_V241 = "IS-K4-SPECGUARD-V12-UNIFIED-V241-ASGI-20261130"
 TOPIC_ID_V241 = "KONU-4-ONCU-ARGE-VITRIN"
 MAX_HTTP_BODY_BYTES_V241 = 262_144

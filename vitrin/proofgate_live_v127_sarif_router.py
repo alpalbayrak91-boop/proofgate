@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """ProofGate-Live /v1/audit/v127 Cloud Run Router & Hardened OASIS SARIF v2.1.0 Adapter.
 
-Task ID: IS-AGUGILO-4D0B4F | Topic: KONU-3-LEAN4-META-DENETIM
+Task ID: IS-TASK-4D0B4F | Topic: KONU-3-LEAN4-META-DENETIM
 Wraps tools/proofgate_v127_arrowalias_indctor_prefixlogic_diffdbm_rootext_paramlemma_gate.py (v12.7.0)
 for proofgate-live Cloud Run HTTP/FastAPI dispatch and hardened OASIS SARIF v2.1.0 export.
 Closes 6 v12.7 defect classes (V383..V388) and 5 SARIF/HTTP boundary gaps:

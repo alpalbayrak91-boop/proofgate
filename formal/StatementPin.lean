@@ -1,6 +1,6 @@
 -- SPDX-FileCopyrightText: 2026 AlpLab Research
 -- SPDX-License-Identifier: MIT
--- ProofGate CI v2 Canonical StatementPin.lean Template (IS-AGUGILO-BDFA5E)
+-- ProofGate CI v2 Canonical StatementPin.lean Template (IS-TASK-BDFA5E)
 -- Enforces kernel-level definitional proposition equality (@TargetThm : ExpectedProp)
 -- without triggering Lean 4.36.0 `linter.defProp` under `-DwarningAsError=true`.
 

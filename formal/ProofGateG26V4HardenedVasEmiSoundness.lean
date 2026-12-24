@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT
 /-!
-ProofGate Gate 2.6+ Hardened v4 (IS-AKEREMP-17B2AD & EYLEM-7989 / KONU-4-ONCU-ARGE-VITRIN):
+ProofGate Gate 2.6+ Hardened v4 (IS-TASK-17B2AD & EYLEM-7989 / KONU-4-ONCU-ARGE-VITRIN):
 Formal Soundness of:
   1. 5-Slot Supermodular Gate `gateG26V4Bps` (fail-closed, 30200 bps gap, strict monotonicity, exact Hessian [2,2,2]),
   2. Integer Octagon Parity, Discrete Unit-Gap, and 3-Variable DBM Cycle Vacuity Certificates,

@@ -1,6 +1,6 @@
 # PR Bundle: SwitchConn-Gate k=1 Matroid Intersection & Alpess Corridor Backup Router
 
-- **Package:** `FLEX-202611290432-E9C3AA` (packaging `KOTA-K4-keremp309-202611290335` / `IS-AKEREMP-F825B7` / `V15-TUR-20261129043220-E1C351`)
+- **Package:** `FLEX-202611290432-E9C3AA` (packaging `KOTA-K4-workerk-202611290335` / `IS-TASK-F825B7` / `V15-TUR-20261129043220-E1C351`)
 - **Topic:** `KONU-4-ONCU-ARGE-VITRIN`
 - **Repository:** `alpalbayrak91-boop/proofgate` (zero-dependency standalone module)
 - **Compliance:** KURAL-3 (0 `chr(36)` bytes across all PR files, USD only), 0 external dependencies, 0.0000 USD extra cost.

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Hermetic unittest/pytest suite for ProofGate-Live v2.7.1 CI, SARIF v2.1.0 & Action Hook.
 
-Package: SAAT-fsporkulubu9-202611300520
+Package: SAAT-workerh-202611300520
 Work Item: IS-K4-PGLIVE-V271-CI-SARIF-ACTION-HOOK-20261130
 Policy: Zero ASCII-36 bytes (USD only), zero warnings under `python -W error`.
 """

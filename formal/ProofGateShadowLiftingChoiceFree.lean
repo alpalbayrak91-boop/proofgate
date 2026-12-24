@@ -2,7 +2,7 @@
 /-!
 ProofGateShadowLiftingChoiceFree.lean
 Pure-Init Lean 4 Formalization (0 Mathlib, 0 Classical.choice, 0 Quot.sound, 0 decide, 0 omega, 0 sorry)
-Package: KOMUTAN-DALGA-20261222-00-mahmutmaho31 | Topic: KONU-1-BULUT-OS / KONU-3 | Seat: mahmutmaho3169 (Carbon)
+Package: KOMUTAN-DALGA-20261222-00-workerl | Topic: KONU-1-BULUT-OS / KONU-3
 
 Verifies C1..C5 Shadow-Lifting theorems and bounded divergence checker soundness/completeness
 from OM-DEGER-chat-d7262b6edf (Ultramath #56) using purely structural equality (`natEq`, `intEq`).

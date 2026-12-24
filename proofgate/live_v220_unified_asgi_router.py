@@ -29,7 +29,7 @@ Unites four live formal-statistical audit families at a single Cloud Run entry p
   4. Unified Multi-Engine Health & RFC 6962 Merkle Telemetry:
        - GET  /v2/audit/health             (aliases: GET /health, GET /healthz)
 
-Work Item : IS-K4-G85-UNIFIED-V230-ROUTER-01 | Package: SAAT-keremp309-202611291420
+Work Item : IS-K4-G85-UNIFIED-V230-ROUTER-01 | Package: SAAT-workerk-202611291420
 Topic     : KONU-4-ONCU-ARGE-VITRIN
 Compliance: Pure Python 3.11+ stdlib only (0 external packages), KURAL-3 (0 ASCII-36 bytes, USD only).
 """
@@ -135,7 +135,7 @@ ROUTER_VERSION_V230 = "2.3.0"
 ROUTER_VERSION_V220 = ROUTER_VERSION_V230
 WORK_ITEM_ID_V230 = "IS-K4-G85-UNIFIED-V230-ROUTER-01"
 WORK_ITEM_ID_V220 = WORK_ITEM_ID_V230
-PACKAGE_CODE_V230 = "SAAT-keremp309-202611291420"
+PACKAGE_CODE_V230 = "SAAT-workerk-202611291420"
 TOPIC_ID_V220 = "KONU-4-ONCU-ARGE-VITRIN"
 TOPIC_ID_V230 = TOPIC_ID_V220
 MAX_HTTP_BODY_BYTES_V220 = 262_144

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /**
  * WebCrypto Ed25519 + SHA-256 Agent Metadata + RFC 6962 Merkle Tree + Trust=0 Benchmark
- * Paket: HIBRIT-KESIF-202612010435-552FC3 | Konu: KONU-4-ONCU-ARGE-VITRIN | Hesap: keremp309
+ * Paket: HIBRIT-KESIF-202612010435-552FC3 | Konu: KONU-4-ONCU-ARGE-VITRIN
  * Zero external dependencies; pure Node.js WebCrypto API (node:crypto webcrypto.subtle).
  */
 

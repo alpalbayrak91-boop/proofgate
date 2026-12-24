@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Tool entry-point mirror of `alpess/alpess_ubltr_reconcile.py` for IS-AALPESS-22A51C, EYLEM-15365 & EYLEM-2409."""
+"""Tool entry-point mirror of `alpess/alpess_ubltr_reconcile.py` for IS-TASK-22A51C, EYLEM-15365 & EYLEM-2409."""
 
 from __future__ import annotations
 

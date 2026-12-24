@@ -21,7 +21,7 @@ Security & Fail-Closed Guarantees:
   - Domain-separated RFC 6962 SHA-256 Merkle certificate (0x00 leaf, 0x01 node).
   - Zero external runtime deps for HTTP/ASGI; lazy FastAPI APIRouter factory.
 
-Work Item : IS-K4-G85-LIVE-ROUTER-SARIF-01 | Package: SAAT-keremp309-202611290905
+Work Item : IS-K4-G85-LIVE-ROUTER-SARIF-01 | Package: SAAT-workerk-202611290905
 Topic     : KONU-4-ONCU-ARGE-VITRIN
 """
 from __future__ import annotations
@@ -49,7 +49,7 @@ ROUTER_NAME_G85 = "ProofGate-Live-G85-Exposure-Repair-Router"
 ROUTER_VERSION_G85 = "2.3.0"
 ENGINE_VERSION_G85 = "85.1.0"
 WORK_ITEM_ID_G85 = "IS-K4-G85-LIVE-ROUTER-SARIF-01"
-PACKAGE_CODE_G85 = "SAAT-keremp309-202611290905"
+PACKAGE_CODE_G85 = "SAAT-workerk-202611290905"
 TOPIC_ID_G85 = "KONU-4-ONCU-ARGE-VITRIN"
 MAX_HTTP_BODY_BYTES_G85 = 262_144
 MAX_CANDIDATES_G85 = 32

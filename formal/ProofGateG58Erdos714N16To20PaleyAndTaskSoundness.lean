@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Authors: Alp Albayrak (ORCID: 0009-0008-9737-4477)
 
 ProofGate G5.8: Erdos #714 (OEIS A400308) n = 16..20 Paley P(17), H(3,3) vs (18, 75),
-20-Vertex 2-Block Galois Circulant (20, 90), Erdos #1099 Vose Dyadic Chain & IS-AMULAYI-E22393 Soundness
+20-Vertex 2-Block Galois Circulant (20, 90), Erdos #1099 Vose Dyadic Chain & IS-TASK-E22393 Soundness
 ========================================================================================================
 Target: Lean 4.36.0 (Pure-Init, 0 sorry, 0 custom axiom, 0 ASCII-36)
 
@@ -30,11 +30,11 @@ WHAT THIS FILE PROVES:
      vertices, `90` edges, 9-regular 2-block `Z_10` Galois circulant `A={1,2,8,9}, B=3A={3,4,6,7}, C={0,1,2,4,8}`).
    - Universal double-counting closure (`by omega`): `18 * e20 <= 20 * 81 -> e20 <= 90`, closing `ex(20; K_{3,3}) = 90`
      from `ex(19; K_{3,3}) = 81`, and `ex18_vertex_deletion_from_ex17` (`e17 <= 68, dMin <= 7 -> e18 <= 75`).
-2. IS-AMULAYI-E22393 4-Subtask Formal Invariants (`n30_sub3` transitive axiom leak audit `tp=6, tn=2, fp=0, fn=0`,
+2. IS-TASK-E22393 4-Subtask Formal Invariants (`n30_sub3` transitive axiom leak audit `tp=6, tn=2, fp=0, fn=0`,
    `n30_sub4` Vendi order-2 diversity `10000 / 1730 = 5 >= 2`, `100000 >= 23 * 1730`, `n30_sub8` double-counting across
    all `n = 3..20`, and `n30_sub9` dual-key rotation window soundness).
 3. IS-BLG-228755D5 (Erdos #1099 / Vose 1984) dyadic divisor-chain recurrence `voseASeq` and `voseM`, plus the 6-slot
-   supermodular ProofGate G5.8 gate `proofGateG58PaleyGaloisAndAmulayiGateBps` (`10000` bps iff all 6 checks pass).
+   supermodular ProofGate G5.8 gate `proofGateG58PaleyGaloisAndTaskGateBps` (`10000` bps iff all 6 checks pass).
 
 WHAT THIS FILE DOES NOT PROVE:
 - Does not claim a proof of the open asymptotic Erdos #714 conjecture `ex(n; K_{r,r}) = Theta(n^{2 - 1/r})` for `r >= 4`.
@@ -44,7 +44,7 @@ WHAT THIS FILE DOES NOT PROVE:
 set_option warningAsError true
 set_option maxRecDepth 200000
 
-namespace ProofGateG58Erdos714N16To20PaleyAndAmulayiSoundness
+namespace ProofGateG58Erdos714N16To20PaleyAndTaskSoundness
 
 /-! ## Section 1: Exact OEIS A400308 Table (`n = 1..20`) & Double-Counting Audit -/
 
@@ -263,7 +263,7 @@ theorem ex18_vertex_deletion_from_ex17 (e17 e18 dMin : Nat)
     e18 <= 75 := by
   omega
 
-/-! ## Section 4: IS-AMULAYI-E22393 4-Subtask Formal Invariants -/
+/-! ## Section 4: IS-TASK-E22393 4-Subtask Formal Invariants -/
 
 structure LeakConfusionMatrix where
   tp : Nat
@@ -318,20 +318,20 @@ theorem vose_a_and_m_small_values :
 
 /-! ## Section 6: 6-Slot Supermodular ProofGate G5.8 Gate (`0..10000` bps) -/
 
-def proofGateG58PaleyGaloisAndAmulayiGateBps
-    (g16Ok g17PaleyTrapOk g18Ok g19To20UniqueOk amulayi4SubOk erdos1099VoseOk : Bool) : Nat :=
+def proofGateG58PaleyGaloisAndTaskGateBps
+    (g16Ok g17PaleyTrapOk g18Ok g19To20UniqueOk task4SubOk erdos1099VoseOk : Bool) : Nat :=
   (if g16Ok then 1500 else 0) +
   (if g17PaleyTrapOk then 1700 else 0) +
   (if g18Ok then 1600 else 0) +
   (if g19To20UniqueOk then 1800 else 0) +
-  (if amulayi4SubOk then 1600 else 0) +
+  (if task4SubOk then 1600 else 0) +
   (if erdos1099VoseOk then 1500 else 0) +
-  (if g16Ok && g17PaleyTrapOk && g18Ok && g19To20UniqueOk && amulayi4SubOk && erdos1099VoseOk then 300 else 0)
+  (if g16Ok && g17PaleyTrapOk && g18Ok && g19To20UniqueOk && task4SubOk && erdos1099VoseOk then 300 else 0)
 
 theorem proofGateG58_full_10000_iff
     (b1 b2 b3 b4 b5 b6 : Bool) :
-    proofGateG58PaleyGaloisAndAmulayiGateBps b1 b2 b3 b4 b5 b6 = 10000 ↔
+    proofGateG58PaleyGaloisAndTaskGateBps b1 b2 b3 b4 b5 b6 = 10000 ↔
       (b1 = true ∧ b2 = true ∧ b3 = true ∧ b4 = true ∧ b5 = true ∧ b6 = true) := by
   cases b1 <;> cases b2 <;> cases b3 <;> cases b4 <;> cases b5 <;> cases b6 <;> decide
 
-end ProofGateG58Erdos714N16To20PaleyAndAmulayiSoundness
+end ProofGateG58Erdos714N16To20PaleyAndTaskSoundness

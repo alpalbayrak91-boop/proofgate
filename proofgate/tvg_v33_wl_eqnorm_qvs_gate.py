@@ -4,7 +4,7 @@
 Semantic-AST Weisfeiler-Lehman (h=3) Subtree Kernel, Heat-Diffused Quality-Weighted
 Vendi Score (qVS_q at t*), CreativeDC 2-Stage Selector & Standalone CLI/Cloud-Run Gate.
 
-Closes three verified live defects discovered in KONU-4 (KOTA-K4-fsporkulub-202611281350):
+Closes three verified live defects discovered in KONU-4 (KOTA-K4-workerh-202611281350):
   1. TVG-V32-D1 (1-Hop Unlabeled Edge Bilinear Collision): DefUseDegreeAlphaCanonicalizerV32
      assigned ruzicka_similarity = 1.000000 and identical multiset SHA-256 to genuine
      non-isomorphic 4-arg bilinear operators such as det2(a,b,c,d) = a*d - b*c vs
@@ -49,7 +49,7 @@ import random
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 TVG_V33_VERSION = "3.3.0"
-PACKAGE_CODE_V33 = "KOTA-K4-fsporkulub-202611281350"
+PACKAGE_CODE_V33 = "KOTA-K4-workerh-202611281350"
 WORK_ITEM_ID_V33 = "IS-K4-PG-TVGV33-WLEQNORM-QVS-CLI-20261128"
 
 BUILTINS_KEEP: Set[str] = {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 AlpLab Research
 # SPDX-License-Identifier: MIT
-"""Pytest suite for IS-AMAHOKA-2A91A7 (ProofGate DeclAxiomParityGate v6.0.0 CLI & D23-D28 Regression)."""
+"""Pytest suite for IS-TASK-2A91A7 (ProofGate DeclAxiomParityGate v6.0.0 CLI & D23-D28 Regression)."""
 from __future__ import annotations
 
 import json

@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT
 -- SwitchConn-Gate k=1 Matroid Intersection Rank Inequality & Alpess Corridor Backup Soundness
--- Paket: FLEX-202611290432-E9C3AA (based on KOTA-K4-keremp309-202611290335 / IS-AKEREMP-F825B7)
+-- Paket: FLEX-202611290432-E9C3AA (based on KOTA-K4-workerk-202611290335 / IS-TASK-F825B7)
 -- Konu: KONU-4-ONCU-ARGE-VITRIN | Repo: github/proofgate
 -- Source: Kern, Firbas, Sorge (2026), arXiv:2611.32927v1 (LATIN 2026); BLG-BF595DAC (Alpess continuous pricing)
 -- Zero imports, zero incomplete proofs, zero custom axioms, Lean 4.36.0 compatible.

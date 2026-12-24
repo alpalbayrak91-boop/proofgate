@@ -176,8 +176,8 @@ def test_mcp_server_inv10_v8_oku_and_preflight_integration():
             "inner_tool": "hub_workspace_write",
             "current_token": 10,
             "candidate_token": 10,
-            "owner_account": "gugilokan7@gmail.com",
-            "caller_account": "gugilokan7@gmail.com",
+            "owner_account": "worker-i@example.org",
+            "caller_account": "worker-i@example.org",
             "cdp_rss_mb": 800,
             "lean_source_inv10_v8": "#guard_msgs(drop all) in\ntheorem pwn : False := sorry\n",
         },
@@ -191,7 +191,7 @@ def test_mcp_server_inv10_v8_islem_sarif_export():
     sarif_res = _MCP_SERVER.dispatch_proofgate_islem(
         "emit_inv10_v8_sarif_report",
         {
-            "account_id": "gugilokan7@gmail.com",
+            "account_id": "worker-i@example.org",
             "fence_epoch": 1,
             "fence_seq": 1,
             "idempotency_key": "inv10-v8-sarif-1",

@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT
 /-!
 # ProofGate v2.7.2 Composite Action, Portfolio Repo-CI Gate & Cloud Run Sync Soundness
-Package: SAAT-fsporkulubu9-202611300735
+Package: SAAT-workerh-202611300735
 Work Item: IS-K4-PROOFGATE-V272-COMPOSITE-PORTFOLIO-CI-CLOUDRUN-20261130
 Policy: Pure-Init Lean 4.36.0 (--trust=0 -DwarningAsError=true), zero sorryAx,
 zero Classical.choice, zero ASCII-36 bytes (USD only).

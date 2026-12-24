@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """ProofGate Inventa-JevRSI-AutoQS & CloudRun (/v1/audit/harness-rpc-durable) v2.1 Hardened Gate.
 
-Closes IS-AFSPORK-A4EA21 (HRD-V1-D01..D04), HRD-V2-D01..D06, and HRD-V2.1 Bypasses 01..03:
+Closes IS-TASK-A4EA21 (HRD-V1-D01..D04), HRD-V2-D01..D06, and HRD-V2.1 Bypasses 01..03:
 - HRD-V2-D01: Server-side floor clamping & IEEE-754 NaN/Inf fail-closed HTTP guard.
 - HRD-V2-D02: Zero-dunder CPython [-5..105] immortal-singleton 5-slot supermodular gate.
 - HRD-V2-D03: SARIF URI v4 sanitizer blocking scheme colons, %5c, CLI leading hyphens, and >256B.

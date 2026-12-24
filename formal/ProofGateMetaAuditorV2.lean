@@ -3,8 +3,8 @@ set_option warningAsError true
 
 /-
   formal/ProofGateMetaAuditorV2.lean
-  Work Item: IS-AALPESS-BB3844 (KONU-3-LEAN4-META-DENETIM / ProofGate)
-  Package: SAAT-parska97-202611300320
+  Work Item: IS-TASK-BB3844 (KONU-3-LEAN4-META-DENETIM / ProofGate)
+  Package: SAAT-workerq-202611300320
   Title: ProofGate Meta-Denetci v2: INV-01..08 Ayrik Spesifikasyon, Clopper-Pearson n>=59 Siniri
          ve Diferansiyel Lean-Python Kosumu
   Pure Lean 4.36.0+ Init (0 imports, 0 sorry, 0 admit, 0 custom axiom, 0 Classical.choice,

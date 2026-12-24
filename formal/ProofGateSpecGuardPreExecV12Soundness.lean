@@ -2,7 +2,7 @@
 /-!
 ProofGate SpecGuard v1.2 Pre-Execution Conflict Certification & DivAlgo Gate Soundness
 Module: formal/ProofGateSpecGuardPreExecV12Soundness.lean
-Scope: KONU-4-ONCU-ARGE-VITRIN (KOMUTAN-DALGA-20261130-00-fsporkulubu9)
+Scope: KONU-4-ONCU-ARGE-VITRIN (KOMUTAN-DALGA-20261130-00-workerh)
 Compatibility: Pure-Init Lean 4.36.0 (0 imports, autoImplicit false, warningAsError true,
                0 sorry, 0 custom axioms, 0 ASCII-36 symbols, currency USD only).
 

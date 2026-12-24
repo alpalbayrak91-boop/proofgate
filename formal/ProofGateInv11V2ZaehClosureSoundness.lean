@@ -428,7 +428,7 @@ theorem t17_cli_fail_closed_exit (req : CliReq) (selfOk corpusOk scanOk : Bool) 
       simp [hc, hf]
 
 /-- T18: Concrete end-to-end closure witness for all 12 live Lean 4.36.0 bypasses B01..B12
-    (job k3_gugilokan7_zaeh_v65_inv11_12bypasses_exit0_20261125): every one of the 8 defect
+    (job k3_worker_i_zaeh_v65_inv11_12bypasses_exit0_20261125): every one of the 8 defect
     classes fails closed under Tri-Gate while a clean module passes at 20000. -/
 theorem t18_live_12bypasses_closure_witness :
     let fClean : ZaehFlagsV2 := ⟨false, false, false, false, false, false, false, false⟩

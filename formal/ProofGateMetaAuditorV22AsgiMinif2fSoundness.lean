@@ -7,7 +7,7 @@ set_option warningAsError true
   formal/ProofGateMetaAuditorV22AsgiMinif2fSoundness.lean
   Package: FLEX-202611301904-2B8AD7 / EYLEM-18776-11301950 (KONU-4-ONCU-ARGE-VITRIN / ProofGate)
   Title: ProofGate Meta-Auditor v2.2/v2.3 Hardened Lexer/Scope/MCP/Version Gate, Cloud Run ASGI
-         POST /v1/audit/meta-v2 HTTP Contract & IS-APARSKA-DB5089 miniF2F Benchmark Soundness
+         POST /v1/audit/meta-v2 HTTP Contract & IS-TASK-DB5089 miniF2F Benchmark Soundness
   Pure Lean 4.36.0 Init (0 imports, 0 sorry, 0 admit, 0 custom axioms, 0 propext,
   0 Classical.choice, 0 Quot.sound, 0 decide, 0 warnings, 0 chr(36)).
   Honesty note: Concrete integer base case n=59 (cp_base_59) uses kernel reduction (rfl);
@@ -593,7 +593,7 @@ theorem t21_mv23_d16_strict_json_dup_key_or_nan_400 (req : AsgiMetaV2Request)
   unfold httpStatusMetaV2
   rw [hUri, hHdr, hMeth, hCt, hCap, hJson]
 
-/-- Theorem 22: IS-APARSKA-DB5089 miniF2F 64-case balanced corpus (32 faithful + 32 sabotaged)
+/-- Theorem 22: IS-TASK-DB5089 miniF2F 64-case balanced corpus (32 faithful + 32 sabotaged)
     satisfies Clopper-Pearson 95% zero-failure bound (64 = 59 + 5). -/
 theorem t22_minif2f_64_corpus_clopper_pearson_certified :
     clopperPearsonN59Gate 64 0 = true ∧

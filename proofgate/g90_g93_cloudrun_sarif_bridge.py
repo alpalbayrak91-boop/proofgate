@@ -18,7 +18,7 @@ to the proofgate-live Cloud Run surface and GitHub Code Scanning SARIF 2.1.0 CI:
            gate over [60..100]^5 -> [8000..76000] bps (Hessian = +3 bps).
 
 Work Item : IS-K4-PROOFGATE-G90-G93-CLOUDRUN-SARIF-BRIDGE-20261129
-Package   : SAAT-keremp309-202611292135 | Topic: KONU-4-ONCU-ARGE-VITRIN
+Package   : SAAT-workerk-202611292135 | Topic: KONU-4-ONCU-ARGE-VITRIN
 Compliance: Pure Python 3.11+ stdlib only, 0 chr(36) bytes, USD only.
 """
 from __future__ import annotations
@@ -62,7 +62,7 @@ from proofgate.g93_ghostapi_crosscheck_ax_thmhash_gate import g93_pure_ast_6ring
 BRIDGE_NAME = "ProofGate-G90-G93-CloudRun-SARIF-Bridge"
 BRIDGE_VERSION = "1.0.0"
 WORK_ITEM_ID = "IS-K4-PROOFGATE-G90-G93-CLOUDRUN-SARIF-BRIDGE-20261129"
-PACKAGE_CODE = "SAAT-keremp309-202611292135"
+PACKAGE_CODE = "SAAT-workerk-202611292135"
 TOPIC_ID = "KONU-4-ONCU-ARGE-VITRIN"
 
 CI_BOOL_PENALTY = -38000

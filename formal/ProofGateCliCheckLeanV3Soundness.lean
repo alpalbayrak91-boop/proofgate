@@ -3,7 +3,7 @@
   AlpLab Bulut MCP -- KONU-3-LEAN4-META-DENETIM
   ProofGate CLI `check-lean-v3` Soundness (Exit-Code Parity, Fail-Closed File/chr36/D1-D6, Format Invariance)
   Pure-Init Lean 4.36.0 (0 imports, set_option autoImplicit false, 0 sorryAx, 12 theorems + 12 #print axioms).
-  Package: SAAT-mahokardas1-202611282117 | Task: FLEX-202611282124-735402 | Account: mahokardas1@gmail.com | Cost: 0.0000 USD
+  Package: SAAT-workerm-202611282117 | Task: FLEX-202611282124-735402 | Cost: 0.0000 USD
 -/
 
 set_option autoImplicit false

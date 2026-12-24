@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Mehmet Alp Albayrak & AlpLab Bulut v15 Research
 # SPDX-License-Identifier: MIT
-"""Integration tests for ProofGate v12.7 MCP Server + proofgate-live SARIF v2.1.0 Router (IS-AGUGILO-4D0B4F)."""
+"""Integration tests for ProofGate v12.7 MCP Server + proofgate-live SARIF v2.1.0 Router (IS-TASK-4D0B4F)."""
 from __future__ import annotations
 
 import hashlib

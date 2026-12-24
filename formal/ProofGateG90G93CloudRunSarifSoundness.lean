@@ -2,7 +2,7 @@
 /-!
 ProofGate G90-G93 Cloud Run & GitHub Action SARIF 2.1.0 Bridge Soundness (Lean 4.36.0, Pure Init).
 Work Item : IS-K4-PROOFGATE-G90-G93-CLOUDRUN-SARIF-BRIDGE-20261129
-Package   : SAAT-keremp309-202611292135 | Topic: KONU-4-ONCU-ARGE-VITRIN
+Package   : SAAT-workerk-202611292135 | Topic: KONU-4-ONCU-ARGE-VITRIN
 Zero sorryAx, zero external imports, zero chr(36) bytes.
 -/
 

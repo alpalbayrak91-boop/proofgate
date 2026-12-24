@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Cloud Run HTTP Router for ProofGate v2.7.2 Portfolio Repo-CI & SpecGuard v1.3.
 
-Package: SAAT-fsporkulubu9-202611300735 | Topic: KONU-4-ONCU-ARGE-VITRIN
+Package: SAAT-workerh-202611300735 | Topic: KONU-4-ONCU-ARGE-VITRIN
 Work Item: IS-K4-PROOFGATE-V272-COMPOSITE-PORTFOLIO-CI-CLOUDRUN-20261130
 KURAL-3 compliant: zero ASCII-36 bytes (USD only).
 """

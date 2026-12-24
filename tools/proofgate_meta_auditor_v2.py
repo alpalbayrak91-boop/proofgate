@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 """
 tools/proofgate_meta_auditor_v2.py
-Work Item: IS-AALPESS-BB3844 (KONU-3-LEAN4-META-DENETIM / ProofGate)
-Package: SAAT-parska97-202611300320
+Work Item: IS-TASK-BB3844 (KONU-3-LEAN4-META-DENETIM / ProofGate)
+Package: SAAT-workerq-202611300320
 Title: ProofGate Meta-Denetci v2: INV-01..08 Ayrik Spesifikasyon, Clopper-Pearson n>=59 Siniri
        ve Diferansiyel Lean-Python Kosumu
 
@@ -651,7 +651,7 @@ def run_differential_verification() -> Dict[str, Any]:
     )
 
     summary = {
-        "work_item": "IS-AALPESS-BB3844",
+        "work_item": "IS-TASK-BB3844",
         "total_vectors": total,
         "exact_source_to_vector_matches": exact_matches,
         "pass_count": pass_count,

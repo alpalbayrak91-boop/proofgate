@@ -2,7 +2,7 @@
 -- ============================================================================
 -- Dosya: formal/ProofGateBoundedBettingWealthFloorHardened.lean
 -- Gorev: KOMUTAN-HAKEM-BLG-917B724A (KONU-3-LEAN4-META-DENETIM / ProofGate)
--- Hakem: taylanyaylan78@gmail.com (KURAL-9: uretici=kota_doldurucu != hakem)
+-- Hakem: worker-s@example.org (KURAL-9: uretici=kota_doldurucu != hakem)
 -- Amac:  BLG-917B724A bagimsiz denetiminde tespit edilen D1 (negatif girdi
 --        ters isaretli sermaye kacagi) ve D2/D3 (cok adimli betTrajectory
 --        kapasite/taban/tip korumasizligi) aciklarini kapatan T15..T18
