@@ -1,8 +1,8 @@
-# ProofGate v2.1.0 — Six-Layer Formal Verification & Multi-Step AI Agent Trajectory Security Suite
+# ProofGate v2.10.0 — Six-Layer Formal Verification & Multi-Step AI Agent Trajectory Security Suite
 
 **Zero-Dependency Python 3.10+ Stdlib · MIT License · Machine-Checked in Pure-Init Lean 4 (`--trust=0`) · `0.00 USD` Runtime Cost**
 
-`ProofGate` (`v2.1.0`) is an offline, deterministic verification and security gate engineered to close two structural failure classes in autonomous AI coding, theorem-proving, and tool-using agents:
+`ProofGate` (`v2.10.0`) is an offline, deterministic verification and security gate engineered to close two structural failure classes in autonomous AI coding, theorem-proving, and tool-using agents:
 
 1. **Formal Specification Gaming & False-Green Completions (Layers 1–5):** Open-weight and frontier provers routinely pass plain compiler exit-code checks (`lean rc=0` or additive rubric thresholds) while deleting specifications, mutating theorem conclusions, shadowing core arithmetic typeclasses (`[Add Nat]`, `[Dvd Int]`), smuggling `Lean.ofReduceBool` (`native_decide`) or `sorryAx` inside `exfalso` branches, or submitting vacuous/tautological theorems.
 2. **Multi-Step Autonomous Trajectory Exploits (Layer 6):** Memoryless single-step guardrails inspect each tool call in isolation and are structurally blind to multi-step *Lethal Trifecta* exfiltration, cross-subagent scratchpad taint laundering, covert Markdown-image/DNS sinks, Biba confused-deputy `.github/workflows` / IAM mutations, mid-session MCP tool-description rug-pulls, and capability escalation.
@@ -49,17 +49,20 @@ python3 examples/verifiable_agent_stack_e2e.py --selftest   # Fast deterministic
 Bind a Lean 4 kernel replay to a specific source file with an offline **Ed25519** signature (Python 3.10+ stdlib + OpenSSL 3.x, zero extra Python packages) and emit GitHub Code Scanning **SARIF v2.1.0** (`PG-SIGN-001..005`, `PG-RCPT-001..003`, `PG-KERN-001`):
 
 ```bash
+# 0. Minimal Lean 4 file with axiom audit (Step 2 requires Lean 4 + leanchecker on PATH)
+printf 'set_option autoImplicit false\ntheorem demo (n : Nat) : n + 0 = n := by rfl\n#print axioms demo\n' > Proof.lean
+
 # 1. Generate an Ed25519 keypair (private key written atomically with mode 0600)
 proofgate keygen --priv-out keys/ci.key --pub-out keys/ci.pub
 
 # 2. Replay the Lean 4 file with explicit --jobs and --timeout and write a receipt
-proofgate check-kernel Proof.lean --jobs 1 --timeout 120 --receipt-out Proof.receipt.json
+proofgate check-kernel Proof.lean --require-toolchain --jobs 1 --timeout 120 --receipt-out Proof.receipt.json
 
 # 3. Sign the domain-separated canonical JSON receipt
 proofgate sign-receipt Proof.receipt.json --privkey keys/ci.key --out Proof.receipt.signed.json
 
 # 4. Enforce static + signed kernel receipt binding in CI (JSON or SARIF v2.1.0)
-proofgate check-lean Proof.lean   --receipt Proof.receipt.signed.json   --pubkey keys/ci.pub   --require-signed-receipt   --format sarif --sarif-out proofgate.sarif
+proofgate check-lean Proof.lean --receipt Proof.receipt.signed.json --pubkey keys/ci.pub --require-signed-receipt --format sarif --sarif-out proofgate.sarif
 ```
 
 > **`check-lean` on its own is a static gate; it does not run Lean.** A file can pass it and still not compile:
@@ -74,7 +77,8 @@ proofgate check-lean Proof.lean   --receipt Proof.receipt.signed.json   --pubkey
 proofgate check-preproof --demo --sarif-out precheck.sarif
 proofgate check-preproof --demo --check oeis --strict-unverifiable --sarif-out precheck-strict.sarif
 
-# Verify your own local OEIS JSON snapshot ({"A000045": [0, 1, 1, 2, 3, 5, 8]})
+# Verify your own local OEIS JSON snapshot
+printf '{"A000045": [0, 1, 1, 2, 3, 5, 8]}\n' > oeis_local.json
 proofgate check-preproof --oeis-snapshot oeis_local.json --oeis-id A000045 --expected-prefix 0,1,1,2,3,5 --snapshot-label "OEIS-2026-01" --sarif-out oeis-precheck.sarif
 ```
 

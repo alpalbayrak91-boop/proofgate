@@ -686,7 +686,7 @@ def run_cli_self_test() -> Dict[str, Any]:
         "agent_eval_v31_gate": _selftest_agent_eval_v3_gate(),
     }
     return {
-        "version": "2.1.0",
+        "version": __version__,
         "all_pass": all(checks.values()),
         "checks": checks,
     }
@@ -952,6 +952,7 @@ def _dispatch_check_spec_diff_hardened(args: Any) -> int:
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="proofgate", description=f"ProofGate v{__version__} Omni-Gate Verifier")
 
+    parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--self-test", action="store_true", help="Run built-in deterministic self-test")
     sub = parser.add_subparsers(dest="cmd", required=False)
 
@@ -2721,6 +2722,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 json.dumps(out_dict, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n",
                 encoding="utf-8",
             )
+            if out_dict.get("verdict") == "SKIPPED_NO_TOOLCHAIN":
+                print(
+                    "proofgate: Lean 4 / leanchecker not found; wrote a SKIPPED_NO_TOOLCHAIN receipt "
+                    "(empty file_sha256) that check-lean --require-signed-receipt will reject. "
+                    "Install Lean 4 or pass --require-toolchain to fail fast.",
+                    file=sys.stderr,
+                )
         _emit_gate_output(
             out_dict,
             fmt=args.format,
