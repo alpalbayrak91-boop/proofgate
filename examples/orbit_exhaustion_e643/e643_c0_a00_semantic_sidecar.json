@@ -1,0 +1,57 @@
+{
+  "schema_version": "proofgate.semantic_sidecar.v0.1",
+  "claim_id": "ERDOS-643-N13-C0-A00-200",
+  "referee_status": "PENDING_US2_REVIEW",
+  "semantic_encoding_verified": false,
+  "qed_accept_allowed": false,
+  "independence": {
+    "imports_adapter_or_gate": false,
+    "reads_raw_dimacs_directly": true,
+    "re_ran_drat_or_kissat": false
+  },
+  "elapsed_s": 5.039,
+  "dimacs_bindings": {
+    "cnf_1474_sha256": "4a0c019204b8d4a89f53a39a9a4d1f8155255625b4a85fae9317033e1c104e54",
+    "cnf_1474_matches_manifest": true,
+    "cnf_1474_vars_clauses": [
+      1296,
+      39766
+    ],
+    "cnf_889_sha256": "488f41ed8f188f7aa362a196cadfe4864633a5baf5094584fbe340843bd63a80",
+    "cnf_889_matches_manifest": true,
+    "cnf_889_vars_clauses": [
+      1296,
+      25510
+    ]
+  },
+  "intensional_clause_audit": {
+    "cnf_1474": {
+      "mandatory_2_exact": true,
+      "five_set_31_exact": true,
+      "sinz_2554_exact": true,
+      "blocking_18lit_all_neg_count": 37179,
+      "blocking_duplicates": 0,
+      "unrecognized_clauses": 0
+    },
+    "cnf_889": {
+      "mandatory_2_exact": true,
+      "five_set_31_exact": true,
+      "sinz_2554_exact": true,
+      "blocking_18lit_all_neg_count": 22923,
+      "blocking_duplicates": 0,
+      "unrecognized_clauses": 0
+    }
+  },
+  "extensional_model_audit": {
+    "valid_18_edge_masks_checked": 37179,
+    "all_valid_ms_direct": true,
+    "cnf_1474_non_blocking_failing_masks": 0,
+    "cnf_1474_every_mask_violates_only_own_blocking_clause": true,
+    "cnf_889_non_blocking_failing_masks": 0,
+    "cnf_889_missing_masks_with_zero_violations": 14256,
+    "brute_force_full_clause_sample_100_cnf1474_all_exact_1": true,
+    "brute_force_full_clause_sample_100_cnf889_missing_all_0": true
+  },
+  "sufficiency_assessment": "To deduce completeness from CNF UNSAT, the required direction is the forward soundness-of-reduction implication: (exists valid 18-edge M[S] outside declared orbits) => (CNF is SAT). The extensional check on the 37,179 declared masks alone is NOT sufficient by itself (it would be circular against a hypothetical 37,180th valid mask), whereas the 14,256 missing masks on cnf_889 give a non-circular SAT-model check. Combining the extensional check with the intensional clause-template audit on raw DIMACS (exact 2 mandatory units + exact 31 5-set 2-CNF + exact 2,554 Sinz exact-18 clauses + all blocking clauses being 18-literal all-negative clauses of declared masks, 0 extra clauses) establishes the universal forward implication non-circularly \u2014 pending independent US2 referee sign-off.",
+  "ALL_SIDECAR_CHECKS_PASSED": true
+}
