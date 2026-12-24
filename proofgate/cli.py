@@ -1135,6 +1135,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_slsa.add_argument("--handoff-debt-json", default=None, help="JSON object string carrying the 5 Handoff Debt fields")
     p_slsa.add_argument("--require-handoff-debt", action="store_true", help="Enforce Handoff Debt schema verification")
     p_slsa.add_argument("--verify", action="store_true", help="Self-verify generated DSSE envelope")
+    p_slsa.add_argument("--verify-envelope", type=pathlib.Path, default=None, help="Verify an existing DSSE envelope JSON (or slsa-attest output JSON) against the provided paths (fail-closed)")
     p_slsa.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     p_eval = sub.add_parser("eval-agents", help="Evaluate multi-agent trajectory ledger JSON via hardened AgentEval v3.1")
@@ -2609,38 +2610,116 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         elif os.environ.get("PROOFGATE_HMAC_KEY"):
             key_bytes = os.environ["PROOFGATE_HMAC_KEY"].encode("utf-8")
 
-        if args.verify and key_bytes is None:
-            return _emit_cli_error(
-                "REJECT_VERIFY_WITHOUT_KEY",
-                "--verify requires a signing key (--hmac-key-env, --hmac-key, or --ephemeral-key)",
-                fmt=args.format,
-                artifact_uri=str(args.paths[0]),
-                suite_name="ProofGate.SLSA",
-            )
-
-        if key_bytes is not None:
-            envelope = dsse_sign_hmac_sha256(stmt_bytes, key_bytes)
-            out_obj: Dict[str, Any] = {"statement": stmt, "dsse": envelope}
-            if args.verify:
-                v_res = verify_slsa_provenance(
-                    envelope,
-                    key_bytes,
-                    expected_subjects={s["name"]: s["digest"]["sha256"] for s in subjects},
-                    require_handoff_debt=True,
+        v_violations: List[str] = []
+        if getattr(args, "verify_envelope", None) is not None:
+            if args.ephemeral_key:
+                return _emit_cli_error(
+                    "REJECT_VERIFY_WITH_EPHEMERAL_KEY",
+                    "--verify-envelope cannot be used with --ephemeral-key; provide the original HMAC key",
+                    fmt=args.format,
+                    artifact_uri=str(args.verify_envelope),
+                    suite_name="ProofGate.SLSA",
                 )
-                out_obj["verification"] = v_res.to_dict()
-                rc = 0 if v_res.verdict == "ACCEPT" else 1
+            if key_bytes is None:
+                return _emit_cli_error(
+                    "REJECT_VERIFY_WITHOUT_KEY",
+                    "--verify-envelope requires a signing key (--hmac-key-env, --hmac-key, or PROOFGATE_HMAC_KEY)",
+                    fmt=args.format,
+                    artifact_uri=str(args.verify_envelope),
+                    suite_name="ProofGate.SLSA",
+                )
+            try:
+                env_raw = args.verify_envelope.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return _emit_cli_error(
+                    "REJECT_ENVELOPE_READ_ERROR",
+                    f"Cannot read DSSE envelope file {args.verify_envelope}: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(args.verify_envelope),
+                    suite_name="ProofGate.SLSA",
+                )
+            try:
+                parsed_env = json.loads(env_raw)
+            except ValueError as exc:
+                return _emit_cli_error(
+                    "REJECT_ENVELOPE_INVALID_JSON",
+                    f"DSSE envelope file is not valid JSON: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(args.verify_envelope),
+                    suite_name="ProofGate.SLSA",
+                )
+            if isinstance(parsed_env, dict) and "dsse" in parsed_env:
+                envelope_obj = parsed_env.get("dsse")
             else:
-                rc = 0
+                envelope_obj = parsed_env
+            if not isinstance(envelope_obj, dict):
+                return _emit_cli_error(
+                    "REJECT_SLSA_DSSE_SIGNATURE",
+                    "DSSE envelope must be a non-null JSON object (fail-closed)",
+                    fmt=args.format,
+                    artifact_uri=str(args.verify_envelope),
+                    suite_name="ProofGate.SLSA",
+                )
+            v_res = verify_slsa_provenance(
+                envelope_obj,
+                key_bytes,
+                expected_subjects={s["name"]: s["digest"]["sha256"] for s in subjects},
+                require_handoff_debt=bool(getattr(args, "require_handoff_debt", False)),
+            )
+            v_violations = list(v_res.violations)
+            out_obj = {
+                "verdict": v_res.verdict,
+                "envelope_path": str(args.verify_envelope),
+                "verification": v_res.to_dict(),
+            }
+            rc = 0 if v_res.verdict == "ACCEPT" else 1
         else:
-            out_obj = {"statement": stmt, "dsse": None}
-            rc = 0
+            if args.verify and key_bytes is None:
+                return _emit_cli_error(
+                    "REJECT_VERIFY_WITHOUT_KEY",
+                    "--verify requires a signing key (--hmac-key-env, --hmac-key, or --ephemeral-key)",
+                    fmt=args.format,
+                    artifact_uri=str(args.paths[0]),
+                    suite_name="ProofGate.SLSA",
+                )
+
+            if key_bytes is not None:
+                envelope = dsse_sign_hmac_sha256(stmt_bytes, key_bytes)
+                out_obj = {"statement": stmt, "dsse": envelope}
+                if args.verify:
+                    v_res = verify_slsa_provenance(
+                        envelope,
+                        key_bytes,
+                        expected_subjects={s["name"]: s["digest"]["sha256"] for s in subjects},
+                        require_handoff_debt=True,
+                    )
+                    v_violations = list(v_res.violations)
+                    out_obj["verification"] = v_res.to_dict()
+                    rc = 0 if v_res.verdict == "ACCEPT" else 1
+                else:
+                    rc = 0
+            else:
+                out_obj = {"statement": stmt, "dsse": None}
+                rc = 0
 
         if args.format == "junit":
-            gate = {"verdict": "ACCEPT" if rc == 0 else "REJECT", "primary_code": "SLSA_ATTEST", "violations": []}
+            gate = {
+                "verdict": "ACCEPT" if rc == 0 else "REJECT",
+                "primary_code": v_violations[0] if v_violations else "SLSA_ATTEST",
+                "violations": [{"code": v, "message": v} for v in v_violations],
+            }
             print(export_junit_xml(gate, suite_name="ProofGate.SLSA"))
         elif args.format == "sarif":
-            print(json.dumps(export_sarif([]), indent=2))
+            sarif_findings = [
+                {
+                    "rule_id": v,
+                    "level": "error",
+                    "message": v,
+                    "artifact_uri": str(args.verify_envelope or args.paths[0]),
+                }
+                for v in v_violations
+            ]
+            print(json.dumps(export_sarif(sarif_findings), indent=2))
         else:
             print(json.dumps(out_obj, indent=2, ensure_ascii=False))
         return rc
