@@ -5659,9 +5659,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 cnf_path=args.cnf,
                 proof_path=args.proof,
             )
-        except (OSError, ValueError, KeyError, RuntimeError, TypeError) as exc:
+        except Exception as exc:
             print(json.dumps({
-                "error": str(exc),
+                "error": f"{type(exc).__name__}: {exc}",
                 "qed_accept_allowed": False,
                 "trust_boundary": og.TRUST_BOUNDARY_NOTE,
             }, indent=2, ensure_ascii=True))

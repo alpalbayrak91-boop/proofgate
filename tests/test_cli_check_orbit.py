@@ -162,5 +162,49 @@ class TestCliCheckOrbit(unittest.TestCase):
         self.assertTrue(json.loads(p2.stdout)["all_pass"])
 
 
+    def test_fail_closed_fifo_and_deep_json_recursion_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            td = Path(tmpdir)
+            deep = td / "deep.json"
+            deep.write_text("[" * 5000 + "]" * 5000, encoding="utf-8")
+            rc_deep, out_deep = _run_cli(["check-orbit", "--validate-schema", "--receipt", str(deep)])
+            self.assertEqual(rc_deep, 2)
+            self.assertIn("RECEIPT_JSON_DEPTH_EXCEEDED", out_deep["error"])
+            self.assertIs(out_deep["qed_accept_allowed"], False)
+
+            if hasattr(os, "mkfifo"):
+                fifo = td / "pipe.json"
+                os.mkfifo(fifo)
+                rc_fifo, out_fifo = _run_cli(["check-orbit", "--validate-schema", "--receipt", str(fifo)])
+                self.assertEqual(rc_fifo, 2)
+                self.assertIn("RECEIPT_NOT_REGULAR_FILE", out_fifo["error"])
+                self.assertIs(out_fifo["qed_accept_allowed"], False)
+
+    def test_fail_closed_broken_adapters_never_leak_tracebacks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            td = Path(tmpdir)
+            nl = chr(10)
+            cases = [
+                ("bad_syntax.py", "def broken(:" + nl + "    pass" + nl, "SyntaxError"),
+                ("bad_import.py", "import nonexistent_pkg_xyz_99999" + nl, "ModuleNotFoundError"),
+                ("missing_entry.py", "X = 1" + nl, "AttributeError"),
+                ("boom.py", "def build_domain_adapter():" + nl + "    return 1 // 0" + nl, "ZeroDivisionError"),
+            ]
+            for fname, src, expected_err in cases:
+                adp = td / fname
+                adp.write_text(src, encoding="utf-8")
+                rc, out = _run_cli([
+                    "check-orbit",
+                    "--verify",
+                    "--receipt",
+                    str(RECEIPT_PATH),
+                    "--adapter",
+                    str(adp),
+                ])
+                self.assertEqual(rc, 2, msg=fname)
+                self.assertIn(expected_err, out["error"], msg=fname)
+                self.assertIs(out["qed_accept_allowed"], False, msg=fname)
+
+
 if __name__ == "__main__":
     unittest.main()

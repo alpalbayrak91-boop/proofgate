@@ -666,7 +666,7 @@ def load_orbit_receipt_json(path: Path, max_bytes: int = MAX_ORBIT_RECEIPT_BYTES
     """Fail-closed regular-file JSON loader (O_NOFOLLOW, S_ISREG, <=10 MiB, no BOM/dups/NaN)."""
     if max_bytes < 1:
         raise ValueError("INVALID_MAX_BYTES")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(str(path), flags)
     except OSError as exc:
@@ -697,11 +697,14 @@ def load_orbit_receipt_json(path: Path, max_bytes: int = MAX_ORBIT_RECEIPT_BYTES
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError(f"RECEIPT_INVALID_UTF8:{exc}") from exc
-    obj = json.loads(
-        text,
-        object_pairs_hook=_reject_duplicate_json_keys,
-        parse_constant=_reject_nonfinite_json_constant,
-    )
+    try:
+        obj = json.loads(
+            text,
+            object_pairs_hook=_reject_duplicate_json_keys,
+            parse_constant=_reject_nonfinite_json_constant,
+        )
+    except RecursionError as exc:
+        raise ValueError("RECEIPT_JSON_DEPTH_EXCEEDED") from exc
     if not isinstance(obj, dict):
         raise ValueError("RECEIPT_NOT_OBJECT")
     return obj
@@ -871,8 +874,8 @@ def cli_main(argv: Optional[Sequence[str]] = None) -> int:
             cnf_path=args.cnf,
             proof_path=args.proof,
         )
-    except (OSError, ValueError, KeyError, RuntimeError, TypeError) as exc:
-        print(json.dumps({"error": str(exc), "qed_accept_allowed": False, "trust_boundary": TRUST_BOUNDARY_NOTE}, indent=2, ensure_ascii=True))
+    except Exception as exc:
+        print(json.dumps({"error": f"{type(exc).__name__}: {exc}", "qed_accept_allowed": False, "trust_boundary": TRUST_BOUNDARY_NOTE}, indent=2, ensure_ascii=True))
         return 2
 
     print(json.dumps(res, indent=2, ensure_ascii=True))
