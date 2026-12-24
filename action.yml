@@ -1,5 +1,5 @@
 name: "ProofGate Omni-Gate Action"
-description: "Zero-chr(36) Composite Action for Lean 4.36.0 kernel replay, Portfolio Repo-CI, CloakFEM AST v3.2, SpecGuard v1.3, and OASIS SARIF v2.1.0."
+description: "Composite GitHub Action for Lean 4.37+ kernel replay, transitive .olean policy checks, Python AST gating, and OASIS SARIF v2.1.0."
 branding:
   icon: "shield"
   color: "green"

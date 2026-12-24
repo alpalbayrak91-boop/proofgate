@@ -3,6 +3,7 @@ name: ProofGate CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -272,3 +273,15 @@ jobs:
           ~/.elan/bin/elan default leanprover/lean4:v4.36.0
           python -W error -m proofgate.cli check-pg34-ci-v2 --self-test --require-toolchain --sarif-out pg34_ci_v2_selftest.sarif.json --format json
           python -W error -m proofgate.cli check-pg34-ci-v2 formal/StatementPin.lean --require-toolchain --format json
+
+  release-version-parity-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify 4-file metadata, release tag, wheel, pip show, and CLI version parity
+        run: |
+          python -m pip install --quiet --upgrade setuptools wheel
+          python -W error::DeprecationWarning scripts/verify_release_version_parity.py --check-wheel --format json

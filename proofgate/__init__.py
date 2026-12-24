@@ -273,7 +273,7 @@ from .rse_pin_circularity_gate import (
     verify_rse_pin_diff,
 )
 
-__version__ = "2.10.1"
+__version__ = "2.11.2"
 
 __all__ = [
     "ASTGateResult",
