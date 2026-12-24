@@ -1,0 +1,264 @@
+# SPDX-License-Identifier: MIT
+"""Regression tests for fail-closed C++ leanchecker replay in check-olean-policy --no-compile."""
+from __future__ import annotations
+
+import ast
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from proofgate.strict_olean_policy import (
+    StrictOleanAuditPolicyV2,
+    audit_and_seal_olean_project,
+)
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+LEAN_BIN = shutil.which("lean") or (
+    str(pathlib.Path.home() / ".elan" / "bin" / "lean")
+    if (pathlib.Path.home() / ".elan" / "bin" / "lean").is_file()
+    else None
+)
+LEANCHECKER_BIN = shutil.which("leanchecker") or (
+    str(pathlib.Path.home() / ".elan" / "bin" / "leanchecker")
+    if (pathlib.Path.home() / ".elan" / "bin" / "leanchecker").is_file()
+    else None
+)
+
+
+def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    if LEAN_BIN:
+        lean_dir = str(pathlib.Path(LEAN_BIN).parent)
+        env["PATH"] = f"{lean_dir}{os.pathsep}{env.get('PATH', '')}"
+    return subprocess.run(
+        [sys.executable, "-m", "proofgate.cli", *args],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+class TestOleanPolicyNoCompileKernelReplayUnit(unittest.TestCase):
+    def test_01_hygiene_spdx_zero_dollar_zero_assert(self) -> None:
+        for p in (
+            pathlib.Path(__file__),
+            REPO_ROOT / "proofgate" / "strict_olean_policy.py",
+        ):
+            raw = p.read_bytes()
+            txt = raw.decode("utf-8")
+            self.assertTrue(txt.startswith("# SPDX-License-Identifier: MIT"))
+            self.assertEqual(txt.count(chr(36)), 0)
+            bad_ctrl = [b for b in raw if b < 32 and b not in (9, 10, 13)]
+            self.assertEqual(bad_ctrl, [])
+            raw_asserts = sum(1 for n in ast.walk(ast.parse(txt)) if isinstance(n, ast.Assert))
+            self.assertEqual(raw_asserts, 0)
+
+    def test_02_no_compile_missing_leanchecker_fails_closed(self) -> None:
+        ok_policy = subprocess.CompletedProcess(["lean"], 0, "PG_POLICY_AUDITED_MOD|Demo\nPG_POLICY_OK|1\n", "")
+        with tempfile.TemporaryDirectory() as td:
+            proj = pathlib.Path(td)
+            (proj / "Demo.olean").write_bytes(b"olean" + bytes([4, 1, 0xFF, 0xFE]) * 16)
+            with mock.patch("proofgate.strict_olean_policy._discover_lean_binary", return_value="/fake/bin/lean"), \
+                 mock.patch("proofgate.strict_olean_policy._discover_leanchecker_binary", return_value=None), \
+                 mock.patch("proofgate.strict_olean_policy.subprocess.run", return_value=ok_policy):
+                res = audit_and_seal_olean_project(
+                    proj,
+                    "Demo",
+                    policy=StrictOleanAuditPolicyV2.zero_axiom(),
+                    compile_sources=False,
+                    seal_olean=True,
+                )
+        self.assertEqual(res["verdict"], "REJECT")
+        self.assertFalse(res["passed"])
+        self.assertFalse(res["sealed"])
+        self.assertIsNone(res["merkle_root_sha256"])
+        self.assertEqual(res["primary_code"], "REJECT_LEANCHECKER_MISSING")
+        self.assertIn("REJECT_LEANCHECKER_MISSING", res["violations"])
+
+    def test_03_no_compile_leanchecker_nonzero_and_signal_reject_and_never_seal(self) -> None:
+        ok_policy = subprocess.CompletedProcess(["lean"], 0, "PG_POLICY_AUDITED_MOD|Demo\nPG_POLICY_OK|1\n", "")
+        for bad_rc, seal_flag in ((1, True), (1, False), (-11, True)):
+            bad_lc = subprocess.CompletedProcess(
+                ["/fake/bin/leanchecker", "Demo"],
+                bad_rc,
+                "",
+                "leanchecker found a problem in Demo\n(kernel) kernel type checker error",
+            )
+            with tempfile.TemporaryDirectory() as td:
+                proj = pathlib.Path(td)
+                (proj / "Demo.olean").write_bytes(b"olean" + bytes([4, 1, 0xFF, 0xFE]) * 16)
+
+                def _fake_run(cmd, *args, **kwargs):
+                    if cmd and str(cmd[0]).endswith("leanchecker"):
+                        return bad_lc
+                    return ok_policy
+
+                with mock.patch("proofgate.strict_olean_policy._discover_lean_binary", return_value="/fake/bin/lean"), \
+                     mock.patch("proofgate.strict_olean_policy._discover_leanchecker_binary", return_value="/fake/bin/leanchecker"), \
+                     mock.patch("proofgate.strict_olean_policy.subprocess.run", side_effect=_fake_run):
+                    res = audit_and_seal_olean_project(
+                        proj,
+                        "Demo",
+                        policy=StrictOleanAuditPolicyV2.zero_axiom(),
+                        compile_sources=False,
+                        seal_olean=seal_flag,
+                    )
+            self.assertEqual(res["verdict"], "REJECT")
+            self.assertFalse(res["passed"])
+            self.assertFalse(res["sealed"])
+            self.assertIsNone(res["merkle_root_sha256"])
+            self.assertEqual(res["primary_code"], "REJECT_LEANCHECKER_REPLAY")
+            self.assertEqual(res["leanchecker_rc"], bad_rc)
+
+    def test_04_no_compile_leanchecker_timeout_fails_closed(self) -> None:
+        ok_policy = subprocess.CompletedProcess(["lean"], 0, "PG_POLICY_AUDITED_MOD|Demo\nPG_POLICY_OK|1\n", "")
+        with tempfile.TemporaryDirectory() as td:
+            proj = pathlib.Path(td)
+            (proj / "Demo.olean").write_bytes(b"olean" + bytes([4, 1, 0xFF, 0xFE]) * 16)
+
+            def _fake_run(cmd, *args, **kwargs):
+                if cmd and str(cmd[0]).endswith("leanchecker"):
+                    raise subprocess.TimeoutExpired(cmd=cmd, timeout=5)
+                return ok_policy
+
+            with mock.patch("proofgate.strict_olean_policy._discover_lean_binary", return_value="/fake/bin/lean"), \
+                 mock.patch("proofgate.strict_olean_policy._discover_leanchecker_binary", return_value="/fake/bin/leanchecker"), \
+                 mock.patch("proofgate.strict_olean_policy.subprocess.run", side_effect=_fake_run):
+                res = audit_and_seal_olean_project(
+                    proj,
+                    "Demo",
+                    policy=StrictOleanAuditPolicyV2.zero_axiom(),
+                    compile_sources=False,
+                    seal_olean=True,
+                    timeout_sec=5,
+                )
+        self.assertEqual(res["verdict"], "REJECT")
+        self.assertFalse(res["sealed"])
+        self.assertEqual(res["primary_code"], "REJECT_LEANCHECKER_REPLAY")
+        self.assertIsNone(res["leanchecker_rc"])
+
+    def test_05_no_compile_leanchecker_pass_accepts_and_seals(self) -> None:
+        ok_policy = subprocess.CompletedProcess(["lean"], 0, "PG_POLICY_AUDITED_MOD|Demo\nPG_POLICY_OK|1\n", "")
+        ok_lc = subprocess.CompletedProcess(["/fake/bin/leanchecker", "Demo"], 0, "", "")
+        with tempfile.TemporaryDirectory() as td:
+            proj = pathlib.Path(td)
+            (proj / "Demo.olean").write_bytes(b"olean" + bytes([4, 1, 0x00, 0x01]) * 16)
+
+            def _fake_run(cmd, *args, **kwargs):
+                if cmd and str(cmd[0]).endswith("leanchecker"):
+                    return ok_lc
+                return ok_policy
+
+            with mock.patch("proofgate.strict_olean_policy._discover_lean_binary", return_value="/fake/bin/lean"), \
+                 mock.patch("proofgate.strict_olean_policy._discover_leanchecker_binary", return_value="/fake/bin/leanchecker"), \
+                 mock.patch("proofgate.strict_olean_policy.subprocess.run", side_effect=_fake_run):
+                res = audit_and_seal_olean_project(
+                    proj,
+                    "Demo",
+                    policy=StrictOleanAuditPolicyV2.zero_axiom(),
+                    compile_sources=False,
+                    seal_olean=True,
+                )
+        self.assertEqual(res["verdict"], "ACCEPT")
+        self.assertTrue(res["passed"])
+        self.assertTrue(res["sealed"])
+        self.assertTrue(res["kernel_replay_verified"])
+        self.assertEqual(res["kernel_replay_modules"], ["Demo"])
+        self.assertEqual(res["leanchecker_rc"], 0)
+        self.assertIsNotNone(res["merkle_root_sha256"])
+
+    def test_06_cli_direct_binary_olean_path_no_utf8_traceback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            proj = pathlib.Path(td)
+            ol = proj / "BinaryTarget.olean"
+            ol.write_bytes(bytes([0x80, 0x81, 0xFE, 0xFF, 0x00]) * 32)
+            proc = _run_cli("check-olean-policy", str(ol), "--no-compile", "--format", "json")
+            self.assertEqual(proc.returncode, 1)
+            self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+            self.assertNotIn("UnicodeDecodeError", proc.stdout + proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["verdict"], "REJECT")
+
+
+@unittest.skipUnless(
+    LEAN_BIN is not None and LEANCHECKER_BIN is not None,
+    "Lean 4 + leanchecker required for live offset-1024 tamper regression",
+)
+class TestOleanPolicyNoCompileLiveOffset1024(unittest.TestCase):
+    def test_07_live_clean_olean_accepts_and_offset_1024_tamper_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pg_live_1024_") as td:
+            proj = pathlib.Path(td)
+            src = proj / "Proof.lean"
+            ol = proj / "Proof.olean"
+            src.write_text(
+                "set_option autoImplicit false\n"
+                "theorem demo (n : Nat) : n + 0 = n := by rfl\n",
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env["PATH"] = f"{pathlib.Path(LEAN_BIN).parent}{os.pathsep}{env.get('PATH', '')}"
+            c_proc = subprocess.run(
+                [LEAN_BIN, "--trust=0", "-DwarningAsError=true", "-R", str(proj), "-o", str(ol), str(src)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(c_proc.returncode, 0, c_proc.stderr)
+            clean_bytes = ol.read_bytes()
+            self.assertGreater(len(clean_bytes), 1025)
+
+            # 1. Clean .olean with --no-compile via CLI (direct .olean path) -> ACCEPT + sealed + kernel_replay_verified
+            p_ok = _run_cli("check-olean-policy", str(ol), "--no-compile", "--format", "json")
+            self.assertEqual(p_ok.returncode, 0, p_ok.stdout + p_ok.stderr)
+            self.assertNotIn("Traceback", p_ok.stdout + p_ok.stderr)
+            j_ok = json.loads(p_ok.stdout)
+            self.assertEqual(j_ok["verdict"], "ACCEPT")
+            self.assertTrue(j_ok["sealed"])
+            self.assertTrue(j_ok["kernel_replay_verified"])
+            self.assertEqual(j_ok["leanchecker_rc"], 0)
+
+            # 2. Tamper offset 1024 (^= 0xFF) -> leanchecker fails with RC=1 AND check-olean-policy --no-compile REJECTS
+            tampered = bytearray(clean_bytes)
+            tampered[1024] ^= 0xFF
+            ol.write_bytes(bytes(tampered))
+
+            env_lc = env.copy()
+            env_lc["LEAN_PATH"] = str(proj)
+            lc_proc = subprocess.run(
+                [LEANCHECKER_BIN, "Proof"],
+                env=env_lc,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(lc_proc.returncode, 0, "Expected leanchecker to reject offset-1024 tampered .olean")
+
+            p_bad = _run_cli("check-olean-policy", str(ol), "--no-compile", "--format", "json")
+            self.assertEqual(p_bad.returncode, 1, p_bad.stdout + p_bad.stderr)
+            self.assertNotIn("Traceback", p_bad.stdout + p_bad.stderr)
+            j_bad = json.loads(p_bad.stdout)
+            self.assertEqual(j_bad["verdict"], "REJECT")
+            self.assertFalse(j_bad["sealed"])
+            self.assertIsNone(j_bad["merkle_root_sha256"])
+            self.assertEqual(j_bad["primary_code"], "REJECT_LEANCHECKER_REPLAY")
+            self.assertEqual(j_bad["leanchecker_rc"], lc_proc.returncode)
+
+            # 3. Also verify --no-compile --no-seal fails closed
+            p_bad_ns = _run_cli("check-olean-policy", str(ol), "--no-compile", "--no-seal", "--format", "json")
+            self.assertEqual(p_bad_ns.returncode, 1, p_bad_ns.stdout + p_bad_ns.stderr)
+            j_bad_ns = json.loads(p_bad_ns.stdout)
+            self.assertEqual(j_bad_ns["verdict"], "REJECT")
+            self.assertEqual(j_bad_ns["primary_code"], "REJECT_LEANCHECKER_REPLAY")
+
+
+if __name__ == "__main__":
+    unittest.main()

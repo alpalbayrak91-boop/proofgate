@@ -781,6 +781,27 @@ def _discover_lean_binary(lean_bin: Optional[str] = None) -> Optional[str]:
     return None
 
 
+def _discover_leanchecker_binary(
+    resolved_lean: Optional[str] = None,
+    leanchecker_bin: Optional[str] = None,
+) -> Optional[str]:
+    """Discover matching Lean 4 C++ leanchecker binary (sibling of lean, PATH, or ~/.elan/bin)."""
+    if leanchecker_bin:
+        p = pathlib.Path(leanchecker_bin)
+        return str(p) if p.is_file() else None
+    if resolved_lean:
+        sibling = pathlib.Path(resolved_lean).parent / "leanchecker"
+        if sibling.is_file():
+            return str(sibling)
+    found = shutil.which("leanchecker")
+    if found:
+        return found
+    elan_lc = pathlib.Path.home() / ".elan" / "bin" / "leanchecker"
+    if elan_lc.is_file():
+        return str(elan_lc)
+    return None
+
+
 def _module_name_from_relpath(rel_path: pathlib.Path) -> str:
     """Convert relative Foo/Bar.lean path into Lean module name Foo.Bar."""
     return ".".join(rel_path.with_suffix("").parts)
@@ -794,6 +815,8 @@ def audit_and_seal_olean_project(
     compile_sources: bool = True,
     seal_olean: bool = True,
     lean_bin: Optional[str] = None,
+    leanchecker_bin: Optional[str] = None,
+    verify_kernel_replay: Optional[bool] = None,
     timeout_sec: int = 120,
 ) -> Dict[str, Any]:
     """Compile (optional) and audit a Lean 4.36.0 project with PG-STRICT-OLEAN-V2,
@@ -1018,6 +1041,8 @@ def audit_and_seal_olean_project(
     payload["sealed"] = False
     payload["merkle_root_sha256"] = None
     payload["olean_artifacts"] = []
+    payload["kernel_replay_verified"] = False
+    payload["kernel_replay_modules"] = []
 
     if passed and seal_olean and not compiled_oleans:
         payload["verdict"] = "REJECT"
@@ -1098,6 +1123,95 @@ def audit_and_seal_olean_project(
                 ]
                 return payload
 
+    # Run fail-closed C++ leanchecker replay before accepting or sealing pre-existing .olean files
+    effective_replay = (not compile_sources) if verify_kernel_replay is None else bool(verify_kernel_replay)
+    if passed and effective_replay:
+        resolved_lc = _discover_leanchecker_binary(resolved_lean, leanchecker_bin)
+        if resolved_lc is None:
+            payload["verdict"] = "REJECT"
+            payload["passed"] = False
+            payload["primary_code"] = "REJECT_LEANCHECKER_MISSING"
+            payload["violations"] = ["REJECT_LEANCHECKER_MISSING"]
+            payload["findings"] = [
+                {
+                    "code": "REJECT_LEANCHECKER_MISSING",
+                    "kind": "LEANCHECKER_MISSING",
+                    "decl": target_module,
+                    "detail": "leanchecker binary not found for pre-existing .olean kernel replay",
+                    "message": "Refusing --no-compile .olean audit without C++ leanchecker binary (fail-closed).",
+                    "line": 1,
+                    "col": 1,
+                }
+            ]
+            return payload
+
+        replay_modules: List[str] = [target_module]
+        for op in sorted(compiled_oleans):
+            mod_i = _module_name_from_relpath(op.relative_to(proj))
+            if mod_i not in replay_modules:
+                replay_modules.append(mod_i)
+
+        replay_env = os.environ.copy()
+        lean_bin_dir = str(pathlib.Path(resolved_lean).parent)
+        replay_env["PATH"] = f"{lean_bin_dir}{os.pathsep}{replay_env.get('PATH', '')}" if replay_env.get("PATH") else lean_bin_dir
+        existing_lp = replay_env.get("LEAN_PATH", "")
+        replay_env["LEAN_PATH"] = str(proj) + (f"{os.pathsep}{existing_lp}" if existing_lp else "")
+
+        for rmod in replay_modules:
+            try:
+                r_lc = subprocess.run(
+                    [resolved_lc, rmod],
+                    capture_output=True,
+                    text=True,
+                    env=replay_env,
+                    stdin=subprocess.DEVNULL,
+                    timeout=timeout_sec,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                payload["verdict"] = "REJECT"
+                payload["passed"] = False
+                payload["primary_code"] = "REJECT_LEANCHECKER_REPLAY"
+                payload["violations"] = ["REJECT_LEANCHECKER_REPLAY"]
+                payload["leanchecker_rc"] = None
+                payload["findings"] = [
+                    {
+                        "code": "REJECT_LEANCHECKER_REPLAY",
+                        "kind": "LEANCHECKER_REPLAY",
+                        "decl": rmod,
+                        "detail": f"leanchecker timed out after {timeout_sec}s while replaying {rmod}",
+                        "message": f"[LEANCHECKER_REPLAY] {rmod}: leanchecker timed out after {timeout_sec}s.",
+                        "line": 1,
+                        "col": 1,
+                    }
+                ]
+                return payload
+
+            if r_lc.returncode != 0:
+                lc_err = (r_lc.stderr or r_lc.stdout or f"leanchecker exited with rc={r_lc.returncode}").strip()[:400]
+                payload["verdict"] = "REJECT"
+                payload["passed"] = False
+                payload["primary_code"] = "REJECT_LEANCHECKER_REPLAY"
+                payload["violations"] = ["REJECT_LEANCHECKER_REPLAY"]
+                payload["leanchecker_rc"] = r_lc.returncode
+                payload["findings"] = [
+                    {
+                        "code": "REJECT_LEANCHECKER_REPLAY",
+                        "kind": "LEANCHECKER_REPLAY",
+                        "decl": rmod,
+                        "detail": f"leanchecker rc={r_lc.returncode}: {lc_err}",
+                        "message": f"[LEANCHECKER_REPLAY] {rmod}: C++ leanchecker rejected .olean (rc={r_lc.returncode}): {lc_err}",
+                        "line": 1,
+                        "col": 1,
+                    }
+                ]
+                return payload
+
+        payload["kernel_replay_verified"] = True
+        payload["kernel_replay_modules"] = replay_modules
+        payload["leanchecker_rc"] = 0
+
+    if passed and seal_olean and compiled_oleans:
         from .rfc6962_olean_merkle import RFC6962MerkleTree, hash_olean_file
 
         artifacts = [

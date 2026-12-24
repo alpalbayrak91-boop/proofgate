@@ -93,6 +93,8 @@ Verify both a valid `.lean` file and a precompiled `.olean` artifact directly wi
 # Compile Proof.lean with --trust=0 and verify the resulting .olean directly (ACCEPT, RC=0)
 lean --trust=0 -DwarningAsError=true -o Proof.olean Proof.lean
 proofgate check-kernel Proof.olean --require-toolchain --format json
+# Audit and RFC-6962 seal a precompiled .olean with policy + fail-closed leanchecker replay
+proofgate check-olean-policy Proof.olean --no-compile --format json
 
 # Flip a byte in the compiled .olean and re-verify (REJECT / REJECT_LEANCHECKER_REPLAY, RC=1, zero Traceback)
 python3 -c "from pathlib import Path; p = Path('Proof.olean'); b = bytearray(p.read_bytes()); b[1024] ^= 0xFF; p.write_bytes(b)"
