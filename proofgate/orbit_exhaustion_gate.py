@@ -26,6 +26,7 @@ import importlib.util
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -644,12 +645,214 @@ def _load_adapter(adapter_path: Path) -> Any:
     return mod.build_domain_adapter()
 
 
+
+MAX_ORBIT_RECEIPT_BYTES: int = 10 * 1024 * 1024
+MAX_ORBIT_JSON_DEPTH: int = 64
+
+
+def _check_json_nesting_depth(text: str, max_depth: int = MAX_ORBIT_JSON_DEPTH) -> None:
+    """Iterative O(n) JSON nesting-depth guard (independent of Python C-stack limits)."""
+    depth = 0
+    in_str = False
+    escape = False
+    bslash = chr(92)
+    dquote = chr(34)
+    for ch in text:
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == bslash:
+                escape = True
+            elif ch == dquote:
+                in_str = False
+            continue
+        if ch == dquote:
+            in_str = True
+        elif ch == "{" or ch == "[":
+            depth += 1
+            if depth > max_depth:
+                raise ValueError(f"RECEIPT_JSON_DEPTH_EXCEEDED:{depth}>{max_depth}")
+        elif ch == "}" or ch == "]":
+            if depth > 0:
+                depth -= 1
+
+
+def _reject_duplicate_json_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"DUPLICATE_JSON_KEY:{k}")
+        out[k] = v
+    return out
+
+
+def _reject_nonfinite_json_constant(token: str) -> Any:
+    raise ValueError(f"NONFINITE_JSON_CONSTANT:{token}")
+
+
+def load_orbit_receipt_json(path: Path, max_bytes: int = MAX_ORBIT_RECEIPT_BYTES) -> Dict[str, Any]:
+    """Fail-closed regular-file JSON loader (O_NOFOLLOW, S_ISREG, <=10 MiB, no BOM/dups/NaN)."""
+    if max_bytes < 1:
+        raise ValueError("INVALID_MAX_BYTES")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        raise OSError(f"RECEIPT_OPEN_FAILED:{exc.strerror or exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("RECEIPT_NOT_REGULAR_FILE")
+        if st.st_size > max_bytes:
+            raise ValueError(f"RECEIPT_TOO_LARGE:{st.st_size}>{max_bytes}")
+        chunks: List[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"RECEIPT_TOO_LARGE:>{max_bytes}")
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+    finally:
+        os.close(fd)
+
+    if raw.startswith(bytes([0xEF, 0xBB, 0xBF])):
+        raise ValueError("RECEIPT_UTF8_BOM_FORBIDDEN")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"RECEIPT_INVALID_UTF8:{exc}") from exc
+    _check_json_nesting_depth(text)
+    try:
+        obj = json.loads(
+            text,
+            object_pairs_hook=_reject_duplicate_json_keys,
+            parse_constant=_reject_nonfinite_json_constant,
+        )
+    except RecursionError as exc:
+        raise ValueError("RECEIPT_JSON_DEPTH_EXCEEDED") from exc
+    if not isinstance(obj, dict):
+        raise ValueError("RECEIPT_NOT_OBJECT")
+    return obj
+
+
+def run_orbit_self_test() -> Dict[str, Any]:
+    """Zero-setup built-in self-test using C4 acting on 2-subsets of a 4-element set."""
+    def _rot(mask: int, k: int) -> int:
+        k = k % 4
+        return ((mask << k) | (mask >> (4 - k))) & 0xF
+
+    def _is_valid(mask: int) -> bool:
+        return isinstance(mask, int) and 0 <= mask < 16 and bin(mask).count("1") == 2
+
+    def _canon_and_stab(mask: int) -> Tuple[int, int]:
+        imgs = [_rot(mask, k) for k in range(4)]
+        canon = min(imgs)
+        stab = sum(1 for x in imgs if x == mask)
+        return canon, stab
+
+    def _expand(reps: Sequence[int]) -> List[int]:
+        seen: Set[int] = set()
+        for r in reps:
+            for k in range(4):
+                seen.add(_rot(r, k))
+        return sorted(seen)
+
+    full_orbits = {3, 5}
+    valid_receipt: Dict[str, Any] = {
+        "schema_version": "proofgate.precheck.v2.2",
+        "claim_id": "SELF-TEST-C4-K2",
+        "status": "NO_COUNTEREXAMPLE",
+        "qed_accept_allowed": False,
+        "trust_boundary": {
+            "drat_lrat_proves_cnf_unsat_only": True,
+            "semantic_encoding_verified": False,
+            "scope_note": TRUST_BOUNDARY_NOTE,
+        },
+        "domain_spec": {
+            "kind": "finite_orbit_exhaustion",
+            "group_order": 4,
+            "coverage_mode": "exhaustive",
+            "generation_method": "direct_exact",
+            "hereditary_closure_proved": True,
+            "declared_orbit_count": 2,
+            "declared_labeled_count": 6,
+            "canonical_orbit_masks": [3, 5],
+        },
+    }
+    r_valid = verify_orbit_exhaustion_receipt(
+        valid_receipt,
+        group_order_expected=4,
+        is_valid_fn=_is_valid,
+        canonical_and_stab_fn=_canon_and_stab,
+        expand_orbits_fn=_expand,
+        expected_full_orbits=full_orbits,
+    )
+
+    incomplete_receipt = json.loads(json.dumps(valid_receipt))
+    incomplete_receipt["domain_spec"]["canonical_orbit_masks"] = [3]
+    incomplete_receipt["domain_spec"]["declared_orbit_count"] = 1
+    incomplete_receipt["domain_spec"]["declared_labeled_count"] = 4
+    r_incomplete = verify_orbit_exhaustion_receipt(
+        incomplete_receipt,
+        group_order_expected=4,
+        is_valid_fn=_is_valid,
+        canonical_and_stab_fn=_canon_and_stab,
+        expand_orbits_fn=_expand,
+        expected_full_orbits=None,
+    )
+
+    tampered_qed = json.loads(json.dumps(valid_receipt))
+    tampered_qed["qed_accept_allowed"] = True
+    r_qed = verify_orbit_exhaustion_receipt(
+        tampered_qed,
+        group_order_expected=4,
+        is_valid_fn=_is_valid,
+        canonical_and_stab_fn=_canon_and_stab,
+        expand_orbits_fn=_expand,
+        expected_full_orbits=full_orbits,
+    )
+
+    checks = [
+        {
+            "name": "valid_exhaustive_c4_replay",
+            "passed": r_valid["outcome"] == "VERIFIED" and r_valid["exit_code"] == 0 and r_valid["orbit_stabilizer_sum"] == 6 and r_valid["qed_accept_allowed"] is False,
+            "outcome": r_valid["outcome"],
+            "exit_code": r_valid["exit_code"],
+        },
+        {
+            "name": "fail_closed_unproved_exhaustive_without_cert",
+            "passed": r_incomplete["outcome"] == "UNVERIFIABLE_LOCAL_DATA" and r_incomplete["exit_code"] == 2,
+            "outcome": r_incomplete["outcome"],
+            "exit_code": r_incomplete["exit_code"],
+        },
+        {
+            "name": "fail_closed_qed_accept_allowed_true",
+            "passed": r_qed["outcome"] == "REJECTED" and r_qed["exit_code"] == 2,
+            "outcome": r_qed["outcome"],
+            "exit_code": r_qed["exit_code"],
+        },
+    ]
+    return {
+        "schema_version": "proofgate.orbit.selftest.v1",
+        "all_pass": all(c["passed"] for c in checks),
+        "qed_accept_allowed": False,
+        "trust_boundary": TRUST_BOUNDARY_NOTE,
+        "checks": checks,
+    }
+
+
 def cli_main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="orbit_exhaustion_gate.py",
         description="ProofGate v2.2 finite_orbit_exhaustion single-command verifier CLI.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("self-test", help="Run built-in C4 finite_orbit_exhaustion self-test.")
 
     p_schema = sub.add_parser("validate-schema", help="Validate receipt JSON against v2.2 schema.")
     p_schema.add_argument("--receipt", type=Path, required=True)
@@ -667,29 +870,43 @@ def cli_main(argv: Optional[Sequence[str]] = None) -> int:
     )
 
     args = parser.parse_args(argv)
-    receipt = json.loads(args.receipt.read_text(encoding="utf-8"))
+    if args.cmd == "self-test":
+        st = run_orbit_self_test()
+        print(json.dumps(st, indent=2, ensure_ascii=True))
+        return 0 if st["all_pass"] else 2
+
+    try:
+        receipt = load_orbit_receipt_json(args.receipt)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(json.dumps({"error": str(exc), "qed_accept_allowed": False, "trust_boundary": TRUST_BOUNDARY_NOTE}, indent=2, ensure_ascii=True))
+        return 2
 
     if args.cmd == "validate-schema":
         errs = validate_receipt_schema(receipt)
-        out = {"schema_valid": len(errs) == 0, "errors": errs, "trust_boundary": TRUST_BOUNDARY_NOTE}
+        out = {"schema_valid": len(errs) == 0, "errors": errs, "qed_accept_allowed": False, "trust_boundary": TRUST_BOUNDARY_NOTE}
         print(json.dumps(out, indent=2, ensure_ascii=True))
         return 0 if not errs else 2
 
-    adapter = _load_adapter(args.adapter)
-    expected_full = adapter["replay_full_orbits"]() if args.replay_from_adapter else None
-    res = verify_orbit_exhaustion_receipt(
-        receipt,
-        group_order_expected=adapter["group_order"],
-        is_valid_fn=adapter["is_valid_fn"],
-        canonical_and_stab_fn=adapter["canonical_and_stab_fn"],
-        expand_orbits_fn=adapter.get("expand_orbits_fn"),
-        build_missing_orbit_cnf_fn=adapter.get("build_missing_orbit_cnf_fn"),
-        eval_cnf_on_mask_fn=adapter.get("eval_cnf_on_mask_fn"),
-        expected_full_orbits=expected_full,
-        challenge_witness_mask=args.witness_mask,
-        cnf_path=args.cnf,
-        proof_path=args.proof,
-    )
+    try:
+        adapter = _load_adapter(args.adapter)
+        expected_full = adapter["replay_full_orbits"]() if args.replay_from_adapter else None
+        res = verify_orbit_exhaustion_receipt(
+            receipt,
+            group_order_expected=adapter["group_order"],
+            is_valid_fn=adapter["is_valid_fn"],
+            canonical_and_stab_fn=adapter["canonical_and_stab_fn"],
+            expand_orbits_fn=adapter.get("expand_orbits_fn"),
+            build_missing_orbit_cnf_fn=adapter.get("build_missing_orbit_cnf_fn"),
+            eval_cnf_on_mask_fn=adapter.get("eval_cnf_on_mask_fn"),
+            expected_full_orbits=expected_full,
+            challenge_witness_mask=args.witness_mask,
+            cnf_path=args.cnf,
+            proof_path=args.proof,
+        )
+    except Exception as exc:
+        print(json.dumps({"error": f"{type(exc).__name__}: {exc}", "qed_accept_allowed": False, "trust_boundary": TRUST_BOUNDARY_NOTE}, indent=2, ensure_ascii=True))
+        return 2
+
     print(json.dumps(res, indent=2, ensure_ascii=True))
     return int(res["exit_code"])
 
