@@ -430,11 +430,12 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
             continue
 
         prev_ch = src[i - 1] if i > 0 else " "
-        if (ch.isalpha() or ch == "_") and not (prev_ch.isalnum() or prev_ch in "_'"):
+        if (ch.isalpha() or ch == "_") and not (prev_ch.isalnum() or prev_ch in "_'."):
             k_id = i
             while k_id < n and (src[k_id].isalnum() or src[k_id] in "_'"):
                 k_id += 1
-            if k_id < n and src[k_id] == "!":
+            ident_tok = src[i:k_id]
+            if k_id < n and src[k_id] == "!" and ident_tok in ("s", "m", "f"):
                 k = k_id + 1
                 mid_ws: List[str] = []
                 while k < n:
@@ -472,7 +473,7 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
                     i = k + 1
                     continue
 
-        if ch == "r" and nxt == "#" and not (prev_ch.isalnum() or prev_ch in "_'"):
+        if ch == "r" and nxt in ("#", '"') and not (prev_ch.isalnum() or prev_ch in "_'."):
             j = i + 1
             hashes = 0
             while j < n and src[j] == "#":
@@ -2344,7 +2345,7 @@ def check_lean_source(
             f"Unterminated comment/string ({lex['unterminated']}) or invisible Unicode {lex['invisible_unicode']}",
         )
 
-    m_interp = re.search(r's!\s*"[^"]*\bsorry\b', with_strings)
+    m_interp = re.search(r'(?:s!|m!|f!|dbg_trace|throwError|throwErrorAt)\s*"[^"]*\{[^"\n]*\bsorry\b', with_strings)
     if m_interp:
         _add_span("REJECT_LEXER_INTERP_SORRY_EVASION", 'Interpolated s!"..." string contains sorry evasion', m_interp.start(), m_interp.end())
 
@@ -2382,9 +2383,10 @@ def check_lean_source(
             m_v4_interp.end() if m_v4_interp else 0,
         )
 
+    unwrapped_for_skip = _unwrap_guillemets(code_only)
     m_skip = re.search(
-        r"\bset_option\s+(?:weak\s*\.\s*)?debug\s*\.\s*(?:skipKernelTC|proofAsSorry|byAsSorry)\b(?:\s*\(?\s*true\s*\)?)?|\bdebug\.skipKernelTC\b\s+true\b",
-        with_strings,
+        r"\bset_option\s+(?:weak\s*\.\s*)?(?:debug\s*\.\s*(?:skipKernelTC|proofAsSorry|byAsSorry)|terminalTacticsAsSorry)\b(?:\s*\(?\s*true\s*\)?)?|\bdebug\.skipKernelTC\b\s+true\b",
+        unwrapped_for_skip,
     )
     if m_skip:
         _add_span("REJECT_SKIP_KERNEL_TC", "Dangerous debug kernel bypass option detected", m_skip.start(), m_skip.end())
@@ -2426,7 +2428,7 @@ def check_lean_source(
                     if "REJECT_SKIP_KERNEL_TC" not in violations:
                         _add_span("REJECT_SKIP_KERNEL_TC", v_item.detail, s_off, e_off)
 
-    m_mk = re.search(r"\b(?:mkSorry|mkSyntheticSorry|Meta\.mkSorry)\b", code_only)
+    m_mk = re.search(r"\b(?:mkSorry|mkSyntheticSorry|mkLabeledSorry|mkSyntheticSorryFor|Meta\.mkSorry|admitGoal|exceptionToSorry|tacticSorry|tacticAdmit|tacticStop_|test_sorry)\b", code_only)
     if m_mk:
         _add_span("REJECT_METAPROG_MKSORRY_ELAB", "Metaprogramming mkSorry injection detected", m_mk.start(), m_mk.end())
 
@@ -2434,7 +2436,7 @@ def check_lean_source(
     if m_add and re.search(r"\baxiomDecl\b", code_only):
         _add_span("REJECT_METAPROG_ADDDECL_AXIOM", "Metaprogramming addDecl/axiomDecl smuggling detected", m_add.start(), m_add.end())
 
-    m_nat = re.search(r"(?<![\w'])(?:native_decide|bv_decide|bv_check)(?![\w'])", code_only)
+    m_nat = re.search(r"(?<![\w'])(?:native_decide|bv_decide|bv_check|ofReduceBool|ofReduceNat|trustCompiler|reduceBool|reduceNat|nativeDecide)(?![\w'])", code_only)
     if m_nat or any(ax in {"Lean.ofReduceBool", "Lean.trustCompiler", "Lean.ofReduceNat"} for ax in axioms):
         _add_span(
             "REJECT_NATIVE_DECIDE_OFREDUCEBOOL",
@@ -2458,6 +2460,10 @@ def check_lean_source(
     if m_ext:
         _add_span("REJECT_UNSAFE_LEAN_ATTRIBUTE", "Unsafe declaration or extern/implemented_by/csimp attribute detected", m_ext.start(), m_ext.end())
 
+    m_lc = re.search(r"(?<![.\w'])(?:lcProof|lcUnreachable|lcAny|unsafeCast|unsafeIO|unsafeBaseIO|unsafeEIO)(?![\w'])", code_only)
+    if m_lc:
+        _add_span("REJECT_UNSAFE_LEAN_ATTRIBUTE", f"Type-checker bypass or unsafe primitive detected: {m_lc.group(0)}", m_lc.start(), m_lc.end())
+
     if strict:
         m_meta_exp = re.search(
             r"(?<![.\w'])(?:elab|elab_rules|macro|macro_rules|syntax|addAndCompile|modifyEnv|setEnv|addConstAsync)(?![\w'])",
@@ -2474,6 +2480,10 @@ def check_lean_source(
     m_admit = re.search(r"(?<![\w'])admit(?![\w'])", code_only)
     if m_admit:
         _add_span("REJECT_LEAN_ADMIT", "Incomplete proof via admit detected", m_admit.start(), m_admit.end())
+
+    m_stop = re.search(r"(?m)(?:^\s*stop(?![\w'])|\bby\s+stop(?![\w']))", code_only)
+    if m_stop:
+        _add_span("REJECT_LEAN_SORRY", "Incomplete proof via stop tactic detected", m_stop.start(), m_stop.end())
 
     m_sorry = re.search(r"(?<![\w'])(?:sorry|sorryAx)(?![\w'])", code_only)
     if m_sorry:
