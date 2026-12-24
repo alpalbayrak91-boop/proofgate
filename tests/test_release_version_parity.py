@@ -27,7 +27,7 @@ def _load_gate_module():
 GATE = _load_gate_module()
 
 
-def _make_minimal_repo(root: pathlib.Path, version: str = "2.12.0") -> None:
+def _make_minimal_repo(root: pathlib.Path, version: str = "2.13.0") -> None:
     (root / "proofgate").mkdir(parents=True, exist_ok=True)
     (root / "docs").mkdir(parents=True, exist_ok=True)
     (root / "proofgate" / "__init__.py").write_text(f'__version__ = "{version}"\n', encoding="utf-8")
@@ -56,16 +56,16 @@ class TestReleaseVersionParityGate(unittest.TestCase):
     def test_01_repo_metadata_parity_passes(self) -> None:
         res = GATE.verify_repo_version_parity(REPO_ROOT, env={})
         self.assertTrue(res["ok"], f"Repo parity failed: {res}")
-        self.assertEqual(res["canonical_version"], "2.12.0")
-        self.assertEqual(res["sources"]["init_py"], "2.12.0")
-        self.assertEqual(res["sources"]["pyproject_toml"], "2.12.0")
-        self.assertEqual(res["sources"]["citation_cff"], "2.12.0")
-        self.assertEqual(res["sources"]["zenodo_json"], "2.12.0")
+        self.assertEqual(res["canonical_version"], "2.13.0")
+        self.assertEqual(res["sources"]["init_py"], "2.13.0")
+        self.assertEqual(res["sources"]["pyproject_toml"], "2.13.0")
+        self.assertEqual(res["sources"]["citation_cff"], "2.13.0")
+        self.assertEqual(res["sources"]["zenodo_json"], "2.13.0")
 
     def test_02_matching_tag_passes(self) -> None:
-        res = GATE.verify_repo_version_parity(REPO_ROOT, expected_tag="v2.12.0", env={})
+        res = GATE.verify_repo_version_parity(REPO_ROOT, expected_tag="v2.13.0", env={})
         self.assertTrue(res["ok"], f"Matching tag should pass: {res}")
-        self.assertEqual(res["tag_version"], "2.12.0")
+        self.assertEqual(res["tag_version"], "2.13.0")
 
     def test_03_mismatched_tag_fails_closed(self) -> None:
         res = GATE.verify_repo_version_parity(REPO_ROOT, expected_tag="v2.11.1", env={})
@@ -84,20 +84,20 @@ class TestReleaseVersionParityGate(unittest.TestCase):
 
     def test_05_stale_metadata_file_fails_closed(self) -> None:
         cases = [
-            ("pyproject.toml", "2.12.0", "2.10.1", "PYPROJECT_MISMATCH"),
-            ("CITATION.cff", 'version: "2.12.0"', 'version: "2.10.1"', "CITATION_VERSION_MISMATCH"),
-            (".zenodo.json", '"version": "2.12.0"', '"version": "2.10.1"', "ZENODO_VERSION_MISMATCH"),
-            ("docs/index.html", "v2.12.0", "v2.10.1", "DOCS_INDEX_VERSION_MISMATCH"),
-            ("llms.txt", "Version: 2.12.0", "Version: 2.10.1", "LLMS_TXT_VERSION_MISMATCH"),
+            ("pyproject.toml", "2.13.0", "2.10.1", "PYPROJECT_MISMATCH"),
+            ("CITATION.cff", 'version: "2.13.0"', 'version: "2.10.1"', "CITATION_VERSION_MISMATCH"),
+            (".zenodo.json", '"version": "2.13.0"', '"version": "2.10.1"', "ZENODO_VERSION_MISMATCH"),
+            ("docs/index.html", "v2.13.0", "v2.10.1", "DOCS_INDEX_VERSION_MISMATCH"),
+            ("llms.txt", "Version: 2.13.0", "Version: 2.10.1", "LLMS_TXT_VERSION_MISMATCH"),
         ]
         for rel, old, new, expected_code in cases:
             with self.subTest(file=rel):
                 with tempfile.TemporaryDirectory(prefix="pg_stale_meta_") as tmp:
                     root = pathlib.Path(tmp)
-                    _make_minimal_repo(root, version="2.12.0")
+                    _make_minimal_repo(root, version="2.13.0")
                     target = root / rel
                     target.write_text(target.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
-                    res = GATE.verify_repo_version_parity(root, expected_tag="v2.12.0", env={})
+                    res = GATE.verify_repo_version_parity(root, expected_tag="v2.13.0", env={})
                     self.assertFalse(res["ok"], f"Expected failure when {rel} is stale")
                     self.assertTrue(
                         any(expected_code in e for e in res["errors"]),
@@ -112,7 +112,7 @@ class TestReleaseVersionParityGate(unittest.TestCase):
                 "--repo-root",
                 str(REPO_ROOT),
                 "--tag",
-                "v2.12.0",
+                "v2.13.0",
                 "--check-wheel",
                 "--format",
                 "json",
@@ -127,10 +127,10 @@ class TestReleaseVersionParityGate(unittest.TestCase):
         wp = payload["wheel_parity"]
         self.assertIsNotNone(wp)
         self.assertTrue(wp["ok"])
-        self.assertEqual(wp["importlib_metadata_version"], "2.12.0")
-        self.assertEqual(wp["pip_show_version"], "2.12.0")
-        self.assertEqual(wp["cli_version_output"], "proofgate 2.12.0")
-        self.assertTrue(str(wp["wheel_name"]).startswith("proofgate-2.12.0-"))
+        self.assertEqual(wp["importlib_metadata_version"], "2.13.0")
+        self.assertEqual(wp["pip_show_version"], "2.13.0")
+        self.assertEqual(wp["cli_version_output"], "proofgate 2.13.0")
+        self.assertTrue(str(wp["wheel_name"]).startswith("proofgate-2.13.0-"))
 
 
 if __name__ == "__main__":
