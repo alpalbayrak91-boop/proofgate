@@ -138,7 +138,7 @@ try:
 except Exception:
     _TIER0_BRIDGE = None
 
-# agy 2026-11-23: V16-SYS-20261123-MAHO-RECON — 8-katmanli deterministik konu-sapmasi on-kapisi
+# agy 2026-11-23: V16-SYS-20261123-RECON — 8-katmanli deterministik konu-sapmasi on-kapisi
 try:
     import konu_sapmasi_pre_submit_guard as _TOPIC_GUARD  # type: ignore[import-not-found]
 except Exception:
@@ -2454,7 +2454,7 @@ def evaluate_sakaguchi_drift_guard(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def evaluate_semantic_topic_drift_preflight(params: dict[str, Any]) -> dict[str, Any]:
-    """V16-SYS-20261123-MAHO-RECON: 8-layer deterministic topic-drift pre-gate before hesap_tur_teslim_et."""
+    """V16-SYS-20261123-RECON: 8-layer deterministic topic-drift pre-gate before hesap_tur_teslim_et."""
     if _TOPIC_GUARD is None:
         return {
             "allowed": False,

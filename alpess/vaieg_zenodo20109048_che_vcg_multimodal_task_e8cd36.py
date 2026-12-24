@@ -763,7 +763,7 @@ def run_1000_iteration_benchmark(
 
     seeds: Dict[str, bytes] = {}
     for cid in list(carriers) + [q[0] for q in quarantined]:
-        s32 = hashlib.sha256(f"FARUKI_E8CD36::{cid}".encode("utf-8")).digest()
+        s32 = hashlib.sha256(f"TASK_E8CD36::{cid}".encode("utf-8")).digest()
         seeds[cid] = s32
         guard.register_carrier(cid, rfc8032_derive_public(s32))
 
