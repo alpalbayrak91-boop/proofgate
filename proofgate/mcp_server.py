@@ -122,7 +122,8 @@ def create_fastmcp_server() -> Any:
                 '`pip install "proofgate[mcp] @ git+https://github.com/alpalbayrak91-boop/proofgate"`'
             ) from exc
 
-    server = FastMCP("proofgate-v2.0")
+    from . import __version__ as _pg_version
+    server = FastMCP(f"proofgate-v{_pg_version}")
     server.tool()(proofgate_check_lean)
     server.tool()(proofgate_replay_kernel)
     server.tool()(proofgate_audit_spec_diff)
@@ -175,7 +176,9 @@ async def _self_test() -> Dict[str, Any]:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="ProofGate v2.0.0 FastMCP Verification Server")
+    from . import __version__ as _pg_version
+    parser = argparse.ArgumentParser(description=f"ProofGate v{_pg_version} FastMCP Verification Server")
+    parser.add_argument("--version", action="version", version=f"proofgate-mcp {_pg_version}")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
     if args.self_test:

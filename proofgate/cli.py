@@ -2202,7 +2202,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         active_cli_flags: Tuple[str, ...] = (
             HARDENED_LEAN_CLI_FLAGS if raw_cli_flags is None else tuple(str(f) for f in raw_cli_flags)
         )
-        src = args.path.read_text(encoding="utf-8")
+        try:
+            src = args.path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return _emit_cli_error(
+                "REJECT_FILE_READ_ERROR",
+                f"Cannot read Lean file {args.path}: {exc}",
+                fmt=args.format,
+                artifact_uri=str(args.path),
+                suite_name="ProofGate.LeanGate",
+            )
         res = check_lean_source(
             src,
             require_print_axioms=not args.no_print_axioms,
@@ -2871,7 +2880,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if out_dict["verdict"] in ("ACCEPT", "SKIPPED_NO_TOOLCHAIN") else 1
 
     if args.cmd == "check-substance":
-        src = args.path.read_text(encoding="utf-8")
+        if not (0 <= args.min_substance_bps <= 10000):
+            return _emit_cli_error(
+                "REJECT_INVALID_SUBSTANCE_THRESHOLD",
+                f"--min-substance-bps must be between 0 and 10000, got {args.min_substance_bps}",
+                fmt=args.format,
+                artifact_uri=str(args.path),
+                suite_name="ProofGate.SubstanceLinter",
+            )
+        try:
+            src = args.path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return _emit_cli_error(
+                "REJECT_FILE_READ_ERROR",
+                f"Cannot read Lean file {args.path}: {exc}",
+                fmt=args.format,
+                artifact_uri=str(args.path),
+                suite_name="ProofGate.SubstanceLinter",
+            )
         res_dict = audit_lean_substance(
             src,
             min_substance_bps=args.min_substance_bps,
