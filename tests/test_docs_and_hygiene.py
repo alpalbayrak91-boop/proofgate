@@ -152,5 +152,82 @@ class TestDocsAndHygiene(unittest.TestCase):
         self.assertGreaterEqual(parity["total_unittest_cases"], 360)
 
 
+    def test_readme_slsa_verify_envelope_docs_and_commands(self) -> None:
+        import json
+        import os
+        import subprocess
+        import sys
+        import tempfile
+
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        for needle in (
+            "--verify-envelope attestation.json",
+            "--verify-envelope dsse.json",
+            "ACCEPT",
+            "REJECT_SLSA_SUBJECT_DIGEST_MISMATCH",
+            "--format sarif",
+            "--format junit",
+            "REJECT_VERIFY_WITH_EPHEMERAL_KEY",
+            "--ephemeral-key",
+        ):
+            self.assertIn(needle, readme, f"Missing README documentation marker: {needle}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            art = root / "artifact.lean"
+            att = root / "attestation.json"
+            raw_dsse = root / "dsse.json"
+            art.write_text("theorem demo : 1 + 1 = 2 := rfl\n", encoding="utf-8")
+            env = os.environ.copy()
+            env["PROOFGATE_HMAC_KEY"] = "demo-persistent-hmac-key"
+
+            sign = subprocess.run(
+                [sys.executable, "-m", "proofgate", "slsa-attest", str(art), "--merkle", "--hmac-key-env", "PROOFGATE_HMAC_KEY", "--verify"],
+                capture_output=True, text=True, env=env, check=False,
+            )
+            self.assertEqual(sign.returncode, 0, sign.stderr)
+            att_data = json.loads(sign.stdout)
+            att.write_text(json.dumps(att_data), encoding="utf-8")
+            raw_dsse.write_text(json.dumps(att_data["dsse"]), encoding="utf-8")
+
+            for target in (att, raw_dsse):
+                ok = subprocess.run(
+                    [sys.executable, "-m", "proofgate", "slsa-attest", str(art), "--verify-envelope", str(target), "--hmac-key-env", "PROOFGATE_HMAC_KEY"],
+                    capture_output=True, text=True, env=env, check=False,
+                )
+                self.assertEqual(ok.returncode, 0, ok.stderr)
+                self.assertEqual(json.loads(ok.stdout)["verdict"], "ACCEPT")
+
+            art.write_text("theorem demo : 1 + 1 = 2 := by sorry\n", encoding="utf-8")
+            rej = subprocess.run(
+                [sys.executable, "-m", "proofgate", "slsa-attest", str(art), "--verify-envelope", str(att), "--hmac-key-env", "PROOFGATE_HMAC_KEY"],
+                capture_output=True, text=True, env=env, check=False,
+            )
+            self.assertEqual(rej.returncode, 1)
+            self.assertNotIn("Traceback", rej.stderr)
+            self.assertIn("REJECT_SLSA_SUBJECT_DIGEST_MISMATCH", json.loads(rej.stdout)["verification"]["violations"])
+
+            sarif = subprocess.run(
+                [sys.executable, "-m", "proofgate", "slsa-attest", str(art), "--verify-envelope", str(att), "--hmac-key-env", "PROOFGATE_HMAC_KEY", "--format", "sarif"],
+                capture_output=True, text=True, env=env, check=False,
+            )
+            self.assertEqual(sarif.returncode, 1)
+            self.assertTrue(json.loads(sarif.stdout)["runs"][0]["results"])
+
+            junit = subprocess.run(
+                [sys.executable, "-m", "proofgate", "slsa-attest", str(art), "--verify-envelope", str(att), "--hmac-key-env", "PROOFGATE_HMAC_KEY", "--format", "junit"],
+                capture_output=True, text=True, env=env, check=False,
+            )
+            self.assertEqual(junit.returncode, 1)
+            self.assertIn("<failure", junit.stdout)
+
+            eph = subprocess.run(
+                [sys.executable, "-m", "proofgate", "slsa-attest", str(art), "--verify-envelope", str(att), "--ephemeral-key"],
+                capture_output=True, text=True, env=env, check=False,
+            )
+            self.assertEqual(eph.returncode, 1)
+            self.assertEqual(json.loads(eph.stdout)["primary_code"], "REJECT_VERIFY_WITH_EPHEMERAL_KEY")
+
+
 if __name__ == "__main__":
     unittest.main()
