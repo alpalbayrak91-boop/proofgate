@@ -166,7 +166,7 @@ class TestCliCheckOrbit(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             td = Path(tmpdir)
             deep = td / "deep.json"
-            deep.write_text("[" * 5000 + "]" * 5000, encoding="utf-8")
+            deep.write_text('{"a":' * 2500 + '1' + '}' * 2500, encoding='utf-8')
             rc_deep, out_deep = _run_cli(["check-orbit", "--validate-schema", "--receipt", str(deep)])
             self.assertEqual(rc_deep, 2)
             self.assertIn("RECEIPT_JSON_DEPTH_EXCEEDED", out_deep["error"])
