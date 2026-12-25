@@ -94,7 +94,9 @@ def sanitize_sarif_uri_v271(raw_uri: str) -> str:
     if not raw_str:
         return "audit_target.json"
     safe = normalize_sarif_artifact_uri_v2(raw_str)
-    return safe if safe and safe != "unknown_artifact" else "audit_target.json"
+    parts = [seg for seg in safe.split("/") if seg and seg != "_parent_"]
+    joined = "/".join(parts)
+    return joined if joined and joined != "unknown_artifact" else "audit_target.json"
 
 
 def proofgate_ci_v271_sarif_action_6ring_gate_bps(r0: Any, r1: Any, r2: Any, r3: Any, r4: Any, r5: Any) -> int:
