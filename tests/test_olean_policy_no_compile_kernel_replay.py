@@ -62,11 +62,11 @@ class TestOleanPolicyNoCompileKernelReplayUnit(unittest.TestCase):
             self.assertEqual(raw_asserts, 0)
 
     def test_02_no_compile_missing_leanchecker_fails_closed(self) -> None:
-        ok_policy = subprocess.CompletedProcess(["lean"], 0, "PG_POLICY_AUDITED_MOD|Demo\nPG_POLICY_OK|1\n", "")
+        ok_policy = subprocess.CompletedProcess(["lean"], 0, "PG_POLICY_NONCE_START|0123456789abcdef0123456789abcdef\nPG_POLICY_AUDITED_MOD|Demo\nPG_POLICY_OK|1|0123456789abcdef0123456789abcdef\nPG_POLICY_NONCE_END|0123456789abcdef0123456789abcdef\n", "")
         with tempfile.TemporaryDirectory() as td:
             proj = pathlib.Path(td)
             (proj / "Demo.olean").write_bytes(b"olean" + bytes([4, 1, 0xFF, 0xFE]) * 16)
-            with mock.patch("proofgate.strict_olean_policy._discover_lean_binary", return_value="/fake/bin/lean"), \
+            with mock.patch("proofgate.strict_olean_policy._discover_lean_binary", return_value="/fake/bin/lean"), mock.patch("proofgate.strict_olean_policy.secrets.token_hex", return_value="0123456789abcdef0123456789abcdef"), \
                  mock.patch("proofgate.strict_olean_policy._discover_leanchecker_binary", return_value=None), \
                  mock.patch("proofgate.strict_olean_policy._run_subprocess_with_deadline", return_value=(ok_policy, False)):
                 res = audit_and_seal_olean_project(
@@ -84,7 +84,7 @@ class TestOleanPolicyNoCompileKernelReplayUnit(unittest.TestCase):
         self.assertIn("REJECT_LEANCHECKER_MISSING", res["violations"])
 
     def test_03_no_compile_leanchecker_nonzero_and_signal_reject_and_never_seal(self) -> None:
-        ok_policy = subprocess.CompletedProcess(["lean"], 0, "PG_POLICY_AUDITED_MOD|Demo\nPG_POLICY_OK|1\n", "")
+        ok_policy = subprocess.CompletedProcess(["lean"], 0, "PG_POLICY_NONCE_START|0123456789abcdef0123456789abcdef\nPG_POLICY_AUDITED_MOD|Demo\nPG_POLICY_OK|1|0123456789abcdef0123456789abcdef\nPG_POLICY_NONCE_END|0123456789abcdef0123456789abcdef\n", "")
         for bad_rc, seal_flag in ((1, True), (1, False), (-11, True)):
             bad_lc = subprocess.CompletedProcess(
                 ["/fake/bin/leanchecker", "Demo"],
@@ -101,7 +101,7 @@ class TestOleanPolicyNoCompileKernelReplayUnit(unittest.TestCase):
                         return bad_lc, False
                     return ok_policy, False
 
-                with mock.patch("proofgate.strict_olean_policy._discover_lean_binary", return_value="/fake/bin/lean"), \
+                with mock.patch("proofgate.strict_olean_policy._discover_lean_binary", return_value="/fake/bin/lean"), mock.patch("proofgate.strict_olean_policy.secrets.token_hex", return_value="0123456789abcdef0123456789abcdef"), \
                      mock.patch("proofgate.strict_olean_policy._discover_leanchecker_binary", return_value="/fake/bin/leanchecker"), \
                      mock.patch("proofgate.strict_olean_policy._run_subprocess_with_deadline", side_effect=_fake_run):
                     res = audit_and_seal_olean_project(
@@ -119,7 +119,7 @@ class TestOleanPolicyNoCompileKernelReplayUnit(unittest.TestCase):
             self.assertEqual(res["leanchecker_rc"], bad_rc)
 
     def test_04_no_compile_leanchecker_timeout_fails_closed(self) -> None:
-        ok_policy = subprocess.CompletedProcess(["lean"], 0, "PG_POLICY_AUDITED_MOD|Demo\nPG_POLICY_OK|1\n", "")
+        ok_policy = subprocess.CompletedProcess(["lean"], 0, "PG_POLICY_NONCE_START|0123456789abcdef0123456789abcdef\nPG_POLICY_AUDITED_MOD|Demo\nPG_POLICY_OK|1|0123456789abcdef0123456789abcdef\nPG_POLICY_NONCE_END|0123456789abcdef0123456789abcdef\n", "")
         with tempfile.TemporaryDirectory() as td:
             proj = pathlib.Path(td)
             (proj / "Demo.olean").write_bytes(b"olean" + bytes([4, 1, 0xFF, 0xFE]) * 16)
@@ -129,7 +129,7 @@ class TestOleanPolicyNoCompileKernelReplayUnit(unittest.TestCase):
                     return None, True
                 return ok_policy, False
 
-            with mock.patch("proofgate.strict_olean_policy._discover_lean_binary", return_value="/fake/bin/lean"), \
+            with mock.patch("proofgate.strict_olean_policy._discover_lean_binary", return_value="/fake/bin/lean"), mock.patch("proofgate.strict_olean_policy.secrets.token_hex", return_value="0123456789abcdef0123456789abcdef"), \
                  mock.patch("proofgate.strict_olean_policy._discover_leanchecker_binary", return_value="/fake/bin/leanchecker"), \
                  mock.patch("proofgate.strict_olean_policy._run_subprocess_with_deadline", side_effect=_fake_run):
                 res = audit_and_seal_olean_project(
@@ -146,7 +146,7 @@ class TestOleanPolicyNoCompileKernelReplayUnit(unittest.TestCase):
         self.assertIsNone(res["leanchecker_rc"])
 
     def test_05_no_compile_leanchecker_pass_accepts_and_seals(self) -> None:
-        ok_policy = subprocess.CompletedProcess(["lean"], 0, "PG_POLICY_AUDITED_MOD|Demo\nPG_POLICY_OK|1\n", "")
+        ok_policy = subprocess.CompletedProcess(["lean"], 0, "PG_POLICY_NONCE_START|0123456789abcdef0123456789abcdef\nPG_POLICY_AUDITED_MOD|Demo\nPG_POLICY_OK|1|0123456789abcdef0123456789abcdef\nPG_POLICY_NONCE_END|0123456789abcdef0123456789abcdef\n", "")
         ok_lc = subprocess.CompletedProcess(["/fake/bin/leanchecker", "Demo"], 0, "", "")
         with tempfile.TemporaryDirectory() as td:
             proj = pathlib.Path(td)
@@ -157,7 +157,7 @@ class TestOleanPolicyNoCompileKernelReplayUnit(unittest.TestCase):
                     return ok_lc, False
                 return ok_policy, False
 
-            with mock.patch("proofgate.strict_olean_policy._discover_lean_binary", return_value="/fake/bin/lean"), \
+            with mock.patch("proofgate.strict_olean_policy._discover_lean_binary", return_value="/fake/bin/lean"), mock.patch("proofgate.strict_olean_policy.secrets.token_hex", return_value="0123456789abcdef0123456789abcdef"), \
                  mock.patch("proofgate.strict_olean_policy._discover_leanchecker_binary", return_value="/fake/bin/leanchecker"), \
                  mock.patch("proofgate.strict_olean_policy._run_subprocess_with_deadline", side_effect=_fake_run):
                 res = audit_and_seal_olean_project(
@@ -191,7 +191,7 @@ class TestOleanPolicyNoCompileKernelReplayUnit(unittest.TestCase):
         ok_policy = subprocess.CompletedProcess(
             ["lean"],
             0,
-            "PG_POLICY_AUDITED_MOD|Target" + chr(10) + "PG_POLICY_AUDITED_MOD|ExtHelper" + chr(10) + "PG_POLICY_OK|2" + chr(10),
+            "PG_POLICY_NONCE_START|0123456789abcdef0123456789abcdef" + chr(10) + "PG_POLICY_AUDITED_MOD|Target" + chr(10) + "PG_POLICY_AUDITED_MOD|ExtHelper" + chr(10) + "PG_POLICY_OK|2|0123456789abcdef0123456789abcdef" + chr(10) + "PG_POLICY_NONCE_END|0123456789abcdef0123456789abcdef" + chr(10),
             "",
         )
         replayed: list[str] = []
@@ -207,7 +207,7 @@ class TestOleanPolicyNoCompileKernelReplayUnit(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             proj = pathlib.Path(td)
             (proj / "Target.olean").write_bytes(b"olean" + bytes([4, 1, 0, 1]) * 16)
-            with mock.patch("proofgate.strict_olean_policy._discover_lean_binary", return_value="/fake/bin/lean"), (
+            with mock.patch("proofgate.strict_olean_policy._discover_lean_binary", return_value="/fake/bin/lean"), mock.patch("proofgate.strict_olean_policy.secrets.token_hex", return_value="0123456789abcdef0123456789abcdef"), (
                  mock.patch("proofgate.strict_olean_policy._discover_leanchecker_binary", return_value="/fake/bin/leanchecker")
             ), mock.patch("proofgate.strict_olean_policy._run_subprocess_with_deadline", side_effect=_fake_run):
                 res = audit_and_seal_olean_project(

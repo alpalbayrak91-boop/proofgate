@@ -25,7 +25,7 @@ LEAN_BIN = shutil.which("lean") or (
 
 class TestStrictOleanPolicyK13K15Hygiene(unittest.TestCase):
     def test_policy_version_bumped_to_v240(self) -> None:
-        self.assertEqual(POLICY_VERSION, "2.4.0-k1k15-hardened")
+        self.assertEqual(POLICY_VERSION, "2.5.0-v165-bm289-hardened")
 
     def test_static_kural3_spdx_ctrl_bytes_and_zero_raw_assert(self) -> None:
         for path in (

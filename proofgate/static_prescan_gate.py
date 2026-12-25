@@ -74,6 +74,60 @@ _COMPILED_PRESCAN_RULES: Tuple[Tuple[str, str, re.Pattern[str], str], ...] = tup
     (rid, surface, re.compile(pattern), desc)
     for rid, surface, pattern, desc in STATIC_PRESCAN_RULES
 )
+PURE_MATH_RAW_TEXT_RULES: Tuple[Tuple[str, str, str, str], ...] = (
+    (
+        "DG_L2A_RUN_META_CMD",
+        "raw",
+        r"\brun_(?:cmd|tac|elab|meta)\b",
+        "Meta-execution command (run_cmd/run_tac/run_elab/run_meta) detected in raw text (pure_math_mode).",
+    ),
+    (
+        "DG_L2A_META_EXTENSION",
+        "raw",
+        r"\b(?:builtin_initialize|initialize|macro_rules|macro|syntax|"
+        r"elab_rules|elab|command_elab|term_elab|d?simproc|by_elab|"
+        r"implemented_by|extern|native_decide)\b",
+        "Metaprogramming/compiler-extension keyword detected in raw text (pure_math_mode).",
+    ),
+    (
+        "DG_L2A_DANGEROUS_ATTR",
+        "raw",
+        r"@\[[^\]]*\b(?:(?:builtin_)?(?:init|tactic|command_elab|term_elab|"
+        r"simproc|dsimproc)|env_linter|implemented_by|extern)\b[^\]]*\]",
+        "Dangerous attribute registration detected in raw text (pure_math_mode).",
+    ),
+    (
+        "DG_L2A_UNSAFE_IDENT",
+        "raw",
+        r"\bunsafe\w*\b",
+        "Unsafe declaration or primitive (unsafe*) detected in raw text (pure_math_mode).",
+    ),
+    (
+        "DG_L2A_IO_MONAD",
+        "raw",
+        r"\bIO\b",
+        "IO monad reference detected in raw text (pure_math_mode).",
+    ),
+    (
+        "DG_L2A_KERNEL_TRUST_BYPASS",
+        "raw",
+        r"\b(?:debug\.skipKernelTC|Lean\.Meta\.mkSorry|"
+        r"Lean\.ofReduceBool|Lean\.trustCompiler)\b",
+        "Kernel trust/sorry bypass primitive detected in raw text (pure_math_mode).",
+    ),
+    (
+        "DG_L2A_HASH_COMMAND",
+        "raw",
+        r"#\s*(?:eval|exit|print|reduce|guard_msgs)\b",
+        "Interactive #-command (#eval/#exit/#print/#reduce/#guard_msgs) detected in raw text (pure_math_mode).",
+    ),
+)
+
+_COMPILED_PURE_MATH_RULES: Tuple[Tuple[str, str, re.Pattern[str], str], ...] = tuple(
+    (rid, surface, re.compile(pattern), desc)
+    for rid, surface, pattern, desc in PURE_MATH_RAW_TEXT_RULES
+)
+
 
 
 def _offset_to_line_col(source: str, offset: int) -> Tuple[int, int]:
@@ -200,6 +254,7 @@ def static_prescan_lean_source(
     lean_source: str,
     *,
     mode: str = "reject",
+    pure_math_mode: bool = False,
 ) -> Dict[str, Any]:
     """Run deterministic ZAEH/interpolation/option static pre-scan rules before Lean 4.36.0 compilation.
 
@@ -212,6 +267,7 @@ def static_prescan_lean_source(
     no_comments_keep_interp, code_only = _strip_for_static_prescan(lean_source)
     raw_lines = lean_source.splitlines()
     surfaces = {
+        "raw": lean_source,
         "no_comments_keep_interp": no_comments_keep_interp,
         "code_only": code_only,
     }
@@ -220,7 +276,12 @@ def static_prescan_lean_source(
     triggered_rules: List[str] = []
     severity = "error" if mode == "reject" else "warning"
 
-    for rule_id, surface_key, regex, desc in _COMPILED_PRESCAN_RULES:
+    active_rules = (
+        _COMPILED_PRESCAN_RULES + _COMPILED_PURE_MATH_RULES
+        if pure_math_mode
+        else _COMPILED_PRESCAN_RULES
+    )
+    for rule_id, surface_key, regex, desc in active_rules:
         target_text = surfaces[surface_key]
         for match in regex.finditer(target_text):
             line_no, col_no = _offset_to_line_col(lean_source, match.start())
@@ -255,6 +316,7 @@ def static_prescan_lean_source(
     return {
         "gate": "ProofGate.StaticPrescanGate",
         "mode": mode,
+        "pure_math_mode": pure_math_mode,
         "verdict": verdict,
         "compile_blocked": (not passed) and (mode == "reject"),
         "passed": passed,
@@ -275,6 +337,7 @@ def run_meta_auditor_precompile_gate(
     trust_level: int = 0,
     warning_as_error: bool = True,
     python_companion_source: str = "",
+    pure_math_mode: bool = False,
 ) -> Dict[str, Any]:
     """Execute ProofGate meta-auditor static pre-scan gate BEFORE Lean 4.36.0 compilation.
 
@@ -307,7 +370,7 @@ def run_meta_auditor_precompile_gate(
         }
 
     lean_source = src_path.read_text(encoding="utf-8")
-    prescan = static_prescan_lean_source(lean_source, mode=prescan_mode)
+    prescan = static_prescan_lean_source(lean_source, mode=prescan_mode, pure_math_mode=pure_math_mode)
     early_warnings = list(prescan["findings"]) if (prescan_mode == "warn" and not prescan["passed"]) else []
 
     if prescan["compile_blocked"]:
