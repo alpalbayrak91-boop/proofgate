@@ -825,6 +825,15 @@ def apply_check_lean_evidence_binding(
             return out_payload
 
     is_trust0_schema = receipt.get("schema") == "proofgate.lean_trust0_receipt.v1"
+    if is_trust0_schema or "file_name" in receipt:
+        expected_name = pathlib.Path(lean_path).name
+        if receipt.get("file_name") != expected_name:
+            _append_rejection(
+                out_payload,
+                "REJECT_RECEIPT_KERNEL_FAILED",
+                f"Receipt file_name {receipt.get('file_name')!r} does not match target {expected_name!r}.",
+            )
+            return out_payload
     if is_trust0_schema or "axiom_audit_passed" in receipt:
         if receipt.get("axiom_audit_passed") is not True:
             _append_rejection(
@@ -977,6 +986,7 @@ def _validate_trust0_lean_cmd(
     *,
     expected_lean_path: Optional[pathlib.Path] = None,
     require_same_resolved_path: bool = False,
+    cmd_cwd: Optional[pathlib.Path] = None,
 ) -> Tuple[bool, str]:
     """Verify `lean_cmd` enforces unoverridden `--trust=0`, zero bypass/stdin/early-exit flags, and target binding."""
     cmd_list = [str(tok) for tok in lean_cmd]
@@ -1071,18 +1081,30 @@ def _validate_trust0_lean_cmd(
             f"lean_cmd must specify exactly 1 target Lean file argument, got {len(positional_targets)}.",
         )
     if expected_lean_path is not None:
-        cmd_p = pathlib.Path(positional_targets[0])
+        raw_target = positional_targets[0]
+        if chr(92) in raw_target:
+            cmd_name = raw_target.replace(chr(92), "/").rsplit("/", 1)[-1]
+        else:
+            cmd_name = pathlib.Path(raw_target).name
+        cmd_p = pathlib.Path(raw_target)
         exp_p = pathlib.Path(expected_lean_path)
-        if cmd_p.name != exp_p.name:
+        if not cmd_name or cmd_name != exp_p.name:
             return (
                 False,
-                f"lean_cmd target {cmd_p.name!r} does not match audited Lean file {exp_p.name!r}.",
+                f"lean_cmd target {cmd_name!r} does not match audited Lean file {exp_p.name!r}.",
             )
-        if require_same_resolved_path and (cmd_p.is_absolute() or cmd_p.parent != pathlib.Path(".")):
-            if cmd_p.resolve() != exp_p.resolve():
+        if require_same_resolved_path:
+            base_cwd = pathlib.Path(cmd_cwd) if cmd_cwd is not None else pathlib.Path.cwd()
+            eff_cmd_p = cmd_p if cmd_p.is_absolute() else (base_cwd / cmd_p)
+            if cmd_p.is_symlink() or eff_cmd_p.is_symlink() or exp_p.is_symlink():
                 return (
                     False,
-                    f"lean_cmd target path {str(cmd_p)!r} does not resolve to {str(exp_p)!r}.",
+                    f"lean_cmd target path {raw_target!r} must not traverse a terminal symlink.",
+                )
+            if eff_cmd_p.resolve() != exp_p.resolve():
+                return (
+                    False,
+                    f"lean_cmd target path {raw_target!r} (resolved {str(eff_cmd_p.resolve())!r}) does not resolve to {str(exp_p.resolve())!r}.",
                 )
     return True, ""
 
@@ -1101,6 +1123,7 @@ def build_lean_trust0_receipt(
     olean_path: Optional[pathlib.Path] = None,
     axiom_audit_passed: bool = True,
     static_gate_passed: bool = True,
+    cmd_cwd: Optional[pathlib.Path] = None,
     canon_version: int = 2,
 ) -> Dict[str, Any]:
     """Build a canonical kernel-receipt payload from a real `lean --trust=0` run."""
@@ -1120,6 +1143,7 @@ def build_lean_trust0_receipt(
         cmd_list,
         expected_lean_path=lp,
         require_same_resolved_path=True,
+        cmd_cwd=cmd_cwd,
     )
     if not cmd_ok:
         raise ValueError(cmd_err)
@@ -1139,10 +1163,18 @@ def build_lean_trust0_receipt(
     else:
         err_sha = hashlib.sha256(str(stderr_text).encode("utf-8")).hexdigest()
 
+    eff_axiom_passed = axiom_audit_passed
+    if eff_axiom_passed and (stdout_text or stderr_text):
+        from .v134_setoption_guard import dynamic_audit_lean_output
+
+        dyn_chk = dynamic_audit_lean_output(0, str(stdout_text), str(stderr_text), timed_out=False)
+        if not dyn_chk.passed:
+            eff_axiom_passed = False
+
     passed = (
         (exit_code == 0)
         and (timed_out is False)
-        and (axiom_audit_passed is True)
+        and (eff_axiom_passed is True)
         and (static_gate_passed is True)
     )
     receipt: Dict[str, Any] = {
@@ -1154,7 +1186,7 @@ def build_lean_trust0_receipt(
         "verdict": "ACCEPT" if passed else "REJECT",
         "exit_code": exit_code,
         "timed_out": timed_out,
-        "axiom_audit_passed": axiom_audit_passed,
+        "axiom_audit_passed": eff_axiom_passed,
         "static_gate_passed": static_gate_passed,
         "lean_cmd": cmd_list,
         "lean_version": str(lean_version or "").strip(),

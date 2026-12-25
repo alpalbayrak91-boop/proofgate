@@ -6,7 +6,9 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import pathlib
+import subprocess
 import stat
 import sys
 import tempfile
@@ -523,6 +525,112 @@ class TestPr205PostMergeHardening(unittest.TestCase):
             imp_obj = json.loads(imp_rcpt.read_text(encoding='utf-8'))
             self.assertEqual(imp_obj['verdict'], 'REJECT')
             self.assertFalse(imp_obj['static_gate_passed'])
+
+    def test_s4_same_basename_bare_relative_cwd_swap_symlink_and_sorry_stdout_rejected(self) -> None:
+        ok, reason = check_openssl_ed25519_available()
+        if not ok:
+            self.skipTest('OpenSSL Ed25519 unavailable: ' + str(reason))
+        lean_bin = shutil.which('lean')
+        if lean_bin is None:
+            cand = pathlib.Path.home() / '.elan' / 'bin' / 'lean'
+            if cand.is_file():
+                lean_bin = str(cand)
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            good_dir = root / 'good'
+            evil_dir = root / 'evil'
+            good_dir.mkdir()
+            evil_dir.mkdir()
+            good_lp = good_dir / 'EvilAx.lean'
+            evil_lp = evil_dir / 'EvilAx.lean'
+            good_lp.write_text(
+                'set_option autoImplicit false' + chr(10) + 'theorem false_thm (n : Nat) : n + 0 = n + 0 := by rfl' + chr(10) + '#print axioms false_thm' + chr(10),
+                encoding='utf-8',
+            )
+            evil_lp.write_text(
+                'set_option autoImplicit false' + chr(10) + 'theorem false_thm (n : Nat) : n + 0 = n + 1 := by rfl' + chr(10) + '#print axioms false_thm' + chr(10),
+                encoding='utf-8',
+            )
+            bare_cmd = [lean_bin or 'lean', *HARDENED_LEAN_CLI_FLAGS, 'EvilAx.lean']
+            if lean_bin is not None:
+                proc_g = subprocess.run(bare_cmd, cwd=str(good_dir), text=True, capture_output=True, timeout=30)
+                self.assertEqual(proc_g.returncode, 0, msg=proc_g.stderr)
+                good_stdout = proc_g.stdout
+            else:
+                good_stdout = chr(39) + 'false_thm' + chr(39) + ' does not depend on any axioms' + chr(10)
+
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(good_dir)
+                # Same-basename bare relative target compiled in good_dir MUST NOT bind to evil_dir/EvilAx.lean
+                with self.assertRaises(ValueError):
+                    build_lean_trust0_receipt(evil_lp, exit_code=0, lean_cmd=bare_cmd, stdout_text=good_stdout)
+                with self.assertRaises(ValueError):
+                    build_lean_trust0_receipt(pathlib.Path('..') / 'evil' / 'EvilAx.lean', exit_code=0, lean_cmd=bare_cmd, stdout_text=good_stdout)
+                # Legitimate bare relative target in same CWD succeeds for good_dir/EvilAx.lean
+                ok_rel = build_lean_trust0_receipt(pathlib.Path('EvilAx.lean'), exit_code=0, lean_cmd=bare_cmd, stdout_text=good_stdout)
+                self.assertEqual(ok_rel['verdict'], 'ACCEPT')
+                ok_abs = build_lean_trust0_receipt(good_lp, exit_code=0, lean_cmd=bare_cmd, stdout_text=good_stdout)
+                self.assertEqual(ok_abs['file_sha256'], ok_rel['file_sha256'])
+            finally:
+                os.chdir(old_cwd)
+
+            # Explicit cmd_cwd mismatch also fails closed without chdir
+            with self.assertRaises(ValueError):
+                build_lean_trust0_receipt(evil_lp, exit_code=0, lean_cmd=bare_cmd, stdout_text=good_stdout, cmd_cwd=good_dir)
+            ok_cwd = build_lean_trust0_receipt(good_lp, exit_code=0, lean_cmd=bare_cmd, stdout_text=good_stdout, cmd_cwd=good_dir)
+            self.assertEqual(ok_cwd['verdict'], 'ACCEPT')
+
+            # Terminal symlink target in lean_cmd or lean_path fails closed
+            sym_lp = root / 'EvilSym.lean'
+            sym_lp.symlink_to(good_lp)
+            with self.assertRaises(ValueError):
+                build_lean_trust0_receipt(sym_lp, exit_code=0, lean_cmd=['lean', *HARDENED_LEAN_CLI_FLAGS, str(sym_lp)], stdout_text=good_stdout)
+
+            # Non-empty stdout reporting sorryAx automatically downgrades axiom_audit_passed & verdict
+            sorry_out = chr(39) + 'false_thm' + chr(39) + ' depends on axioms: [propext, sorryAx]' + chr(10)
+            sorry_rec = build_lean_trust0_receipt(
+                good_lp,
+                exit_code=0,
+                lean_cmd=['lean', *HARDENED_LEAN_CLI_FLAGS, str(good_lp)],
+                stdout_text=sorry_out,
+            )
+            self.assertEqual(sorry_rec['verdict'], 'REJECT')
+            self.assertFalse(sorry_rec['axiom_audit_passed'])
+
+            # Signed receipt verification rejects file_name mismatch and backslash-disguised target swap
+            priv = root / 'priv.pem'
+            pub = root / 'pub.pem'
+            generate_ed25519_keypair(priv, pub)
+            base_evil = build_lean_trust0_receipt(
+                evil_lp,
+                exit_code=0,
+                lean_cmd=['lean', *HARDENED_LEAN_CLI_FLAGS, str(evil_lp)],
+                stdout_text=good_stdout,
+            )
+            for label, mut in (
+                ('fname_swap', {**base_evil, 'file_name': 'GoodAx.lean'}),
+                ('bslash_swap', {**base_evil, 'lean_cmd': ['lean', *HARDENED_LEAN_CLI_FLAGS, 'good' + chr(92) + 'GoodAx.lean']}),
+            ):
+                rp = root / (label + '.unsigned.json')
+                sp = root / (label + '.signed.json')
+                write_lean_trust0_receipt(mut, rp)
+                sign_receipt_file(rp, priv, out_path=sp)
+                rc_m, rep_m = _run_cli(
+                    'check-lean',
+                    str(evil_lp),
+                    '--no-scan-imports',
+                    '--receipt',
+                    str(sp),
+                    '--pubkey',
+                    str(pub),
+                    '--require-signed-receipt',
+                    '--format',
+                    'json',
+                )
+                self.assertEqual(rc_m, 1, msg=str((label, rep_m)))
+                self.assertEqual(rep_m['verdict'], 'REJECT')
+                self.assertIn('REJECT_RECEIPT_KERNEL_FAILED', rep_m['violations'])
 
 if __name__ == "__main__":
     unittest.main()
