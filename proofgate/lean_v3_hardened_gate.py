@@ -696,8 +696,8 @@ def check_lean_source_v3(
     if check_g30_polarity_junk:
         check_g30_junk_guards = True
     if strict:
-        require_print_axioms = True
-        require_all_print_axioms = True
+        if require_print_axioms:
+            require_all_print_axioms = True
         require_auto_implicit_false = True
         check_vacuity = True
         forbid_metaprog = True

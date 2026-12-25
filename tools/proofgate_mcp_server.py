@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 AlpLab Research
 # SPDX-License-Identifier: MIT
-"""ProofGate Zero-Friction 2-Gate MCP Server v2.14.0 (IS-PG-G26-ENT-01 / KONU-4 x ProofGate).
+"""ProofGate Zero-Friction 2-Gate MCP Server v2.14.1 (IS-PG-G26-ENT-01 / KONU-4 x ProofGate).
 
 Zero external dependencies (Python 3.10+ stdlib only). KURAL-3 compliant (0 literal dollar chars).
 Implements MCP JSON-RPC 2.0 (protocol negotiation: 2024-11-05 & 2025-03-26, optional 2-phase
@@ -10,7 +10,7 @@ notification silence, strict RequestId string|int ban on null/bool/float/chr(36)
 egress barrier across ALL JSON-RPC methods/errors/frames) over stdio (fail-closed Content-Length
 framing abort per RFC 9112 Section 6.3, 4 MiB OOM guard, and NDJSON framing).
 
-v2.14.0 Hardening (closes MCP-BUG-89..95 & Gate 2.6.15 / Suite v5.5 unified integration):
+v2.14.1 Hardening (closes MCP-BUG-89..95 & Gate 2.6.15 / Suite v5.5 unified integration):
   - Single-source engine delegation upgraded to latest disk engines:
       1. G2 Lean Hygiene -> tools/proofgate_lean436_suite_auditor_v5_5.py (Suite Auditor v5.5,
          fallback v5.2/v4.8/v4.6)
@@ -54,7 +54,7 @@ SERVER_NAME = "alplab-proofgate-mcp"
 SERVER_VERSION = "2.14.1"
 G26_VERSION = "G2.6.15"
 AUDITOR_PARITY_VERSION = "5.5"
-GUARD_PARITY_VERSION = "2.14.0"
+GUARD_PARITY_VERSION = "2.14.1"
 BRIDGE_PARITY_VERSION = "1.6.0"
 MCP_PROTOCOL_VERSION = "2025-03-26"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset({"2024-11-05", "2025-03-26"})
@@ -4277,7 +4277,7 @@ def run_self_test() -> dict[str, Any]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="ProofGate Zero-Friction 2-Gate MCP Server v2.14.0")
+    parser = argparse.ArgumentParser(description="ProofGate Zero-Friction 2-Gate MCP Server v2.14.1")
     parser.add_argument("--self-test", action="store_true", help="Run internal MCP JSON-RPC 2.0 self-test")
     parser.add_argument("--strict-lifecycle", action="store_true", help="Require initialize before tools/call")
     parser.add_argument("--require-initialized-notification", action="store_true", help="Require notifications/initialized in strict lifecycle")
