@@ -301,10 +301,10 @@ def _emit_gate_output(
     if fmt == "sarif" or sarif_out is not None:
         findings = findings_from_gate_result(result_dict, artifact_uri=artifact_uri, source=source, source_by_uri=source_by_uri)
         sarif_raw = json.dumps(export_sarif(findings), indent=2, ensure_ascii=False)
-        sarif_txt = _strip_chr36(sarif_raw) if (do_strip or sarif_out is not None) else sarif_raw
+        sarif_txt = _strip_chr36(sarif_raw) if do_strip else sarif_raw
         if sarif_out is not None:
             sarif_out.parent.mkdir(parents=True, exist_ok=True)
-            sarif_out.write_text(_strip_chr36(sarif_raw) + chr(10), encoding="utf-8")
+            sarif_out.write_text(sarif_txt + chr(10), encoding="utf-8")
         if fmt == "sarif":
             print(sarif_txt)
             return

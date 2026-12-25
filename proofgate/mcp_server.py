@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import pathlib
+import sys
 from typing import Any, Dict, Mapping, Optional, Sequence
 
 from .lean_gate import check_lean_source
@@ -181,11 +182,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--version", action="version", version=f"proofgate-mcp {_pg_version}")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
-    if args.self_test:
-        res = asyncio.run(_self_test())
-        print(json.dumps(res, indent=2))
-        return 0 if res["all_pass"] else 1
-    create_fastmcp_server().run()
+    try:
+        if args.self_test:
+            res = asyncio.run(_self_test())
+            print(json.dumps(res, indent=2))
+            return 0 if res["all_pass"] else 1
+        create_fastmcp_server().run()
+    except RuntimeError as exc:
+        print(f"proofgate-mcp: {exc}", file=sys.stderr)
+        return 2
     return 0
 
 
