@@ -340,14 +340,34 @@ def pgAuditModuleWithPolicyV2
 """
 
 
+_CANONICAL_OK_COUNT_RE: re.Pattern[str] = re.compile(r"(?:0|[1-9][0-9]{0,11})\Z")
+_FORBIDDEN_PROTO_CHARS_RE: re.Pattern[str] = re.compile(r"[\x00\x0b\x0c\r\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _has_control_or_line_sep(text: str) -> bool:
+    for ch in text:
+        code = ord(ch)
+        if code < 32 or code == 127 or ch in ("\x85", "\u2028", "\u2029"):
+            return True
+    return False
+
+
 def _validate_lean_name(name: str, *, label: str) -> str:
-    cleaned = name.strip()
+    if not isinstance(name, str):
+        raise ValueError(f"Invalid Lean {label} identifier (expected str): {name!r}")
+    if _has_control_or_line_sep(name):
+        raise ValueError(f"Invalid Lean {label} identifier: {name!r}")
+    cleaned = name.strip(" ")
     if not cleaned or _LEAN_NAME_RE.fullmatch(cleaned) is None:
         raise ValueError(f"Invalid Lean {label} identifier: {name!r}")
     return cleaned
 
 
 def _validate_nonce(nonce: str) -> str:
+    if not isinstance(nonce, str):
+        raise ValueError(f"Invalid cryptographic audit nonce (expected str): {nonce!r}")
+    if _FORBIDDEN_PROTO_CHARS_RE.search(nonce) is not None:
+        raise ValueError(f"Invalid cryptographic audit nonce: {nonce!r}")
     cleaned = nonce.strip()
     if not cleaned or _NONCE_RE.fullmatch(cleaned) is None:
         raise ValueError(f"Invalid cryptographic audit nonce: {nonce!r}")
@@ -355,14 +375,16 @@ def _validate_nonce(nonce: str) -> str:
 
 
 def _validate_root_path(root: str) -> str:
-    cleaned = root.strip()
+    if not isinstance(root, str):
+        raise ValueError(f"Invalid trusted olean root path (expected str): {root!r}")
+    if _has_control_or_line_sep(root):
+        raise ValueError(f"Invalid trusted olean root path: {root!r}")
+    cleaned = root.strip(" ")
     segs = cleaned.split("/")
     if (
         not cleaned
         or not cleaned.startswith("/")
         or not cleaned.rstrip("/")
-        or "\n" in cleaned
-        or "\r" in cleaned
         or '"' in cleaned
         or "\\" in cleaned
         or ".." in segs
@@ -435,15 +457,34 @@ class StrictOleanAuditPolicyV2:
     set_exporting_false: bool = True
 
     def __post_init__(self) -> None:
+        for coll_name in ("allowed_axioms", "trusted_module_prefixes", "trusted_olean_roots"):
+            coll_val = getattr(self, coll_name)
+            if isinstance(coll_val, (str, bytes)):
+                raise ValueError(f"StrictOleanAuditPolicyV2.{coll_name} must be an iterable of str, not bare {type(coll_val).__name__}.")
+        for bool_name in (
+            "reject_unsafe",
+            "reject_partial",
+            "reject_implemented_by",
+            "reject_extern",
+            "check_extra_consts",
+            "reject_initialize",
+            "reject_builtin_initialize",
+            "check_transitive_imports",
+            "reject_transitive_axioms",
+            "verify_trusted_prefix_origin",
+        ):
+            bval = getattr(self, bool_name)
+            if not isinstance(bval, bool):
+                raise ValueError(f"StrictOleanAuditPolicyV2.{bool_name} must be a bool, got {bval!r}.")
         if not isinstance(self.allowed_axioms, frozenset):
             object.__setattr__(self, "allowed_axioms", frozenset(self.allowed_axioms))
         if not isinstance(self.trusted_module_prefixes, frozenset):
             object.__setattr__(self, "trusted_module_prefixes", frozenset(self.trusted_module_prefixes))
         if not isinstance(self.trusted_olean_roots, tuple):
             object.__setattr__(self, "trusted_olean_roots", tuple(self.trusted_olean_roots))
-        for ax in sorted(self.allowed_axioms):
+        for ax in sorted(self.allowed_axioms, key=str):
             _validate_lean_name(ax, label="axiom")
-        for pfx in sorted(self.trusted_module_prefixes):
+        for pfx in sorted(self.trusted_module_prefixes, key=str):
             _validate_lean_name(pfx, label="trusted_module_prefix")
         validated_roots = tuple(_validate_root_path(r) for r in self.trusted_olean_roots)
         object.__setattr__(self, "trusted_olean_roots", validated_roots)
@@ -590,12 +631,14 @@ def parse_strict_olean_audit_output_v2(
     nonce_verified: Optional[bool] = None
     nonce_error: Optional[str] = None
 
+    norm_stdout = (stdout_text or "").replace("\r\n", "\n")
+    split_lines = [ln.strip(" ") for ln in norm_stdout.split("\n") if ln.strip(" ")]
     lines_to_parse: List[str] = []
     if expected_nonce is not None:
         safe_nonce = _validate_nonce(expected_nonce)
         start_marker = f"PG_POLICY_NONCE_START|{safe_nonce}"
         end_marker = f"PG_POLICY_NONCE_END|{safe_nonce}"
-        raw_lines = [ln.strip() for ln in (stdout_text or "").splitlines() if ln.strip()]
+        raw_lines = split_lines
         start_indices = [idx for idx, ln in enumerate(raw_lines) if ln == start_marker]
         end_indices = [idx for idx, ln in enumerate(raw_lines) if ln == end_marker]
         if len(start_indices) != 1 or len(end_indices) != 1 or start_indices[0] >= end_indices[0]:
@@ -608,7 +651,10 @@ def parse_strict_olean_audit_output_v2(
         else:
             s_idx, e_idx = start_indices[0], end_indices[0]
             outside = raw_lines[:s_idx] + raw_lines[e_idx + 1:]
-            spoofed_outside = [ln for ln in outside if ln.startswith("PG_POLICY_")]
+            spoofed_outside = [
+                ln for ln in outside
+                if ln.startswith("PG_POLICY_") or ("PG_POLICY_" in ln and _FORBIDDEN_PROTO_CHARS_RE.search(ln) is not None)
+            ]
             if spoofed_outside:
                 nonce_verified = False
                 nonce_error = (
@@ -619,20 +665,34 @@ def parse_strict_olean_audit_output_v2(
                 nonce_verified = True
             lines_to_parse = raw_lines[s_idx + 1:e_idx]
     else:
-        lines_to_parse = [ln.strip() for ln in (stdout_text or "").splitlines() if ln.strip()]
+        lines_to_parse = split_lines
 
     for line in lines_to_parse:
         if not line:
+            continue
+        if _FORBIDDEN_PROTO_CHARS_RE.search(line) is not None and ("PG_POLICY_" in line or expected_nonce is not None):
+            malformed.append(line)
+            if expected_nonce is not None:
+                nonce_verified = False
+                nonce_error = f"Forbidden control or non-LF line separator in protocol frame: {line[:120]!r}"
             continue
         if line.startswith("PG_POLICY_NONCE_START|") or line.startswith("PG_POLICY_NONCE_END|"):
             if expected_nonce is not None:
                 nonce_verified = False
                 nonce_error = f"Unexpected nested or foreign nonce marker inside frame: {line[:120]}"
+            else:
+                n_parts = line.split("|")
+                if len(n_parts) != 2 or _NONCE_RE.fullmatch(n_parts[1]) is None:
+                    malformed.append(line)
             continue
         if line.startswith("PG_POLICY_OK|"):
             parts = line.split("|")
             if expected_nonce is not None:
-                if len(parts) == 3 and parts[1].isascii() and parts[1].isdigit() and unescape_protocol_field(parts[2].strip()) == safe_nonce:
+                if (
+                    len(parts) == 3
+                    and _CANONICAL_OK_COUNT_RE.fullmatch(parts[1]) is not None
+                    and unescape_protocol_field(parts[2].strip(" ")) == safe_nonce
+                ):
                     saw_ok = True
                     ok_count += 1
                     checked_count = int(parts[1])
@@ -641,11 +701,16 @@ def parse_strict_olean_audit_output_v2(
                     nonce_error = f"PG_POLICY_OK sentinel missing or mismatched cryptographic nonce: {line[:120]}"
                     malformed.append(line)
             else:
-                if len(parts) == 2 and parts[1].isascii() and parts[1].isdigit():
+                if len(parts) == 2 and _CANONICAL_OK_COUNT_RE.fullmatch(parts[1]) is not None:
                     saw_ok = True
                     ok_count += 1
                     checked_count = int(parts[1])
-                elif len(parts) == 3 and parts[1].isascii() and parts[1].isdigit() and parts[2].strip():
+                elif (
+                    len(parts) == 3
+                    and _CANONICAL_OK_COUNT_RE.fullmatch(parts[1]) is not None
+                    and (unescape_protocol_field(parts[2].strip(" ")) or "") != ""
+                    and _NONCE_RE.fullmatch(unescape_protocol_field(parts[2].strip(" ")) or "") is not None
+                ):
                     saw_ok = True
                     ok_count += 1
                     checked_count = int(parts[1])
@@ -657,10 +722,10 @@ def parse_strict_olean_audit_output_v2(
             if len(parts) != 4:
                 malformed.append(line)
                 continue
-            kind = unescape_protocol_field(parts[1].strip())
-            decl_name = unescape_protocol_field(parts[2].strip())
-            detail = unescape_protocol_field(parts[3].strip())
-            if kind and decl_name and detail:
+            kind = unescape_protocol_field(parts[1].strip(" "))
+            decl_name = unescape_protocol_field(parts[2].strip(" "))
+            detail = unescape_protocol_field(parts[3].strip(" "))
+            if kind and decl_name and detail and "\x00" not in kind and "\x00" not in decl_name and "\x00" not in detail:
                 parsed_violations.append(
                     ParsedPolicyViolationV2(
                         kind=kind,
@@ -677,8 +742,8 @@ def parse_strict_olean_audit_output_v2(
             if len(parts) != 2:
                 malformed.append(line)
                 continue
-            mod_name = unescape_protocol_field(parts[1].strip())
-            if mod_name:
+            mod_name = unescape_protocol_field(parts[1].strip(" "))
+            if mod_name and not _has_control_or_line_sep(mod_name):
                 if mod_name not in audited_mods:
                     audited_mods.append(mod_name)
             else:
