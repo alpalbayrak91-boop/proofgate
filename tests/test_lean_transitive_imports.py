@@ -115,9 +115,14 @@ class TestTransitiveImportScanner(unittest.TestCase):
             entry_src = "import Pkg.Bridge\ntheorem clean_entry (n : Nat) : n = n := rfl\n"
             entry.write_text(entry_src, encoding="utf-8")
 
-            # Single-file check-lean misses the imported helper (baseline).
-            single = _run_cli(["check-lean", "--no-print-axioms", str(entry)])
+            # Explicit --no-scan-imports opt-out reproduces single-file baseline.
+            single = _run_cli(["check-lean", "--no-print-axioms", "--no-scan-imports", str(entry)])
             self.assertEqual(single.returncode, 0, single.stdout + single.stderr)
+
+            # Default check-lean (scan_imports enabled by default) catches T06 automatically.
+            default_res = _run_cli(["check-lean", "--no-print-axioms", str(entry)])
+            self.assertEqual(default_res.returncode, 1, default_res.stdout + default_res.stderr)
+            self.assertIn("REJECT_UNSAFE_LEAN_ATTRIBUTE", json.loads(default_res.stdout)["violations"])
 
             # Transitive --scan-imports catches T06 in JSON, SARIF, and JUnit.
             res_json = _run_cli(["check-lean", "--no-print-axioms", "--scan-imports", str(entry)])
