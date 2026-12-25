@@ -92,8 +92,9 @@ PURE_MATH_RAW_TEXT_RULES: Tuple[Tuple[str, str, str, str], ...] = (
     (
         "DG_L2A_DANGEROUS_ATTR",
         "raw",
-        r"@\[[^\]]*\b(?:(?:builtin_)?(?:init|tactic|command_elab|term_elab|"
-        r"simproc|dsimproc)|env_linter|implemented_by|extern)\b[^\]]*\]",
+        r"(?:@\s*|(?:(?:local|scoped)\s+)?\battribute\s+)\[[^\]]*\b"
+        r"(?:(?:builtin_)?(?:init|tactic|command_elab|term_elab|macro|elab|"
+        r"simproc|dsimproc)|env_linter|implemented_by|extern|csimp)\b[^\]]*\]",
         "Dangerous attribute registration detected in raw text (pure_math_mode).",
     ),
     (
@@ -128,6 +129,20 @@ _COMPILED_PURE_MATH_RULES: Tuple[Tuple[str, str, re.Pattern[str], str], ...] = t
     for rid, surface, pattern, desc in PURE_MATH_RAW_TEXT_RULES
 )
 
+
+
+def _strip_lean_guillemets_with_map(text: str) -> Tuple[str, Optional[List[int]]]:
+    """Normalize Lean 4 guillemet identifier quotes (U+00AB/U+00BB) while preserving source offsets."""
+    if "\u00ab" not in text and "\u00bb" not in text:
+        return text, None
+    chars: List[str] = []
+    idx_map: List[int] = []
+    for idx, ch in enumerate(text):
+        if ch not in ("\u00ab", "\u00bb"):
+            chars.append(ch)
+            idx_map.append(idx)
+    idx_map.append(len(text))
+    return "".join(chars), idx_map
 
 
 def _offset_to_line_col(source: str, offset: int) -> Tuple[int, int]:
@@ -261,6 +276,8 @@ def static_prescan_lean_source(
     mode='reject': fail-closed gate that blocks compilation on any finding.
     mode='warn': early-warning mode that records findings without blocking compilation.
     """
+    if not isinstance(pure_math_mode, bool):
+        raise ValueError(f"pure_math_mode must be a bool, got {pure_math_mode!r}")
     if mode not in ("reject", "warn"):
         raise ValueError(f"Unsupported static prescan mode: {mode!r}; expected 'reject' or 'warn'.")
 
@@ -281,10 +298,15 @@ def static_prescan_lean_source(
         if pure_math_mode
         else _COMPILED_PRESCAN_RULES
     )
+    norm_surfaces = {
+        skey: _strip_lean_guillemets_with_map(stext)
+        for skey, stext in surfaces.items()
+    }
     for rule_id, surface_key, regex, desc in active_rules:
-        target_text = surfaces[surface_key]
+        target_text, idx_map = norm_surfaces[surface_key]
         for match in regex.finditer(target_text):
-            line_no, col_no = _offset_to_line_col(lean_source, match.start())
+            src_offset = idx_map[match.start()] if idx_map is not None else match.start()
+            line_no, col_no = _offset_to_line_col(lean_source, src_offset)
             snippet = (raw_lines[line_no - 1].strip() if 1 <= line_no <= len(raw_lines) else "")[:200]
             findings.append(
                 {

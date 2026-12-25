@@ -447,6 +447,10 @@ class StrictOleanAuditPolicyV2:
             _validate_lean_name(pfx, label="trusted_module_prefix")
         validated_roots = tuple(_validate_root_path(r) for r in self.trusted_olean_roots)
         object.__setattr__(self, "trusted_olean_roots", validated_roots)
+        if not isinstance(self.load_exts, bool) or self.load_exts is not False:
+            raise ValueError("StrictOleanAuditPolicyV2 requires load_exts=False (fail-closed V165-BM-289 invariant).")
+        if not isinstance(self.set_exporting_false, bool) or self.set_exporting_false is not True:
+            raise ValueError("StrictOleanAuditPolicyV2 requires set_exporting_false=True (fail-closed V165-BM-289 invariant).")
 
     @classmethod
     def standard(cls) -> "StrictOleanAuditPolicyV2":
@@ -628,7 +632,7 @@ def parse_strict_olean_audit_output_v2(
         if line.startswith("PG_POLICY_OK|"):
             parts = line.split("|")
             if expected_nonce is not None:
-                if len(parts) == 3 and parts[1].isdigit() and unescape_protocol_field(parts[2].strip()) == expected_nonce:
+                if len(parts) == 3 and parts[1].isdigit() and unescape_protocol_field(parts[2].strip()) == safe_nonce:
                     saw_ok = True
                     ok_count += 1
                     checked_count = int(parts[1])

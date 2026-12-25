@@ -94,6 +94,29 @@ class TestV165Bm289StrictOleanNonceAndLoadExts(unittest.TestCase):
         parsed_legacy = parse_strict_olean_audit_output_v2(legacy_out)
         self.assertIsNone(parsed_legacy.nonce_verified)
 
+    def test_04_coi0_k1_policy_rejects_non_invariant_load_exts_and_exporting_flags(self) -> None:
+        for bad_val in (True, 1, "false", None):
+            with self.assertRaises(ValueError):
+                StrictOleanAuditPolicyV2(load_exts=bad_val)  # type: ignore[arg-type]
+        for bad_exp in (False, 0, "true", None):
+            with self.assertRaises(ValueError):
+                StrictOleanAuditPolicyV2(set_exporting_false=bad_exp)  # type: ignore[arg-type]
+
+    def test_05_coi0_k2_whitespace_padded_nonce_roundtrips_between_runner_and_evaluator(self) -> None:
+        padded = "  0123456789abcdef0123456789abcdef  "
+        clean = padded.strip()
+        runner_src = build_strict_olean_audit_runner_v2("CleanMod", nonce=padded)
+        self.assertIn(f'"{clean}"', runner_src)
+        lean_out = (
+            f"PG_POLICY_NONCE_START|{clean}\n"
+            "PG_POLICY_AUDITED_MOD|CleanMod\n"
+            f"PG_POLICY_OK|2|{clean}\n"
+            f"PG_POLICY_NONCE_END|{clean}\n"
+        )
+        dec = evaluate_strict_olean_policy_v2(lean_out, expected_nonce=padded)
+        self.assertEqual(dec.verdict, "ACCEPT")
+        self.assertEqual(dec.checked_const_count, 2)
+
 
 class TestV165Bm289PureMathStaticPrescan(unittest.TestCase):
     def test_01_clean_pure_math_passes_both_modes(self) -> None:
@@ -134,6 +157,38 @@ class TestV165Bm289PureMathStaticPrescan(unittest.TestCase):
         self.assertEqual(res_default["verdict"], "ACCEPT")
         self.assertEqual(res_pure["verdict"], "REJECT")
         self.assertIn("DG_L2A_IO_MONAD", res_pure["triggered_rules"])
+
+    def test_04_coi0_k3_spaced_at_attribute_command_and_csimp_caught_in_pure_math(self) -> None:
+        bypass_vectors = [
+            "@ [init] def myHook : Unit := ()\n",
+            "@\n  [builtin_init] def myBuiltinHook : Unit := ()\n",
+            "attribute [env_linter] myLinter\n",
+            "attribute [init myHook] targetDecl\n",
+            "local attribute [tactic myTac] foo\n",
+            "scoped attribute [csimp] slow_eq_fast\n",
+            "@[csimp] theorem slow_eq_fast : 1 = 1 := rfl\n",
+        ]
+        for src in bypass_vectors:
+            res = static_prescan_lean_source(src, mode="reject", pure_math_mode=True)
+            self.assertEqual(res["verdict"], "REJECT", f"Bypass not caught: {src!r}")
+            self.assertIn("DG_L2A_DANGEROUS_ATTR", res["triggered_rules"])
+        with self.assertRaises(ValueError):
+            static_prescan_lean_source("theorem t : True := trivial\n", pure_math_mode="false")  # type: ignore[arg-type]
+
+
+    def test_05_coi0_k4_lean_guillemet_identifier_quotes_caught_across_prescan_rules(self) -> None:
+        guillemet_vectors = [
+            ("WARN_SORRY_FALSE", "set_option warn.\u00absorry\u00bb false\ntheorem t : False := sorry\n", False),
+            ("WAE_FALSE_OVERRIDE", "set_option \u00abwarningAsError\u00bb false\n", False),
+            ("DG_L2A_KERNEL_TRUST_BYPASS", "set_option debug.\u00abskipKernelTC\u00bb true\ntheorem t : True := trivial\n", True),
+            ("DG_L2A_KERNEL_TRUST_BYPASS", "def x := Lean.\u00abofReduceBool\u00bb\n", True),
+            ("DG_L2A_DANGEROUS_ATTR", "@[\u00abimplemented_by\u00bb evil] def f : Nat := 0\n", True),
+        ]
+        for expected_rule, src, pure_flag in guillemet_vectors:
+            res = static_prescan_lean_source(src, mode="reject", pure_math_mode=pure_flag)
+            self.assertEqual(res["verdict"], "REJECT", f"Guillemet vector not rejected: {src!r}")
+            self.assertIn(expected_rule, res["triggered_rules"])
+            self.assertGreaterEqual(res["findings"][0]["line"], 1)
 
 
 class TestV165Bm289LiveLeanDualBuildAndNegControls(unittest.TestCase):
