@@ -41,7 +41,10 @@ STATIC_PRESCAN_RULES: Tuple[Tuple[str, str, str, str], ...] = (
     (
         "PRIORITY_HIGH_OVERRIDE",
         "code_only",
-        r"\(\s*priority\s*:=\s*(?:high|\d{4,})\s*\)",
+        r"\(\s*priority\s*:=\s*\(*\s*(?:high\b|default\s*\+\s*[1-9]|"
+        r"0[xX][0-9A-Fa-f_]{3,}|\d(?:_?\d){3,})|"
+        r"(?:@\s*|(?:(?:local|scoped)\s+)?\battribute\s*)\[[^\]]*\b"
+        r"(?:default_)?instance\s+(?:high\b|0[xX][0-9A-Fa-f_]{3,}|\d(?:_?\d){3,})",
         "High-priority instance or syntax override can shadow standard Lean/Mathlib semantics.",
     ),
     (
@@ -84,7 +87,7 @@ PURE_MATH_RAW_TEXT_RULES: Tuple[Tuple[str, str, str, str], ...] = (
     (
         "DG_L2A_META_EXTENSION",
         "raw",
-        r"\b(?:builtin_initialize|initialize|macro_rules|macro|syntax|"
+        r"\b(?:builtin_initialize|initialize|declare_syntax_cat|macro_rules|macro|syntax|"
         r"elab_rules|elab|command_elab|term_elab|d?simproc|by_elab|"
         r"implemented_by|extern|native_decide)\b",
         "Metaprogramming/compiler-extension keyword detected in raw text (pure_math_mode).",
@@ -143,6 +146,9 @@ def _strip_lean_guillemets_with_map(text: str) -> Tuple[str, Optional[List[int]]
             idx_map.append(idx)
     idx_map.append(len(text))
     return "".join(chars), idx_map
+
+
+_LEAN_CHAR_LIT_RE: re.Pattern[str] = re.compile(r"'(?:\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|.)|[^\\'\n])'")
 
 
 def _offset_to_line_col(source: str, offset: int) -> Tuple[int, int]:
@@ -241,6 +247,16 @@ def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
             _emit_blank(seg, code_only)
             continue
 
+        # Character literal: 'a', '"', '\"', '\x22', '\u0022' (not identifier primes f', »f»')
+        if ch == "'" and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in "_'!?\u00bb")):
+            m_char = _LEAN_CHAR_LIT_RE.match(source, i)
+            if m_char is not None:
+                seg = m_char.group(0)
+                _emit_blank(seg, keep_interp)
+                _emit_blank(seg, code_only)
+                i = m_char.end()
+                continue
+
         # Plain string literal: "..."
         if ch == '"':
             start = i
@@ -282,7 +298,7 @@ def static_prescan_lean_source(
         raise ValueError(f"Unsupported static prescan mode: {mode!r}; expected 'reject' or 'warn'.")
 
     no_comments_keep_interp, code_only = _strip_for_static_prescan(lean_source)
-    raw_lines = lean_source.splitlines()
+    raw_lines = lean_source.split("\n")
     surfaces = {
         "raw": lean_source,
         "no_comments_keep_interp": no_comments_keep_interp,
