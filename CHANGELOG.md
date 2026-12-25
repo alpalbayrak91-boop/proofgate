@@ -2,6 +2,12 @@
 
 All notable changes to ProofGate are documented in this file.
 
+## [2.13.2] - 2026-12-25
+
+- **Lean 4.37+ boundary & benchmark (PR #179):** Added `docs/LEAN_437_BENCHMARK.md` (13 live scenarios against `leanprover/lean4:v4.37.0-rc1` `lake check --paranoid` & `lake comparator --paranoid` with `bwrap`), deprecated `check-kernel` and `diff-lean` for Lean 4.37+, and explicitly narrowed `check-lean` to a single-file source-policy pre-screen (T06–T09: `@[implemented_by]`, `@[extern]`, `set_option`, vacuous hypotheses; no transitive import scanning).
+- **Repo-wide SARIF URI injection & traversal hardening (PR #180, PR #181, PR #183):** Closed URI injection and percent-encoded traversal across all 12 `*sarif*.py` exporters, stripped `_parent_` segments in `sanitize_sarif_uri_v271`, hardened 50 additional `artifactLocation.uri` writers across `proofgate/` and `vitrin/` (76 AST writers audited) via `normalize_sarif_artifact_uri_v2`, and added a permanent repo-wide AST CI guardrail (`tests/test_sarif_uri_injection_all_12_exporters.py`).
+- **README release parity & pinned install (PR #178):** Aligned top-level README version strings, added pinned tag install instructions, and enforced README version parity in `scripts/verify_release_version_parity.py`.
+
 ## [2.13.1] - 2026-12-24
 
 ### Fixed
