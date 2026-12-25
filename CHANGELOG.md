@@ -2,6 +2,12 @@
 
 All notable changes to ProofGate are documented in this file.
 
+## [2.14.2] - 2026-12-25
+
+### Fixed
+- **Non-Lake `.git` repository root discovery in transitive Lean import scanner (`proofgate/lean_import_scanner.py`):** `discover_project_root` now falls back to the nearest `.git` ancestor when no Lake markers (`lakefile.toml`, `lakefile.lean`, `lean-toolchain`) exist (preserving Lake marker priority for nested packages), and `scan_lean_transitive_imports` also includes the entry file's relative parent directory in `src_dirs` so both repo-root-relative (`import formal.Helper`) and sibling-relative (`import Helper`) local imports resolve inside `project_root` with repo-relative SARIF v2.1.0 URIs.
+- **Regression coverage (`tests/test_lean_transitive_imports.py`):** Added tests for 2-hop transitive `macro` rejection and SARIF v2.1.0 `ruleId`/`uri`/`startLine` reporting in non-Lake `.git` repositories, sibling-relative imports, and nested Lake project root priority.
+
 ## [2.14.1] - 2026-12-25
 
 ### Fixed
