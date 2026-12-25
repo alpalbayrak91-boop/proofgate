@@ -2,6 +2,21 @@
 
 All notable changes to ProofGate are documented in this file.
 
+## [2.14.4] - 2026-12-25
+
+### Added & Fixed
+- **Lean 4 `PG-G30-JUNK-DIVZERO` guarded-division calibration (PR #205):** Eliminated false positives when local positivity/non-zero guards (`1 <= q`, `0 < q`, `q != 0`, `q.den`) are present, while preserving fail-closed rejection of unguarded division and forbidden `set_option linter.*` overrides (`PG_SETOPT_FORBIDDEN_PREFIX`).
+- **`check-parity-v8 --public-only` opt-in flag (PR #205):** Added backward-compatible `--public-only` (`public_only=False` default) so modules with `private lemma` / `private theorem` helpers can be audited against expected public theorem counts without false mismatches while preserving custom/unused private axiom detection.
+- **Lean 4 `--trust=0` receipt adapter & `check-lean --compile --receipt-out` (PR #205):** Added `build_lean_trust0_receipt()` / `write_lean_trust0_receipt()` and `--compile --receipt-out <path>` (fail-closed `REJECT_RECEIPT_REQUIRES_COMPILE` without `--compile`) binding real `lean --trust=0` compilation output and source SHA-256 into ProofGate's Ed25519 signed receipt workflow.
+- **Release distribution trio regression contract (PR #203):** Enforced wheel + sdist + `SHA256SUMS.txt` distribution trio validation in `tests/test_release_dist_trio_contract.py`.
+
+## [2.14.3] - 2026-12-25
+
+### Fixed
+- **OASIS SARIF 2.1.0 schema compliance across CLI, API, and `precheck_v2` (PR #197, PR #198, PR #199, PR #201):** Unified `export_sarif(..., kural3_zero_chr36=True)`, CLI `_emit_gate_output`, and `precheck_v2.to_sarif_210_v2(..., kural3_zero_chr36=True)` so `--kural3-zero-chr36` omits the optional `chr(36)+"schema"` root key (instead of emitting non-standard `sarif_schema_uri`), strips `chr(36)` recursively, and validates with 0 errors against official OASIS `sarif-2.1.0.json`; `verify_sarif_roundtrip` now rejects injected `sarif_schema_uri` (`KURAL3_FORBIDDEN_SARIF_SCHEMA_URI`).
+- **Fail-closed `proofgate-mcp` missing optional dependency handling & `PG-LEAN-013` dedup (PR #197):** `proofgate-mcp` exits cleanly with `RC=2` and a single-line actionable install hint when `[mcp]` extras are absent, and single-line `@[implemented_by]` findings emit once without duplication.
+- **Pre-proof v2 bundle verification docs & regression coverage (PR #201):** Documented `proofgate check-preproof --verify-bundle` (valid `RC=0`/`RC=1`, tampered fail-closed `RC=2` without writing SARIF, and v1 `--demo` `BAD_SCHEMA_VERSION` note) in `README.md` and added `tests/test_precheck_v2_verify_bundle_cli.py`.
+
 ## [2.14.2] - 2026-12-25
 
 ### Fixed

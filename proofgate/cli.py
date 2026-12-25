@@ -164,19 +164,29 @@ def invoke_check_lean_compiler(
             "verdict": "REJECT",
             "primary_code": "REJECT_LEAN_COMPILE",
             "exit_code": None,
+            "timed_out": True,
+            "axiom_audit_passed": False,
             "cmd": list(cmd_tuple),
             "lean_cli_flags": list(flags_tuple),
             "findings": [{"code": "REJECT_LEAN_COMPILE", "line": 1, "column": 1, "message": msg}],
         }
 
-    ax_audit = verify_axiom_output(proc.stdout or "")
+    out_text = proc.stdout or ""
+    err_text = proc.stderr or ""
+    out_sha = hashlib.sha256(out_text.encode("utf-8")).hexdigest()
+    err_sha = hashlib.sha256(err_text.encode("utf-8")).hexdigest()
+    ax_audit = verify_axiom_output(out_text)
     if proc.returncode != 0 or not ax_audit.passed:
-        raw_err = (proc.stderr or proc.stdout or "; ".join(ax_audit.findings) or "Lean compilation failed.").strip()
+        raw_err = (err_text or out_text or "; ".join(ax_audit.findings) or "Lean compilation failed.").strip()
         clean_err = _strip_chr36(raw_err)[:500]
         return {
             "verdict": "REJECT",
             "primary_code": "REJECT_LEAN_COMPILE",
             "exit_code": proc.returncode,
+            "timed_out": False,
+            "axiom_audit_passed": bool(ax_audit.passed),
+            "stdout_sha256": out_sha,
+            "stderr_sha256": err_sha,
             "cmd": list(cmd_tuple),
             "lean_cli_flags": list(flags_tuple),
             "findings": [{"code": "REJECT_LEAN_COMPILE", "line": 1, "column": 1, "message": clean_err}],
@@ -186,6 +196,10 @@ def invoke_check_lean_compiler(
         "verdict": "ACCEPT",
         "primary_code": "QED_ACCEPT",
         "exit_code": 0,
+        "timed_out": False,
+        "axiom_audit_passed": True,
+        "stdout_sha256": out_sha,
+        "stderr_sha256": err_sha,
         "cmd": list(cmd_tuple),
         "lean_cli_flags": list(flags_tuple),
         "findings": [],
@@ -300,11 +314,8 @@ def _emit_gate_output(
     do_strip = bool(zero_chr36 or strip_chr36)
     if fmt == "sarif" or sarif_out is not None:
         findings = findings_from_gate_result(result_dict, artifact_uri=artifact_uri, source=source, source_by_uri=source_by_uri)
-        sarif_doc = export_sarif(findings)
-        if do_strip:
-            sarif_doc.pop(chr(36) + "schema", None)
-        sarif_raw = json.dumps(sarif_doc, indent=2, ensure_ascii=False)
-        sarif_txt = _strip_chr36(sarif_raw) if do_strip else sarif_raw
+        sarif_doc = export_sarif(findings, kural3_zero_chr36=do_strip)
+        sarif_txt = json.dumps(sarif_doc, indent=2, ensure_ascii=False)
         if sarif_out is not None:
             sarif_out.parent.mkdir(parents=True, exist_ok=True)
             sarif_out.write_text(sarif_txt + chr(10), encoding="utf-8")
@@ -1011,6 +1022,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
         help="Optional Lean 4 compiler binary path when --compile is enabled",
     )
     p_lean.add_argument("--receipt", type=pathlib.Path, default=None, help="Path to a kernel replay JSON receipt to bind against this Lean file")
+    p_lean.add_argument("--receipt-out", type=pathlib.Path, default=None, help="Write a canonical lean --trust=0 kernel receipt JSON file (requires --compile; ready for sign-receipt)")
     p_lean.add_argument("--require-receipt", action="store_true", help="Fail closed unless a valid kernel receipt bound to this file is provided")
     p_lean.add_argument("--pubkey", type=pathlib.Path, default=None, help="Ed25519 PEM public key to verify the kernel receipt signature")
     p_lean.add_argument("--require-signed-receipt", action="store_true", help="Fail closed unless the kernel receipt carries a valid Ed25519 signature")
@@ -1436,6 +1448,11 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_par8.add_argument("--disallow-classical", action="store_true", help="Reject Classical.choice / propext / Quot.sound")
     p_par8.add_argument("--lenient-phantom-receipts", action="store_true", help="Allow clean phantom #print axioms receipts (sorryAx/trust still rejected via D40)")
     p_par8.add_argument("--lenient-duplicate-receipts", action="store_true", help="Allow duplicate #print axioms receipts")
+    p_par8.add_argument(
+        "--public-only",
+        action="store_true",
+        help="Audit only public (non-private) theorems/lemmas for declaration count and #print axioms parity (default: audit all declarations including private)",
+    )
     p_par8.add_argument("--sarif", "--sarif-out", dest="sarif", type=pathlib.Path, default=None, help="Optional path to write SARIF v2.1.0 output")
     p_par8.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
@@ -1868,7 +1885,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--snapshot-label", type=str, default=None, help="Optional label identifying the local OEIS snapshot in receipts")
     p_pre.add_argument("--strict-unverifiable", action="store_true", help="Promote UNVERIFIABLE_LOCAL_DATA to SARIF error and exit code 2")
     p_pre.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Write GitHub Code Scanning compatible SARIF v2.1.0 via ProofGate bridge")
-    p_pre.add_argument("--kural3-zero-chr36", action="store_true", help="Emit KURAL-3 zero-chr36 SARIF (sarif_schema_uri instead of chr(36)+schema)")
+    p_pre.add_argument("--kural3-zero-chr36", action="store_true", help="Emit KURAL-3 zero-chr36 OASIS SARIF 2.1.0 (omit optional schema key and sanitize chr(36))")
     p_pre.add_argument("--verify-bundle", type=pathlib.Path, default=None, help="Path to a Pre-Proof v2.1 receipt bundle JSON file to replay-verify (O_NOFOLLOW, <=10 MiB, strict JSON; optional --oeis-snapshot)")
 
     p_orbit = sub.add_parser(
@@ -1884,6 +1901,10 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_orbit.add_argument("--proof", type=pathlib.Path, default=None, help="Optional DRAT/LRAT proof file for live verifier replay")
     p_orbit.add_argument("--witness-mask", type=int, default=None, help="Optional challenge witness mask")
     p_orbit.add_argument("--replay-from-adapter", action="store_true", help="Run adapter's independent bounded replay as completeness proof")
+    p_orbit.add_argument("--upstream-pin", type=str, default=None, help="Trusted 64-hex SHA-256 pin that cert.upstream_receipt_sha256 must match")
+    p_orbit.add_argument("--upstream-artifact", type=pathlib.Path, default=None, help="Trusted upstream artifact file whose SHA-256 must match cert.upstream_receipt_sha256")
+    p_orbit.add_argument("--require-pure-rup", action="store_true", help="Trusted policy: reject any LRAT negative/RAT hint")
+    p_orbit.add_argument("--expected-add-steps", type=int, default=None, help="Trusted policy: require exact LRAT add-step count")
 
     return parser
 
@@ -2382,6 +2403,38 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 if res.verdict == "ACCEPT":
                     out_payload["primary_code"] = comp_code
                 out_payload["findings"] = [*out_payload["findings"], *comp_rep["findings"]]
+        receipt_out_path = getattr(args, "receipt_out", None)
+        if receipt_out_path is not None:
+            if not bool(getattr(args, "compile", False)):
+                return _emit_cli_error(
+                    "REJECT_RECEIPT_REQUIRES_COMPILE",
+                    "--receipt-out on check-lean requires --compile so receipts are bound to a live lean --trust=0 run.",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.LeanGate",
+                )
+            from .signed_receipt import build_lean_trust0_receipt, write_lean_trust0_receipt
+            comp_ec = comp_rep.get("exit_code")
+            try:
+                emitted_receipt = build_lean_trust0_receipt(
+                    args.path,
+                    exit_code=comp_ec if type(comp_ec) is int else -1,
+                    timed_out=bool(comp_rep.get("timed_out", False)),
+                    lean_cmd=comp_rep.get("cmd") or [],
+                    stdout_sha256=comp_rep.get("stdout_sha256"),
+                    stderr_sha256=comp_rep.get("stderr_sha256"),
+                    axiom_audit_passed=bool(comp_rep.get("axiom_audit_passed", False)),
+                )
+                write_lean_trust0_receipt(emitted_receipt, receipt_out_path)
+                out_payload["receipt_out"] = str(receipt_out_path)
+            except (OSError, ValueError) as exc:
+                return _emit_cli_error(
+                    "REJECT_RECEIPT_EMIT_FAILED",
+                    f"Failed to write lean --trust=0 kernel receipt: {exc}",
+                    fmt=args.format,
+                    artifact_uri=str(args.path),
+                    suite_name="ProofGate.LeanGate",
+                )
         from .signed_receipt import apply_check_lean_evidence_binding
 
         apply_check_lean_evidence_binding(
@@ -4245,6 +4298,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             allow_classical=not args.disallow_classical,
             strict_phantom_receipts=not args.lenient_phantom_receipts,
             strict_duplicate_receipts=not args.lenient_duplicate_receipts,
+            public_only=args.public_only,
         )
         if args.sarif is not None:
             sarif_obj = export_decl_axiom_parity_v8_sarif_v210(p_res, artifact_uri=str(args.path))
@@ -5944,6 +5998,10 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 challenge_witness_mask=args.witness_mask,
                 cnf_path=args.cnf,
                 proof_path=args.proof,
+                upstream_pin_sha256=args.upstream_pin,
+                upstream_artifact_path=args.upstream_artifact,
+                require_pure_rup=bool(args.require_pure_rup),
+                expected_add_steps=args.expected_add_steps,
             )
         except Exception as exc:
             print(json.dumps({

@@ -1298,9 +1298,7 @@ def to_sarif_210_v2(
             }
         ],
     }
-    if kural3_zero_chr36:
-        sarif_doc["sarif_schema_uri"] = "https://json.schemastore.org/sarif-2.1.0.json"
-    else:
+    if not kural3_zero_chr36:
         schema_key = chr(36) + "schema"
         sarif_doc[schema_key] = "https://json.schemastore.org/sarif-2.1.0.json"
     return sarif_doc
@@ -1324,8 +1322,8 @@ def verify_sarif_roundtrip(
         serialized = json.dumps(sarif_doc, sort_keys=True)
         if serialized.count(chr(36)) > 0:
             errors.append("KURAL3_CHR36_LEAK_DETECTED")
-        if "sarif_schema_uri" not in sarif_doc:
-            errors.append("KURAL3_MISSING_SARIF_SCHEMA_URI")
+        if "sarif_schema_uri" in sarif_doc:
+            errors.append("KURAL3_FORBIDDEN_SARIF_SCHEMA_URI")
 
     runs = sarif_doc.get("runs")
     if not isinstance(runs, list) or len(runs) != 1:

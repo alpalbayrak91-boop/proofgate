@@ -84,6 +84,31 @@ class TestSarifOutSchemaValidity(unittest.TestCase):
             self.assertTrue(set(doc.keys()).issubset({"version", "runs", "inlineExternalProperties", "properties"}))
 
 
+    def test_export_sarif_kural3_zero_chr36_matches_cli_and_oasis_contract(self) -> None:
+        from proofgate.sarif_export import SarifFinding, export_sarif
+
+        finding = SarifFinding(
+            rule_id="PG-LEAN-001",
+            violation_code="REJECT_LEAN_SORRY",
+            message=f"incomplete proof near {DOLLAR}x",
+            artifact_uri="Demo.lean",
+            start_line=1,
+            snippet=f"theorem t : 1 = 1 := by {DOLLAR}tactic",
+        )
+        doc_k3 = export_sarif([finding], kural3_zero_chr36=True)
+        raw_k3 = json.dumps(doc_k3, indent=2, ensure_ascii=False)
+        self.assertNotIn(DOLLAR, raw_k3)
+        self.assertNotIn("sarif_schema_uri", doc_k3)
+        self.assertNotIn(SCHEMA_KEY, doc_k3)
+        self.assertEqual(doc_k3.get("version"), "2.1.0")
+        self.assertTrue(set(doc_k3.keys()).issubset({"version", "runs", "inlineExternalProperties", "properties"}))
+
+        doc_norm = export_sarif([finding], kural3_zero_chr36=False)
+        self.assertIn(SCHEMA_KEY, doc_norm)
+        self.assertNotIn("sarif_schema_uri", doc_norm)
+        self.assertIn(DOLLAR, json.dumps(doc_norm))
+
+
 class TestMcpServerMissingExtraCleanExit(unittest.TestCase):
     def test_main_without_mcp_returns_2_and_clean_stderr_no_traceback(self) -> None:
         err = io.StringIO()

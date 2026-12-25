@@ -1759,6 +1759,14 @@ def _g30_extract_polarity_safe_guards(hyps: Sequence[str], types: Mapping[str, s
         if m_pos1: guards[m_pos1.group(1)].update({"NONZERO", "POS", "NONNEG"})
         m_pos2 = re.match(r"^([A-Za-z_][A-Za-z0-9_']*)\s*>\s*0\Z", s)
         if m_pos2: guards[m_pos2.group(1)].update({"NONZERO", "POS", "NONNEG"})
+        m_ge_pos1 = re.match(r"^([1-9]\d*)\s*(?:<=|\u2264)\s*([A-Za-z_][A-Za-z0-9_']*)\Z", s)
+        if m_ge_pos1: guards[m_ge_pos1.group(2)].update({"NONZERO", "POS", "NONNEG"})
+        m_ge_pos2 = re.match(r"^([A-Za-z_][A-Za-z0-9_']*)\s*(?:>=|\u2265)\s*([1-9]\d*)\Z", s)
+        if m_ge_pos2: guards[m_ge_pos2.group(1)].update({"NONZERO", "POS", "NONNEG"})
+        m_gt_pos1 = re.match(r"^(\d+)\s*<\s*([A-Za-z_][A-Za-z0-9_']*)\Z", s)
+        if m_gt_pos1: guards[m_gt_pos1.group(2)].update({"NONZERO", "POS", "NONNEG"})
+        m_gt_pos2 = re.match(r"^([A-Za-z_][A-Za-z0-9_']*)\s*>\s*(\d+)\Z", s)
+        if m_gt_pos2: guards[m_gt_pos2.group(1)].update({"NONZERO", "POS", "NONNEG"})
         m_ge0_1 = re.match(r"^0\s*(?:<=|\u2264)\s*([A-Za-z_][A-Za-z0-9_']*)\Z", s)
         if m_ge0_1: guards[m_ge0_1.group(1)].add("NONNEG")
         m_ge0_2 = re.match(r"^([A-Za-z_][A-Za-z0-9_']*)\s*(?:>=|\u2265)\s*0\Z", s)
@@ -1770,6 +1778,60 @@ def _g30_extract_polarity_safe_guards(hyps: Sequence[str], types: Mapping[str, s
         m_sub2 = re.match(r"^([A-Za-z_][A-Za-z0-9_']*)\s*(?:>=|\u2265|>)\s*([A-Za-z_][A-Za-z0-9_']*)\Z", s)
         if m_sub2: guards[f"{m_sub2.group(1)}-{m_sub2.group(2)}"].add("NAT_SUB_OK")
     return guards
+
+
+_G30_RAT_TYPES = frozenset({"\u211a", "Rat", "_root_.Rat"})
+
+
+def _g30_is_rat_den_access(clean: str, tok: str, tok_end: int, pos: int, types: Mapping[str, str], is_shadowed_fn: Any) -> bool:
+    """Return True when `/ tok.den` divides by `Rat.den`, which is structurally positive (`Rat.den_pos`)."""
+    if is_shadowed_fn(tok, pos):
+        return False
+    if not re.match(r"\.den\b", clean[tok_end:]):
+        return False
+    if types.get(tok, "").strip() in _G30_RAT_TYPES:
+        return True
+    pat = re.compile(
+        rf"(?:\bforall\b|\u2200|\bfun\b|\u03bb|[({{])\s*[^\n:=,]*\b{re.escape(tok)}\b\s*:\s*(?:\u211a|Rat|_root_\.Rat)\b"
+    )
+    return bool(pat.search(clean[:pos]))
+
+
+def _g30_has_local_nonzero_guard(clean: str, tok: str, pos: int) -> bool:
+    """Return True when `tok` has an explicit, unnegated local positivity/nonzero guard in scope before `pos`."""
+    esc = re.escape(tok)
+    prefix = clean[:pos]
+    scope_start = 0
+    for pat in (
+        rf"(?:\bforall\b|\u2200)\s+[^,\n]*\b{esc}\b[^,\n]*,",
+        rf"(?:\bfun\b|\u03bb)\s+[^=\n]*\b{esc}\b[^=\n]*=>",
+        rf"\blet\s+{esc}\b[^:=\n]*:=",
+    ):
+        for m in re.finditer(pat, prefix):
+            if m.end() > scope_start:
+                scope_start = m.end()
+    window = prefix[scope_start:]
+    pos_atom = (
+        rf"(?:[1-9]\d*\s*(?:<=|\u2264)\s*{esc}\b"
+        rf"|\b{esc}\s*(?:>=|\u2265)\s*[1-9]\d*\b"
+        rf"|\b\d+\s*<\s*{esc}\b"
+        rf"|\b{esc}\s*>\s*\d+\b"
+        rf"|\b{esc}\s*(?:\u2260|!=)\s*0\b"
+        rf"|\b0\s*(?:\u2260|!=)\s*{esc}\b"
+        rf"|\bNeZero\s+{esc}\b)"
+    )
+    for m in re.finditer(rf"{pos_atom}\s*(?:\u2192|->|\u2227|/\\)", window):
+        pre = window[max(0, m.start() - 12) : m.start()]
+        if not re.search(r"(?:\u00ac|\bNot\b|!)\s*\(?\s*\Z", pre):
+            return True
+    for m in re.finditer(rf"\bhave\s+(?:[A-Za-z_][A-Za-z0-9_']*\s*)?:\s*{pos_atom}\s*:=", window):
+        return True
+    m_tonat = re.search(rf"\blet\s+{esc}\s*(?::\s*(?:\u2115|Nat))?\s*:=\s*(?:Int\.)?toNat\s+([A-Za-z_][A-Za-z0-9_']*)", prefix)
+    if m_tonat:
+        src_var = m_tonat.group(1)
+        if src_var != tok and _g30_has_local_nonzero_guard(clean, src_var, m_tonat.start()):
+            return True
+    return False
 
 
 def _g30_collect_scoped_shadows(clean: str, tracked_vars: Set[str]) -> Dict[str, List[Tuple[int, int]]]:
@@ -1893,8 +1955,11 @@ def audit_lean_declaration_g30(
         elif tok == "0":
             findings.append(_g30_make_witness("PG-G30-JUNK-DIVZERO", decl_name, TAINT_JUNK_VALUE, line_no, "literal_div_zero", "/0"))
         elif _G30_IDENT_RE.match(tok):
+            if _g30_is_rat_den_access(clean, tok, m.end(1), pos, types, is_shadowed):
+                continue
             has_g = "NONZERO" in guards.get(tok, set())
-            if not has_g or is_shadowed(tok, pos):
+            has_local_g = _g30_has_local_nonzero_guard(clean, tok, pos)
+            if not has_local_g and (not has_g or is_shadowed(tok, pos)):
                 wk = "shadowed_nonzero_guard" if (has_g and is_shadowed(tok, pos)) else "unguarded_denom"
                 findings.append(_g30_make_witness("PG-G30-JUNK-DIVZERO", decl_name, TAINT_JUNK_VALUE, line_no, wk, tok))
 

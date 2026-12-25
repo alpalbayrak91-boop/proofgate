@@ -157,6 +157,8 @@ def run_attack_matrix() -> Dict[str, Any]:
         and b_ref3_str["exit_code"] == 2
         and ok_s_adv
         and ok_s_k3
+        and ("sarif_schema_uri" not in sarif_k3)
+        and (chr(36) not in json.dumps(sarif_k3))
     )
     record(
         "REF-03",

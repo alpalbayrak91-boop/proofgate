@@ -269,7 +269,8 @@ class TestOrbitExhaustionGateV22(unittest.TestCase):
                     cnf_path=cnf_p,
                     proof_path=lrat_p,
                 )
-                self.assertEqual(r_lrat["outcome"], "VERIFIED", r_lrat)
+                self.assertEqual(r_lrat["outcome"], "INCOMPLETE_VERIFIED_PARTIAL", r_lrat)
+                self.assertEqual(r_lrat["exit_code"], 2, r_lrat)
                 self.assertIs(r_lrat["qed_accept_allowed"], False)
 
                 rec_forged = copy.deepcopy(rec_lrat)

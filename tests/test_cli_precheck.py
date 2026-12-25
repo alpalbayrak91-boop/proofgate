@@ -85,7 +85,9 @@ class TestCliCheckPreproofCleanRoom(unittest.TestCase):
         raw_sarif = sarif_strict.read_text(encoding="utf-8")
         self.assertEqual(raw_sarif.count(chr(36)), 0)
         sarif_obj = json.loads(raw_sarif)
-        self.assertIn("sarif_schema_uri", sarif_obj)
+        self.assertNotIn("sarif_schema_uri", sarif_obj)
+        self.assertNotIn(chr(36) + "schema", sarif_obj)
+        self.assertEqual(sarif_obj.get("version"), "2.1.0")
         self.assertEqual(sarif_obj["runs"][0]["results"][0]["ruleId"], "PG-PRE-002")
         self.assertEqual(sarif_obj["runs"][0]["results"][0]["level"], "error")
 

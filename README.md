@@ -1,8 +1,8 @@
-# ProofGate v2.14.2 — Six-Layer Formal Verification & Multi-Step AI Agent Trajectory Security Suite
+# ProofGate v2.14.4 — Six-Layer Formal Verification & Multi-Step AI Agent Trajectory Security Suite
 
 **Zero-Dependency Python 3.10+ Stdlib · MIT License · Machine-Checked in Pure-Init Lean 4 (`--trust=0`) · `0.00 USD` Runtime Cost**
 
-`ProofGate` (`v2.14.2`) is an offline, deterministic verification and security gate engineered to close two structural failure classes in autonomous AI coding, theorem-proving, and tool-using agents:
+`ProofGate` (`v2.14.4`) is an offline, deterministic verification and security gate engineered to close two structural failure classes in autonomous AI coding, theorem-proving, and tool-using agents:
 
 1. **Formal Specification Gaming & False-Green Completions (Layers 1–5):** Open-weight and frontier provers routinely pass plain compiler exit-code checks (`lean rc=0` or additive rubric thresholds) while deleting specifications, mutating theorem conclusions, shadowing core arithmetic typeclasses (`[Add Nat]`, `[Dvd Int]`), smuggling `Lean.ofReduceBool` (`native_decide`) or `sorryAx` inside `exfalso` branches, or submitting vacuous/tautological theorems.
 2. **Multi-Step Autonomous Trajectory Exploits (Layer 6):** Memoryless single-step guardrails inspect each tool call in isolation and are structurally blind to multi-step *Lethal Trifecta* exfiltration, cross-subagent scratchpad taint laundering, covert Markdown-image/DNS sinks, Biba confused-deputy `.github/workflows` / IAM mutations, mid-session MCP tool-description rug-pulls, and capability escalation.
@@ -40,7 +40,7 @@ Four independent projects currently share the `ProofGate` name; this repository 
 
 | Project | Domain & Technical Scope | Distribution |
 |---|---|---|
-| **`ProofGate` (this repository, `alpalbayrak91-boop/proofgate`)** | Deterministic, zero-dependency Python 3.10+ Lean 4 source/execution policy (`check-lean --scan-imports`, `check-olean-policy` with `Lean.collectAxioms` `T0` + `isUnsafe`/`implemented_by`/`extern`, `PG-OLEAN-001..003` SARIF v2.1.0), finite-orbit certification (`check-orbit`), AST/trajectory gates, and RFC 8785 JCS / RFC 6962 Merkle receipts | `git+https://github.com/alpalbayrak91-boop/proofgate@v2.14.2` (planned standalone Lean-only PyPI split: `proofgate-lean` / `lean-proofgate`) |
+| **`ProofGate` (this repository, `alpalbayrak91-boop/proofgate`)** | Deterministic, zero-dependency Python 3.10+ Lean 4 source/execution policy (`check-lean --scan-imports`, `check-olean-policy` with `Lean.collectAxioms` `T0` + `isUnsafe`/`implemented_by`/`extern`, `PG-OLEAN-001..003` SARIF v2.1.0), finite-orbit certification (`check-orbit`), AST/trajectory gates, and RFC 8785 JCS / RFC 6962 Merkle receipts | `git+https://github.com/alpalbayrak91-boop/proofgate@v2.14.4` (planned standalone Lean-only PyPI split: `proofgate-lean` / `lean-proofgate`) |
 | **Yang et al., *ProofGate* (ICML 2026 AI4Math Workshop, OpenReview `uMTF54muYL`, `edisonly1/proofgate`)** | Lean 4 corpus auditing (`audit-corpus`) combining `#print axioms` (`Lean.ofReduceBool`/`Lean.trustCompiler`), tactic linter, negation probe, and SBERT semantic alignment (`Faithful-Pass`) | GitHub (`pip install -e .`) |
 | **`proofgate` on PyPI (`proofgate.xyz`, `ProofGate/proofgate-python`)** | Unrelated domain: blockchain transaction guardrails for AI agent wallets (`from proofgate import ProofGate`) | PyPI package `proofgate` (unrelated blockchain package — do not install for Lean 4) |
 | **`proofgate-runtime` on PyPI (`gamAI`)** | Unrelated domain: general AI agent claim verification and Ed25519 receipt runtime (not Lean 4) | PyPI package `proofgate-runtime` (unrelated agent runtime) |
@@ -52,7 +52,7 @@ Four independent projects currently share the `ProofGate` name; this repository 
 Install ProofGate from this repository:
 
 ```bash
-pip install "proofgate @ git+https://github.com/alpalbayrak91-boop/proofgate@v2.14.2"   # pinned release tag
+pip install "proofgate @ git+https://github.com/alpalbayrak91-boop/proofgate@v2.14.4"   # pinned release tag
 pip install "proofgate @ git+https://github.com/alpalbayrak91-boop/proofgate"
 pip install "proofgate[mcp] @ git+https://github.com/alpalbayrak91-boop/proofgate"   # with the optional MCP server
 ```
@@ -65,7 +65,7 @@ pip install "proofgate[mcp] @ git+https://github.com/alpalbayrak91-boop/proofgat
 Drop ProofGate into any Lean 4 repository without installing Lean or Python dependencies on the runner:
 
 ```yaml
-- uses: alpalbayrak91-boop/proofgate@v2.14.2 # strict: "true" default; no_print_axioms exempts #print axioms only
+- uses: alpalbayrak91-boop/proofgate@v2.14.4 # strict: "true" default; no_print_axioms exempts #print axioms only
   with:
     mode: check-lean
     target: Solution.lean
@@ -91,7 +91,7 @@ python3 examples/verifiable_agent_stack_e2e.py --selftest   # Fast deterministic
 - **Layer 2 — Upstream MCP/API Drift Gate ([`drift-watch` v4.0.0 protocol](https://github.com/alpalbayrak91-boop/drift-watch)):** Modular Weyl polling + two-probe corroboration + Page-CUSUM (`ALLOW` transient 1-tick HTTP `429`; `QUARANTINE` silent MCP contract mutation).
 - **Layer 3 — Bitemporal Belief & Anti-Crowding Memory ([`temporal-gaba-memory` v1.0.0](https://github.com/alpalbayrak91-boop/temporal-gaba-memory)):** 2D `[valid, tx)` AGM `revise_split` + Chernoff over-fetch (`StaleTrap@1 = 0.00%` on revoked partner policy under `m = 15` stale v1 paraphrases).
 - **Layer 4 — Lookahead & Contamination Gate ([`leakspec-cli` v2.7.0](https://github.com/alpalbayrak91-boop/leakspec-cli)):** Lopez de Prado post-horizon purged `CPCV(6, 2)` (`LS-CPCV-001`) + 8-byte Pigeonhole `SimHash64` benchmark-contamination screening.
-- **Layer 5 — Stateful DIFC, HMAC Macaroons & Lean 4 Gate ([`proofgate` v2.14.2](https://github.com/alpalbayrak91-boop/proofgate)):** Live `evaluate_trajectory(...)` with server-held HMAC keys blocking indirect prompt-injection exfiltration (`PG-TRAJ-001..003`) and `sorryAx`/`native_decide` proof gaming (`PG-LEAN-001..006`).
+- **Layer 5 — Stateful DIFC, HMAC Macaroons & Lean 4 Gate ([`proofgate` v2.14.4](https://github.com/alpalbayrak91-boop/proofgate)):** Live `evaluate_trajectory(...)` with server-held HMAC keys blocking indirect prompt-injection exfiltration (`PG-TRAJ-001..003`) and `sorryAx`/`native_decide` proof gaming (`PG-LEAN-001..006`).
 - **Formal Math Companion ([`erdos642-ces` — `PALOMAR-2026-11-26-000062`](https://github.com/alpalbayrak91-boop/erdos642-ces)):** Machine-checked Lean 4 proof of the Chen–Erdős–Staton graph bound verified by `Lean`, `NanoDa`, and `con-ron` in the Palomar Registry.
 
 ---
@@ -165,7 +165,18 @@ proofgate check-preproof --demo --check oeis --strict-unverifiable --sarif-out p
 # Verify your own local OEIS JSON snapshot
 printf '{"A000045": [0, 1, 1, 2, 3, 5, 8]}\n' > oeis_local.json
 proofgate check-preproof --oeis-snapshot oeis_local.json --oeis-id A000045 --expected-prefix 0,1,1,2,3,5 --snapshot-label "OEIS-2026-01" --sarif-out oeis-precheck.sarif
+
+# Generate and replay-verify a v2 receipt bundle (`proofgate.precheck.v2`)
+python3 -c "import json; from proofgate import precheck_v2 as pv2; print(json.dumps({'receipts': [pv2.run_erdos11_small_odd_check(n_max=51).to_dict()]}, indent=2))" > precheck_v2_bundle.json
+proofgate check-preproof --verify-bundle precheck_v2_bundle.json --sarif-out precheck-v2.sarif                     # RC=0 (BUNDLE_VERIFIED, OASIS SARIF 2.1.0)
+proofgate check-preproof --verify-bundle precheck_v2_bundle.json --kural3-zero-chr36 --sarif-out precheck-v2-k3.sarif  # RC=0 (zero chr(36), OASIS SARIF 2.1.0)
+
+# Tamper a receipt hash and re-verify (fail-closed: RC=2, RECEIPT_VERIFICATION_REJECTED, no SARIF written)
+python3 -c "import json; from pathlib import Path; p=Path('precheck_v2_bundle.json'); d=json.loads(p.read_text()); d['receipts'][0]['stdout_sha256']='0'*64; p.write_text(json.dumps(d, indent=2))"
+proofgate check-preproof --verify-bundle precheck_v2_bundle.json --sarif-out tampered.sarif                        # RC=2, tampered.sarif not created
 ```
+
+> **Exit codes for `--verify-bundle`:** `0` = all receipts verified with no counterexample, `1` = bundle verified and contains a confirmed counterexample, `2` = malformed/tampered/rejected bundle (no SARIF file written). Note that `--demo` emits legacy `proofgate.precheck.v1` receipts and is intentionally rejected by `--verify-bundle` with `BAD_SCHEMA_VERSION` (`RC=2`).
 
 ### Finite Orbit Exhaustion & DRAT/LRAT Completeness Gate (`check-orbit`)
 
