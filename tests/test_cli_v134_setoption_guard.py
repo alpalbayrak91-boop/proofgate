@@ -166,8 +166,9 @@ class TestCliV134SetOptionGuard(unittest.TestCase):
             self.assertIn("PG_SETOPT_FORBIDDEN_EXACT", payload["violations"])
             self.assertTrue(sarif_out.is_file())
             sarif_txt = sarif_out.read_text(encoding="utf-8")
-            self.assertEqual(sarif_txt.count(chr(36)), 0)
             sarif_doc = json.loads(sarif_txt)
+            self.assertIn(chr(36) + "schema", sarif_doc)
+            self.assertNotIn("sarif_schema_uri", sarif_doc)
             self.assertEqual(sarif_doc["version"], "2.1.0")
             rule_ids = {r["ruleId"] for r in sarif_doc["runs"][0]["results"]}
             self.assertIn("PG-LEAN-014", rule_ids)

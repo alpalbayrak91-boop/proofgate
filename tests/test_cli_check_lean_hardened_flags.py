@@ -182,8 +182,9 @@ class TestCheckLeanHardenedCliFlags(unittest.TestCase):
             self.assertEqual(payload["lean_cli_flags"], [])
 
             sarif_txt = sarif_file.read_text(encoding="utf-8")
-            self.assertEqual(sarif_txt.count(chr(36)), 0)
             sarif_doc = json.loads(sarif_txt)
+            self.assertIn(chr(36) + "schema", sarif_doc)
+            self.assertNotIn("sarif_schema_uri", sarif_doc)
             rule_ids = {r["ruleId"] for r in sarif_doc["runs"][0]["results"]}
             self.assertIn("PG-LEAN-014", rule_ids)
 
