@@ -2199,11 +2199,19 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     "findings": [],
                 }
             else:
+                from .lean_gate import extract_lean_expected_axiom_receipts
+
+                expected_v3_ax_thms = (
+                    extract_lean_expected_axiom_receipts(v3_src, require_nonempty=False)
+                    if (not args.no_print_axioms)
+                    else ()
+                )
                 if args.path is not None and not args.self_test and not args.adversarial_demo:
                     comp_rep_v3 = invoke_check_lean_compiler(
                         args.path,
                         active_v3_cli_flags,
                         lean_bin=v3_lean_bin,
+                        expected_theorems=expected_v3_ax_thms,
                     )
                 else:
                     with tempfile.TemporaryDirectory() as _v3_td:
@@ -2213,6 +2221,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                             _v3_tmp,
                             active_v3_cli_flags,
                             lean_bin=v3_lean_bin,
+                            expected_theorems=expected_v3_ax_thms,
                         )
                 res_v3_dict["compiler_audit"] = comp_rep_v3
                 if comp_rep_v3["verdict"] != "ACCEPT":
@@ -2445,6 +2454,41 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     if res.verdict == "ACCEPT":
                         out_payload["primary_code"] = comp_code
                     out_payload["findings"] = [*out_payload["findings"], *comp_rep["findings"]]
+        source_by_uri: Optional[Dict[str, str]] = None
+        if bool(getattr(args, "scan_imports", False)):
+            from .lean_import_scanner import scan_lean_transitive_imports
+
+            imp_rep = scan_lean_transitive_imports(
+                args.path,
+                entry_source=src,
+                project_root=getattr(args, "project_root", None),
+                max_depth=int(getattr(args, "max_import_depth", 16)),
+                max_files=int(getattr(args, "max_import_files", 256)),
+                require_all_imports_resolved=bool(getattr(args, "require_all_imports_resolved", False)),
+                check_kwargs={
+                    "require_auto_implicit_false": args.auto_implicit_false,
+                    "check_vacuity": not args.no_vacuity,
+                    "allow_curried_refutation": bool(getattr(args, "allow_curried_refutation", False)),
+                    "check_g30_junk_guards": bool(getattr(args, "g30_junk_guards", False)),
+                    "check_g30_polarity_junk": bool(getattr(args, "g30_polarity_junk", False)),
+                    "check_spec_bridge": bool(getattr(args, "spec_bridge", False)),
+                    "check_g61_dbm": bool(getattr(args, "g61_dbm", False)),
+                    "check_v134_setoption": not args.no_v134_setoption,
+                    "v134_allow_strictening": not args.disallow_strictening,
+                    "lean_cli_flags": active_cli_flags,
+                    "auto_implicit_enforced_by_cli": not args.auto_implicit_false,
+                    "strict": args.strict,
+                },
+            )
+            source_by_uri = dict(imp_rep.pop("source_by_uri", {}) or {})
+            out_payload["import_scan"] = imp_rep
+            if imp_rep.get("verdict") != "ACCEPT":
+                out_payload["verdict"] = "REJECT"
+                imp_violations = [str(v) for v in (imp_rep.get("violations") or [])]
+                out_payload["violations"] = sorted(set([*(out_payload.get("violations") or []), *imp_violations]))
+                if res.verdict == "ACCEPT" and imp_rep.get("primary_code"):
+                    out_payload["primary_code"] = str(imp_rep["primary_code"])
+                out_payload["findings"] = [*(out_payload.get("findings") or []), *(imp_rep.get("findings") or [])]
         if receipt_out_path is not None:
             if not bool(getattr(args, "compile", False)):
                 return _emit_cli_error(
@@ -2492,41 +2536,6 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             # stderr keeps stdout parseable; inside GitHub Actions the prefix turns the note into a visible annotation
             prefix = "::warning title=ProofGate ran static checks only::" if os.environ.get("GITHUB_ACTIONS") == "true" else ""
             print(prefix + STATIC_ONLY_NOTE, file=sys.stderr)
-        source_by_uri: Optional[Dict[str, str]] = None
-        if bool(getattr(args, "scan_imports", False)):
-            from .lean_import_scanner import scan_lean_transitive_imports
-
-            imp_rep = scan_lean_transitive_imports(
-                args.path,
-                entry_source=src,
-                project_root=getattr(args, "project_root", None),
-                max_depth=int(getattr(args, "max_import_depth", 16)),
-                max_files=int(getattr(args, "max_import_files", 256)),
-                require_all_imports_resolved=bool(getattr(args, "require_all_imports_resolved", False)),
-                check_kwargs={
-                    "require_auto_implicit_false": args.auto_implicit_false,
-                    "check_vacuity": not args.no_vacuity,
-                    "allow_curried_refutation": bool(getattr(args, "allow_curried_refutation", False)),
-                    "check_g30_junk_guards": bool(getattr(args, "g30_junk_guards", False)),
-                    "check_g30_polarity_junk": bool(getattr(args, "g30_polarity_junk", False)),
-                    "check_spec_bridge": bool(getattr(args, "spec_bridge", False)),
-                    "check_g61_dbm": bool(getattr(args, "g61_dbm", False)),
-                    "check_v134_setoption": not args.no_v134_setoption,
-                    "v134_allow_strictening": not args.disallow_strictening,
-                    "lean_cli_flags": active_cli_flags,
-                    "auto_implicit_enforced_by_cli": not args.auto_implicit_false,
-                    "strict": args.strict,
-                },
-            )
-            source_by_uri = dict(imp_rep.pop("source_by_uri", {}) or {})
-            out_payload["import_scan"] = imp_rep
-            if imp_rep.get("verdict") != "ACCEPT":
-                out_payload["verdict"] = "REJECT"
-                imp_violations = [str(v) for v in (imp_rep.get("violations") or [])]
-                out_payload["violations"] = sorted(set([*(out_payload.get("violations") or []), *imp_violations]))
-                if res.verdict == "ACCEPT" and imp_rep.get("primary_code"):
-                    out_payload["primary_code"] = str(imp_rep["primary_code"])
-                out_payload["findings"] = [*(out_payload.get("findings") or []), *(imp_rep.get("findings") or [])]
         _emit_gate_output(
             out_payload,
             fmt=args.format,

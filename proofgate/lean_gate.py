@@ -230,7 +230,107 @@ _FORBIDDEN_CLI_D_PREFIXES: Tuple[str, ...] = (
     "debug.skipKernelTC",
     "debug.proofAsSorry",
     "debug.byAsSorry",
+    "terminalTacticsAsSorry",
 )
+_FORBIDDEN_NON_KERNEL_CLI_FLAGS: frozenset[str] = frozenset({
+    "--",
+    "-h",
+    "--help",
+    "--features",
+    "-v",
+    "--version",
+    "-V",
+    "--short-version",
+    "-g",
+    "--githash",
+    "--deps",
+    "--src-deps",
+    "--print-prefix",
+    "--print-libdir",
+    "--stdin",
+    "--run",
+    "--server",
+    "--worker",
+    "--plugin",
+    "--load-dynlib",
+    "--setup",
+    "--incr-load",
+})
+_FORBIDDEN_NON_KERNEL_CLI_PREFIXES: Tuple[str, ...] = (
+    "--plugin=",
+    "--load-dynlib=",
+    "--setup=",
+    "--incr-load=",
+    "--run=",
+)
+_ALLOWED_NOARG_CLI_FLAGS: frozenset[str] = frozenset({
+    "-q",
+    "--quiet",
+    "--json",
+    "--profile",
+    "--stats",
+})
+_ALLOWED_VALUE_CLI_FLAGS: frozenset[str] = frozenset({
+    "-R",
+    "--root",
+    "-M",
+    "--memory",
+    "-T",
+    "--timeout",
+    "-j",
+    "--threads",
+    "-s",
+    "--tstack",
+    "-o",
+    "--o",
+    "-i",
+    "--i",
+    "-c",
+    "--c",
+    "-b",
+    "--bc",
+    "-E",
+    "--error",
+    "--incr-save",
+    "--incr-header-save",
+})
+_ALLOWED_EQ_CLI_PREFIXES: Tuple[str, ...] = (
+    "--root=",
+    "--memory=",
+    "--timeout=",
+    "--threads=",
+    "--tstack=",
+    "--o=",
+    "--i=",
+    "--c=",
+    "--bc=",
+    "--error=",
+    "--incr-save=",
+    "--incr-header-save=",
+)
+_ALLOWED_GLUED_SHORT_CLI_PREFIXES: Tuple[str, ...] = (
+    "-R",
+    "-M",
+    "-T",
+    "-j",
+    "-s",
+    "-o",
+    "-i",
+    "-c",
+    "-b",
+    "-E",
+)
+
+
+def _normalize_cli_d_kv(raw_kv: str) -> Tuple[str, str]:
+    k_part, v_part = raw_kv.split("=", 1)
+    norm_k = k_part.replace(chr(171), "").replace(chr(187), "").replace(" ", "").strip()
+    if norm_k.lower().startswith("weak."):
+        norm_k = norm_k[5:]
+    norm_v = v_part.strip()
+    while len(norm_v) >= 2 and norm_v[0] == "(" and norm_v[-1] == ")":
+        norm_v = norm_v[1:-1].strip()
+    return norm_k, norm_v
 
 
 def audit_lean_cli_flags(lean_cli_flags: Sequence[str]) -> List[Dict[str, str]]:
@@ -239,26 +339,92 @@ def audit_lean_cli_flags(lean_cli_flags: Sequence[str]) -> List[Dict[str, str]]:
     flags = [str(f).strip() for f in (lean_cli_flags or ())]
     trust_values: List[str] = []
     d_map: Dict[str, str] = {}
+    d_map_lower: Dict[str, Tuple[str, str]] = {}
     idx = 0
     while idx < len(flags):
         tok = flags[idx]
-        if tok.startswith("--trust="):
+        if not tok:
+            issues.append({
+                "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+                "flag": "<empty>",
+                "message": "Empty CLI flag token is forbidden in hardened Lean CLI flags.",
+            })
+            idx += 1
+            continue
+        if tok in _FORBIDDEN_NON_KERNEL_CLI_FLAGS or tok.startswith(_FORBIDDEN_NON_KERNEL_CLI_PREFIXES):
+            issues.append({
+                "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+                "flag": tok,
+                "message": f"Forbidden non-kernel, early-exit, stdin, or plugin Lean CLI flag {tok!r}.",
+            })
+            idx += 1
+            continue
+        if tok.startswith("--trust=") or tok.startswith("-t="):
             trust_values.append(tok.split("=", 1)[1].strip())
-        elif tok in ("--trust", "-t"):
+            idx += 1
+            continue
+        if tok in ("--trust", "-t"):
             if idx + 1 < len(flags):
                 trust_values.append(flags[idx + 1].strip())
-                idx += 1
+                idx += 2
             else:
                 trust_values.append("<missing>")
-        elif tok.startswith("-t") and len(tok) > 2 and tok[2:].isdigit():
-            trust_values.append(tok[2:])
-        elif tok.startswith("-D") and "=" in tok:
+                idx += 1
+            continue
+        if tok.startswith("-t") and not tok.startswith("--") and len(tok) > 2:
+            trust_values.append(tok[2:].strip())
+            idx += 1
+            continue
+        if tok == "-D":
+            if idx + 1 < len(flags) and "=" in flags[idx + 1]:
+                norm_k, norm_v = _normalize_cli_d_kv(flags[idx + 1])
+                d_map[norm_k] = norm_v
+                d_map_lower[norm_k.lower()] = (norm_k, norm_v)
+                idx += 2
+            else:
+                issues.append({
+                    "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+                    "flag": "-D",
+                    "message": "Malformed or dangling '-D' Lean CLI flag without key=value assignment.",
+                })
+                idx += 1
+            continue
+        if tok.startswith("-D") and len(tok) > 2:
             raw_kv = tok[2:]
-            k_part, v_part = raw_kv.split("=", 1)
-            norm_k = k_part.strip()
-            if norm_k.startswith("weak."):
-                norm_k = norm_k[5:]
-            d_map[norm_k] = v_part.strip()
+            if "=" not in raw_kv:
+                issues.append({
+                    "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+                    "flag": tok,
+                    "message": f"Malformed '-D' Lean CLI flag {tok!r} missing '=' assignment.",
+                })
+            else:
+                norm_k, norm_v = _normalize_cli_d_kv(raw_kv)
+                d_map[norm_k] = norm_v
+                d_map_lower[norm_k.lower()] = (norm_k, norm_v)
+            idx += 1
+            continue
+        if tok in _ALLOWED_NOARG_CLI_FLAGS or tok.startswith(_ALLOWED_EQ_CLI_PREFIXES):
+            idx += 1
+            continue
+        if tok in _ALLOWED_VALUE_CLI_FLAGS:
+            if idx + 1 >= len(flags) or not flags[idx + 1]:
+                issues.append({
+                    "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+                    "flag": tok,
+                    "message": f"Dangling Lean CLI option {tok!r} missing argument value.",
+                })
+                idx += 1
+            else:
+                idx += 2
+            continue
+        if not tok.startswith("--") and len(tok) > 2 and tok[:2] in _ALLOWED_GLUED_SHORT_CLI_PREFIXES:
+            idx += 1
+            continue
+        issues.append({
+            "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+            "flag": tok,
+            "message": f"Unrecognized or positional CLI token {tok!r} is forbidden in hardened Lean CLI flags.",
+        })
         idx += 1
 
     if not trust_values:
@@ -273,6 +439,13 @@ def audit_lean_cli_flags(lean_cli_flags: Sequence[str]) -> List[Dict[str, str]]:
             "flag": f"--trust={trust_values[-1]}",
             "message": f"Hardened Lean CLI trust level must remain '--trust=0' (saw {trust_values!r}).",
         })
+
+    canonical_by_lower = {rk.lower(): rk for rk, _ in _REQUIRED_HARDENED_D_FLAGS}
+    canonical_by_lower["maxheartbeats"] = "maxHeartbeats"
+    for low_k, (orig_k, orig_v) in d_map_lower.items():
+        canon_k = canonical_by_lower.get(low_k)
+        if canon_k is not None and orig_k != canon_k:
+            d_map[canon_k] = orig_v
 
     for req_key, req_val in _REQUIRED_HARDENED_D_FLAGS:
         eff_val = d_map.get(req_key)
@@ -297,14 +470,29 @@ def audit_lean_cli_flags(lean_cli_flags: Sequence[str]) -> List[Dict[str, str]]:
             ),
         })
 
-    for d_key, d_val in sorted(d_map.items()):
-        if any(d_key == p or d_key.startswith(p + ".") for p in _FORBIDDEN_CLI_D_PREFIXES):
+    shb_entry = d_map_lower.get("synthinstance.maxheartbeats")
+    if shb_entry is not None and shb_entry[1] == "0":
+        issues.append({
+            "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+            "flag": f"-D{shb_entry[0]}=0",
+            "message": f"Unbounded typeclass heartbeat CLI flag '-D{shb_entry[0]}=0' detected.",
+        })
+
+    forbidden_low = tuple(p.lower() for p in _FORBIDDEN_CLI_D_PREFIXES)
+    for low_k, (d_key, d_val) in sorted(d_map_lower.items()):
+        if any(low_k == p or low_k.startswith(p + ".") for p in forbidden_low):
             if d_val.lower() != "false":
                 issues.append({
                     "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
                     "flag": f"-D{d_key}={d_val}",
                     "message": f"Forbidden kernel-bypass CLI flag '-D{d_key}={d_val}' detected.",
                 })
+        if (low_k == "linter.all" or low_k.startswith("linter.")) and d_val.lower() == "false":
+            issues.append({
+                "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+                "flag": f"-D{d_key}={d_val}",
+                "message": f"Weakened linter CLI flag '-D{d_key}={d_val}' detected.",
+            })
 
     return issues
 

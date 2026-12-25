@@ -833,7 +833,7 @@ def apply_check_lean_evidence_binding(
                 f"Receipt axiom_audit_passed must be strict True, got {receipt.get('axiom_audit_passed')!r}.",
             )
             return out_payload
-    if "static_gate_passed" in receipt:
+    if is_trust0_schema or "static_gate_passed" in receipt:
         if receipt.get("static_gate_passed") is not True:
             _append_rejection(
                 out_payload,
@@ -850,7 +850,11 @@ def apply_check_lean_evidence_binding(
                 "Receipt lean_cmd must be a list of strings.",
             )
             return out_payload
-        cmd_ok, cmd_err = _validate_trust0_lean_cmd(raw_cmd)
+        cmd_ok, cmd_err = _validate_trust0_lean_cmd(
+            raw_cmd,
+            expected_lean_path=pathlib.Path(lean_path),
+            require_same_resolved_path=False,
+        )
         if not cmd_ok:
             _append_rejection(
                 out_payload,
@@ -874,32 +878,120 @@ _FORBIDDEN_TRUST0_D_TRUE = frozenset({
 })
 
 _FORBIDDEN_EARLY_EXIT_LEAN_FLAGS = frozenset({
+    "--",
     "-v",
     "--version",
+    "-V",
+    "--short-version",
     "-h",
     "--help",
     "-g",
     "--githash",
+    "--deps",
+    "--src-deps",
     "--print-prefix",
     "--print-libdir",
     "--features",
+    "--stdin",
+    "--run",
+    "--server",
+    "--worker",
+    "--plugin",
+    "--load-dynlib",
+    "--setup",
+    "--incr-load",
 })
 
+_FORBIDDEN_RECEIPT_LEAN_PREFIXES: Tuple[str, ...] = (
+    "--plugin=",
+    "--load-dynlib=",
+    "--setup=",
+    "--incr-load=",
+    "--run=",
+)
 
-def _validate_trust0_lean_cmd(lean_cmd: List[str] | Tuple[str, ...]) -> Tuple[bool, str]:
-    """Verify `lean_cmd` enforces unoverridden `--trust=0` and contains no kernel-bypass or early-exit flags."""
+_RECEIPT_ALLOWED_NOARG_FLAGS = frozenset({
+    "-q",
+    "--quiet",
+    "--json",
+    "--profile",
+    "--stats",
+})
+
+_RECEIPT_ALLOWED_VALUE_FLAGS = frozenset({
+    "-R",
+    "--root",
+    "-M",
+    "--memory",
+    "-T",
+    "--timeout",
+    "-j",
+    "--threads",
+    "-s",
+    "--tstack",
+    "-o",
+    "--o",
+    "-i",
+    "--i",
+    "-c",
+    "--c",
+    "-b",
+    "--bc",
+    "-E",
+    "--error",
+    "--incr-save",
+    "--incr-header-save",
+})
+
+_RECEIPT_ALLOWED_EQ_PREFIXES: Tuple[str, ...] = (
+    "--root=",
+    "--memory=",
+    "--timeout=",
+    "--threads=",
+    "--tstack=",
+    "--o=",
+    "--i=",
+    "--c=",
+    "--bc=",
+    "--error=",
+    "--incr-save=",
+    "--incr-header-save=",
+)
+
+_RECEIPT_ALLOWED_GLUED_SHORT_PREFIXES: Tuple[str, ...] = (
+    "-R",
+    "-M",
+    "-T",
+    "-j",
+    "-s",
+    "-o",
+    "-i",
+    "-c",
+    "-b",
+    "-E",
+)
+
+
+def _validate_trust0_lean_cmd(
+    lean_cmd: List[str] | Tuple[str, ...],
+    *,
+    expected_lean_path: Optional[pathlib.Path] = None,
+    require_same_resolved_path: bool = False,
+) -> Tuple[bool, str]:
+    """Verify `lean_cmd` enforces unoverridden `--trust=0`, zero bypass/stdin/early-exit flags, and target binding."""
     cmd_list = [str(tok) for tok in lean_cmd]
-    if len(cmd_list) < 2:
+    if len(cmd_list) < 3 or not cmd_list[0].strip():
         return False, "lean_cmd must include compiler binary, '--trust=0', and target Lean path."
     saw_trust_zero = False
+    positional_targets: List[str] = []
     idx = 1
     n = len(cmd_list)
     while idx < n:
         tok = cmd_list[idx].strip()
-        if tok == "--":
-            break
-        if tok in _FORBIDDEN_EARLY_EXIT_LEAN_FLAGS:
-            return False, f"Early-exit informational flag {tok!r} is forbidden in kernel receipts."
+        if not tok:
+            return False, "Empty argument token is forbidden in kernel receipt lean_cmd."
+        if tok in _FORBIDDEN_EARLY_EXIT_LEAN_FLAGS or tok.startswith(_FORBIDDEN_RECEIPT_LEAN_PREFIXES):
+            return False, f"Non-kernel, early-exit, stdin, or plugin flag {tok!r} is forbidden in kernel receipts."
         if tok in ("--trust", "-t"):
             if idx + 1 >= n:
                 return False, f"Dangling trust flag {tok!r} without level argument."
@@ -924,30 +1016,74 @@ def _validate_trust0_lean_cmd(lean_cmd: List[str] | Tuple[str, ...]) -> Tuple[bo
             idx += 1
             continue
         d_expr = ""
-        if tok == "-D" and idx + 1 < n:
+        if tok == "-D":
+            if idx + 1 >= n or "=" not in cmd_list[idx + 1]:
+                return False, "Malformed or dangling '-D' option in kernel receipt lean_cmd."
             d_expr = cmd_list[idx + 1].strip()
             idx += 2
         elif tok.startswith("-D") and len(tok) > 2:
             d_expr = tok[2:].strip()
+            if "=" not in d_expr:
+                return False, f"Malformed '-D' option {tok!r} missing '=' in kernel receipt lean_cmd."
             idx += 1
+        elif tok in _RECEIPT_ALLOWED_NOARG_FLAGS or tok.startswith(_RECEIPT_ALLOWED_EQ_PREFIXES):
+            idx += 1
+            continue
+        elif tok in _RECEIPT_ALLOWED_VALUE_FLAGS:
+            if idx + 1 >= n or not cmd_list[idx + 1].strip():
+                return False, f"Dangling option {tok!r} without value in kernel receipt lean_cmd."
+            idx += 2
+            continue
+        elif not tok.startswith("--") and len(tok) > 2 and tok[:2] in _RECEIPT_ALLOWED_GLUED_SHORT_PREFIXES:
+            idx += 1
+            continue
+        elif tok.startswith("-"):
+            return False, f"Unrecognized Lean CLI option {tok!r} is forbidden in kernel receipts."
         else:
+            positional_targets.append(tok)
             idx += 1
-        if d_expr and "=" in d_expr:
+            continue
+
+        if d_expr:
             raw_k, raw_v = d_expr.split("=", 1)
-            norm_k = raw_k.replace("\u00ab", "").replace("\u00bb", "").replace(" ", "").lower()
+            norm_k = raw_k.replace(chr(171), "").replace(chr(187), "").replace(" ", "").lower()
             if norm_k.startswith("weak."):
                 norm_k = norm_k[5:]
-            norm_v = raw_v.strip().strip("()").lower()
-            if norm_k in _FORBIDDEN_TRUST0_D_TRUE and norm_v != "false":
+            norm_v = raw_v.strip()
+            while len(norm_v) >= 2 and norm_v[0] == "(" and norm_v[-1] == ")":
+                norm_v = norm_v[1:-1].strip()
+            norm_v_low = norm_v.lower()
+            if any(norm_k == p or norm_k.startswith(p + ".") for p in _FORBIDDEN_TRUST0_D_TRUE) and norm_v_low != "false":
                 return False, f"Kernel/sorry bypass flag '-D{raw_k}={raw_v}' is forbidden in kernel receipts."
-            if norm_k == "warningaserror" and norm_v == "false":
+            if norm_k == "warningaserror" and norm_v_low == "false":
                 return False, "Weakened '-DwarningAsError=false' is forbidden in kernel receipts."
-            if (norm_k == "linter.all" or norm_k.startswith("linter.")) and norm_v == "false":
+            if norm_k in ("autoimplicit", "relaxedautoimplicit") and norm_v_low == "true":
+                return False, f"Weakened '-D{raw_k}={raw_v}' is forbidden in kernel receipts."
+            if (norm_k == "linter.all" or norm_k.startswith("linter.")) and norm_v_low == "false":
                 return False, f"Weakened linter flag '-D{raw_k}={raw_v}' is forbidden in kernel receipts."
-            if norm_k in ("maxheartbeats", "synthinstance.maxheartbeats") and norm_v == "0":
+            if norm_k in ("maxheartbeats", "synthinstance.maxheartbeats") and norm_v_low == "0":
                 return False, f"Unbounded heartbeat flag '-D{raw_k}=0' is forbidden in kernel receipts."
     if not saw_trust_zero:
         return False, "lean_cmd must include '--trust=0' to emit a kernel receipt."
+    if len(positional_targets) != 1:
+        return (
+            False,
+            f"lean_cmd must specify exactly 1 target Lean file argument, got {len(positional_targets)}.",
+        )
+    if expected_lean_path is not None:
+        cmd_p = pathlib.Path(positional_targets[0])
+        exp_p = pathlib.Path(expected_lean_path)
+        if cmd_p.name != exp_p.name:
+            return (
+                False,
+                f"lean_cmd target {cmd_p.name!r} does not match audited Lean file {exp_p.name!r}.",
+            )
+        if require_same_resolved_path and (cmd_p.is_absolute() or cmd_p.parent != pathlib.Path(".")):
+            if cmd_p.resolve() != exp_p.resolve():
+                return (
+                    False,
+                    f"lean_cmd target path {str(cmd_p)!r} does not resolve to {str(exp_p)!r}.",
+                )
     return True, ""
 
 
@@ -978,12 +1114,15 @@ def build_lean_trust0_receipt(
         raise ValueError(f"static_gate_passed must be a strict bool, got {static_gate_passed!r}.")
     if not is_strict_int(canon_version) or canon_version not in SUPPORTED_CANON_VERSIONS:
         raise ValueError(f"Unsupported canon_version {canon_version!r}.")
+    lp = pathlib.Path(lean_path)
     cmd_list = [str(tok) for tok in lean_cmd]
-    cmd_ok, cmd_err = _validate_trust0_lean_cmd(cmd_list)
+    cmd_ok, cmd_err = _validate_trust0_lean_cmd(
+        cmd_list,
+        expected_lean_path=lp,
+        require_same_resolved_path=True,
+    )
     if not cmd_ok:
         raise ValueError(cmd_err)
-
-    lp = pathlib.Path(lean_path)
     file_sha256, file_bytes = hash_regular_file(lp)
 
     if stdout_sha256 is not None:
