@@ -649,6 +649,7 @@ def verify_proof_decl_axiom_parity_v8(
     allow_classical: bool = True,
     strict_phantom_receipts: bool = True,
     strict_duplicate_receipts: bool = True,
+    public_only: bool = False,
 ) -> ParityAuditResultV8:
     """Fail-closed declaration-count and axiom-safety parity auditor (v8.0.0 Hardened)."""
     findings: List[Dict[str, str]] = []
@@ -727,11 +728,12 @@ def verify_proof_decl_axiom_parity_v8(
     if not allow_classical:
         allowed.discard("Classical.choice")
 
-    declared_set = set(declared)
+    audited_declared = [fqn for fqn in declared if fqn not in private_fqns] if public_only else list(declared)
+    declared_set = set(audited_declared)
     matched: List[str] = []
     unprinted: List[str] = []
 
-    for fqn in declared:
+    for fqn in audited_declared:
         if fqn not in receipts:
             unprinted.append(fqn)
             findings.append({"decl": fqn, "code": "PG-PARITY-MISSING-PRINT-AXIOMS"})
@@ -767,15 +769,15 @@ def verify_proof_decl_axiom_parity_v8(
         for ph in phantom:
             findings.append({"decl": ph, "code": "PG-PARITY-PHANTOM-RECEIPT"})
 
-    if len(declared) != expected_theorem_count:
+    if len(audited_declared) != expected_theorem_count:
         findings.append({
             "decl": "<module>",
-            "code": f"PG-PARITY-COUNT-MISMATCH:expected={expected_theorem_count},actual={len(declared)}",
+            "code": f"PG-PARITY-COUNT-MISMATCH:expected={expected_theorem_count},actual={len(audited_declared)}",
         })
 
     inputs = ParityInputsV8(
         expected_count=expected_theorem_count,
-        actual_count=len(declared),
+        actual_count=len(audited_declared),
         matched_receipts=len(matched),
         phantom_receipts=phantom_count,
         sorry_count=sorry_count,
@@ -793,13 +795,15 @@ def verify_proof_decl_axiom_parity_v8(
     canon_payload = {
         "module_version": MODULE_VERSION_DECL_AXIOM_PARITY_V8,
         "expected_theorem_count": expected_theorem_count,
-        "declared_theorems": sorted(declared),
+        "declared_theorems": sorted(audited_declared),
         "private_theorems": sorted(private_fqns),
         "receipts": {k: sorted(set(v)) for k, v in sorted(receipts.items())},
         "duplicate_receipts": dup_receipts,
         "verdict": "ACCEPT" if clean else "REJECT",
         "score_bps": score,
     }
+    if public_only:
+        canon_payload["public_only"] = True
     cert_sha = hashlib.sha256(
         json.dumps(canon_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
@@ -810,10 +814,10 @@ def verify_proof_decl_axiom_parity_v8(
         score_bps=score,
         coverage_bps=cov_bps,
         expected_theorem_count=expected_theorem_count,
-        actual_theorem_count=len(declared),
+        actual_theorem_count=len(audited_declared),
         matched_receipt_count=len(matched),
         phantom_receipt_count=len(phantom),
-        declared_theorems=tuple(declared),
+        declared_theorems=tuple(audited_declared),
         private_theorems=tuple(sorted(private_fqns)),
         unprinted_theorems=tuple(unprinted),
         phantom_theorems=tuple(phantom),

@@ -829,3 +829,92 @@ def apply_check_lean_evidence_binding(
     binding_meta["file_bytes"] = actual_bytes
     out_payload["evidence_level"] = "SIGNED_KERNEL_VERIFIED" if need_signed else "KERNEL_RECEIPT_VERIFIED"
     return out_payload
+
+
+def build_lean_trust0_receipt(
+    lean_path: pathlib.Path,
+    *,
+    exit_code: int,
+    lean_cmd: List[str] | Tuple[str, ...],
+    timed_out: bool = False,
+    lean_version: str = "",
+    stdout_text: str = "",
+    stderr_text: str = "",
+    stdout_sha256: Optional[str] = None,
+    stderr_sha256: Optional[str] = None,
+    olean_path: Optional[pathlib.Path] = None,
+    axiom_audit_passed: bool = True,
+    canon_version: int = 2,
+) -> Dict[str, Any]:
+    """Build a canonical kernel-receipt payload from a real `lean --trust=0` run.
+
+    Does not modify or weaken receipt verification. Fails closed if `lean_path`
+    is not a regular file, if `--trust=0` is absent from `lean_cmd`, or if
+    `exit_code`/`timed_out` have invalid types. Non-zero exit codes, timeouts,
+    or failed axiom audits emit `verdict='REJECT'`.
+    """
+    if not is_strict_int(exit_code):
+        raise ValueError(f"exit_code must be a strict int, got {exit_code!r}.")
+    if type(timed_out) is not bool:
+        raise ValueError(f"timed_out must be a strict bool, got {timed_out!r}.")
+    if type(axiom_audit_passed) is not bool:
+        raise ValueError(f"axiom_audit_passed must be a strict bool, got {axiom_audit_passed!r}.")
+    if not is_strict_int(canon_version) or canon_version not in SUPPORTED_CANON_VERSIONS:
+        raise ValueError(f"Unsupported canon_version {canon_version!r}.")
+    cmd_list = [str(tok) for tok in lean_cmd]
+    if not cmd_list or "--trust=0" not in cmd_list:
+        raise ValueError("lean_cmd must include '--trust=0' to emit a kernel receipt.")
+
+    lp = pathlib.Path(lean_path)
+    file_sha256, file_bytes = hash_regular_file(lp)
+
+    if stdout_sha256 is not None:
+        if not isinstance(stdout_sha256, str) or not _SHA256_HEX_RE.fullmatch(stdout_sha256):
+            raise ValueError("stdout_sha256 must be a lowercase 64-character hex SHA-256 digest.")
+        out_sha = stdout_sha256
+    else:
+        out_sha = hashlib.sha256(str(stdout_text).encode("utf-8")).hexdigest()
+
+    if stderr_sha256 is not None:
+        if not isinstance(stderr_sha256, str) or not _SHA256_HEX_RE.fullmatch(stderr_sha256):
+            raise ValueError("stderr_sha256 must be a lowercase 64-character hex SHA-256 digest.")
+        err_sha = stderr_sha256
+    else:
+        err_sha = hashlib.sha256(str(stderr_text).encode("utf-8")).hexdigest()
+
+    passed = (exit_code == 0) and (timed_out is False) and (axiom_audit_passed is True)
+    receipt: Dict[str, Any] = {
+        "schema": "proofgate.lean_trust0_receipt.v1",
+        "canon_version": canon_version,
+        "file_name": lp.name,
+        "file_sha256": file_sha256,
+        "file_bytes": file_bytes,
+        "verdict": "ACCEPT" if passed else "REJECT",
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+        "axiom_audit_passed": axiom_audit_passed,
+        "lean_cmd": cmd_list,
+        "lean_version": str(lean_version or "").strip(),
+        "stdout_sha256": out_sha,
+        "stderr_sha256": err_sha,
+    }
+    if olean_path is not None:
+        olean_sha, olean_bytes = hash_regular_file(pathlib.Path(olean_path))
+        receipt["olean_sha256"] = olean_sha
+        receipt["olean_bytes"] = olean_bytes
+
+    # Validate canonicalization invariants up front (fail closed on float/unsafe-int).
+    canonical_receipt_bytes(receipt)
+    return receipt
+
+
+def write_lean_trust0_receipt(receipt: Mapping[str, Any], out_path: pathlib.Path) -> pathlib.Path:
+    """Write a canonical Lean `--trust=0` receipt JSON file ready for `sign-receipt`."""
+    canonical_receipt_bytes(receipt)
+    target = pathlib.Path(out_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps(dict(receipt), indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    return target
