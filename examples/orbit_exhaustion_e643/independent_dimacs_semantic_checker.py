@@ -7,9 +7,11 @@ Stdlib-only, zero `assert` statements (`python3 -O -IB -W error` safe).
 What this checker independently verifies directly from raw DIMACS files:
   1. SHA-256 binding of `cnf_1474.cnf` and `cnf_889.cnf` against `artifact_manifest.json`.
   2. Intensional (structural) clause-set verification directly on parsed DIMACS:
+     - Single valid `p cnf <num_vars> <num_clauses>` header with all literals in `1..num_vars`,
      - Exact 2 mandatory unit clauses for e0=(0,1), e1=(2,3),
      - Exact 31 5-set 2-CNF clauses derived from F0,
      - Exact 2,554 Sinz (2005) sequential-counter clauses for sum(x_1..x_36) == 18,
+     - Exact 2,587 non-blocking clauses with ZERO duplicate non-blocking clauses,
      - Exact 37,179 (cnf_1474) / 22,923 (cnf_889) distinct 18-literal all-negative
        blocking clauses over variables 1..36, with ZERO unrecognized clauses.
   3. Extensional model check across ALL 37,179 valid 18-edge masks (expanded
@@ -70,7 +72,8 @@ def sha256_file(path: Path) -> str:
 
 
 def parse_dimacs(path: Path) -> Tuple[int, int, List[Tuple[int, ...]]]:
-    """Raw DIMACS CNF parser."""
+    """Strict raw DIMACS CNF parser (single header, exact clause count, in-range literals)."""
+    header_seen = False
     num_vars = -1
     num_clauses = -1
     clauses: List[Tuple[int, ...]] = []
@@ -80,20 +83,33 @@ def parse_dimacs(path: Path) -> Tuple[int, int, List[Tuple[int, ...]]]:
             line = raw.strip()
             if not line or line.startswith("c"):
                 continue
-            if line.startswith("p "):
+            if line.startswith("p") and (len(line) == 1 or line[1].isspace()):
+                if header_seen:
+                    raise ValueError(f"Duplicate DIMACS header: {line}")
+                if cur or clauses:
+                    raise ValueError("DIMACS header must precede all clauses")
                 parts = line.split()
                 if len(parts) != 4 or parts[1] != "cnf":
                     raise ValueError(f"Malformed DIMACS header: {line}")
                 num_vars = int(parts[2])
                 num_clauses = int(parts[3])
+                if num_vars < 0 or num_clauses < 0:
+                    raise ValueError(f"Negative DIMACS header counts: {line}")
+                header_seen = True
                 continue
+            if not header_seen:
+                raise ValueError("Missing DIMACS header before clauses")
             for tok in line.split():
                 lit = int(tok)
                 if lit == 0:
                     clauses.append(tuple(cur))
                     cur = []
                 else:
+                    if abs(lit) > num_vars:
+                        raise ValueError(f"Literal out of range: {lit} (num_vars={num_vars})")
                     cur.append(lit)
+    if not header_seen:
+        raise ValueError("Missing DIMACS header")
     if cur:
         raise ValueError("Unterminated clause at EOF")
     if len(clauses) != num_clauses:
@@ -279,6 +295,7 @@ def classify_dimacs_clauses(
     five_set_seen: Set[Tuple[int, int]] = set()
     sinz_seen: Set[Tuple[int, ...]] = set()
     non_blocking_clauses: List[Tuple[int, ...]] = []
+    non_blocking_canonical: Set[Tuple[str, Tuple[int, ...]]] = set()
     blocking_masks: List[int] = []
     unrecognized: List[Tuple[int, ...]] = []
 
@@ -286,12 +303,16 @@ def classify_dimacs_clauses(
         if len(cl) == 1 and cl[0] in MANDATORY_VARS:
             mandatory_seen.add(cl[0])
             non_blocking_clauses.append(cl)
+            non_blocking_canonical.add(("mandatory", cl))
         elif len(cl) == 2 and cl[0] > 0 and cl[1] > 0 and (min(cl), max(cl)) in expected_5set:
-            five_set_seen.add((min(cl), max(cl)))
+            pair = (min(cl), max(cl))
+            five_set_seen.add(pair)
             non_blocking_clauses.append(cl)
+            non_blocking_canonical.add(("five_set", pair))
         elif cl in expected_sinz:
             sinz_seen.add(cl)
             non_blocking_clauses.append(cl)
+            non_blocking_canonical.add(("sinz", cl))
         elif len(cl) == 18 and all(-36 <= lit <= -1 for lit in cl):
             m = 0
             for lit in cl:
@@ -309,6 +330,8 @@ def classify_dimacs_clauses(
         "five_set_exact": five_set_seen == expected_5set,
         "sinz_exact": sinz_seen == expected_sinz,
         "non_blocking_count": len(non_blocking_clauses),
+        "non_blocking_unique_count": len(non_blocking_canonical),
+        "non_blocking_duplicates": len(non_blocking_clauses) - len(non_blocking_canonical),
         "non_blocking_clauses": non_blocking_clauses,
         "blocking_count": len(blocking_masks),
         "blocking_unique_count": len(blocking_set),
@@ -411,8 +434,10 @@ def main() -> int:
         and nv_1474 == 1296 and nc_1474 == 39766
         and nv_889 == 1296 and nc_889 == 25510
         and cls_1474["mandatory_exact"] and cls_1474["five_set_exact"] and cls_1474["sinz_exact"]
+        and cls_1474["non_blocking_count"] == 2587 and cls_1474["non_blocking_duplicates"] == 0
         and cls_1474["unrecognized_count"] == 0
         and cls_889["mandatory_exact"] and cls_889["five_set_exact"] and cls_889["sinz_exact"]
+        and cls_889["non_blocking_count"] == 2587 and cls_889["non_blocking_duplicates"] == 0
         and cls_889["unrecognized_count"] == 0
         and len(valid_37179) == 37179
         and all_37179_valid_ms
@@ -449,6 +474,8 @@ def main() -> int:
                 "mandatory_2_exact": cls_1474["mandatory_exact"],
                 "five_set_31_exact": cls_1474["five_set_exact"],
                 "sinz_2554_exact": cls_1474["sinz_exact"],
+                "non_blocking_count": cls_1474["non_blocking_count"],
+                "non_blocking_duplicates": cls_1474["non_blocking_duplicates"],
                 "blocking_18lit_all_neg_count": cls_1474["blocking_count"],
                 "blocking_duplicates": cls_1474["blocking_duplicates"],
                 "unrecognized_clauses": cls_1474["unrecognized_count"],
@@ -457,6 +484,8 @@ def main() -> int:
                 "mandatory_2_exact": cls_889["mandatory_exact"],
                 "five_set_31_exact": cls_889["five_set_exact"],
                 "sinz_2554_exact": cls_889["sinz_exact"],
+                "non_blocking_count": cls_889["non_blocking_count"],
+                "non_blocking_duplicates": cls_889["non_blocking_duplicates"],
                 "blocking_18lit_all_neg_count": cls_889["blocking_count"],
                 "blocking_duplicates": cls_889["blocking_duplicates"],
                 "unrecognized_clauses": cls_889["unrecognized_count"],
