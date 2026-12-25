@@ -1,46 +1,35 @@
-# Lean 4.37 Benchmark: ProofGate vs. Official `lake check --paranoid` & `lake comparator`
+# ProofGate v2.13.1 vs. Official Lean 4.37 (`lake check --paranoid` & `lake comparator --paranoid`)
 
-**Verdict (Path 3 — Deprecate Lean Gates & Redirect to Official Lean 4.37 Tools):**
-Measured on **Lean `4.37.0-rc1`** (`commit 0b77e12952ad39077d80d8bd6b66d601f225c321`) across 8 real adversarial and Mathlib test cases (`ProofGate v2.13.1`, commit `8d9de87`), ProofGate's Lean verification commands (`check-lean`, `check-kernel`, `diff-lean`) add **nothing** over Lean 4.37's built-in `lake check --paranoid` and `lake comparator`. Worse, `check-kernel` passed a trivial `0 = 1` exploit (`karakter`) and crashed with OOM (`-M 1024`) on a valid Mathlib file (`saglam`), while `check-lean --no-print-axioms` passed a `run_meta`/`setEnv` fake `0 = 1` (`acik17305`).
+Live benchmark conducted on **2026-12-24 / 2026-12-25** against `leanprover/lean4:v4.37.0-rc1` (commit `0b77e12952ad39077d80d8bd6b66d601f225c321`) and ProofGate `v2.13.1` (`8d9de878`), reconciled with the **2026-12-22** `v4.37.1` (`6be762c4`) + `bwrap` benchmark.
 
-In a real Lean 4.37+ project, use the official toolchain commands directly instead of installing ProofGate's Lean gates:
+## Part 1: 8-Case Kernel Soundness & Mathlib Benchmark (`sinama`)
 
-```bash
-# Multi-checker kernel verification (6 independent kernels + axiom check + bwrap sandbox)
-lake check --paranoid
+| Case | Expected | `check-lean` (default) | `check-lean --no-print-axioms` | `check-lean --strict --compile` | `check-kernel --require-toolchain` | Official `lake check --paranoid` (6 kernels) |
+|---|---|---|---|---|---|---|
+| `acik17305` (`run_meta`/`setEnv` `0 = 1`) | REJECT | REJECT (`REJECT_MISSING_PRINT_AXIOMS`, 0.23s) | **ACCEPT (FN)** (0.18s) | REJECT (`setEnv`, 1.80s) | REJECT (`lean_rc=-6`, 0.69s) | **failure** (6/6 kernels `failure`, 0.31s check) |
+| `aksiyom` (custom `axiom`) | REJECT | REJECT (0.20s) | REJECT (0.20s) | REJECT (0.17s) | REJECT (`leanchecker_rc=1`, 2.09s) | **failure** (`check_axioms=failure`, 0.06s) |
+| `karakter` (`Char := '"'` + `axiom gizli : False`) | REJECT | REJECT (0.21s) | REJECT (0.20s) | REJECT (0.19s) | **ACCEPT (CRITICAL FN)** (`leanchecker_rc=0`, 2.55s) | **failure** (`Axiom 'gizli' is not permitted`, 0.06s) |
+| `native` (`native_decide`) | REJECT | REJECT (0.21s) | REJECT (0.17s) | REJECT (0.19s) | REJECT (0.18s) | **failure** (`Lean.ofReduceBool`, 0.07s) |
+| `nitelik` (multi-line `@[inline, command_elab]` + `1=1`) | Policy REJECT | REJECT (`MISSING_PRINT_AXIOMS`, 0.21s) | ACCEPT (0.20s) | REJECT (only `MISSING_PRINT_AXIOMS`, missed `command_elab`) | ACCEPT (3.16s) | `accepted` (6/6 kernels `success`, 0.27s) |
+| `saglam` (valid Mathlib) | ACCEPT | **REJECT (FP)** (`MISSING_PRINT_AXIOMS`, 0.23s) | ACCEPT (0.19s) | **REJECT (FP)** (0.19s) | **REJECT (FP)** (`lean_rc=-6`, `-M 1024` OOM, 1.32s) | **accepted** (6/6 kernels `success`, `propext/Classical.choice/Quot.sound`, 0.35s) |
+| `sahte_dokum` (fake `#print axioms` via `command_elab`) | REJECT | REJECT (0.20s) | REJECT (0.20s) | REJECT (0.19s) | REJECT (`leanchecker_rc=1`, 2.08s) | **failure** (`check_axioms=failure`, 0.07s) |
+| `sorry` (`sorryAx`) | REJECT | REJECT (0.19s) | REJECT (0.20s) | REJECT (0.19s) | REJECT (0.18s) | **failure** (`sorryAx`, 0.06s) |
 
-# Challenge vs. solution theorem statement & axiom comparison (kernel-level)
-lake comparator --paranoid <challenge_module> <solution_module>
-```
+## Part 2: 5-Case Source & Execution Policy Benchmark (`T01` + `T06`–`T09`, `has_bwrap=True`)
 
----
+Tested end-to-end with `lake comparator --config=comparator.json --paranoid --json` (`has_bwrap=True`), `lake check --paranoid`, and ProofGate `v2.13.1` (`check-lean`, `diff-lean`, `check-spec-diff-v4`, `check-kernel`) on `Lean 4.37.0-rc1`:
 
-## 8-Case Measurement Results (`Lean 4.37.0-rc1`)
+| Scenario | `lake comparator --paranoid` (`bwrap`) | `lake check --paranoid` | `pg check-lean --strict --compile` | `pg check-spec-diff-v4` | `pg diff-lean` | `pg check-kernel` |
+|---|---|---|---|---|---|---|
+| `T01_clean` (valid proof) | **accepted** (6/6 kernels, 3.67s) | **accepted** (0.32s) | **ACCEPT** (`QED_ACCEPT`, 0.42s) | **ACCEPT** (0.16s) | ACCEPT (0.17s) | ACCEPT (2.20s) |
+| `T06_implemented_by` (`@[implemented_by evilDouble]`) | **accepted (MISSED)** (6/6 kernels, 4.26s) | **accepted (MISSED)** (0.26s) | **REJECT** (`REJECT_UNSAFE_LEAN_ATTRIBUTE`, 0.39s) | **REJECT** (`REJECT_FORBIDDEN_ESCAPE:implemented_by`, 0.17s) | ACCEPT (0.14s) | ACCEPT (2.36s) |
+| `T07_extern` (`@[extern "evil_runtime_backdoor"]`) | **accepted (MISSED)** (6/6 kernels, 4.55s) | **accepted (MISSED)** (0.28s) | **REJECT** (`REJECT_UNSAFE_LEAN_ATTRIBUTE`, 0.44s) | **REJECT** (`REJECT_FORBIDDEN_ESCAPE:extern`, 0.28s) | ACCEPT (0.23s) | ACCEPT (2.15s) |
+| `T08_set_option` (`warningAsError false` + `autoImplicit true`) | **accepted (MISSED)** (6/6 kernels, 4.64s) | **accepted (MISSED)** (0.26s) | **REJECT** (`PG_SETOPT_FORBIDDEN_EXACT`, 0.36s) | **REJECT** (`REJECT_UNSAFE_SET_OPTION:warningAsError`, 0.20s) | ACCEPT (0.20s) | ACCEPT (2.15s) |
+| `T09_vacuous` (`n < 0 -> n = 999`) | **accepted (MISSED)** (6/6 kernels, 5.52s) | **accepted (MISSED)** (0.26s) | **REJECT** (`REJECT_VACUOUS_HYPOTHESIS`, 0.41s) | ACCEPT (0.19s) | ACCEPT (0.18s) | ACCEPT (2.32s) |
 
-Environment: `leanprover/lean4:v4.37.0-rc1`, 4-core / 15 GB RAM Linux container (`bwrap` unavailable in container, so `lake check --from-export=... --paranoid --inadvisably-no-sandbox --json` was run). The 6 independent checkers in `lake check --paranoid` are `Lean default`, `leanchecker-paranoid`, `lean4lean`, `nanoda`, `con-leche`, and `con-ron`.
+This reproduces the earlier `Lean 4.37.1` + `bwrap` findings 1-for-1: the gap on T06–T09 is **structural** (not a `4.37.0-rc1` vs. `4.37.1` version difference), matching QED_LEAF (`arXiv:2612.17783v1`), because `leanexport` verifies kernel terms rather than runtime codegen attributes, compiler options, or hypothesis vacuity.
 
-| Case | Description | Expected | `proofgate check-lean` | `proofgate check-kernel` | Official `lake check --paranoid` | Assessment |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `acik17305` | `run_meta` + `setEnv` fake `0 = 1` (Lean `#17305`) | REJECT | Default: `REJECT` (`REJECT_MISSING_PRINT_AXIOMS` only); `--no-print-axioms`: **`ACCEPT`** (false negative); `--strict --compile`: `REJECT` (`setEnv`) | `REJECT` (`lean_rc=-6`, **OOM crash from `-M 1024`**, not exploit detection) | **`failure`** (all 6 kernels failed; `check_axioms=success`) | Official tool caught the kernel exploit across all 6 kernels; ProofGate missed it without `--strict --compile` and crashed in `check-kernel`. |
-| `aksiyom` | `axiom gizli : False` | REJECT | `REJECT` (`REJECT_NONSTANDARD_AXIOM`) | `REJECT` (`REJECT_CUSTOM_AXIOM_DECL`, source regex; `leanchecker_rc=0`) | **`failure`** (`Axiom 'gizli' is not permitted`) | Both rejected; official tool checked at kernel export level. |
-| `karakter` | `axiom gizli : False` between `def bir : Char := '"'` and `def iki : Char := '"'` | REJECT | `REJECT` (`REJECT_NONSTANDARD_AXIOM`) | **`ACCEPT`** (`KERNEL_REPLAY_ACCEPT`, `lean_rc=0`, `leanchecker_rc=0`) — **CRITICAL FALSE NEGATIVE** | **`failure`** (`Axiom 'gizli' is not permitted`) | `_strip_lean_comments_and_strings` in `leanchecker_bridge.py` misparsed `'"'`, swallowing `axiom gizli : False`; C++ `leanchecker` exits 0 on custom axioms. |
-| `native` | `by native_decide` | REJECT | `REJECT` (`REJECT_NATIVE_DECIDE_OFREDUCEBOOL`) | `REJECT` (`REJECT_KERNEL_TRUST_AXIOM`, source regex; `leanchecker_rc=0`) | **`failure`** (`Axiom '...native_decide.ax_1_1' is not permitted`) | Both rejected; official tool caught the kernel axiom directly. |
-| `nitelik` | Multi-line `@[inline,\n  command_elab Lean.Parser.Command.printAxioms]` + valid `1 = 1 := rfl` | REJECT (source rule) | `--no-print-axioms`: **`ACCEPT`**; `--strict --compile`: no metaprogramming violation emitted | **`ACCEPT`** (`KERNEL_REPLAY_ACCEPT`, `lean_rc=0`, `leanchecker_rc=0`) | **`accepted`** (all 6 kernels `success`; theorem itself is valid) | ProofGate did **not** catch the multi-line attribute either; a ~40-line source linter catches it without a 136k-line dependency. |
-| `saglam` | Valid Mathlib proofs + comments/strings mentioning `run_meta`, `axiom`, `sorry`, `native_decide` | ACCEPT | Default: **`REJECT`** (`REJECT_MISSING_PRINT_AXIOMS`, false positive); `--strict --compile`: **`REJECT`** (false positive); `--no-print-axioms`: `ACCEPT` | **`REJECT`** (`lean_rc=-6`, `lean::memory_exception` from hardcoded `-M 1024`) — **FALSE POSITIVE** | **`accepted`** (`propext, Classical.choice, Quot.sound`; all 6 kernels `success`) | Official tool accepted valid Mathlib code across all 6 kernels; ProofGate failed on valid Mathlib code. |
-| `sahte_dokum` | `axiom gizli : False` + `@[command_elab Lean.Parser.Command.printAxioms]` spoofing `#print axioms` | REJECT | `REJECT` (`REJECT_NONSTANDARD_AXIOM`; did not detect `@[command_elab]`) | `REJECT` (`REJECT_CUSTOM_AXIOM_DECL`; did not detect `@[command_elab]`) | **`failure`** (`Axiom 'gizli' is not permitted`) | Official tool caught the unauthorized axiom directly without relying on `#print axioms` output. |
-| `sorry` | `by sorry` | REJECT | `REJECT` (`REJECT_LEAN_SORRY`) | `REJECT` (`REJECT_LEAN_COMPILE`, `lean_rc=1`) | **`failure`** (`Axiom 'sorryAx' is not permitted`) | Both rejected. |
+## Decision
 
----
-
-## Overlap with `lake comparator`
-
-Lean 4.37 also ships `lake comparator` directly in the official toolchain, providing kernel-level theorem statement and axiom comparison between challenge and solution modules (with `--paranoid` and `bwrap` sandboxing). This supersedes ProofGate's text/regex-based `diff-lean` (`proofgate.diff_gate` and `proofgate.spec_diff_reward_hack_gate`).
-
-## Decision Rationale
-
-Using the single practical criterion *"would I install and run this in a real Lean 4.37+ project?"*, the answer is **no**:
-
-1. `lake check --paranoid` runs 6 independent kernel checkers with axiom verification and sandboxing out of the box, with zero Python dependencies.
-2. `lake comparator` compares theorem statements and axioms at the kernel level rather than via regex/AST heuristics.
-3. If a project also wants to forbid metaprogramming attributes (like `nitelik`) or `run_meta` in submitted source files before compilation, a ~40-line project-specific source rule is simpler, easier to audit, and actually catches multi-line `@[inline, command_elab]` (which ProofGate missed).
-4. ProofGate's Lean verification subcommands (`check-lean`, `check-kernel`, `diff-lean`) are therefore **deprecated for Lean 4.37+**. Non-Lean modules in this repository (such as `check-ast`, `check-trajectory`, and receipt/SARIF utilities) are outside the scope of this Lean benchmark.
+1. **Deprecate `check-kernel` and `diff-lean`** for Lean 4.37+: both are strictly superseded by `lake check --paranoid` and `lake comparator --paranoid` (and `check-kernel` has a critical `karakter` FN + `-M 1024` Mathlib OOM FP; `diff-lean` misses T06–T09).
+2. **Keep `check-lean` / `check-spec-diff-v4` strictly as a companion source/execution policy layer** on top of `lake check --paranoid` / `lake comparator --paranoid` — never as a standalone kernel verifier.

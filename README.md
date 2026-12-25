@@ -11,22 +11,27 @@ Every core gate in `ProofGate` runs purely on the Python 3.10+ standard library 
 
 ---
 
-## Lean 4.37+ Deprecation Notice: Use Official `lake check --paranoid` & `lake comparator`
+## Lean 4.37+ Verification Boundary: Official `lake check --paranoid` / `lake comparator` + Narrow Policy Layer
 
-> **For Lean 4.37+ proof verification, use the official Lean toolchain directly — do not use ProofGate's Lean gates (`check-lean`, `check-kernel`, `diff-lean`).**
+> **For Lean 4.37+ kernel soundness and statement comparison, use the official Lean toolchain (`lake check --paranoid` and `lake comparator --paranoid`).** `check-kernel` and `diff-lean` are **deprecated** for Lean 4.37+. `check-lean` / `check-spec-diff-v4` should be used **only as a companion source/execution policy layer** — never as a standalone soundness verifier.
 
-Starting with Lean `4.37`, the official toolchain ships **`lake check --paranoid`** (6 independent kernel checkers: `Lean default`, `leanchecker-paranoid`, `lean4lean`, `nanoda`, `con-leche`, `con-ron` + built-in axiom auditing + `bwrap` sandboxing) and **`lake comparator`** (kernel-level challenge-vs-solution theorem statement and axiom comparison).
+Starting with Lean `4.37`, the official toolchain ships **`lake check --paranoid`** (6 independent kernel checkers: `Lean default`, `Lean paranoid`, `lean4lean`, `nanoda`, `con-leche`, `con-ron` + built-in axiom auditing + `bwrap` sandboxing) and **`lake comparator --paranoid`** (kernel-level challenge-vs-solution statement and axiom comparison).
 
-In our 8-case adversarial and Mathlib benchmark on `leanprover/lean4:v4.37.0-rc1` ([`docs/LEAN_437_BENCHMARK.md`](docs/LEAN_437_BENCHMARK.md)), ProofGate's Lean gates added **nothing** over the official tools and failed on both adversarial and valid Mathlib inputs (`check-kernel` passed `karakter`, a `0 = 1` exploit via `axiom gizli : False` between `Char := '"'` literals, and crashed with `-M 1024` OOM on the valid Mathlib file `saglam`; `check-lean --no-print-axioms` passed `acik17305`, and even `--strict --compile` missed multi-line `@[inline, command_elab]` in `nitelik`).
+Across our 13-scenario live benchmark on `leanprover/lean4:v4.37.0-rc1` (and confirmed on `v4.37.1`; see [`docs/LEAN_437_BENCHMARK.md`](docs/LEAN_437_BENCHMARK.md)):
+
+- **Superseded / Deprecated (`check-kernel`, `diff-lean`, standalone `check-lean`):** `check-kernel` passed `karakter` (a `0 = 1` exploit via `axiom gizli : False` between `Char := '"'` literals), crashed with `-M 1024` OOM on the valid Mathlib file `saglam`, and passed T06–T09 (`KERNEL_REPLAY_ACCEPT`). `diff-lean` passed T06–T09 (`DIFF_EQUIV_ACCEPT`). `check-lean --no-print-axioms` missed `acik17305`, and `--strict --compile` missed multi-line `@[inline, command_elab]` in `nitelik`.
+- **Genuine Companion Value-Add (source/execution policy on T06–T09):** Because `lake check --paranoid` and `lake comparator --paranoid` inspect exported kernel terms (`leanexport`) rather than runtime codegen attributes, compiler flags, or specification vacuity, both return `accepted` (6/6 kernels `success`, `bwrap` enabled) on **`@[implemented_by]` (T06)**, **`@[extern]` (T07)**, **`set_option warningAsError false` / `autoImplicit true` (T08)**, and **vacuous hypotheses `n < 0 -> n = 999` (T09)**. `proofgate check-lean` rejects all four (and `check-spec-diff-v4` rejects T06–T08).
 
 ```bash
-# Recommended official Lean 4.37+ verification (replaces check-lean / check-kernel / diff-lean):
+# 1. Authoritative kernel soundness & statement equivalence (Lean 4.37+):
 lake check --paranoid
-lake comparator --paranoid <challenge_module> <solution_module>
+lake comparator --paranoid --config=comparator.json --json
+
+# 2. Optional companion source/execution policy screen (T06-T09):
+proofgate check-lean --no-print-axioms Solution.lean
 ```
 
-ProofGate's Lean verification subcommands are **deprecated for Lean 4.37+**. Non-Lean modules in this repository (`check-ast`, `check-trajectory`, and receipt/SARIF utilities) remain independent of this deprecation.
-
+Non-Lean modules in this repository (`check-ast`, `check-trajectory`, and receipt/SARIF utilities) are unaffected.
 ---
 
 ## Installation

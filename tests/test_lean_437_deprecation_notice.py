@@ -1,54 +1,47 @@
-# SPDX-License-Identifier: MIT
-"""Verify Lean 4.37 deprecation notice and official tool redirection."""
+"""Regression tests for Lean 4.37+ boundary & deprecation notices."""
+from pathlib import Path
 
-from __future__ import annotations
-
-import pathlib
-import subprocess
-import sys
-import unittest
-
-REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-README_PATH = REPO_ROOT / "README.md"
-BENCHMARK_DOC = REPO_ROOT / "docs" / "LEAN_437_BENCHMARK.md"
+from proofgate.cli import build_cli_parser
 
 
-class TestLean437DeprecationNotice(unittest.TestCase):
-    def test_readme_redirects_lean_437_users_to_official_lake_tools(self) -> None:
-        readme = README_PATH.read_text(encoding="utf-8")
-        self.assertIn("lake check --paranoid", readme)
-        self.assertIn("lake comparator", readme)
-        self.assertIn("docs/LEAN_437_BENCHMARK.md", readme)
-
-    def test_benchmark_doc_exists_and_lists_all_8_cases(self) -> None:
-        self.assertTrue(BENCHMARK_DOC.is_file())
-        text = BENCHMARK_DOC.read_text(encoding="utf-8")
-        for case_name in (
-            "acik17305",
-            "aksiyom",
-            "karakter",
-            "native",
-            "nitelik",
-            "saglam",
-            "sahte_dokum",
-            "sorry",
-        ):
-            self.assertIn(f"`{case_name}`", text)
-
-    def test_cli_help_marks_lean_gates_deprecated_for_lean_437(self) -> None:
-        proc = subprocess.run(
-            [sys.executable, "-m", "proofgate.cli", "--help"],
-            cwd=str(REPO_ROOT),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        normalized = " ".join(proc.stdout.split())
-        self.assertIn("DEPRECATED for Lean 4.37+", normalized)
-        self.assertIn("lake check --paranoid", normalized)
-        self.assertIn("lake comparator", normalized)
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_readme_documents_lean_437_boundary_and_t06_t09():
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "lake check --paranoid" in readme
+    assert "lake comparator --paranoid" in readme
+    assert "docs/LEAN_437_BENCHMARK.md" in readme
+    assert "@[implemented_by]" in readme
+    assert "@[extern]" in readme
+
+
+def test_benchmark_doc_records_8_sinama_and_t06_t09():
+    doc = (REPO_ROOT / "docs" / "LEAN_437_BENCHMARK.md").read_text(encoding="utf-8")
+    for token in (
+        "acik17305",
+        "karakter",
+        "saglam",
+        "T01_clean",
+        "T06_implemented_by",
+        "T07_extern",
+        "T08_set_option",
+        "T09_vacuous",
+        "lake comparator --paranoid",
+    ):
+        assert token in doc, f"Missing {token} in benchmark doc"
+
+
+def test_cli_help_marks_kernel_diff_deprecated_and_check_lean_companion():
+    parser = build_cli_parser()
+    sub_actions = [a for a in parser._actions if getattr(a, "choices", None)]
+    help_map = {}
+    for action in sub_actions:
+        for choice_action in getattr(action, "_choices_actions", []):
+            help_map[choice_action.dest] = choice_action.help or ""
+    assert "DEPRECATED" in help_map["check-kernel"]
+    assert "lake check --paranoid" in help_map["check-kernel"]
+    assert "DEPRECATED" in help_map["diff-lean"]
+    assert "lake comparator --paranoid" in help_map["diff-lean"]
+    assert "source-policy companion" in help_map["check-lean"]
+    assert "lake check --paranoid" in help_map["check-lean"]

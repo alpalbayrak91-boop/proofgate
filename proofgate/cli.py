@@ -963,7 +963,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--self-test", action="store_true", help="Run built-in deterministic self-test")
     sub = parser.add_subparsers(dest="cmd", required=False)
 
-    p_lean = sub.add_parser("check-lean", help="[DEPRECATED for Lean 4.37+: use 'lake check --paranoid'] Audit a Lean 4 file")
+    p_lean = sub.add_parser("check-lean", help="[Lean 4.37+ source-policy companion only; use 'lake check --paranoid' for kernel soundness] Audit a Lean 4 file")
     p_lean.add_argument("path", type=pathlib.Path)
     p_lean.add_argument("--no-print-axioms", action="store_true")
     p_lean.add_argument("--strict", action="store_true")
@@ -1120,7 +1120,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     )
     _add_ast_arguments(p_ast_v3, default_v3=True)
 
-    p_diff = sub.add_parser("diff-lean", help="[DEPRECATED for Lean 4.37+: use 'lake comparator'] Compare base and head Lean 4 revisions")
+    p_diff = sub.add_parser("diff-lean", help="[DEPRECATED for Lean 4.37+: use 'lake comparator --paranoid'] Compare base and head Lean 4 revisions")
     p_diff.add_argument("base_path", type=pathlib.Path)
     p_diff.add_argument("head_path", type=pathlib.Path)
     p_diff.add_argument("--include-private", action="store_true")
