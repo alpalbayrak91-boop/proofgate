@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 AlpLab Research
 # SPDX-License-Identifier: MIT
-"""ProofGate Zero-Friction 2-Gate MCP Server v2.14.2 (IS-PG-G26-ENT-01 / KONU-4 x ProofGate).
+"""ProofGate Zero-Friction 2-Gate MCP Server v2.14.3 (IS-PG-G26-ENT-01 / KONU-4 x ProofGate).
 
 Zero external dependencies (Python 3.10+ stdlib only). KURAL-3 compliant (0 literal dollar chars).
 Implements MCP JSON-RPC 2.0 (protocol negotiation: 2024-11-05 & 2025-03-26, optional 2-phase
@@ -10,7 +10,7 @@ notification silence, strict RequestId string|int ban on null/bool/float/chr(36)
 egress barrier across ALL JSON-RPC methods/errors/frames) over stdio (fail-closed Content-Length
 framing abort per RFC 9112 Section 6.3, 4 MiB OOM guard, and NDJSON framing).
 
-v2.14.2 Hardening (closes MCP-BUG-89..95 & Gate 2.6.15 / Suite v5.5 unified integration):
+v2.14.3 Hardening (closes MCP-BUG-89..95 & Gate 2.6.15 / Suite v5.5 unified integration):
   - Single-source engine delegation upgraded to latest disk engines:
       1. G2 Lean Hygiene -> tools/proofgate_lean436_suite_auditor_v5_5.py (Suite Auditor v5.5,
          fallback v5.2/v4.8/v4.6)
@@ -50,11 +50,11 @@ import unicodedata
 from xml.sax.saxutils import escape as xml_escape
 
 SERVER_NAME = "alplab-proofgate-mcp"
-# agy 2026-11-23: FLEX-202611221050-AE8273 v2.14.2 delta — Tier-0 Bridge endpoints + RFC 8259 finite JSON
-SERVER_VERSION = "2.14.2"
+# agy 2026-11-23: FLEX-202611221050-AE8273 v2.14.3 delta — Tier-0 Bridge endpoints + RFC 8259 finite JSON
+SERVER_VERSION = "2.14.3"
 G26_VERSION = "G2.6.15"
 AUDITOR_PARITY_VERSION = "5.5"
-GUARD_PARITY_VERSION = "2.14.2"
+GUARD_PARITY_VERSION = "2.14.3"
 BRIDGE_PARITY_VERSION = "1.6.0"
 MCP_PROTOCOL_VERSION = "2025-03-26"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset({"2024-11-05", "2025-03-26"})
@@ -3782,7 +3782,7 @@ def dispatch_proofgate_oku(
         }
     if islem == "verify_mcp_tool_descriptor":
         return verify_mcp_tool_descriptor(params.get("tool_spec"), expected_sha256=str(params.get("expected_sha256", "")))  # type: ignore[arg-type]
-    # agy 2026-11-23: FLEX-202611221050-AE8273 v2.14.2 delta — Tier-0 Receipt Bridge endpoints
+    # agy 2026-11-23: FLEX-202611221050-AE8273 v2.14.3 delta — Tier-0 Receipt Bridge endpoints
     if islem == "verify_tier0_host_receipt":
         if _TIER0_BRIDGE is None:
             return {
@@ -4247,7 +4247,7 @@ def run_self_test() -> dict[str, Any]:
         assert verify_g26_ast_junk("theorem bad (u : \u2115 \u2192 \u211d) : Filter.limsup u Filter.atTop = 0")["passed"] is False
         assert verify_g26_ast_junk("theorem ok (u : \u2115 \u2192 \u211d\u22650\u221e) : u 0 \u2264 Filter.limsup u Filter.atTop")["passed"] is True
 
-    # 7. Tool manifest self-audit & v2.14.2 RFC 8259 / Tier-0 Bridge checks
+    # 7. Tool manifest self-audit & v2.14.3 RFC 8259 / Tier-0 Bridge checks
     for spec in MCP_TOOLS_SPEC:
         assert dispatch_proofgate_oku("verify_mcp_tool_descriptor", {"tool_spec": spec})["passed"] is True
     nan_resp = handle_jsonrpc_message({
@@ -4277,7 +4277,7 @@ def run_self_test() -> dict[str, Any]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="ProofGate Zero-Friction 2-Gate MCP Server v2.14.2")
+    parser = argparse.ArgumentParser(description="ProofGate Zero-Friction 2-Gate MCP Server v2.14.3")
     parser.add_argument("--self-test", action="store_true", help="Run internal MCP JSON-RPC 2.0 self-test")
     parser.add_argument("--strict-lifecycle", action="store_true", help="Require initialize before tools/call")
     parser.add_argument("--require-initialized-notification", action="store_true", help="Require notifications/initialized in strict lifecycle")
