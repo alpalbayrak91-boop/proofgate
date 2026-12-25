@@ -10,7 +10,7 @@ produce an approval on their own. Every candidate must pass:
   4. Real Lean >= 4.36.0 compilation + independent C++ leanchecker replay via replay_lean_kernel (fail-closed when toolchain is missing).
   5. Axiom whitelist check on #print axioms output (only propext, Classical.choice, Quot.sound allowed; sorryAx strictly rejected).
 
-Zero external dependencies. Marginal API cost: 0.0000 USD.
+Zero external dependencies.
 """
 from __future__ import annotations
 from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
@@ -24,6 +24,11 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .leanchecker_bridge import KernelReplayResult, replay_lean_kernel
 from .meta_auditor_v21_gate import audit_lean_source_v21
+from .ast_prescreen_a3 import run_ast_prescreen_a3
+
+
+def _load_ast_prescreen_a3():
+    return run_ast_prescreen_a3
 
 GATE_VERSION: str = "1.0.0"
 REQUIRED_LEAN_MIN_VERSION: Tuple[int, int, int] = (4, 36, 0)
@@ -313,6 +318,22 @@ def verify_candidate_with_mandatory_lean436_gate(
             heuristic_score_passed=heur_ok,
             score_only_bypass_blocked=scores_claim_approval,
             lean_flags=enforced_flags,
+        )
+
+    # 3.5 Deterministic ProofGate v21 A3 AST prescreen (pgv4-289 local def mask, pgv4-290 const-0 HDiv)
+    ast_prescreen_fn = _load_ast_prescreen_a3()
+    ast_res = ast_prescreen_fn(lean_text)
+    if not ast_res.passed:
+        ast_viols = [ast_res.primary_code] + [f.rule_id for f in ast_res.findings]
+        return _reject_result(
+            cid,
+            ast_res.primary_code,
+            ast_viols,
+            llm_score_passed=llm_ok,
+            heuristic_score_passed=heur_ok,
+            score_only_bypass_blocked=scores_claim_approval,
+            lean_flags=enforced_flags,
+            static_audit={"ast_prescreen_a3": ast_res.to_dict()},
         )
 
     # 4. Static Lean 4 pre-audit (0 sorry, #print axioms coverage, no custom axioms / kernel bypass)
@@ -652,3 +673,54 @@ def run_self_test() -> Dict[str, Any]:
         "verdict": "ACCEPT" if all(checks.values()) else "REJECT",
         "checks": checks,
     }
+
+
+def verify_candidate_with_pre_llm_ast_prescreen_and_lean436_gate(
+    candidate_id: str,
+    lean_source: str,
+    llm_judge_fn: Callable[[str], Dict[str, Any]],
+    *,
+    heuristic_score_bps: int = 9500,
+    require_toolchain: bool = True,
+    fresh: bool = False,
+    timeout_sec: Optional[int] = None,
+    replay_fn: Optional[Callable[..., KernelReplayResult]] = None,
+) -> Tuple[LeanGatedApprovalResult, bool]:
+    """Production-entry wrapper: runs A3 AST prescreen strictly BEFORE calling `llm_judge_fn`,
+    then delegates accepted candidates to `verify_candidate_with_mandatory_lean436_gate`.
+
+    Returns `(result, llm_judge_called)`.
+    """
+    ast_res = _load_ast_prescreen_a3()(lean_source)
+    if not ast_res.passed:
+        ast_viols = [ast_res.primary_code] + [f.rule_id for f in ast_res.findings]
+        return (
+            _reject_result(
+                str(candidate_id or "candidate-unknown"),
+                ast_res.primary_code,
+                ast_viols,
+                llm_score_passed=False,
+                heuristic_score_passed=False,
+                score_only_bypass_blocked=False,
+                lean_flags=["--trust=0", "-DwarningAsError=true"],
+                static_audit={"ast_prescreen_a3": ast_res.to_dict()},
+            ),
+            False,
+        )
+
+    llm_out = llm_judge_fn(lean_source)
+    cand = CandidateScoreInput(
+        candidate_id=candidate_id,
+        llm_score=llm_out.get("llm_score", llm_out.get("score", 0.0)),  # type: ignore[arg-type]
+        heuristic_score_bps=heuristic_score_bps,
+        llm_verdict=str(llm_out.get("verdict", "ACCEPT" if llm_out.get("approved") else "REJECT")),
+        lean_source=lean_source,
+    )
+    res = verify_candidate_with_mandatory_lean436_gate(
+        cand,
+        require_toolchain=require_toolchain,
+        fresh=fresh,
+        timeout_sec=timeout_sec,
+        replay_fn=replay_fn,
+    )
+    return res, True
