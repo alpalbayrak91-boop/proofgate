@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Tamper-rejection and trust-boundary tests for builtin-lrat, leaf conservation, and upstream pins."""
 
 from __future__ import annotations

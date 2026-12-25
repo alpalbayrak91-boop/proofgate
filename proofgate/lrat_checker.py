@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Pure-Python stdlib LRAT (RUP/RAT/DEL) proof checker for ProofGate.
 
 Fail-closed, zero external dependencies, zero runtime assertions.
