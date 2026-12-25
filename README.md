@@ -70,6 +70,7 @@ Drop ProofGate into any Lean 4 repository without installing Lean or Python depe
     mode: check-lean
     target: Solution.lean
     scan_imports: "true"
+    strict: "false"
     no_print_axioms: "true"
     format: sarif
     sarif_out: proofgate.sarif
