@@ -229,9 +229,8 @@ class TestIndependentBundleV1Regression(unittest.TestCase):
             self.assertEqual(r_no_si.returncode, 0)
 
     def test_e_full_compile_when_lean_available(self) -> None:
-        lean_bin = shutil.which("lean") or (
-            "/home/alp/.elan/bin/lean" if pathlib.Path("/home/alp/.elan/bin/lean").exists() else None
-        )
+        elan_lean = pathlib.Path.home() / ".elan" / "bin" / "lean"
+        lean_bin = shutil.which("lean") or (str(elan_lean) if elan_lean.exists() else None)
         if not lean_bin:
             self.skipTest("lean binary not installed in this environment")
         with tempfile.TemporaryDirectory() as td:
