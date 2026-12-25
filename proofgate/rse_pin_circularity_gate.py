@@ -14,6 +14,7 @@ research software:
      across functions and OOP solver classes.
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 import copy
@@ -280,7 +281,7 @@ def _to_sarif(source_path: str, violations: list[dict[str, Any]]) -> dict[str, A
             "locations": [
                 {
                     "physicalLocation": {
-                        "artifactLocation": {"uri": source_path},
+                        "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(source_path)},
                         "region": {"startLine": max(1, int(v.get("lineno", 1)))},
                     }
                 }

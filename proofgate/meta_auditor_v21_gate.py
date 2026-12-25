@@ -21,6 +21,7 @@ and PR #45 (df1dcd5657c0e9e79c109d7020da8a1e2387b85f):
 """
 
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 import hashlib
@@ -1044,7 +1045,7 @@ def export_meta_auditor_v21_sarif(
             "message": {"text": msg},
             "locations": [{
                 "physicalLocation": {
-                    "artifactLocation": {"uri": clean_uri},
+                    "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(clean_uri)},
                     "region": {"startLine": 1},
                 }
             }],

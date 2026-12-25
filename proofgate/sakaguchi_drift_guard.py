@@ -14,6 +14,7 @@ Closes:
 Cost: 0.0000 USD | KURAL-3 compliant (0 occurrences of ASCII-36).
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import argparse
 from dataclasses import dataclass
@@ -331,7 +332,7 @@ def export_sakaguchi_drift_sarif_v210(
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": artifact_uri},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(artifact_uri)},
                             "region": {"startLine": idx, "startColumn": 1},
                         }
                     }

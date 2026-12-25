@@ -13,6 +13,7 @@ Closes 5 concrete soundness defects (D1..D5) verified in:
 Zero ASCII-36 characters; stdlib-only deterministic Python 3.12.
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import hashlib
 import json
@@ -505,7 +506,7 @@ def to_sarif_v210(audit_id: str, findings: list[dict[str, str]]) -> dict[str, An
             "message": {"text": f["message"]},
             "locations": [{
                 "physicalLocation": {
-                    "artifactLocation": {"uri": f.get("uri", "lakefile.lean")}
+                    "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(f.get("uri", "lakefile.lean"))}
                 }
             }],
         })

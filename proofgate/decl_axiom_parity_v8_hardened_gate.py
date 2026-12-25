@@ -29,6 +29,7 @@ Zero external dependencies, zero chr(36) bytes, fail-closed on bool/negative/mal
 """
 
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 from dataclasses import asdict, dataclass
 import hashlib
@@ -841,7 +842,7 @@ def export_decl_axiom_parity_v8_sarif_v210(
             "ruleId": rule_id,
             "level": "error",
             "message": {"text": f"{code} on {decl}"},
-            "locations": [{"physicalLocation": {"artifactLocation": {"uri": artifact_uri}}}],
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(artifact_uri)}}}],
         })
     return {
         "version": "2.1.0",

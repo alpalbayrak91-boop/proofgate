@@ -27,6 +27,7 @@ Unifies diverged ProofGate-Live branches (v2.5.0 2a6820c + v2.4.1 SpecGuard v1.2
   (PGLIVE-V27-D01..D14).
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 from fractions import Fraction
@@ -1197,7 +1198,7 @@ def _wrap_sarif_v270(rule_id: str, level: str, msg: str, safe_uri: str, findings
                     "locations": [
                         {
                             "physicalLocation": {
-                                "artifactLocation": {"uri": safe_uri},
+                                "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(safe_uri)},
                                 "region": {"startLine": max(1, int(f.get("line", 1))), "startColumn": 1},
                             }
                         }
@@ -1213,7 +1214,7 @@ def _wrap_sarif_v270(rule_id: str, level: str, msg: str, safe_uri: str, findings
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": safe_uri},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(safe_uri)},
                             "region": {"startLine": 1, "startColumn": 1},
                         }
                     }

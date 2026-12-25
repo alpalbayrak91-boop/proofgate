@@ -36,6 +36,7 @@ Rules emitted (OASIS SARIF v2.1.0 compatible, zero raw ASCII-36, zero external d
   - PG-REPOR-004 (REJECT_REPOR_LOW_QUALITY_GATED_VENDI)
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 import asyncio
@@ -1575,7 +1576,7 @@ def export_reporeuse_sarif(report: RepoReuseAuditReport) -> Dict[str, Any]:
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": norm_uri, "uriBaseId": "%SRCROOT%"},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(norm_uri), "uriBaseId": "%SRCROOT%"},
                             "region": {
                                 "startLine": max(1, f.lineno),
                                 "startColumn": max(1, f.col_offset_utf8 + 1),

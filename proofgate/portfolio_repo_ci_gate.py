@@ -19,6 +19,7 @@ Closes 6 empirical cross-repository CI & Cloud Run defects (PG-PORTFOLIO-V272-D1
 Zero external dependencies (Python 3.10+ stdlib). KURAL-3 compliant: 0 chr(36) bytes (USD only).
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 import concurrent.futures
@@ -1305,7 +1306,7 @@ def export_portfolio_ci_sarif_v210(report: Mapping[str, Any]) -> Dict[str, Any]:
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": uri, "uriBaseId": "%SRCROOT%"},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(uri), "uriBaseId": "%SRCROOT%"},
                             "region": {"startLine": line_no, "startColumn": 1},
                         }
                     }

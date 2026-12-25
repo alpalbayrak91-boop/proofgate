@@ -17,6 +17,7 @@ SARIF v2.1.0 export with zero ASCII-36 bytes (KURAL-3 USD invariant).
 SPDX-License-Identifier: MIT
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import argparse
 import ast
@@ -519,7 +520,7 @@ def export_lgv_sarif_v210(
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": item_uri, "uriBaseId": "%SRCROOT%"},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(item_uri), "uriBaseId": "%SRCROOT%"},
                             "region": {"startLine": line_no, "startColumn": col_no},
                         }
                     }

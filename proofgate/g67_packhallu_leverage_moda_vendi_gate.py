@@ -22,6 +22,7 @@ Zero external dependencies (Python 3 stdlib only). Zero ASCII-36 bytes.
 """
 
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 import hashlib
@@ -935,7 +936,7 @@ def export_g67_sarif(uri: str, findings: Sequence[AuditFinding]) -> Dict[str, An
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": safe_uri},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(safe_uri)},
                             "region": {"startLine": max(1, int(f.line))},
                         }
                     }

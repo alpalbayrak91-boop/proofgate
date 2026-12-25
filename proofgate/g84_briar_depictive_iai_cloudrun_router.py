@@ -26,6 +26,7 @@ Zero external runtime dependencies (Python 3.11+ stdlib only).
 KURAL-3 compliant: zero ASCII-36 bytes; USD only.
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 from collections import Counter
@@ -1190,7 +1191,7 @@ def export_briar_g84_sarif_210(
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": uri, "uriBaseId": "%SRCROOT%"},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(uri), "uriBaseId": "%SRCROOT%"},
                             "region": {"startLine": max(1, f.line), "startColumn": max(1, f.column)},
                         }
                     }

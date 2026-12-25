@@ -28,6 +28,7 @@ Hardened in v0.76.2 (closing 5 live red-team defects G76-D6..D10 found in v0.76.
 Zero external dependencies (Python 3 stdlib only). Zero ASCII-36 bytes.
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 import hashlib
@@ -1151,7 +1152,7 @@ def export_sarif_v210(audit_rows: Sequence[Dict[str, object]]) -> Dict[str, obje
                     "locations": [
                         {
                             "physicalLocation": {
-                                "artifactLocation": {"uri": str(row.get("uri", "unknown.lean"))}
+                                "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(str(row.get("uri", "unknown.lean")))}
                             }
                         }
                     ],

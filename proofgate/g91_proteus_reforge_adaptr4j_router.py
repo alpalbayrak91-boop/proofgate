@@ -17,6 +17,7 @@ Literature Foundations:
      (https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support)
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import argparse
 import dataclasses
@@ -325,7 +326,7 @@ def build_g91_sarif_v210(audit_result: Mapping[str, Any], run_id: str = "proofga
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": uri},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(uri)},
                             "region": {"startLine": eff_line, "startColumn": 1},
                         }
                     }

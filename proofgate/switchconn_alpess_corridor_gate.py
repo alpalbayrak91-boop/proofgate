@@ -25,6 +25,7 @@ Invariants:
 """
 
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import argparse
 import collections
@@ -938,7 +939,7 @@ def export_sarif_v210_switchconn(
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": artifact_uri},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(artifact_uri)},
                             "region": {"startLine": 1},
                         }
                     }
@@ -964,7 +965,7 @@ def export_sarif_v210_switchconn(
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": artifact_uri},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(artifact_uri)},
                             "region": {"startLine": 1},
                         }
                     }
@@ -990,7 +991,7 @@ def export_sarif_v210_switchconn(
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": artifact_uri},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(artifact_uri)},
                             "region": {"startLine": 1},
                         }
                     }

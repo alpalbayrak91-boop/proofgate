@@ -10,6 +10,7 @@ Grounded in three primary November 2026 arXiv papers and Vendi Score:
 """
 
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 import hashlib
@@ -703,7 +704,7 @@ def export_g96_sarif(
                 "level": f["level"],
                 "message": {"text": f["message"]},
                 "locations": [
-                    {"physicalLocation": {"artifactLocation": {"uri": artifact_uri}}}
+                    {"physicalLocation": {"artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(artifact_uri)}}}
                 ],
                 "properties": {"node_id": f["node_id"]},
             }
@@ -716,7 +717,7 @@ def export_g96_sarif(
                     "level": f["level"],
                     "message": {"text": f["message"]},
                     "locations": [
-                        {"physicalLocation": {"artifactLocation": {"uri": artifact_uri}}}
+                        {"physicalLocation": {"artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(artifact_uri)}}}
                     ],
                     "properties": {
                         "theorem_name": rr.theorem_name,
@@ -737,7 +738,7 @@ def export_g96_sarif(
                     )
                 },
                 "locations": [
-                    {"physicalLocation": {"artifactLocation": {"uri": artifact_uri}}}
+                    {"physicalLocation": {"artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(artifact_uri)}}}
                 ],
             }
         )

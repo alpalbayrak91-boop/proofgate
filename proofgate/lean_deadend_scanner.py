@@ -24,6 +24,7 @@ for direct GitHub Actions / GitLab CI integration.
 """
 
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import argparse
 import bisect
@@ -1282,7 +1283,7 @@ def build_sarif_v210(findings: Sequence[DeadendFinding]) -> dict[str, Any]:
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": f.file},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(f.file)},
                             "region": {"startLine": f.line, "startColumn": f.column},
                         }
                     }

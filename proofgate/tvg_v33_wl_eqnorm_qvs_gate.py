@@ -36,6 +36,7 @@ Cross-Finding Integration:
 Zero external dependencies, zero ASCII-36 bytes (USD only, KURAL-3).
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 from collections import Counter
@@ -1287,21 +1288,21 @@ def export_tvg_v33_sarif_v210(audit_result: Mapping[str, Any], artifact_uri: str
             "ruleId": "PG-TVG33-NON-PSD-422",
             "level": "error",
             "message": {"text": f"Rejected non-PSD similarity matrix (min_eigenvalue={min_ev})"},
-            "locations": [{"physicalLocation": {"artifactLocation": {"uri": artifact_uri}, "region": {"startLine": 1}}}],
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(artifact_uri)}, "region": {"startLine": 1}}}],
         })
     for clone_nm in audit_result.get("sybil_flagged", ()):
         results.append({
             "ruleId": "PG-TVG33-SYBIL-CLONE",
             "level": "warning" if audit_result.get("verdict") == "ACCEPT" else "error",
             "message": {"text": f"Flagged algebraic/structural Sybil clone candidate: {clone_nm}"},
-            "locations": [{"physicalLocation": {"artifactLocation": {"uri": artifact_uri}, "region": {"startLine": 1}}}],
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(artifact_uri)}, "region": {"startLine": 1}}}],
         })
     for low_nm in audit_result.get("rejected_low_quality", ()):
         results.append({
             "ruleId": "PG-TVG33-LOW-QUALITY-QVS",
             "level": "note",
             "message": {"text": f"Filtered low-quality candidate by qVS floor: {low_nm}"},
-            "locations": [{"physicalLocation": {"artifactLocation": {"uri": artifact_uri}, "region": {"startLine": 1}}}],
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(artifact_uri)}, "region": {"startLine": 1}}}],
         })
     sarif = {
         "version": "2.1.0",

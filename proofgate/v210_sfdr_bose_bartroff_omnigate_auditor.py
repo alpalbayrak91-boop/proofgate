@@ -16,6 +16,7 @@ Primary Literature Grounding:
 Zero external dependencies. KURAL-3 compliant: zero ASCII-36 bytes, currency strictly USD.
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 from dataclasses import dataclass
 from fractions import Fraction
@@ -632,7 +633,7 @@ def export_v210_sfdr_sarif_v210(
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": artifact_uri},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(artifact_uri)},
                             "region": {"startLine": 1, "startColumn": 1},
                         }
                     }

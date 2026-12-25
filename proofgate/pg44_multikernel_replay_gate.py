@@ -26,6 +26,7 @@ Closes DR-KONU-PG-44 Traps 1, 2, 3 and hardening vectors H1..H10:
 """
 
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import argparse
 import hashlib
@@ -495,7 +496,7 @@ def build_sarif_v210(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": _normalize_sarif_uri(rec.get("ndjson_path", "unknown.ndjson"))}
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(_normalize_sarif_uri(rec.get("ndjson_path", "unknown.ndjson")))}
                         }
                     }
                 ],

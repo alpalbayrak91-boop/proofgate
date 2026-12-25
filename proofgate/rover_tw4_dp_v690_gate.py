@@ -14,6 +14,7 @@ Compliance:
   - Includes unittest.TestCase verification suite (synthetic k>=4 / tw>=4 + PBT + real datasets)
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 from collections import Counter, deque
@@ -1833,7 +1834,7 @@ def export_rover_tw4_sarif_v210(
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": artifact_uri},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(artifact_uri)},
                             "region": {"startLine": 1, "startColumn": 1},
                         }
                     }

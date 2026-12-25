@@ -36,6 +36,7 @@ Closes 12 empirically reproduced live Cloud Run (`proofgate-live` v2.5.0) defect
          `length_prefixed_fp_v21` never collides distinct violations onto `line=1`.
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 from collections import Counter
@@ -2166,7 +2167,7 @@ def export_trilogy6_v260_sarif_v210(
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": f_uri, "uriBaseId": "%SRCROOT%"},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(f_uri), "uriBaseId": "%SRCROOT%"},
                             "region": {"startLine": ln, "startColumn": 1},
                         }
                     }

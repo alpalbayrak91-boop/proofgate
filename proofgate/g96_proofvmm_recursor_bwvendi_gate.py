@@ -10,6 +10,7 @@ Grounded in primary arXiv literature:
 """
 
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 import hashlib
@@ -866,7 +867,7 @@ def export_g96_sarif(
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": safe_uri},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(safe_uri)},
                             "region": {"startLine": 1, "startColumn": 1},
                         }
                     }
@@ -886,7 +887,7 @@ def export_g96_sarif(
                     "locations": [
                         {
                             "physicalLocation": {
-                                "artifactLocation": {"uri": safe_uri},
+                                "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(safe_uri)},
                                 "region": {"startLine": 1, "startColumn": 1},
                             }
                         }
@@ -914,7 +915,7 @@ def export_g96_sarif(
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": safe_uri},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(safe_uri)},
                             "region": {"startLine": 1, "startColumn": 1},
                         }
                     }
@@ -1258,7 +1259,7 @@ def audit_g96_lean_source(
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": _sanitize_sarif_uri(artifact_uri)},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(_sanitize_sarif_uri(artifact_uri))},
                             "region": {"startLine": 1, "startColumn": 1},
                         }
                     }

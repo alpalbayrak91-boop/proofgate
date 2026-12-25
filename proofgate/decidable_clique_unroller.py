@@ -13,6 +13,7 @@ Erdos-Laskar G_23), and computes DEADEND-K4-V1585 compliant uncentered zero-pres
 VS_2 / VS_1 (tau >= 1.0) plus Ospanov-Farnia truncated Vendi with fail-closed Non-PSD guarding.
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import argparse
 import hashlib
@@ -266,7 +267,7 @@ def export_clique_unroller_sarif_v210(
                         "locations": [
                             {
                                 "physicalLocation": {
-                                    "artifactLocation": {"uri": safe_uri},
+                                    "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(safe_uri)},
                                     "region": {"startLine": f.lineno},
                                 }
                             }

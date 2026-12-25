@@ -26,6 +26,7 @@ Cross-Findings Concretely Demonstrated:
 Zero external dependencies (Python 3.10+ stdlib only). KURAL-3 compliant (0 chr(36), USD only).
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import argparse
 from collections import deque
@@ -997,21 +998,21 @@ def export_demo_sarif_v210(suite: Mapping[str, Any]) -> Dict[str, Any]:
                 "ruleId": rid,
                 "level": "error",
                 "message": {"text": f"{ex['example_id']}: {v_code}"},
-                "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}],
+                "locations": [{"physicalLocation": {"artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(uri)}}}],
             })
         for ax in ex["blg_81f11f44_inv10_and_parity"]["inv10_closure"]["transitive_nonstandard_axioms"]:
             results.append({
                 "ruleId": "PG-DEMO-INV10-TRANSITIVE",
                 "level": "error",
                 "message": {"text": f"{ex['example_id']}: transitive non-constructive axiom '{ax}'"},
-                "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}],
+                "locations": [{"physicalLocation": {"artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(uri)}}}],
             })
         for v_ccs in ex["blg_dc5842af_claimcheck_sae"]["violations"]:
             results.append({
                 "ruleId": "PG-DEMO-CCS-MANIFEST",
                 "level": "error",
                 "message": {"text": f"{ex['example_id']}: {v_ccs}"},
-                "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}],
+                "locations": [{"physicalLocation": {"artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(uri)}}}],
             })
     sarif_obj = {
         "version": "2.1.0",

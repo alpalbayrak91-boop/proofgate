@@ -23,6 +23,7 @@ Zero `assert` statements are used in runtime checks (`python3 -O -IB` safe).
 """
 
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import argparse
 import hashlib
@@ -1249,7 +1250,7 @@ def to_sarif_210_v2(
                     {
                         "physicalLocation": {
                             "artifactLocation": {
-                                "uri": artifact_uri,
+                                "uri": normalize_sarif_artifact_uri_v2(artifact_uri),
                                 "uriBaseId": "%SRCROOT%",
                             },
                             "region": {

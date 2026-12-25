@@ -26,6 +26,7 @@ proofgate/agent_eval.py (Core v2.0):
       with a Pure-AST zero-call 6-ring supermodular certification gate.
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 from dataclasses import asdict, dataclass
 import datetime as _dt
@@ -1224,7 +1225,7 @@ def export_agent_eval_v3_sarif_v210(
                 "message": {"text": msg},
                 "locations": [{
                     "physicalLocation": {
-                        "artifactLocation": {"uri": safe_uri},
+                        "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(safe_uri)},
                         "region": {"startLine": line_no, "startColumn": col_no},
                     }
                 }],
@@ -1245,7 +1246,7 @@ def export_agent_eval_v3_sarif_v210(
             "message": {"text": f"Fleet export coherence violation: {anom}"},
             "locations": [{
                 "physicalLocation": {
-                    "artifactLocation": {"uri": safe_uri},
+                    "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(safe_uri)},
                     "region": {"startLine": 1, "startColumn": 1},
                 }
             }],
@@ -1270,7 +1271,7 @@ def export_agent_eval_v3_sarif_v210(
             "message": {"text": f"AgentEval v3.1 fail-closed rejection: {fallback_code}"},
             "locations": [{
                 "physicalLocation": {
-                    "artifactLocation": {"uri": safe_uri},
+                    "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(safe_uri)},
                     "region": {"startLine": 1, "startColumn": 1},
                 }
             }],

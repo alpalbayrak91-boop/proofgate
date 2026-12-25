@@ -13,6 +13,7 @@ produce an approval on their own. Every candidate must pass:
 Zero external dependencies. Marginal API cost: 0.0000 USD.
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 from dataclasses import asdict, dataclass, field
 import math
@@ -559,7 +560,7 @@ def export_llm_score_lean_gate_sarif_v210(
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": clean_uri},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(clean_uri)},
                             "region": {"startLine": 1},
                         }
                     }
