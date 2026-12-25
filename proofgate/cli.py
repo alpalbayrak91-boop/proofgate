@@ -114,12 +114,23 @@ class _LeanCliFlagAction(argparse.Action):
         setattr(namespace, self.dest, _CustomLeanCliFlags((*base, str(values))))
 
 
+def _has_verified_print_axioms_line(stdout_text: str, thm_fqn: str) -> bool:
+    short_nm = thm_fqn.rsplit(".", 1)[-1]
+    cands = (thm_fqn, short_nm) if short_nm != thm_fqn else (thm_fqn,)
+    for cand in cands:
+        pat = rf"^'{re.escape(cand)}'\s+(?:depends on axioms:\s*\[[^\]]*\]|does not depend on any axioms\b)"
+        if re.search(pat, stdout_text, flags=re.MULTILINE):
+            return True
+    return False
+
+
 def invoke_check_lean_compiler(
     lean_path: pathlib.Path,
     lean_cli_flags: Sequence[str] = HARDENED_LEAN_CLI_FLAGS,
     *,
     lean_bin: Optional[str] = None,
     timeout_sec: int = 120,
+    expected_theorems: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """Invoke Lean 4 compiler on lean_path with active lean_cli_flags (defaults to HARDENED_LEAN_CLI_FLAGS)."""
     flags_tuple: Tuple[str, ...] = tuple(str(f) for f in lean_cli_flags)
@@ -175,16 +186,23 @@ def invoke_check_lean_compiler(
     err_text = proc.stderr or ""
     out_sha = hashlib.sha256(out_text.encode("utf-8")).hexdigest()
     err_sha = hashlib.sha256(err_text.encode("utf-8")).hexdigest()
-    ax_audit = verify_axiom_output(out_text)
-    if proc.returncode != 0 or not ax_audit.passed:
-        raw_err = (err_text or out_text or "; ".join(ax_audit.findings) or "Lean compilation failed.").strip()
+    ax_audit = verify_axiom_output(out_text, expected_theorems=expected_theorems)
+    missing_ax_lines = [
+        f"Missing verified #print axioms stdout line for {thm}"
+        for thm in expected_theorems
+        if thm and not _has_verified_print_axioms_line(out_text, thm)
+    ]
+    ax_passed = bool(ax_audit.passed and not missing_ax_lines)
+    if proc.returncode != 0 or not ax_passed:
+        ax_msgs = [*ax_audit.findings, *missing_ax_lines]
+        raw_err = (err_text or ("; ".join(ax_msgs)) or out_text or "Lean compilation failed.").strip()
         clean_err = _strip_chr36(raw_err)[:500]
         return {
             "verdict": "REJECT",
             "primary_code": "REJECT_LEAN_COMPILE",
             "exit_code": proc.returncode,
             "timed_out": False,
-            "axiom_audit_passed": bool(ax_audit.passed),
+            "axiom_audit_passed": ax_passed,
             "stdout_sha256": out_sha,
             "stderr_sha256": err_sha,
             "cmd": list(cmd_tuple),
@@ -2388,22 +2406,45 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             out_payload["hardened_lean_cmd"] = list(build_hardened_lean_cmd(str(args.path)))
         else:
             out_payload["hardened_lean_cmd"] = [str(lean_bin_override or "lean"), *active_cli_flags, str(args.path)]
-        if bool(getattr(args, "compile", False)):
-            comp_rep = invoke_check_lean_compiler(
-                args.path,
-                active_cli_flags,
-                lean_bin=lean_bin_override,
-            )
-            out_payload["compiler_audit"] = comp_rep
-            if comp_rep["verdict"] != "ACCEPT":
-                out_payload["verdict"] = "REJECT"
-                comp_code = str(comp_rep["primary_code"])
-                if comp_code not in out_payload["violations"]:
-                    out_payload["violations"] = sorted(set([*out_payload["violations"], comp_code]))
-                if res.verdict == "ACCEPT":
-                    out_payload["primary_code"] = comp_code
-                out_payload["findings"] = [*out_payload["findings"], *comp_rep["findings"]]
         receipt_out_path = getattr(args, "receipt_out", None)
+        if bool(getattr(args, "compile", False)):
+            if "REJECT_WEAKENED_LEAN_CLI_FLAGS" in out_payload["violations"]:
+                comp_rep = {
+                    "verdict": "REJECT",
+                    "primary_code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+                    "halted_precompile": True,
+                    "exit_code": None,
+                    "timed_out": False,
+                    "axiom_audit_passed": False,
+                    "cmd": list(out_payload["hardened_lean_cmd"]),
+                    "lean_cli_flags": list(active_cli_flags),
+                    "findings": [],
+                }
+                out_payload["compiler_audit"] = comp_rep
+            else:
+                from .lean_gate import extract_lean_expected_axiom_receipts
+
+                need_ax_receipts = (not args.no_print_axioms) or (receipt_out_path is not None)
+                expected_ax_thms = (
+                    extract_lean_expected_axiom_receipts(src, require_nonempty=(receipt_out_path is not None))
+                    if need_ax_receipts
+                    else ()
+                )
+                comp_rep = invoke_check_lean_compiler(
+                    args.path,
+                    active_cli_flags,
+                    lean_bin=lean_bin_override,
+                    expected_theorems=expected_ax_thms,
+                )
+                out_payload["compiler_audit"] = comp_rep
+                if comp_rep["verdict"] != "ACCEPT":
+                    out_payload["verdict"] = "REJECT"
+                    comp_code = str(comp_rep["primary_code"])
+                    if comp_code not in out_payload["violations"]:
+                        out_payload["violations"] = sorted(set([*out_payload["violations"], comp_code]))
+                    if res.verdict == "ACCEPT":
+                        out_payload["primary_code"] = comp_code
+                    out_payload["findings"] = [*out_payload["findings"], *comp_rep["findings"]]
         if receipt_out_path is not None:
             if not bool(getattr(args, "compile", False)):
                 return _emit_cli_error(
@@ -2424,6 +2465,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     stdout_sha256=comp_rep.get("stdout_sha256"),
                     stderr_sha256=comp_rep.get("stderr_sha256"),
                     axiom_audit_passed=bool(comp_rep.get("axiom_audit_passed", False)),
+                    static_gate_passed=(out_payload["verdict"] == "ACCEPT"),
                 )
                 write_lean_trust0_receipt(emitted_receipt, receipt_out_path)
                 out_payload["receipt_out"] = str(receipt_out_path)
