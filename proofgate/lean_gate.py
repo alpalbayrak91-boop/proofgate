@@ -135,7 +135,7 @@ _G30_KERNEL_ESCAPE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("PG-G30-KERNEL-SORRY", re.compile(r"\b(?:sorry|admit)\b")),
     ("PG-G30-KERNEL-AXIOM", re.compile(r"(?m)^\s*axiom\b")),
     ("PG-G30-KERNEL-TRUST", re.compile(r"\b(?:native_decide|bv_decide|debug\.skipKernelTC|Lean\.trustCompiler|lcProof)\b")),
-    ("PG-G30-KERNEL-EXTERN", re.compile(r"@\[\s*(?:extern|implemented_by)\b")),
+    ("PG-G30-KERNEL-EXTERN", re.compile(r"@\[[\s\S]*?\b(?:extern|implemented_by)\b")),
     ("PG-G30-KERNEL-UNSAFE", re.compile(r"(?m)^\s*(?:unsafe|implemented_by)\b")),
 )
 
@@ -2312,6 +2312,107 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
     }
 
 
+
+_UNSAFE_LEAN_ATTR_HEADS = frozenset({"extern", "implemented_by", "csimp"})
+_METAPROG_LEAN_ATTR_HEADS = frozenset({
+    "command_elab",
+    "builtin_command_elab",
+    "term_elab",
+    "builtin_term_elab",
+    "tactic",
+    "builtin_tactic",
+    "macro",
+    "builtin_macro",
+    "init",
+    "builtin_init",
+})
+_ATTR_SCOPE_PREFIX_RE = re.compile(r"^(?:(?:local|scoped|global)\s+)+")
+_ATTR_HEAD_IDENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_'.]*)")
+_STANDALONE_ATTR_CMD_RE = re.compile(r"(?<![.\w'])attribute\s*\[")
+
+
+def iter_lean_attribute_entries(code_only: str) -> List[Tuple[str, int, int]]:
+    """Yield (normalized_attr_head, span_start, span_end) for top-level entries in @[...] and attribute [...].
+
+    Handles compound attributes (@[inline, command_elab foo]), multi-line blocks,
+    nested brackets (@[simp [a, b], command_elab foo]), scope prefixes (local/scoped/global),
+    and French guillemets («command_elab»). Expects comment/string-stripped code_only.
+    """
+    entries: List[Tuple[str, int, int]] = []
+    n = len(code_only)
+    block_starts: List[Tuple[int, int]] = []  # (block_start, open_bracket_idx)
+    i = 0
+    while i < n:
+        if code_only[i] == "@" and i + 1 < n and code_only[i + 1] == "[":
+            block_starts.append((i, i + 1))
+            i += 2
+            continue
+        i += 1
+    for m in _STANDALONE_ATTR_CMD_RE.finditer(code_only):
+        block_starts.append((m.start(), m.end() - 1))
+    block_starts.sort(key=lambda x: x[1])
+
+    seen_brackets = set()
+    for blk_start, open_idx in block_starts:
+        if open_idx in seen_brackets:
+            continue
+        seen_brackets.add(open_idx)
+        depth = 0
+        j = open_idx
+        close_idx = -1
+        while j < n:
+            ch = code_only[j]
+            if ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth == 0:
+                    close_idx = j
+                    break
+            j += 1
+        if close_idx < 0:
+            continue
+        inner_start = open_idx + 1
+        inner = code_only[inner_start:close_idx]
+        # Split inner by top-level commas (depth 0 across [], (), {})
+        seg_start = 0
+        d_sq = d_par = d_cur = 0
+        segments: List[Tuple[int, int]] = []
+        for k, ch in enumerate(inner):
+            if ch == "[":
+                d_sq += 1
+            elif ch == "]" and d_sq > 0:
+                d_sq -= 1
+            elif ch == "(":
+                d_par += 1
+            elif ch == ")" and d_par > 0:
+                d_par -= 1
+            elif ch == "{":
+                d_cur += 1
+            elif ch == "}" and d_cur > 0:
+                d_cur -= 1
+            elif ch == "," and d_sq == 0 and d_par == 0 and d_cur == 0:
+                segments.append((seg_start, k))
+                seg_start = k + 1
+        segments.append((seg_start, len(inner)))
+        for s0, s1 in segments:
+            raw = inner[s0:s1]
+            lead = len(raw) - len(raw.lstrip())
+            trimmed = raw.strip()
+            if not trimmed or trimmed.startswith("-"):
+                continue
+            unwrapped = _unwrap_guillemets(trimmed)
+            unwrapped = _ATTR_SCOPE_PREFIX_RE.sub("", unwrapped).lstrip()
+            m_head = _ATTR_HEAD_IDENT_RE.match(unwrapped)
+            if not m_head:
+                continue
+            head_full = m_head.group(1)
+            head_leaf = head_full.rsplit(".", 1)[-1]
+            abs_start = inner_start + s0 + lead
+            abs_end = inner_start + s1
+            entries.append((head_leaf, abs_start, abs_end))
+    return entries
+
 def check_lean_source(
     lean_source: str,
     *,
@@ -2492,6 +2593,17 @@ def check_lean_source(
     if m_lc:
         _add_span("REJECT_UNSAFE_LEAN_ATTRIBUTE", f"Type-checker bypass or unsafe primitive detected: {m_lc.group(0)}", m_lc.start(), m_lc.end())
 
+    attr_entries = iter_lean_attribute_entries(code_only)
+    for attr_head, attr_s, attr_e in attr_entries:
+        if attr_head in _UNSAFE_LEAN_ATTR_HEADS:
+            _add_span(
+                "REJECT_UNSAFE_LEAN_ATTRIBUTE",
+                f"Unsafe Lean attribute detected in attribute block: {attr_head}",
+                attr_s,
+                attr_e,
+            )
+            break
+
     if strict:
         m_meta_exp = re.search(
             r"(?<![.\w'])(?:elab|elab_rules|macro|macro_rules|syntax|addAndCompile|modifyEnv|setEnv|addConstAsync)(?![\w'])",
@@ -2504,6 +2616,16 @@ def check_lean_source(
                 m_meta_exp.start(),
                 m_meta_exp.end(),
             )
+        else:
+            for attr_head, attr_s, attr_e in attr_entries:
+                if attr_head in _METAPROG_LEAN_ATTR_HEADS:
+                    _add_span(
+                        "REJECT_METAPROG_KERNEL_EXPANSION",
+                        f"Metaprogramming elaborator/macro attribute detected in attribute block: {attr_head}",
+                        attr_s,
+                        attr_e,
+                    )
+                    break
 
     m_admit = re.search(r"(?<![\w'])admit(?![\w'])", code_only)
     if m_admit:

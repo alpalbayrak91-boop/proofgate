@@ -66,7 +66,9 @@ try:
         _unwrap_guillemets,
         audit_lean_cli_flags,
         audit_lean_declaration_g30,
-        check_lean_source,
+        _METAPROG_LEAN_ATTR_HEADS,
+    check_lean_source,
+    iter_lean_attribute_entries,
         lattice_join,
         lex_lean_source,
     )
@@ -868,6 +870,12 @@ def check_lean_source_v3(
                 d_flags["D5_metaprog_escape"] = True
                 ln_mp = unwrapped_code[: m_mp.start()].count("\n") + 1
                 _add("REJECT_METAPROG_ESCAPE_SURFACE", f"Metaprogramming escape surface ({tag}): {m_mp.group(0).strip()}", ln_mp)
+        for attr_head, attr_s, _attr_e in iter_lean_attribute_entries(code_only):
+            if attr_head in _METAPROG_LEAN_ATTR_HEADS:
+                d_flags["D5_metaprog_escape"] = True
+                ln_attr = code_only[:attr_s].count("\n") + 1
+                _add("REJECT_METAPROG_ESCAPE_SURFACE", f"Metaprogramming elaborator/macro attribute detected: {attr_head}", ln_attr)
+                break
 
     r_scores = (
         0 if (d_flags["D1_multiline_decl"] and violations) else 100,
