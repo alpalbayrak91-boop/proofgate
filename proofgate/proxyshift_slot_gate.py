@@ -17,6 +17,7 @@ Zero external dependencies (pure Python 3 standard library). Zero chr(36) curren
 """
 
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import argparse
 import hashlib
@@ -663,7 +664,7 @@ def export_proxyshift_slot_sarif_v210(
             "message": {"text": str(f.get("message", "ProxyShift-SLOT violation")).replace(chr(36), "USD_")},
             "locations": [{
                 "physicalLocation": {
-                    "artifactLocation": {"uri": uri},
+                    "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(uri)},
                     "region": {
                         "startLine": int(f.get("line", 1)),
                         "startColumn": int(f.get("column", 1)),

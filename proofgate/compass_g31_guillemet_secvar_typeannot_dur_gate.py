@@ -16,6 +16,7 @@ Closes all 8 G31 Red-Team spec-gaming, bypass, and soundness vulnerabilities:
 """
 
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 import builtins
@@ -112,7 +113,7 @@ class Gate32Report:
                 'message': {'text': f'[{f.decl_name}] {f.detail}'},
                 'locations': [{
                     'physicalLocation': {
-                        'artifactLocation': {'uri': uri},
+                        'artifactLocation': {'uri': normalize_sarif_artifact_uri_v2(uri)},
                         'region': {'startLine': max(1, f.line_no)},
                     }
                 }],

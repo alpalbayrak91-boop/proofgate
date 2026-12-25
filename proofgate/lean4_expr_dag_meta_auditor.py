@@ -16,6 +16,7 @@ Zero third-party dependencies; zero ASCII-36 characters.
 """
 
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import argparse
 from dataclasses import dataclass, replace
@@ -1862,7 +1863,7 @@ def export_audit_reports_sarif(reports: Sequence[AuditReport], policy: AuditorPo
                 "message": {"text": msg},
                 "locations": [{
                     "physicalLocation": {
-                        "artifactLocation": {"uri": f"corpus/{rep.case_id}.lean"},
+                        "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(f"corpus/{rep.case_id}.lean")},
                         "region": {"startLine": 1},
                     }
                 }],

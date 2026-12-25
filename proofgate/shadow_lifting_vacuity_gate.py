@@ -15,6 +15,7 @@ Pure stdlib, python3 -O safe, emits SARIF 2.1.0 and
 RFC 8785 JCS-compatible canonical JSON.
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -849,7 +850,7 @@ def to_sarif(scan_result: Dict[str, object]) -> Dict[str, object]:
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": filename},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(filename)},
                             "region": {"startLine": f["line"]},
                         }
                     }

@@ -6,6 +6,7 @@ into a zero-dependency Python AST static verifier, runtime provenance envelope g
 and OASIS SARIF v2.1.0 emitter (zero ASCII-36 characters, KURAL-3 compliant).
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 import dataclasses
@@ -182,7 +183,7 @@ def export_g98_sarif_v210(findings: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             "message": {"text": str(item.get("message", "")).replace(chr(36), "USD")},
             "locations": [{
                 "physicalLocation": {
-                    "artifactLocation": {"uri": str(item.get("file", "unknown.py"))},
+                    "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(str(item.get("file", "unknown.py")))},
                     "region": {"startLine": int(item.get("line", 1))},
                 }
             }],

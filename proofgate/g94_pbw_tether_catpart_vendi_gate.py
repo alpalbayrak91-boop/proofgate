@@ -15,6 +15,7 @@ Zero external dependencies (Python stdlib only). Zero ASCII 36 characters.
 """
 
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 import hashlib
@@ -763,7 +764,7 @@ def export_sarif_210(audit_results: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
                     "locations": [
                         {
                             "physicalLocation": {
-                                "artifactLocation": {"uri": f"{cid}.py"},
+                                "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(f"{cid}.py")},
                                 "region": {"startLine": f.line},
                             }
                         }

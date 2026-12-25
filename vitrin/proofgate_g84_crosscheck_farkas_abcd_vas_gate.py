@@ -14,6 +14,7 @@ Grounded in verified November 2026 arXiv literature:
 Zero external dependencies (Python 3.11+ stdlib only). Zero ASCII-36 bytes.
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 import hashlib
@@ -825,7 +826,7 @@ def build_g84_sarif_v210(report: G84AuditReport, artifact_uri: str = "pool://g84
                         "locations": [
                             {
                                 "physicalLocation": {
-                                    "artifactLocation": {"uri": f"{artifact_uri}/{f.sample_id}"}
+                                    "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(f"{artifact_uri}/{f.sample_id}")}
                                 }
                             }
                         ],

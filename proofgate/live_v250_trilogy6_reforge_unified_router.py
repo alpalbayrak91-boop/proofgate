@@ -36,6 +36,7 @@ Package   : SAAT-workerh-202611300035 | Topic: KONU-4-ONCU-ARGE-VITRIN
 Compliance: Pure Python 3.11+ stdlib only (0 external packages), KURAL-3 (0 ASCII-36 bytes, USD only).
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 from fractions import Fraction
@@ -1223,7 +1224,7 @@ def export_sarif_v210_generic(
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": str(f.get("artifact_uri", "audit_bundle.json"))},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(str(f.get("artifact_uri", "audit_bundle.json")))},
                             "region": {
                                 "startLine": int(f.get("line", 1)),
                                 "startColumn": int(f.get("column_utf16", 1)),

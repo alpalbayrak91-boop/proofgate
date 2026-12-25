@@ -36,6 +36,7 @@ Zero external runtime dependencies, 0 chr(36), python3 -O -W error::DeprecationW
 """
 
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 import inspect
@@ -2432,7 +2433,7 @@ def export_sarif_v210_g61(
                         "locations": [
                             {
                                 "physicalLocation": {
-                                    "artifactLocation": {"uri": artifact_uri},
+                                    "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(artifact_uri)},
                                     "region": {"startLine": max(1, f.line_no)},
                                 }
                             }

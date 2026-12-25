@@ -37,6 +37,7 @@ Zero external dependencies (Python 3.10+ stdlib only). No raw currency symbols.
 """
 
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 from dataclasses import dataclass, field
@@ -1334,7 +1335,7 @@ def build_g72_sarif_and_rfc6962_receipt(
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": clean_uri},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(clean_uri)},
                             "region": {"startLine": start_line, "startColumn": 1},
                         }
                     }

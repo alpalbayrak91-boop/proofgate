@@ -25,6 +25,7 @@ Work Item : IS-K4-G85-LIVE-ROUTER-SARIF-01 | Package: SAAT-workerk-202611290905
 Topic     : KONU-4-ONCU-ARGE-VITRIN
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -282,7 +283,7 @@ def export_g85_sarif_v210(audit_res: Mapping[str, Any], *, artifact_uri: str) ->
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": safe_uri},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(safe_uri)},
                             "region": {
                                 "startLine": int(f.get("line", 1)),
                                 "startColumn": int(f.get("column_utf16", 1)),

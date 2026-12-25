@@ -8,6 +8,7 @@ Transitive Extracted-Change Replay Closure, Cycle/Digest Fail-Closed,
 Statement-Pin & Claim-Map Gate + Zero-Global Pure-AST Readiness Gate.
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import hashlib
 import json
@@ -512,7 +513,7 @@ def to_sarif_v210(audit_id: str, findings: list[dict[str, Any]]) -> dict[str, An
             "message": {"text": str(f["message"])},
             "locations": [{
                 "physicalLocation": {
-                    "artifactLocation": {"uri": str(f.get("uri", "lakefile.lean"))},
+                    "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(str(f.get("uri", "lakefile.lean")))},
                     "region": {"startLine": start_line},
                 }
             }],

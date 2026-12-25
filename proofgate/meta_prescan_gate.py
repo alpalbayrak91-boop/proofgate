@@ -14,6 +14,7 @@ Zero external dependencies; zero chr(36) policy compliant (USD only).
 """
 
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import hashlib
 import pathlib
@@ -478,7 +479,7 @@ def export_prescan_sarif(
             "message": {"text": msg},
             "locations": [{
                 "physicalLocation": {
-                    "artifactLocation": {"uri": clean_uri},
+                    "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(clean_uri)},
                     "region": {
                         "startLine": max(1, int(item.get("line", 1))),
                         "startColumn": max(1, int(item.get("col", 1))),

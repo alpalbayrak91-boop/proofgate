@@ -13,6 +13,7 @@ Builds On: BLG-G49FC707, BLG-D4A9869E, BLG-81F11F44, BLG-F9630EBE, BLG-8EDEF30A.
 Currency Rule: USD only, zero ASCII-36 bytes (KURAL-3).
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import hashlib
 import json
@@ -201,7 +202,7 @@ def _load_unified1056_helpers() -> Tuple[Any, Any, Any]:
                     "ruleId": "PG-JUNK-0001",
                     "level": "error",
                     "message": {"text": f"Undischarged junk-value guard on '{decl_name}'"},
-                    "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}, "region": {"startLine": max(1, int(ln))}}}],
+                    "locations": [{"physicalLocation": {"artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(uri)}, "region": {"startLine": max(1, int(ln))}}}],
                 })
         return {
             "version": "2.1.0",

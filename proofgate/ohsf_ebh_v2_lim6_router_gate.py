@@ -25,6 +25,7 @@ Foundation: V15-TUR-20261129044916-D4F2D0 & DEADEND-K4-OHSF-V20-ASYMHT-TIES-UNWE
 Compliance: Pure Python 3.11+ stdlib, 0 external packages, 0 ASCII-36 bytes (USD only, KURAL-3).
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 from dataclasses import dataclass
@@ -1403,7 +1404,7 @@ def export_ohsf_v24_sarif_210(audit_result: Mapping[str, Any], default_uri: str 
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": uri, "uriBaseId": "SRCROOT"},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(uri), "uriBaseId": "SRCROOT"},
                             "region": {"startLine": line_no, "startColumn": col_u16},
                         }
                     }

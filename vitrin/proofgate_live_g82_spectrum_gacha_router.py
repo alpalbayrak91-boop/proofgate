@@ -26,6 +26,7 @@ Work Item : IS-TASK-A53BDF
 Topic     : KONU-4-ONCU-ARGE-VITRIN
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -332,7 +333,7 @@ def export_g82_sarif_v210(
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": f"{safe_uri}/{safe_sid}"},
+                            "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(f"{safe_uri}/{safe_sid}")},
                             "region": {"startLine": 1, "startColumn": 1},
                         }
                     }

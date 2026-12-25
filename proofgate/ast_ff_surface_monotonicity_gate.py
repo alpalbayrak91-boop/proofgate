@@ -12,6 +12,7 @@ Closes the structural blind spots uncovered during EYLEM-623-11301350 and EYLEM-
   - R6: Host-path OPSEC leak guard across merged artifacts.
 """
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import argparse
 import ast
@@ -697,7 +698,7 @@ def build_ffsm_sarif_v210(report: Dict[str, Any], artifact_uri: str = "proofgate
             "message": {"text": json.dumps(v, sort_keys=True, ensure_ascii=True)},
             "locations": [{
                 "physicalLocation": {
-                    "artifactLocation": {"uri": uri},
+                    "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(uri)},
                     "region": {"startLine": max(1, line)},
                 }
             }],

@@ -14,6 +14,7 @@ Zero external dependencies (Python stdlib only), zero warnings under -W error, z
 """
 
 from __future__ import annotations
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
 import ast
 from collections import deque
@@ -775,7 +776,7 @@ def build_sarif_and_receipt(
                 "message": {"text": str(f.get("message", ""))},
                 "locations": [{
                     "physicalLocation": {
-                        "artifactLocation": {"uri": safe_uri}
+                        "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(safe_uri)}
                     }
                 }],
             })
