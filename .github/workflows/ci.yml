@@ -274,6 +274,22 @@ jobs:
           python -W error -m proofgate.cli check-pg34-ci-v2 --self-test --require-toolchain --sarif-out pg34_ci_v2_selftest.sarif.json --format json
           python -W error -m proofgate.cli check-pg34-ci-v2 formal/StatementPin.lean --require-toolchain --format json
 
+      - name: ProofGate v21 AST prescreen + MetaAuditor #assert_no_sorry gate (OT-HAVUZ-2612222327-e41a)
+        env:
+          PROOFGATE_REQUIRE_LEAN_TESTS: "1"
+        run: |
+          ~/.elan/bin/elan default leanprover/lean4:v4.36.0
+          mkdir -p /tmp/pg_meta_auditor_ci
+          ~/.elan/bin/lean --trust=0 -DwarningAsError=true -o /tmp/pg_meta_auditor_ci/MetaAuditor.olean formal/MetaAuditor.lean
+          LEAN_PATH=/tmp/pg_meta_auditor_ci ~/.elan/bin/lean --trust=0 -DwarningAsError=true formal/MetaAuditorCleanSample.lean | tee /tmp/pg_meta_auditor_ci/clean.log
+          grep -q "META_AUDITOR_CLEAN" /tmp/pg_meta_auditor_ci/clean.log
+          if LEAN_PATH=/tmp/pg_meta_auditor_ci ~/.elan/bin/lean --trust=0 tests/fixtures/meta_auditor_sorry_sample.lean > /tmp/pg_meta_auditor_ci/sorry.log 2>&1; then
+            echo "ERROR: sorry fixture unexpectedly passed #assert_no_sorry" >&2
+            exit 1
+          fi
+          grep -q "META_AUDITOR_SORRY_DETECTED" /tmp/pg_meta_auditor_ci/sorry.log
+          python -W error::DeprecationWarning -m unittest tests.test_proofgate_v21_ast_prescreen_and_meta_auditor -v
+
   release-version-parity-gate:
     runs-on: ubuntu-latest
     steps:
