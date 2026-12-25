@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Regression tests for check-preproof --verify-bundle CLI & precheck_v2 OASIS SARIF 2.1.0 parity."""
 
 from __future__ import annotations
