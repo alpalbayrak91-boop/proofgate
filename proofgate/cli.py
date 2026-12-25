@@ -975,7 +975,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
         help="Accept minimal |MUS|>=2 uninhabited-free curried `: False` refutations under G30 MUS audit",
     )
     p_lean.add_argument("--g30-junk-guards", action="store_true", help="Enable G30 junk-value and DBM vacuity guards")
-    p_lean.add_argument("--g30-polarity-junk", action="store_true", help="Enable G30 polarity-aware junk-value, DBM vacuity, and CompGuard guards")
+    p_lean.add_argument("--g30-polarity-junk", dest="g30_polarity_junk", action="store_true", default=True, help="Enable G30 polarity-aware junk-value, DBM vacuity, and CompGuard guards (default: enabled)")
+    p_lean.add_argument("--no-g30-polarity-junk", dest="g30_polarity_junk", action="store_false", help="Disable default G30 polarity-aware junk-value, DBM vacuity, and CompGuard guards")
     p_lean.add_argument("--spec-bridge", action="store_true", help="Enable PG-SPECBRIDGE-01 orphan computational proxy gate (closes B1-B6 bypasses)")
     p_lean.add_argument("--g61-dbm", action="store_true", help="Enable PG-G61 attribute-shadowing, De Bruijn scope, and exact Nat/Int DBM gate")
     p_lean.add_argument("--no-v134-setoption", action="store_true", help="Disable ProofGate v13.4.2 fail-closed set_option CLI-override guard")
@@ -1013,8 +1014,16 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_lean.add_argument("--openssl-bin", type=str, default=None, help="Optional OpenSSL 3.x binary path for Ed25519 signature verification")
     p_lean.add_argument(
         "--scan-imports",
+        dest="scan_imports",
         action="store_true",
-        help="Walk local transitive Lean 4 imports under --project-root (fail-closed against symlink/traversal escapes; precompiled .olean deps are not source-scanned)",
+        default=True,
+        help="Walk local transitive Lean 4 imports under --project-root (default: enabled; fail-closed against symlink/traversal escapes; precompiled .olean deps are not source-scanned)",
+    )
+    p_lean.add_argument(
+        "--no-scan-imports",
+        dest="scan_imports",
+        action="store_false",
+        help="Disable default transitive local Lean 4 import scanning (single-file check only)",
     )
     p_lean.add_argument(
         "--project-root",
@@ -2345,6 +2354,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             check_v134_setoption=not args.no_v134_setoption,
             v134_allow_strictening=not args.disallow_strictening,
             lean_cli_flags=active_cli_flags,
+            auto_implicit_enforced_by_cli=not args.auto_implicit_false,
             strict=args.strict,
         )
         out_payload = res.to_dict()
@@ -2406,6 +2416,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     "check_v134_setoption": not args.no_v134_setoption,
                     "v134_allow_strictening": not args.disallow_strictening,
                     "lean_cli_flags": active_cli_flags,
+                    "auto_implicit_enforced_by_cli": not args.auto_implicit_false,
                     "strict": args.strict,
                 },
             )

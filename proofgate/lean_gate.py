@@ -2261,12 +2261,39 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
                 break
         resolved_prints.add(matched if matched is not None else (".".join(cns + [raw_target]) if cns else raw_target))
 
+    # Transitive #print axioms coverage: in Lean 4, #print axioms on a theorem
+    # transitively reports axioms of all in-file helper theorems/lemmas it references.
+    thm_bodies: Dict[str, str] = {}
+    for i_t, t in enumerate(theorems):
+        b_start = int(t["end_offset"])
+        b_end = int(theorems[i_t + 1]["start_offset"]) if i_t + 1 < len(theorems) else len(code_only)
+        raw_body = code_only[b_start:b_end]
+        clean_body = "\n".join(ln for ln in raw_body.splitlines() if not pa_re.match(ln))
+        thm_bodies[t["fqn"]] = clean_body
+
+    transitively_covered: Set[str] = {t["fqn"] for t in theorems if t["fqn"] in resolved_prints}
+    frontier: List[str] = list(transitively_covered)
+    while frontier:
+        cur_fqn = frontier.pop()
+        cur_body = thm_bodies.get(cur_fqn, "")
+        if not cur_body:
+            continue
+        for cand in theorems:
+            cfqn = cand["fqn"]
+            if cfqn in transitively_covered:
+                continue
+            cshort = cand["short_name"]
+            names_to_check = (cfqn, cshort) if cshort and cshort != cfqn else (cfqn,)
+            if any(re.search(r"(?<![\w'.])" + re.escape(nm) + r"(?![\w'])", cur_body) for nm in names_to_check):
+                transitively_covered.add(cfqn)
+                frontier.append(cfqn)
+
     pub_thms = [t for t in theorems if not t["is_private"]]
-    printed_pub = [t for t in pub_thms if t["fqn"] in resolved_prints]
+    printed_pub = [t for t in pub_thms if t["fqn"] in transitively_covered]
     if pub_thms:
         cov_bps = (10_000 * len(printed_pub)) // len(pub_thms)
     elif theorems:
-        cov_bps = (10_000 * sum(1 for t in theorems if t["fqn"] in resolved_prints)) // len(theorems)
+        cov_bps = (10_000 * sum(1 for t in theorems if t["fqn"] in transitively_covered)) // len(theorems)
     else:
         cov_bps = 10_000
 
@@ -2276,6 +2303,7 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
         "duplicate_fqns": sorted(set(duplicate_fqns)),
         "printed_pub_count": len(printed_pub),
         "resolved_prints": resolved_prints,
+        "transitively_covered_prints": transitively_covered,
         "has_any_print_axioms": bool(print_calls),
         "cov_bps": cov_bps,
         "unterminated_attr": attr_depth > 0,
@@ -2303,6 +2331,7 @@ def check_lean_source(
     check_v134_setoption: bool = False,
     v134_allow_strictening: bool = True,
     lean_cli_flags: Sequence[str] = HARDENED_LEAN_CLI_FLAGS,
+    auto_implicit_enforced_by_cli: bool = False,
     strict: bool = False,
 ) -> LeanGateResult:
     """Audit Lean 4 source for proof loopholes, kernel bypasses, PG-34 v4 native-eval, option overrides, trivial padding, vacuity, optional G30 junk-value guards, optional G78 rounding-contract rules, and optional v13.4 set_option guard."""
@@ -2498,7 +2527,10 @@ def check_lean_source(
     unwrapped_code = _unwrap_guillemets(code_only)
     has_auto_implicit_false = bool(re.search(r"(?m)^\s*set_option\s+autoImplicit\s*\(?\s*false\s*\)?", unwrapped_code))
     has_auto_implicit_true = bool(re.search(r"\bset_option\s+(?:weak\s*\.\s*)?(?:autoImplicit|relaxedAutoImplicit)\s*\(?\s*true\s*\)?", unwrapped_code))
-    if require_auto_implicit_false and (not has_auto_implicit_false or has_auto_implicit_true):
+    cli_auto_implicit_false = bool(auto_implicit_enforced_by_cli) and any(
+        f.strip() == "-DautoImplicit=false" for f in resolved_cli_flags
+    )
+    if require_auto_implicit_false and (not (has_auto_implicit_false or cli_auto_implicit_false) or has_auto_implicit_true):
         _add_span("REJECT_MISSING_AUTO_IMPLICIT_FALSE", "Missing 'set_option autoImplicit false' or autoImplicit re-enabled")
 
     struct = _analyze_structure(code_only)
@@ -2525,7 +2557,7 @@ def check_lean_source(
         if require_print_axioms and not struct["has_any_print_axioms"]:
             _add_span("REJECT_MISSING_PRINT_AXIOMS", "Public theorems present without any #print axioms command")
         if require_all_print_axioms and cov_bps < 10_000:
-            missing_names = [t["fqn"] for t in struct["public_theorems"] if t["fqn"] not in struct["resolved_prints"]]
+            missing_names = [t["fqn"] for t in struct["public_theorems"] if t["fqn"] not in struct["transitively_covered_prints"]]
             _add_span(
                 "REJECT_LOW_PRINT_AXIOMS_COVERAGE",
                 f"#print axioms coverage is {cov_bps} bps (< 10000); missing: {missing_names}",
