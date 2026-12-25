@@ -68,7 +68,7 @@ def verify_release_dist_trio(dist_dir: Path, version: str) -> dict[str, object]:
 class TestReleaseDistTrioContract(unittest.TestCase):
     def test_01_live_build_produces_valid_wheel_sdist_and_sums_trio(self) -> None:
         version = proofgate.__version__
-        has_setuptools = importlib.util.find_spec("setuptools.build_meta") is not None
+        has_setuptools = importlib.util.find_spec("setuptools") is not None and importlib.util.find_spec("setuptools.build_meta") is not None
         has_build = importlib.util.find_spec("build") is not None
         if not has_setuptools and not has_build:
             self.skipTest("Neither setuptools.build_meta nor build is installed in this Python runtime")
