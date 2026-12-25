@@ -300,11 +300,8 @@ def _emit_gate_output(
     do_strip = bool(zero_chr36 or strip_chr36)
     if fmt == "sarif" or sarif_out is not None:
         findings = findings_from_gate_result(result_dict, artifact_uri=artifact_uri, source=source, source_by_uri=source_by_uri)
-        sarif_doc = export_sarif(findings)
-        if do_strip:
-            sarif_doc.pop(chr(36) + "schema", None)
-        sarif_raw = json.dumps(sarif_doc, indent=2, ensure_ascii=False)
-        sarif_txt = _strip_chr36(sarif_raw) if do_strip else sarif_raw
+        sarif_doc = export_sarif(findings, kural3_zero_chr36=do_strip)
+        sarif_txt = json.dumps(sarif_doc, indent=2, ensure_ascii=False)
         if sarif_out is not None:
             sarif_out.parent.mkdir(parents=True, exist_ok=True)
             sarif_out.write_text(sarif_txt + chr(10), encoding="utf-8")
@@ -1868,7 +1865,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--snapshot-label", type=str, default=None, help="Optional label identifying the local OEIS snapshot in receipts")
     p_pre.add_argument("--strict-unverifiable", action="store_true", help="Promote UNVERIFIABLE_LOCAL_DATA to SARIF error and exit code 2")
     p_pre.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Write GitHub Code Scanning compatible SARIF v2.1.0 via ProofGate bridge")
-    p_pre.add_argument("--kural3-zero-chr36", action="store_true", help="Emit KURAL-3 zero-chr36 SARIF (sarif_schema_uri instead of chr(36)+schema)")
+    p_pre.add_argument("--kural3-zero-chr36", action="store_true", help="Emit KURAL-3 zero-chr36 OASIS SARIF 2.1.0 (omit optional schema key and sanitize chr(36))")
     p_pre.add_argument("--verify-bundle", type=pathlib.Path, default=None, help="Path to a Pre-Proof v2.1 receipt bundle JSON file to replay-verify (O_NOFOLLOW, <=10 MiB, strict JSON; optional --oeis-snapshot)")
 
     p_orbit = sub.add_parser(

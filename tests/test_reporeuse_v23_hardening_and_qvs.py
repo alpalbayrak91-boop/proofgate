@@ -128,7 +128,9 @@ class TestRepoReuseV23HardeningAndQVS(unittest.TestCase):
             ),
             kural3_zero_chr36=True,
         )
-        self.assertIn("sarif_schema_uri", k3_doc)
+        self.assertNotIn("sarif_schema_uri", k3_doc)
+        self.assertNotIn(chr(36) + "schema", k3_doc)
+        self.assertEqual(k3_doc.get("version"), "2.1.0")
         self.assertNotIn(chr(36), json.dumps(k3_doc))
 
     def test_qvs_alpha_quality_weighted_vendi_cli_and_api(self) -> None:
