@@ -60,6 +60,21 @@ pip install "proofgate[mcp] @ git+https://github.com/alpalbayrak91-boop/proofgat
 > **ProofGate is not on PyPI.** The `proofgate` package published there is an unrelated project, so a plain
 > `pip install proofgate` installs someone else's code.
 
+### GitHub Actions CI (Zero-Install Lean 4 Transitive Import Gate + SARIF)
+
+Drop ProofGate into any Lean 4 repository without installing Lean or Python dependencies on the runner:
+
+```yaml
+- uses: alpalbayrak91-boop/proofgate@main
+  with:
+    mode: check-lean
+    target: Solution.lean
+    scan_imports: "true"
+    no_print_axioms: "true"
+    format: sarif
+    sarif_out: proofgate.sarif
+```
+
 ---
 
 ## 5-Repository Verifiable Agent Stack Quickstart (For Grant & Technical Reviewers)
