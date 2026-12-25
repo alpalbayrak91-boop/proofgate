@@ -476,6 +476,13 @@ def verify_orbit_exhaustion_receipt(
         }
 
     status = receipt.get("status")
+    valid_group_order_expected = (
+        not isinstance(group_order_expected, bool)
+        and isinstance(group_order_expected, int)
+        and group_order_expected >= 1
+    )
+    if not valid_group_order_expected:
+        errors.append(f"INVALID_GROUP_ORDER_EXPECTED:{group_order_expected}")
     group_order = ds.get("group_order")
     if not isinstance(group_order, int) or isinstance(group_order, bool) or group_order != group_order_expected:
         errors.append(f"GROUP_ORDER_MISMATCH:declared={group_order},actual={group_order_expected}")
@@ -518,6 +525,17 @@ def verify_orbit_exhaustion_receipt(
         canon, stab = canonical_and_stab_fn(mask)
         if canon != mask:
             noncanonical_count += 1
+        if (
+            isinstance(stab, bool)
+            or not isinstance(stab, int)
+            or stab < 1
+            or not valid_group_order_expected
+            or (group_order_expected % stab) != 0
+        ):
+            errors.append(
+                f"LAGRANGE_STABILIZER_VIOLATION:mask={mask},group_order={group_order_expected},stab={stab}"
+            )
+            continue
         if canon in seen_reps:
             duplicate_count += 1
         else:
