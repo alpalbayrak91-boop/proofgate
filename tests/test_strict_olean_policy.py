@@ -111,7 +111,7 @@ class TestStrictOleanPolicyV21Unit(unittest.TestCase):
             StrictOleanAuditPolicyV2(trusted_olean_roots=("/bad\npath",))
 
     def test_08_policy_hierarchy_and_runner_determinism(self) -> None:
-        self.assertEqual(POLICY_VERSION, "2.4.0-k1k15-hardened")
+        self.assertEqual(POLICY_VERSION, "2.5.0-v165-bm289-hardened")
         p_cf = StrictOleanAuditPolicyV2.choice_free()
         self.assertEqual(StrictOleanAuditPolicyV2.zero_axiom().allowed_axioms, ZERO_AXIOMS)
         self.assertEqual(StrictOleanAuditPolicyV2.standard().allowed_axioms, ALLOWED_STANDARD_AXIOMS)
@@ -163,12 +163,13 @@ class TestStrictOleanPolicyV21Unit(unittest.TestCase):
 
         class _FakeProc:
             returncode = 0
-            stdout = "PG_POLICY_OK|2\n"
+            stdout = "PG_POLICY_NONCE_START|0123456789abcdef0123456789abcdef\nPG_POLICY_OK|2|0123456789abcdef0123456789abcdef\nPG_POLICY_NONCE_END|0123456789abcdef0123456789abcdef\n"
             stderr = ""
 
         with tempfile.TemporaryDirectory() as td:
             proj = pathlib.Path(td)
             with patch("proofgate.strict_olean_policy._discover_lean_binary", return_value="/usr/bin/lean"), \
+                 patch("proofgate.strict_olean_policy.secrets.token_hex", return_value="0123456789abcdef0123456789abcdef"), \
                  patch("proofgate.strict_olean_policy._run_subprocess_with_deadline", return_value=(_FakeProc(), False)):
                 res_unsealed = audit_and_seal_olean_project(
                     proj,

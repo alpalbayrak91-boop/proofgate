@@ -39,9 +39,18 @@ def _write_fake_lean(td: pathlib.Path, modules: list[str], *, sleep_sec: float =
         "    elif sleep_stage == 'policy_audit' and '-o' not in args:\n"
         "        time.sleep(sleep_sec)\n"
         "if '-o' not in args:\n"
+        "    import pathlib as _pl, re as _re\n"
+        "    _nonce = ''\n"
+        "    for _a in args:\n"
+        "        if _a.endswith('PgRunner.lean') and _pl.Path(_a).is_file():\n"
+        "            _toks = _pl.Path(_a).read_text(encoding='utf-8').strip().split()\n"
+        "            if _toks and _toks[-1].startswith(chr(34)) and _toks[-1].endswith(chr(34)):\n"
+        "                _nonce = _toks[-1].strip(chr(34))\n"
+        "    if _nonce: print('PG_POLICY_NONCE_START|' + _nonce)\n"
         + mod_lines
         + "\n"
-        f"    print('PG_POLICY_OK|{len(modules)}')\n"
+        f"    print('PG_POLICY_OK|{len(modules)}|' + _nonce if _nonce else 'PG_POLICY_OK|{len(modules)}')\n"
+        "    if _nonce: print('PG_POLICY_NONCE_END|' + _nonce)\n"
         "sys.exit(0)\n"
     )
     return _make_exec(td / f"fake_lean_{sleep_stage or 'ok'}.py", src)

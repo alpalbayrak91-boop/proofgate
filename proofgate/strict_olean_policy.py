@@ -31,6 +31,8 @@ from dataclasses import asdict, dataclass, field
 import re
 import os
 import pathlib
+import hashlib
+import secrets
 import shutil
 import subprocess
 import time
@@ -39,7 +41,7 @@ import math
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
-POLICY_VERSION: str = "2.4.0-k1k15-hardened"
+POLICY_VERSION: str = "2.5.0-v165-bm289-hardened"
 
 ALLOWED_STANDARD_AXIOMS: frozenset[str] = frozenset({
     "propext",
@@ -74,6 +76,7 @@ _NATIVE_DECIDE_MARKERS: Tuple[str, ...] = (
 )
 
 _LEAN_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*")
+_NONCE_RE = re.compile(r"[A-Za-z0-9_-]{16,128}")
 
 _ALLOWED_PERCENT_ESCAPES: Dict[str, str] = {
     "25": "%",
@@ -235,7 +238,8 @@ def pgAuditModuleWithPolicyV2
     (trustedPrefixes : List Name := [`Init, `Std, `Lean, `Batteries, `Mathlib])
     (rejectTransitiveAxioms : Bool := true)
     (verifyTrustedOrigin : Bool := true)
-    (trustedOleanRoots : List String := []) : IO Unit := do
+    (trustedOleanRoots : List String := [])
+    (auditNonce : String := "") : IO Unit := do
   let sysroot <- findSysroot
   let sysrootRealOpt <- pgResolveRealPathStr (toString sysroot)
   let sysrootStr := sysrootRealOpt.getD (toString sysroot)
@@ -244,7 +248,10 @@ def pgAuditModuleWithPolicyV2
     if let some rr <- pgResolveRealPathStr r then
       resolvedExtraRoots := resolvedExtraRoots ++ [rr]
   initSearchPath sysroot
-  let env <- importModules #[{ module := modName }] {}
+  if auditNonce != "" then
+    IO.println s!"PG_POLICY_NONCE_START|{pgEscapeField auditNonce}"
+  let envRaw <- importModules #[{ module := modName }] {} 0 (loadExts := false)
+  let env := envRaw.setExporting false
   let some modIdx := env.getModuleIdx? modName
     | throw <| IO.userError s!"PG_POLICY_ERR|MODULE_NOT_FOUND|{pgEscapeField (toString modName)}"
   let modData := env.header.moduleData[modIdx.toNat]!
@@ -324,7 +331,12 @@ def pgAuditModuleWithPolicyV2
         if attrBad then
           bad := true
   if !bad then
-    IO.println s!"PG_POLICY_OK|{scanned}"
+    if auditNonce != "" then
+      IO.println s!"PG_POLICY_OK|{scanned}|{pgEscapeField auditNonce}"
+    else
+      IO.println s!"PG_POLICY_OK|{scanned}"
+  if auditNonce != "" then
+    IO.println s!"PG_POLICY_NONCE_END|{pgEscapeField auditNonce}"
 """
 
 
@@ -332,6 +344,13 @@ def _validate_lean_name(name: str, *, label: str) -> str:
     cleaned = name.strip()
     if not cleaned or _LEAN_NAME_RE.fullmatch(cleaned) is None:
         raise ValueError(f"Invalid Lean {label} identifier: {name!r}")
+    return cleaned
+
+
+def _validate_nonce(nonce: str) -> str:
+    cleaned = nonce.strip()
+    if not cleaned or _NONCE_RE.fullmatch(cleaned) is None:
+        raise ValueError(f"Invalid cryptographic audit nonce: {nonce!r}")
     return cleaned
 
 
@@ -412,6 +431,8 @@ class StrictOleanAuditPolicyV2:
     reject_transitive_axioms: bool = True
     verify_trusted_prefix_origin: bool = True
     trusted_olean_roots: Tuple[str, ...] = ()
+    load_exts: bool = False
+    set_exporting_false: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.allowed_axioms, frozenset):
@@ -426,6 +447,10 @@ class StrictOleanAuditPolicyV2:
             _validate_lean_name(pfx, label="trusted_module_prefix")
         validated_roots = tuple(_validate_root_path(r) for r in self.trusted_olean_roots)
         object.__setattr__(self, "trusted_olean_roots", validated_roots)
+        if not isinstance(self.load_exts, bool) or self.load_exts is not False:
+            raise ValueError("StrictOleanAuditPolicyV2 requires load_exts=False (fail-closed V165-BM-289 invariant).")
+        if not isinstance(self.set_exporting_false, bool) or self.set_exporting_false is not True:
+            raise ValueError("StrictOleanAuditPolicyV2 requires set_exporting_false=True (fail-closed V165-BM-289 invariant).")
 
     @classmethod
     def standard(cls) -> "StrictOleanAuditPolicyV2":
@@ -467,6 +492,8 @@ class StrictOleanAuditPolicyV2:
             "reject_transitive_axioms": self.reject_transitive_axioms,
             "verify_trusted_prefix_origin": self.verify_trusted_prefix_origin,
             "trusted_olean_roots": list(self.trusted_olean_roots),
+            "load_exts": self.load_exts,
+            "set_exporting_false": self.set_exporting_false,
         }
 
 
@@ -490,6 +517,8 @@ class StrictOleanAuditParseResultV2:
     errors: Tuple[str, ...]
     malformed_lines: Tuple[str, ...]
     audited_modules: Tuple[str, ...] = ()
+    nonce_verified: Optional[bool] = None
+    nonce_error: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -520,12 +549,14 @@ def build_strict_olean_audit_runner_v2(
     policy: StrictOleanAuditPolicyV2 = DEFAULT_STRICT_POLICY_V2,
     *,
     lib_module_name: str = "PgStrictAuditLibV2",
+    nonce: Optional[str] = None,
 ) -> str:
     safe_mod = _validate_lean_name(mod_name, label="module")
     safe_lib = _validate_lean_name(lib_module_name, label="library module")
     allowed_expr = policy.to_lean_allowed_list()
     trusted_expr = policy.to_lean_trusted_prefixes_list()
     roots_expr = policy.to_lean_trusted_roots_list()
+    nonce_arg = f' "{_validate_nonce(nonce)}"' if nonce is not None else ""
     return (
         f"import {safe_lib}\n"
         f"#eval pgAuditModuleWithPolicyV2 `{safe_mod} {allowed_expr} "
@@ -540,11 +571,15 @@ def build_strict_olean_audit_runner_v2(
         f"{trusted_expr} "
         f"{_lean_bool(policy.reject_transitive_axioms)} "
         f"{_lean_bool(policy.verify_trusted_prefix_origin)} "
-        f"{roots_expr}\n"
+        f"{roots_expr}{nonce_arg}\n"
     )
 
 
-def parse_strict_olean_audit_output_v2(stdout_text: str) -> StrictOleanAuditParseResultV2:
+def parse_strict_olean_audit_output_v2(
+    stdout_text: str,
+    *,
+    expected_nonce: Optional[str] = None,
+) -> StrictOleanAuditParseResultV2:
     saw_ok = False
     ok_count = 0
     checked_count: Optional[int] = None
@@ -552,19 +587,70 @@ def parse_strict_olean_audit_output_v2(stdout_text: str) -> StrictOleanAuditPars
     errors: List[str] = []
     malformed: List[str] = []
     audited_mods: List[str] = []
+    nonce_verified: Optional[bool] = None
+    nonce_error: Optional[str] = None
 
-    for raw_line in (stdout_text or "").splitlines():
-        line = raw_line.strip()
+    lines_to_parse: List[str] = []
+    if expected_nonce is not None:
+        safe_nonce = _validate_nonce(expected_nonce)
+        start_marker = f"PG_POLICY_NONCE_START|{safe_nonce}"
+        end_marker = f"PG_POLICY_NONCE_END|{safe_nonce}"
+        raw_lines = [ln.strip() for ln in (stdout_text or "").splitlines() if ln.strip()]
+        start_indices = [idx for idx, ln in enumerate(raw_lines) if ln == start_marker]
+        end_indices = [idx for idx, ln in enumerate(raw_lines) if ln == end_marker]
+        if len(start_indices) != 1 or len(end_indices) != 1 or start_indices[0] >= end_indices[0]:
+            nonce_verified = False
+            nonce_error = (
+                f"Missing, duplicated, or out-of-order cryptographic nonce frame "
+                f"(starts={len(start_indices)}, ends={len(end_indices)})."
+            )
+            lines_to_parse = raw_lines
+        else:
+            s_idx, e_idx = start_indices[0], end_indices[0]
+            outside = raw_lines[:s_idx] + raw_lines[e_idx + 1:]
+            spoofed_outside = [ln for ln in outside if ln.startswith("PG_POLICY_")]
+            if spoofed_outside:
+                nonce_verified = False
+                nonce_error = (
+                    f"Spoofed PG_POLICY_* protocol output detected outside cryptographic nonce frame: "
+                    f"{spoofed_outside[0][:120]}"
+                )
+            else:
+                nonce_verified = True
+            lines_to_parse = raw_lines[s_idx + 1:e_idx]
+    else:
+        lines_to_parse = [ln.strip() for ln in (stdout_text or "").splitlines() if ln.strip()]
+
+    for line in lines_to_parse:
         if not line:
+            continue
+        if line.startswith("PG_POLICY_NONCE_START|") or line.startswith("PG_POLICY_NONCE_END|"):
+            if expected_nonce is not None:
+                nonce_verified = False
+                nonce_error = f"Unexpected nested or foreign nonce marker inside frame: {line[:120]}"
             continue
         if line.startswith("PG_POLICY_OK|"):
             parts = line.split("|")
-            if len(parts) == 2 and parts[1].isdigit():
-                saw_ok = True
-                ok_count += 1
-                checked_count = int(parts[1])
+            if expected_nonce is not None:
+                if len(parts) == 3 and parts[1].isascii() and parts[1].isdigit() and unescape_protocol_field(parts[2].strip()) == safe_nonce:
+                    saw_ok = True
+                    ok_count += 1
+                    checked_count = int(parts[1])
+                else:
+                    nonce_verified = False
+                    nonce_error = f"PG_POLICY_OK sentinel missing or mismatched cryptographic nonce: {line[:120]}"
+                    malformed.append(line)
             else:
-                malformed.append(line)
+                if len(parts) == 2 and parts[1].isascii() and parts[1].isdigit():
+                    saw_ok = True
+                    ok_count += 1
+                    checked_count = int(parts[1])
+                elif len(parts) == 3 and parts[1].isascii() and parts[1].isdigit() and parts[2].strip():
+                    saw_ok = True
+                    ok_count += 1
+                    checked_count = int(parts[1])
+                else:
+                    malformed.append(line)
             continue
         if line.startswith("PG_POLICY_VIOLATION|"):
             parts = line.split("|")
@@ -622,6 +708,8 @@ def parse_strict_olean_audit_output_v2(stdout_text: str) -> StrictOleanAuditPars
         errors=tuple(errors),
         malformed_lines=tuple(malformed),
         audited_modules=tuple(audited_mods),
+        nonce_verified=nonce_verified,
+        nonce_error=nonce_error,
     )
 
 
@@ -680,8 +768,9 @@ def evaluate_strict_olean_policy_v2(
     returncode: int = 0,
     *,
     policy: StrictOleanAuditPolicyV2 = DEFAULT_STRICT_POLICY_V2,
+    expected_nonce: Optional[str] = None,
 ) -> StrictOleanPolicyDecisionV2:
-    parsed = parse_strict_olean_audit_output_v2(stdout_text)
+    parsed = parse_strict_olean_audit_output_v2(stdout_text, expected_nonce=expected_nonce)
     violation_codes: List[str] = []
     findings: List[Dict[str, Any]] = []
     rejected_axioms: List[str] = []
@@ -737,6 +826,11 @@ def evaluate_strict_olean_policy_v2(
         else:
             _add("REJECT_POLICY_AUDIT_ERROR", f"Unrecognized .olean policy violation kind '{item.kind}' for '{item.decl_name}' (fail-closed).", decl_name=item.decl_name)
 
+    if expected_nonce is not None and parsed.nonce_verified is not True:
+        _add(
+            "REJECT_POLICY_NONCE_MISMATCH",
+            parsed.nonce_error or "Cryptographic audit nonce verification failed (fail-closed).",
+        )
     for err_line in parsed.errors:
         _add("REJECT_POLICY_AUDIT_ERROR", f"Lean .olean policy auditor reported error: {err_line[:300]}")
     for bad_line in parsed.malformed_lines:
@@ -1194,9 +1288,11 @@ def audit_and_seal_olean_project(
         else:
             compiled_oleans = sorted(p for p in proj.rglob("*.olean") if ".lake" not in p.parts)
 
+        audit_nonce = secrets.token_hex(16)
+        audit_nonce_sha256 = hashlib.sha256(audit_nonce.encode("utf-8")).hexdigest()
         runner_lean = lib_dir / "PgRunner.lean"
         runner_lean.write_text(
-            build_strict_olean_audit_runner_v2(target_module, eff_policy),
+            build_strict_olean_audit_runner_v2(target_module, eff_policy, nonce=audit_nonce),
             encoding="utf-8",
         )
         r_run, run_timed_out = _run_subprocess_with_deadline(
@@ -1218,6 +1314,7 @@ def audit_and_seal_olean_project(
             r_run.stderr,
             r_run.returncode,
             policy=eff_policy,
+            expected_nonce=audit_nonce,
         )
         if time.monotonic() >= deadline:
             return _build_timeout_rejection(
@@ -1232,6 +1329,9 @@ def audit_and_seal_olean_project(
     payload = dec.to_dict()
     payload["passed"] = passed
     payload["target_module"] = target_module
+    payload["audit_nonce_sha256"] = audit_nonce_sha256
+    payload["load_exts"] = eff_policy.load_exts
+    payload["set_exporting_false"] = eff_policy.set_exporting_false
     payload["primary_code"] = dec.primary_code
     payload["violations"] = list(dec.violations)
     norm_findings = []
