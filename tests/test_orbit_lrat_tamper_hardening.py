@@ -524,12 +524,16 @@ class TestOrbitGateTrustBoundaryAndConservation(unittest.TestCase):
         self.assertIn("LRAT_USE_AFTER_DELETE_OR_UNKNOWN_CLAUSE", res["reason"])
 
     def test_k8_json_schema_enforces_hex64_pattern_and_exhaustive_zero_open_leaves(self) -> None:
-        import jsonschema
         schema_path = Path(gate.__file__).resolve().parent / "schemas" / "orbit_exhaustion_receipt.v2.2.schema.json"
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        cert_props = schema["properties"]["domain_spec"]["properties"]["completeness_certificate"]["properties"]
+        for sha_field in ("cnf_sha256", "proof_sha256", "lrat_sha256", "upstream_receipt_sha256"):
+            self.assertEqual(cert_props[sha_field].get("pattern"), "^[0-9a-f]{64}")
+        ds_then = schema["properties"]["domain_spec"]["allOf"][0]["then"]["properties"]["completeness_certificate"]["properties"]
+        self.assertEqual(ds_then["bnb_only_leaves"]["maximum"], 0)
+        self.assertEqual(ds_then["remaining_open_leaves"]["maximum"], 0)
         bad_hex = _make_c4_receipt(upstream_sha="Z" * 64)
-        with self.assertRaises(jsonschema.ValidationError):
-            jsonschema.validate(bad_hex, schema)
+        self.assertIn("INVALID_UPSTREAM_RECEIPT_SHA256", gate.validate_receipt_schema(bad_hex))
         bad_open = _make_c4_receipt(
             coverage_mode="exhaustive",
             certificate_scope="exhaustive_missing_orbit",
@@ -538,8 +542,16 @@ class TestOrbitGateTrustBoundaryAndConservation(unittest.TestCase):
             remaining_open_leaves=5,
             total_canonical_leaves=7,
         )
-        with self.assertRaises(jsonschema.ValidationError):
-            jsonschema.validate(bad_open, schema)
+        self.assertTrue(any("OPEN_LEAVES_REMAIN_FOR_EXHAUSTIVE" in e for e in gate.validate_receipt_schema(bad_open)))
+        try:
+            import jsonschema
+        except ImportError:
+            jsonschema = None
+        if jsonschema is not None:
+            with self.assertRaises(jsonschema.ValidationError):
+                jsonschema.validate(bad_hex, schema)
+            with self.assertRaises(jsonschema.ValidationError):
+                jsonschema.validate(bad_open, schema)
 
 
 
