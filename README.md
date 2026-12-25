@@ -40,10 +40,10 @@ Four independent projects currently share the `ProofGate` name; this repository 
 
 | Project | Domain & Technical Scope | Distribution |
 |---|---|---|
-| **AlpLab `ProofGate` (this repository, `alpalbayrak91-boop/proofgate`)** | Deterministic, zero-dependency Python 3.10+ Lean 4 source/execution policy (`check-lean --scan-imports`, `check-olean-policy` with `Lean.collectAxioms` `T0` + `isUnsafe`/`implemented_by`/`extern`, `PG-OLEAN-001..003` SARIF v2.1.0), finite-orbit certification (`check-orbit`), AST/trajectory gates, and RFC 8785 JCS / RFC 6962 Merkle receipts | `git+https://github.com/alpalbayrak91-boop/proofgate@v2.13.2` (planned standalone Lean-only PyPI split: `proofgate-lean` / `lean-proofgate`) |
+| **`ProofGate` (this repository, `alpalbayrak91-boop/proofgate`)** | Deterministic, zero-dependency Python 3.10+ Lean 4 source/execution policy (`check-lean --scan-imports`, `check-olean-policy` with `Lean.collectAxioms` `T0` + `isUnsafe`/`implemented_by`/`extern`, `PG-OLEAN-001..003` SARIF v2.1.0), finite-orbit certification (`check-orbit`), AST/trajectory gates, and RFC 8785 JCS / RFC 6962 Merkle receipts | `git+https://github.com/alpalbayrak91-boop/proofgate@v2.13.2` (planned standalone Lean-only PyPI split: `proofgate-lean` / `lean-proofgate`) |
 | **Yang et al., *ProofGate* (ICML 2026 AI4Math Workshop, OpenReview `uMTF54muYL`, `edisonly1/proofgate`)** | Lean 4 corpus auditing (`audit-corpus`) combining `#print axioms` (`Lean.ofReduceBool`/`Lean.trustCompiler`), tactic linter, negation probe, and SBERT semantic alignment (`Faithful-Pass`) | GitHub (`pip install -e .`) |
-| **`proofgate` on PyPI (`proofgate.xyz`, `ProofGate/proofgate-python`)** | Unrelated domain: blockchain transaction guardrails for AI agent wallets (`from proofgate import ProofGate`) | PyPI (`pip install proofgate`) |
-| **`proofgate-runtime` on PyPI (`gamAI`)** | Unrelated domain: general AI agent claim verification and Ed25519 receipt runtime (not Lean 4) | PyPI (`pip install proofgate-runtime`) |
+| **`proofgate` on PyPI (`proofgate.xyz`, `ProofGate/proofgate-python`)** | Unrelated domain: blockchain transaction guardrails for AI agent wallets (`from proofgate import ProofGate`) | PyPI package `proofgate` (unrelated blockchain package — do not install for Lean 4) |
+| **`proofgate-runtime` on PyPI (`gamAI`)** | Unrelated domain: general AI agent claim verification and Ed25519 receipt runtime (not Lean 4) | PyPI package `proofgate-runtime` (unrelated agent runtime) |
 
 ---
 
