@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """
 Regression & Acceptance Suite for ProofGate MustPos Polarity-Aware Guard Calculus
 and Kleene-3 Three-Way Decision Policy (CLEAN_GUARDED / UNDEF_DIV0_WARNING / BUG_DIVERGENT).
