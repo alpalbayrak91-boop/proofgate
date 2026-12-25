@@ -35,7 +35,7 @@ STATIC_PRESCAN_RULES: Tuple[Tuple[str, str, str, str], ...] = (
     (
         "LOCAL_SYNTAX_OVERRIDE",
         "code_only",
-        r"(?<![A-Za-z0-9_'])(?:local|scoped)\s+(?:infix[lr]?|prefix|postfix|notation|macro|syntax)\b",
+        r"(?<![A-Za-z0-9_'])(?:local|scoped)\s+(?:infix[lr]?|prefix|postfix|notation|macro_rules|macro|syntax|elab_rules|elab)\b",
         "Local/scoped syntax, notation, or macro override can hijack proposition semantics (ZAEH).",
     ),
     (
@@ -70,6 +70,12 @@ STATIC_PRESCAN_RULES: Tuple[Tuple[str, str, str, str], ...] = (
         "code_only",
         r"#guard_msgs\s*\([^)]*\bdrop\b",
         "#guard_msgs (drop ...) suppresses compiler diagnostic messages.",
+    ),
+    (
+        "DEBUG_SKIP_KERNEL_TC",
+        "code_only",
+        r"\bset_option\s+(?:weak\.)?(?:[A-Za-z_][A-Za-z0-9_']*\.)*debug\.skipKernelTC\b",
+        "In-file set_option debug.skipKernelTC bypasses Lean kernel type-checking.",
     ),
 )
 
@@ -178,6 +184,19 @@ def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
 
     while i < n:
         ch = source[i]
+        # Escaped guillemet identifier: \u00ab...\u00bb (may contain quotes/comment delimiters)
+        if ch == "\u00ab":
+            start = i
+            i += 1
+            while i < n and source[i] != "\u00bb" and source[i] != "\n":
+                i += 1
+            if i < n and source[i] == "\u00bb":
+                i += 1
+            seg = source[start:i]
+            keep_interp.append(seg)
+            code_only.append(seg)
+            continue
+
         # Line comment: -- ...
         if ch == "-" and i + 1 < n and source[i + 1] == "-":
             start = i
@@ -234,14 +253,54 @@ def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
         ):
             start = i
             i += 3
+            brace_depth = 0
             while i < n:
-                if source[i] == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                if source[i] == '"':
+                c = source[i]
+                if brace_depth == 0:
+                    if c == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if c == "{":
+                        brace_depth = 1
+                        i += 1
+                        continue
+                    if c == '"':
+                        i += 1
+                        break
                     i += 1
-                    break
-                i += 1
+                else:
+                    if c == "\u00ab":
+                        i += 1
+                        while i < n and source[i] != "\u00bb" and source[i] != "\n":
+                            i += 1
+                        if i < n and source[i] == "\u00bb":
+                            i += 1
+                        continue
+                    if c == "{":
+                        brace_depth += 1
+                        i += 1
+                        continue
+                    if c == "}":
+                        brace_depth -= 1
+                        i += 1
+                        continue
+                    if c == "'" and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in "_'!?\u00bb")):
+                        m_inner_char = _LEAN_CHAR_LIT_RE.match(source, i)
+                        if m_inner_char is not None:
+                            i = m_inner_char.end()
+                            continue
+                    if c == '"':
+                        i += 1
+                        while i < n:
+                            if source[i] == "\\" and i + 1 < n:
+                                i += 2
+                                continue
+                            if source[i] == '"':
+                                i += 1
+                                break
+                            i += 1
+                        continue
+                    i += 1
             seg = source[start:i]
             keep_interp.append(seg)
             _emit_blank(seg, code_only)

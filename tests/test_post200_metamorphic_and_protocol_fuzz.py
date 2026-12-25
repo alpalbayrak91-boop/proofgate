@@ -267,6 +267,60 @@ class TestStaticPrescanMetamorphicFuzz(unittest.TestCase):
             self._assert_invariants(src, res)
 
 
+    def test_09_guillemet_prime_before_char_dquote_does_not_eclipse(self) -> None:
+        src = "def \u00abx\u00bb' '\"'\nset_option warn.sorry false\n"
+        res = static_prescan_lean_source(src, mode="reject", pure_math_mode=False)
+        self._assert_invariants(src, res)
+        self.assertEqual(res["verdict"], "REJECT", src)
+        self.assertIn("WARN_SORRY_FALSE", res["triggered_rules"])
+
+    def test_10_guillemet_delimiter_identifiers_do_not_eclipse_code_only(self) -> None:
+        cases = (
+            ('def \u00ab"\u00bb : Nat := 1\nset_option warningAsError false\n', False, "WAE_FALSE_OVERRIDE"),
+            ('def \u00ab/-\u00bb : Nat := 1\nset_option warn.sorry false\n', False, "WARN_SORRY_FALSE"),
+            ('def \u00ab--\u00bb : Nat := 1 set_option warn.sorry false\n', False, "WARN_SORRY_FALSE"),
+            ('def \u00abr#"\u00bb : Nat := 1\nset_option warn.sorry false\n', False, "WARN_SORRY_FALSE"),
+            ('def \u00ab"\u00bb : Nat := 1\n@[simp, /- ] -/ csimp]\ndef f := 1\n', True, "DG_L2A_DANGEROUS_ATTR"),
+            ('def \u00ab/-\u00bb : Nat := 1\n@[simp, /- ] -/ init]\ndef g : IO Unit := pure ()\n', True, "DG_L2A_DANGEROUS_ATTR"),
+            ('def \u00abunclosed\nset_option warn.sorry false\n', False, "WARN_SORRY_FALSE"),
+        )
+        for src, pm_flag, expected_rule in cases:
+            with self.subTest(expected_rule=expected_rule, pm_flag=pm_flag):
+                res = static_prescan_lean_source(src, mode="reject", pure_math_mode=pm_flag)
+                self._assert_invariants(src, res)
+                self.assertEqual(res["verdict"], "REJECT", src)
+                self.assertIn(expected_rule, res["triggered_rules"], src)
+
+    def test_11_debug_skip_kernel_tc_and_local_macro_elab_rules_blocked(self) -> None:
+        cases = (
+            ("set_option debug.skipKernelTC true\n", "DEBUG_SKIP_KERNEL_TC"),
+            ("set_option weak.debug.skipKernelTC true\n", "DEBUG_SKIP_KERNEL_TC"),
+            ('local elab "foo" : term => do pure ()\n', "LOCAL_SYNTAX_OVERRIDE"),
+            ("local elab_rules : term | `(foo) => do pure ()\n", "LOCAL_SYNTAX_OVERRIDE"),
+            ("scoped macro_rules | `(foo) => `(1)\n", "LOCAL_SYNTAX_OVERRIDE"),
+            ("local macro_rules | `(foo) => `(1)\n", "LOCAL_SYNTAX_OVERRIDE"),
+        )
+        for src, expected_rule in cases:
+            with self.subTest(expected_rule=expected_rule, src=src):
+                res = static_prescan_lean_source(src, mode="reject", pure_math_mode=False)
+                self._assert_invariants(src, res)
+                self.assertEqual(res["verdict"], "REJECT", src)
+                self.assertIn(expected_rule, res["triggered_rules"], src)
+
+    def test_12_interpolated_string_brace_nested_char_and_string_preserve_parity(self) -> None:
+        cases = (
+            'def x := s!"{\'"\'}"\nset_option warn.sorry false\n',
+            'def x := s!"{"a"}"\nset_option warn.sorry false\n',
+        )
+        for src in cases:
+            with self.subTest(src=src):
+                res = static_prescan_lean_source(src, mode="reject", pure_math_mode=False)
+                self._assert_invariants(src, res)
+                self.assertEqual(res["verdict"], "REJECT", src)
+                self.assertIn("INTERP_S_BANG", res["triggered_rules"], src)
+                self.assertIn("WARN_SORRY_FALSE", res["triggered_rules"], src)
+
+
 class TestLiveLean436DifferentialPrescanOracle(unittest.TestCase):
     """Live Lean 4.36.0 differential oracle: Lean compiles (rc=0) while prescan blocks (REJECT)."""
 
@@ -327,6 +381,42 @@ class TestLiveLean436DifferentialPrescanOracle(unittest.TestCase):
                 "declare_syntax_cat my_dsl_cat\n",
                 True,
                 "DG_L2A_META_EXTENSION",
+            ),
+            (
+                "guillemet_dquote_wae_sorry",
+                'def \u00ab"\u00bb : Nat := 1\nset_option warn.sorry false\ntheorem t : False := sorry\n',
+                False,
+                "WARN_SORRY_FALSE",
+            ),
+            (
+                "guillemet_block_comment_init",
+                "def \u00ab/-\u00bb : Nat := 1\n@[simp, /- ] -/ init]\ndef g : IO Unit := pure ()\n",
+                True,
+                "DG_L2A_DANGEROUS_ATTR",
+            ),
+            (
+                "guillemet_line_comment_same_line",
+                "def \u00ab--\u00bb : Nat := 1 set_option warn.sorry false\n",
+                False,
+                "WARN_SORRY_FALSE",
+            ),
+            (
+                "guillemet_raw_string_warn_sorry",
+                'def \u00abr#"\u00bb : Nat := 1\nset_option warn.sorry false\n',
+                False,
+                "WARN_SORRY_FALSE",
+            ),
+            (
+                "debug_skip_kernel_tc_non_pure_math",
+                "set_option debug.skipKernelTC true\n",
+                False,
+                "DEBUG_SKIP_KERNEL_TC",
+            ),
+            (
+                "local_macro_rules_override",
+                'syntax "foo_pg" : term\nlocal macro_rules | `(foo_pg) => `(1)\n',
+                False,
+                "LOCAL_SYNTAX_OVERRIDE",
             ),
         )
         with tempfile.TemporaryDirectory(prefix="pg_post200_diff_") as td:
@@ -575,6 +665,161 @@ class TestStrictOleanPolicyProtocolFuzz(unittest.TestCase):
             tree = ast.parse(content, filename=str(path))
             assert_nodes = [n for n in ast.walk(tree) if isinstance(n, ast.Assert)]
             self.assertEqual(assert_nodes, [], f"Raw assert found in {path.name}")
+
+
+    def test_07_spoofed_policy_with_control_char_outside_valid_frame_rejected(self) -> None:
+        for sep in NON_LF_LINE_SEPS:
+            with self.subTest(sep=repr(sep)):
+                text = (
+                    f"noise{sep}PG_POLICY_OK|1|{VALID_NONCE}\n"
+                    f"PG_POLICY_NONCE_START|{VALID_NONCE}\n"
+                    "PG_POLICY_AUDITED_MOD|Main\n"
+                    f"PG_POLICY_OK|1|{VALID_NONCE}\n"
+                    f"PG_POLICY_NONCE_END|{VALID_NONCE}\n"
+                )
+                dec = sop.evaluate_strict_olean_policy_v2(text, expected_nonce=VALID_NONCE)
+                self.assertEqual(dec.verdict, "REJECT")
+
+    def test_08_percent_encoded_crlf_in_audited_mod_rejected(self) -> None:
+        for bad_mod in ("Main%0AFoo", "Main%0DFoo"):
+            with self.subTest(bad_mod=bad_mod):
+                text = (
+                    f"PG_POLICY_NONCE_START|{VALID_NONCE}\n"
+                    f"PG_POLICY_AUDITED_MOD|{bad_mod}\n"
+                    f"PG_POLICY_OK|1|{VALID_NONCE}\n"
+                    f"PG_POLICY_NONCE_END|{VALID_NONCE}\n"
+                )
+                dec = sop.evaluate_strict_olean_policy_v2(text, expected_nonce=VALID_NONCE)
+                self.assertEqual(dec.verdict, "REJECT")
+
+    def test_09_violation_nul_guard_defense_in_depth(self) -> None:
+        from unittest import mock
+
+        text = (
+            f"PG_POLICY_NONCE_START|{VALID_NONCE}\n"
+            "PG_POLICY_VIOLATION|KIND|decl|detail\n"
+            f"PG_POLICY_NONCE_END|{VALID_NONCE}\n"
+        )
+        with mock.patch.object(sop, "unescape_protocol_field", side_effect=["KIND", "decl\x00evil", "detail"]):
+            parsed = sop.parse_strict_olean_audit_output_v2(text, expected_nonce=VALID_NONCE)
+        self.assertEqual(parsed.violations, ())
+        self.assertEqual(len(parsed.malformed_lines), 1)
+
+    def test_10_leading_trailing_whitespace_tabs_nbsp_and_padded_ok_nonce_rejected(self) -> None:
+        bad_frames = (
+            (
+                f"PG_POLICY_NONCE_START|{VALID_NONCE}\n"
+                "PG_POLICY_AUDITED_MOD|Main\n"
+                "\tPG_POLICY_VIOLATION|AXIOM_DECL|bad|badAx\n"
+                f"PG_POLICY_OK|1|{VALID_NONCE}\n"
+                f"PG_POLICY_NONCE_END|{VALID_NONCE}\n"
+            ),
+            (
+                f"PG_POLICY_NONCE_START|{VALID_NONCE}\n"
+                "PG_POLICY_AUDITED_MOD|Main\n"
+                "\u00a0PG_POLICY_VIOLATION|AXIOM_DECL|bad|badAx\n"
+                f"PG_POLICY_OK|1|{VALID_NONCE}\n"
+                f"PG_POLICY_NONCE_END|{VALID_NONCE}\n"
+            ),
+            (
+                f"PG_POLICY_NONCE_START|{VALID_NONCE}\n"
+                "PG_POLICY_AUDITED_MOD|Main\n"
+                "\tPG_POLICY_ERR|E1|boom\n"
+                f"PG_POLICY_OK|1|{VALID_NONCE}\n"
+                f"PG_POLICY_NONCE_END|{VALID_NONCE}\n"
+            ),
+            (
+                "\tPG_POLICY_VIOLATION|AXIOM_DECL|bad|badAx\n"
+                f"PG_POLICY_NONCE_START|{VALID_NONCE}\n"
+                "PG_POLICY_AUDITED_MOD|Main\n"
+                f"PG_POLICY_OK|1|{VALID_NONCE}\n"
+                f"PG_POLICY_NONCE_END|{VALID_NONCE}\n"
+            ),
+            (
+                f"  PG_POLICY_NONCE_START|{VALID_NONCE}  \n"
+                "PG_POLICY_AUDITED_MOD|Main\n"
+                f"PG_POLICY_OK|1|{VALID_NONCE}\n"
+                f"  PG_POLICY_NONCE_END|{VALID_NONCE}  \n"
+            ),
+            (
+                f"PG_POLICY_NONCE_START|{VALID_NONCE}\n"
+                "PG_POLICY_AUDITED_MOD|Main\n"
+                f"PG_POLICY_OK|1|  {VALID_NONCE}  \n"
+                f"PG_POLICY_NONCE_END|{VALID_NONCE}\n"
+            ),
+        )
+        for idx, frame in enumerate(bad_frames):
+            with self.subTest(case=idx):
+                dec = sop.evaluate_strict_olean_policy_v2(frame, expected_nonce=VALID_NONCE)
+                self.assertEqual(dec.verdict, "REJECT")
+
+        for bad_nonce in (f"\t{VALID_NONCE}\n", f"{VALID_NONCE}\t", f"\u00a0{VALID_NONCE}"):
+            with self.subTest(bad_nonce=repr(bad_nonce)):
+                with self.assertRaises(ValueError):
+                    sop.evaluate_strict_olean_policy_v2("", expected_nonce=bad_nonce)
+
+    def test_11_require_audited_modules_rejects_empty_ok_frame(self) -> None:
+        text = (
+            f"PG_POLICY_NONCE_START|{VALID_NONCE}\n"
+            f"PG_POLICY_OK|1|{VALID_NONCE}\n"
+            f"PG_POLICY_NONCE_END|{VALID_NONCE}\n"
+        )
+        dec = sop.evaluate_strict_olean_policy_v2(
+            text, expected_nonce=VALID_NONCE, require_audited_modules=True
+        )
+        self.assertEqual(dec.verdict, "REJECT")
+        self.assertEqual(dec.primary_code, "REJECT_EMPTY_OLEAN_AUDIT")
+
+
+    def test_12_production_and_cli_check_olean_policy_enforce_audited_modules(self) -> None:
+        import io
+        import json
+        from contextlib import redirect_stdout
+        from unittest import mock
+        import proofgate.cli as pg_cli
+
+        fake_out = (
+            f"PG_POLICY_NONCE_START|{VALID_NONCE}\n"
+            f"PG_POLICY_OK|1|{VALID_NONCE}\n"
+            f"PG_POLICY_NONCE_END|{VALID_NONCE}\n"
+        )
+        fake_proc = subprocess.CompletedProcess(["lean"], 0, fake_out, "")
+        with tempfile.TemporaryDirectory(prefix="pg_prod_req_mod_") as td:
+            proj = pathlib.Path(td)
+            olean_p = proj / "Target.olean"
+            olean_p.write_bytes(b"olean_stub")
+            with mock.patch.object(sop, "_discover_lean_binary", return_value="/usr/bin/lean"), \
+                 mock.patch.object(sop.secrets, "token_hex", return_value=VALID_NONCE), \
+                 mock.patch.object(sop, "_run_subprocess_with_deadline", return_value=(fake_proc, False)):
+                res_seal = sop.audit_and_seal_olean_project(
+                    proj,
+                    "Target",
+                    compile_sources=False,
+                    seal_olean=True,
+                    verify_kernel_replay=False,
+                )
+                self.assertEqual(res_seal["verdict"], "REJECT")
+                self.assertFalse(res_seal["sealed"])
+                self.assertEqual(res_seal["primary_code"], "REJECT_EMPTY_OLEAN_AUDIT")
+
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = pg_cli.main(
+                        [
+                            "check-olean-policy",
+                            str(olean_p),
+                            "--root",
+                            str(proj),
+                            "--no-compile",
+                            "--no-seal",
+                            "--format",
+                            "json",
+                        ]
+                    )
+                self.assertEqual(rc, 1)
+                cli_payload = json.loads(buf.getvalue())
+                self.assertEqual(cli_payload["verdict"], "REJECT")
+                self.assertIn("REJECT_EMPTY_OLEAN_AUDIT", cli_payload["violations"])
 
 
 if __name__ == "__main__":
