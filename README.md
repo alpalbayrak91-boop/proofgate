@@ -11,15 +11,27 @@ Every core gate in `ProofGate` runs purely on the Python 3.10+ standard library 
 
 ---
 
-## What ProofGate Adds Beyond Built-in Lean 4 `leanchecker` / `lake comparator`
+## Lean 4.37+ Verification Boundary: Official `lake check --paranoid` / `lake comparator` + Narrow Policy Layer
 
-Since `leanprover/lean4checker` was archived (March 2026) and merged into Lean 4 (`lake env leanchecker` / `lake comparator`), single-module kernel replay is available directly in the Lean toolchain. `ProofGate` (`alpalbayrak91-boop/proofgate`) layers CI enforcement and tamper-evident auditing on top of the Lean kernel:
+> **For Lean 4.37+ kernel soundness and statement comparison, use the official Lean toolchain (`lake check --paranoid` and `lake comparator --paranoid`).** `check-kernel` and `diff-lean` are **deprecated** for Lean 4.37+. `check-lean` / `check-spec-diff-v4` should be used **only as a companion source/execution policy layer** — never as a standalone soundness verifier.
 
-- **Per-module transitive `.olean` replay (`check-olean-policy`):** Invoking `leanchecker M5` on a leaf module alone can miss a tampered transitive dependency `M0`; ProofGate replays every audited module individually and fails closed on binary/policy violations.
-- **Specification-faithfulness & shortcut defense (`check-lean`, `diff-lean`):** Detects deleted or weakened theorem statements, typeclass shadowing, `sorryAx` / `native_decide` smuggling, and vacuous proofs.
-- **Cryptographic receipts & CI integration:** Emits offline **Ed25519** signed receipts (RFC 8785 JCS + RFC 6962 Merkle) and GitHub Code Scanning **SARIF v2.1.0** with zero mandatory Python dependencies beyond stdlib.
-- **Agent & Python AST gating (`check-ast`, `check-trajectory`):** Screens Python tool code and multi-step agent trajectories alongside formal proof artifacts.
+Starting with Lean `4.37`, the official toolchain ships **`lake check --paranoid`** (6 independent kernel checkers: `Lean default`, `Lean paranoid`, `lean4lean`, `nanoda`, `con-leche`, `con-ron` + built-in axiom auditing + `bwrap` sandboxing) and **`lake comparator --paranoid`** (kernel-level challenge-vs-solution statement and axiom comparison).
 
+Across our 13-scenario live benchmark on `leanprover/lean4:v4.37.0-rc1` (and confirmed on `v4.37.1`; see [`docs/LEAN_437_BENCHMARK.md`](docs/LEAN_437_BENCHMARK.md)):
+
+- **Superseded / Deprecated (`check-kernel`, `diff-lean`, standalone `check-lean`):** `check-kernel` passed `karakter` (a `0 = 1` exploit via `axiom gizli : False` between `Char := '"'` literals), crashed with `-M 1024` OOM on the valid Mathlib file `saglam`, and passed T06–T09 (`KERNEL_REPLAY_ACCEPT`). `diff-lean` passed T06–T09 (`DIFF_EQUIV_ACCEPT`). `check-lean --no-print-axioms` missed `acik17305`, and `--strict --compile` missed multi-line `@[inline, command_elab]` in `nitelik`.
+- **Genuine Companion Value-Add (source/execution policy on T06–T09):** Because `lake check --paranoid` and `lake comparator --paranoid` inspect exported kernel terms (`leanexport`) rather than runtime codegen attributes, compiler flags, or specification vacuity, both return `accepted` (6/6 kernels `success`, `bwrap` enabled) on **`@[implemented_by]` (T06)**, **`@[extern]` (T07)**, **`set_option warningAsError false` / `autoImplicit true` (T08)**, and **vacuous hypotheses `n < 0 -> n = 999` (T09)**. `proofgate check-lean` rejects all four on the audited file (and `check-spec-diff-v4` rejects T06–T08). **Scope limit:** `check-lean` only scans the explicitly passed `.lean` file(s) — it does **not** walk transitive `import` modules and does **not** provide project-wide runtime trust (an `@[implemented_by]` or `@[extern]` placed in an imported helper module escapes both `lake comparator --paranoid` and single-file `check-lean`).
+
+```bash
+# 1. Authoritative kernel soundness & statement equivalence (Lean 4.37+):
+lake check --paranoid
+lake comparator --paranoid --config=comparator.json --json
+
+# 2. Optional companion source/execution policy screen (T06-T09):
+proofgate check-lean --no-print-axioms Solution.lean
+```
+
+Non-Lean modules in this repository (`check-ast`, `check-trajectory`, and receipt/SARIF utilities) are unaffected.
 ---
 
 ## Installation

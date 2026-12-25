@@ -963,7 +963,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--self-test", action="store_true", help="Run built-in deterministic self-test")
     sub = parser.add_subparsers(dest="cmd", required=False)
 
-    p_lean = sub.add_parser("check-lean", help="Audit a Lean 4 file (wired with ProofGate v13.4.2 set_option CLI-override guard)")
+    p_lean = sub.add_parser("check-lean", help="[Lean 4.37+ single-file source-policy pre-screen only (no transitive imports); use 'lake check --paranoid' for kernel soundness] Audit a Lean 4 file")
     p_lean.add_argument("path", type=pathlib.Path)
     p_lean.add_argument("--no-print-axioms", action="store_true")
     p_lean.add_argument("--strict", action="store_true")
@@ -1120,7 +1120,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     )
     _add_ast_arguments(p_ast_v3, default_v3=True)
 
-    p_diff = sub.add_parser("diff-lean", help="Compare base and head Lean 4 revisions")
+    p_diff = sub.add_parser("diff-lean", help="[DEPRECATED for Lean 4.37+: use 'lake comparator --paranoid'] Compare base and head Lean 4 revisions")
     p_diff.add_argument("base_path", type=pathlib.Path)
     p_diff.add_argument("head_path", type=pathlib.Path)
     p_diff.add_argument("--include-private", action="store_true")
@@ -1175,7 +1175,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_eval_v3.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional zero-chr36 OASIS SARIF v2.1.0 output path")
     p_eval_v3.add_argument("--format", choices=("json", "sarif", "junit", "promptfoo"), default="json")
 
-    p_kern = sub.add_parser("check-kernel", help="Compile Lean 4 with --trust=0 and replay via C++ leanchecker")
+    p_kern = sub.add_parser("check-kernel", help="[DEPRECATED for Lean 4.37+: use 'lake check --paranoid'] Compile Lean 4 with --trust=0 and replay via C++ leanchecker")
     p_kern.add_argument("path", type=pathlib.Path)
     p_kern.add_argument("--fresh", action="store_true", help="Pass --fresh to leanchecker (full stdlib replay, higher timeout)")
     p_kern.add_argument("--require-toolchain", action="store_true", help="Fail closed if lean/leanchecker binaries are unavailable")
