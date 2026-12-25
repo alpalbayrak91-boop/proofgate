@@ -893,6 +893,8 @@ def to_lrat_sarif_210(
     proof_uri: str,
 ) -> Dict[str, Any]:
     """Build KURAL-3 zero-chr(36) OASIS SARIF v2.1.0 report for `check-lrat`."""
+    from .sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
+
     safe_cnf = _sanitize_kural3(cnf_uri)
     safe_proof = _sanitize_kural3(proof_uri)
     results: List[Dict[str, Any]] = []
@@ -907,7 +909,7 @@ def to_lrat_sarif_210(
             "locations": [
                 {
                     "physicalLocation": {
-                        "artifactLocation": {"uri": safe_proof},
+                        "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(safe_proof)},
                     }
                 }
             ],
@@ -916,7 +918,7 @@ def to_lrat_sarif_210(
                     "id": 1,
                     "message": {"text": "Bound DIMACS CNF input"},
                     "physicalLocation": {
-                        "artifactLocation": {"uri": safe_cnf},
+                        "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(safe_cnf)},
                     },
                 }
             ],
