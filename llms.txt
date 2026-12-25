@@ -1,12 +1,12 @@
 # ProofGate
 
-> Zero-dependency MIT formal verification and AI agent trajectory security toolkit (v2.14.3) uniting six deterministic layers: Lean 4 kernel/faithfulness/vacuity/substance gates, specification-diff reward-hacking defense, Python AST sandboxing, RFC 8785 JCS + RFC 6962 Merkle + in-toto SLSA v1.0 DSSE provenance, non-compensatory fleet evaluation, and multi-step DIFC + HMAC-SHA256 Macaroon trajectory security.
+> Zero-dependency MIT formal verification and AI agent trajectory security toolkit (v2.14.4) uniting six deterministic layers: Lean 4 kernel/faithfulness/vacuity/substance gates, specification-diff reward-hacking defense, Python AST sandboxing, RFC 8785 JCS + RFC 6962 Merkle + in-toto SLSA v1.0 DSSE provenance, non-compensatory fleet evaluation, and multi-step DIFC + HMAC-SHA256 Macaroon trajectory security.
 
 ## Metadata & Citation
 - Author: Alp Albayrak (Independent researcher, Istanbul, Turkiye)
 - ORCID: https://orcid.org/0009-0008-9737-4477
 - License: MIT
-- Version: 2.14.3 (Release: https://github.com/alpalbayrak91-boop/proofgate/releases/tag/v2.14.3)
+- Version: 2.14.4 (Release: https://github.com/alpalbayrak91-boop/proofgate/releases/tag/v2.14.4)
 - Repository: https://github.com/alpalbayrak91-boop/proofgate
 - Citation metadata: [CITATION.cff](CITATION.cff) and [.zenodo.json](.zenodo.json) (no minted ProofGate Zenodo DOI yet; verified against Zenodo API).
 
