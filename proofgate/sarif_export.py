@@ -663,6 +663,17 @@ def findings_from_g78_report(
     return out
 
 
+def _sanitize_zero_chr36(obj: Any) -> Any:
+    """Recursively replace chr(36) in string values without mutating SARIF root keys."""
+    if isinstance(obj, str):
+        return obj.replace(chr(36), "USD_")
+    if isinstance(obj, list):
+        return [_sanitize_zero_chr36(v) for v in obj]
+    if isinstance(obj, dict):
+        return {k: _sanitize_zero_chr36(v) for k, v in obj.items()}
+    return obj
+
+
 def export_sarif(
     findings: Sequence[SarifFinding],
     *,
@@ -757,8 +768,7 @@ def export_sarif(
         )
 
     ordered_rules = [rules_by_id[k] for k in sorted(rules_by_id)]
-    return {
-        ("sarif_schema_uri" if kural3_zero_chr36 else (chr(36) + "schema")): SARIF_SCHEMA_URI,
+    doc: Dict[str, Any] = {
         "version": SARIF_VERSION,
         "runs": [
             {
@@ -775,6 +785,9 @@ def export_sarif(
             }
         ],
     }
+    if kural3_zero_chr36:
+        return _sanitize_zero_chr36(doc)
+    return {chr(36) + "schema": SARIF_SCHEMA_URI, **doc}
 _PRECHECK_STATUS_TO_CODE: Dict[str, str] = {
     "NO_COUNTEREXAMPLE": "PRECHECK_NO_COUNTEREXAMPLE",
     "COUNTEREXAMPLE_FOUND": "PRECHECK_COUNTEREXAMPLE_FOUND",

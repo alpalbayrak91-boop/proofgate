@@ -66,7 +66,9 @@ class TestSarifPrecheckBridge(unittest.TestCase):
         sarif_k3 = se.export_sarif(findings_strict, kural3_zero_chr36=True)
         raw_k3 = json.dumps(sarif_k3, sort_keys=True)
         self.assertEqual(raw_k3.count(chr(36)), 0)
-        self.assertIn("sarif_schema_uri", sarif_k3)
+        self.assertNotIn("sarif_schema_uri", sarif_k3)
+        self.assertNotIn(chr(36) + "schema", sarif_k3)
+        self.assertEqual(sarif_k3.get("version"), "2.1.0")
 
     def test_epistemic_invariant_enforced_fail_closed(self) -> None:
         bad_receipt = {
