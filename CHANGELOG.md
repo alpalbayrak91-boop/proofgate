@@ -2,6 +2,13 @@
 
 All notable changes to ProofGate are documented in this file.
 
+## [2.14.3] - 2026-12-25
+
+### Fixed
+- **OASIS SARIF 2.1.0 schema compliance across CLI, API, and `precheck_v2` (PR #197, PR #198, PR #199, PR #201):** Unified `export_sarif(..., kural3_zero_chr36=True)`, CLI `_emit_gate_output`, and `precheck_v2.to_sarif_210_v2(..., kural3_zero_chr36=True)` so `--kural3-zero-chr36` omits the optional `chr(36)+"schema"` root key (instead of emitting non-standard `sarif_schema_uri`), strips `chr(36)` recursively, and validates with 0 errors against official OASIS `sarif-2.1.0.json`; `verify_sarif_roundtrip` now rejects injected `sarif_schema_uri` (`KURAL3_FORBIDDEN_SARIF_SCHEMA_URI`).
+- **Fail-closed `proofgate-mcp` missing optional dependency handling & `PG-LEAN-013` dedup (PR #197):** `proofgate-mcp` exits cleanly with `RC=2` and a single-line actionable install hint when `[mcp]` extras are absent, and single-line `@[implemented_by]` findings emit once without duplication.
+- **Pre-proof v2 bundle verification docs & regression coverage (PR #201):** Documented `proofgate check-preproof --verify-bundle` (valid `RC=0`/`RC=1`, tampered fail-closed `RC=2` without writing SARIF, and v1 `--demo` `BAD_SCHEMA_VERSION` note) in `README.md` and added `tests/test_precheck_v2_verify_bundle_cli.py`.
+
 ## [2.14.2] - 2026-12-25
 
 ### Fixed
