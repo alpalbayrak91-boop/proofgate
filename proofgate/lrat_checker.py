@@ -15,6 +15,51 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
+_FORBIDDEN_LINE_BREAK_ORDS: Tuple[int, ...] = (
+    0x0000,
+    0x000B,
+    0x000C,
+    0x001C,
+    0x001D,
+    0x001E,
+    0x0085,
+    0x2028,
+    0x2029,
+)
+
+
+def _split_strict_lines(text: str, prefix: str) -> Tuple[Optional[List[str]], Optional[str]]:
+    """Split on LF (with optional CRLF) while rejecting bare CR/NEL/FF/VT comment smuggling."""
+    for code in _FORBIDDEN_LINE_BREAK_ORDS:
+        if chr(code) in text:
+            return None, f"{prefix}_FORBIDDEN_CONTROL_CHAR:u+{code:04x}"
+    normalized = text.replace("\r\n", "\n")
+    if "\r" in normalized:
+        return None, f"{prefix}_BARE_CR_FORBIDDEN"
+    return normalized.split("\n"), None
+
+
+def _split_ascii_tokens(line: str, prefix: str, line_no: int) -> Tuple[Optional[List[str]], Optional[str]]:
+    """Split active non-comment line strictly on ASCII space/tab only."""
+    for ch in line:
+        o = ord(ch)
+        if o > 127 or (ch.isspace() and ch not in (" ", "\t")):
+            return None, f"{prefix}_NON_ASCII_WHITESPACE_OR_TOKEN:line={line_no},u+{o:04x}"
+    return line.split(), None
+
+
+def _parse_ascii_int(tok: str) -> Optional[int]:
+    """Parse pure-ASCII integer token ([+-]?[0-9]+), rejecting Unicode digits."""
+    if not tok:
+        return None
+    start = 1 if tok[0] in ("+", "-") else 0
+    if start == len(tok):
+        return None
+    for ch in tok[start:]:
+        if not ("0" <= ch <= "9"):
+            return None
+    return int(tok)
+
 
 def parse_dimacs_cnf(cnf_text: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """Parse a DIMACS CNF string strictly (fail-closed)."""
@@ -24,31 +69,38 @@ def parse_dimacs_cnf(cnf_text: str) -> Tuple[Optional[Dict[str, Any]], Optional[
     current: List[int] = []
     cid = 0
 
-    for raw_line in cnf_text.splitlines():
-        line = raw_line.strip()
+    cnf_lines, line_err = _split_strict_lines(cnf_text, "CNF")
+    if line_err is not None or cnf_lines is None:
+        return None, line_err or "CNF_LINE_SPLIT_FAILED"
+
+    for line_no, raw_line in enumerate(cnf_lines, start=1):
+        line = raw_line.strip(" \t")
         if not line or line.startswith("c"):
             continue
-        if line.startswith("p "):
+        toks_line, tok_err = _split_ascii_tokens(line, "CNF", line_no)
+        if tok_err is not None or toks_line is None:
+            return None, tok_err or "CNF_TOKEN_SPLIT_FAILED"
+        if toks_line[0] == "p":
             if num_vars is not None:
                 return None, "CNF_DUPLICATE_HEADER"
-            parts = line.split()
-            if len(parts) != 4 or parts[1] != "cnf":
+            if len(toks_line) != 4 or toks_line[1] != "cnf":
                 return None, "CNF_MALFORMED_HEADER"
-            try:
-                num_vars = int(parts[2])
-                num_clauses = int(parts[3])
-            except ValueError:
+            nv_parsed = _parse_ascii_int(toks_line[2])
+            nc_parsed = _parse_ascii_int(toks_line[3])
+            if nv_parsed is None or nc_parsed is None:
                 return None, "CNF_NON_INT_HEADER"
+            num_vars = nv_parsed
+            num_clauses = nc_parsed
             if num_vars < 0 or num_clauses < 0:
                 return None, "CNF_NEGATIVE_HEADER"
             continue
         if num_vars is None:
             return None, "CNF_CLAUSE_BEFORE_HEADER"
-        for tok in line.split():
-            try:
-                lit = int(tok)
-            except ValueError:
+        for tok in toks_line:
+            lit_parsed = _parse_ascii_int(tok)
+            if lit_parsed is None:
                 return None, f"CNF_NON_INT_TOKEN:{tok}"
+            lit = lit_parsed
             if lit == 0:
                 cid += 1
                 clauses[cid] = tuple(current)
@@ -79,6 +131,12 @@ def _check_rup(
     step_id: int,
 ) -> Optional[str]:
     """Verify a single RUP derivation step against active clauses."""
+    for h in hints:
+        if h <= 0:
+            return f"LRAT_NON_POSITIVE_RUP_HINT:step={step_id},hint={h}"
+        if active.get(h) is None:
+            return f"LRAT_USE_AFTER_DELETE_OR_UNKNOWN_CLAUSE:step={step_id},hint={h}"
+
     # Assume negation of every literal in clause is true.
     assigned_true = set()
     for lit in clause:
@@ -112,13 +170,41 @@ def _check_rup(
     return f"LRAT_RUP_NO_CONFLICT:step={step_id}"
 
 
+def _propagate_rup_hints(
+    assigned_true: set[int],
+    hints: List[int],
+    active: Dict[int, Tuple[int, ...]],
+    step_id: int,
+) -> Tuple[bool, Optional[str]]:
+    """Propagate positive RUP hints in-place; return (reached_conflict, error_or_none)."""
+    for h in hints:
+        hc = active[h]
+        unassigned: List[int] = []
+        satisfied = False
+        for lit in hc:
+            if lit in assigned_true:
+                satisfied = True
+                break
+            if -lit not in assigned_true:
+                unassigned.append(lit)
+        if satisfied:
+            return False, f"LRAT_HINT_ALREADY_SATISFIED:step={step_id},hint={h}"
+        if len(unassigned) == 0:
+            return True, None
+        if len(unassigned) == 1:
+            assigned_true.add(unassigned[0])
+        else:
+            return False, f"LRAT_HINT_NOT_UNIT:step={step_id},hint={h},unassigned={len(unassigned)}"
+    return False, None
+
+
 def _check_rat(
     clause: Tuple[int, ...],
     hints: List[int],
     active: Dict[int, Tuple[int, ...]],
     step_id: int,
 ) -> Optional[str]:
-    """Verify a RAT derivation step with negative clause-ID pivot hints."""
+    """Verify a RAT derivation step matching C lrat-check rup_prefix + resolvent semantics."""
     if not clause:
         return f"LRAT_RAT_EMPTY_CLAUSE_FORBIDDEN:step={step_id}"
     pivot = clause[0]
@@ -136,6 +222,10 @@ def _check_rat(
             groups[cid] = []
             current_neg = cid
         else:
+            if h <= 0:
+                return f"LRAT_NON_POSITIVE_RUP_HINT:step={step_id},hint={h}"
+            if active.get(h) is None:
+                return f"LRAT_USE_AFTER_DELETE_OR_UNKNOWN_CLAUSE:step={step_id},hint={h}"
             if current_neg is None:
                 rup_prefix.append(h)
             else:
@@ -147,20 +237,49 @@ def _check_rat(
         if cid not in groups:
             return f"LRAT_RAT_MISSING_RESOLVENT:step={step_id},cid={cid}"
 
-    for cid, sub_hints in groups.items():
+    for cid in groups:
         d_clause = active.get(cid)
         if d_clause is None:
             return f"LRAT_USE_AFTER_DELETE_OR_UNKNOWN_CLAUSE:step={step_id},hint=-{cid}"
         if neg_pivot not in d_clause:
             return f"LRAT_RAT_HINT_MISSING_NEG_PIVOT:step={step_id},cid={cid}"
-        resolvent = tuple(list(clause) + [lit for lit in d_clause if lit != neg_pivot])
-        # Tautological resolvent is trivially satisfied; otherwise verify RUP with rup_prefix + sub_hints.
-        lit_set = set(resolvent)
-        if any(-lit in lit_set for lit in lit_set):
+
+    # Propagate rup_prefix ONCE under ~clause (matching C lrat-check).
+    base_assigned: set[int] = set()
+    clause_taut = False
+    for lit in clause:
+        if lit in base_assigned:
+            clause_taut = True
+            break
+        base_assigned.add(-lit)
+
+    prefix_conflict = False
+    if not clause_taut:
+        prefix_conflict, pref_err = _propagate_rup_hints(base_assigned, rup_prefix, active, step_id)
+        if pref_err is not None:
+            return f"LRAT_RAT_PREFIX_FAILED:step={step_id}:{pref_err}"
+
+    if clause_taut or prefix_conflict:
+        return None
+
+    for cid, sub_hints in groups.items():
+        d_clause = active[cid]
+        assigned = set(base_assigned)
+        resolvent_conflict = False
+        for lit in d_clause:
+            if lit == neg_pivot:
+                continue
+            if lit in assigned:
+                resolvent_conflict = True
+                break
+            assigned.add(-lit)
+        if resolvent_conflict:
             continue
-        err = _check_rup(resolvent, rup_prefix + sub_hints, active, step_id)
-        if err is not None:
-            return f"LRAT_RAT_RESOLVENT_FAILED:step={step_id},cid={cid}:{err}"
+        sub_conflict, sub_err = _propagate_rup_hints(assigned, sub_hints, active, step_id)
+        if sub_err is not None:
+            return f"LRAT_RAT_RESOLVENT_FAILED:step={step_id},cid={cid}:{sub_err}"
+        if not sub_conflict:
+            return f"LRAT_RAT_RESOLVENT_FAILED:step={step_id},cid={cid}:LRAT_RUP_NO_CONFLICT:step={step_id}"
 
     return None
 
@@ -192,11 +311,32 @@ def verify_lrat_text(
     rat_steps = 0
     derived_empty_clause = False
 
-    for line_no, raw_line in enumerate(lrat_text.splitlines(), start=1):
-        line = raw_line.strip()
+    lrat_lines, lrat_line_err = _split_strict_lines(lrat_text, "LRAT")
+    if lrat_line_err is not None or lrat_lines is None:
+        return {
+            "verified": False,
+            "reason": lrat_line_err or "LRAT_LINE_SPLIT_FAILED",
+            "add_steps": 0,
+            "delete_steps": 0,
+            "rat_steps": 0,
+            "pure_rup_verified": False,
+        }
+
+    for line_no, raw_line in enumerate(lrat_lines, start=1):
+        line = raw_line.strip(" \t")
         if not line or line.startswith("c"):
             continue
-        toks = line.split()
+        toks_opt, tok_err = _split_ascii_tokens(line, "LRAT", line_no)
+        if tok_err is not None or toks_opt is None:
+            return {
+                "verified": False,
+                "reason": tok_err or f"LRAT_INVALID_TOKENS:line={line_no}",
+                "add_steps": add_steps,
+                "delete_steps": delete_steps,
+                "rat_steps": rat_steps,
+                "pure_rup_verified": False,
+            }
+        toks = toks_opt
         if toks[-1] != "0":
             return {
                 "verified": False,
@@ -215,9 +355,8 @@ def verify_lrat_text(
                 "rat_steps": rat_steps,
                 "pure_rup_verified": False,
             }
-        try:
-            step_id = int(toks[0])
-        except ValueError:
+        step_id_opt = _parse_ascii_int(toks[0])
+        if step_id_opt is None:
             return {
                 "verified": False,
                 "reason": f"LRAT_NON_INT_STEP_ID:line={line_no}",
@@ -226,6 +365,8 @@ def verify_lrat_text(
                 "rat_steps": rat_steps,
                 "pure_rup_verified": False,
             }
+
+        step_id = step_id_opt
 
         # Deletion step: <id> d <cid1> <cid2> ... 0
         if toks[1] == "d":
@@ -239,9 +380,8 @@ def verify_lrat_text(
                     "pure_rup_verified": False,
                 }
             for tok in toks[2:-1]:
-                try:
-                    del_cid = int(tok)
-                except ValueError:
+                del_cid_opt = _parse_ascii_int(tok)
+                if del_cid_opt is None:
                     return {
                         "verified": False,
                         "reason": f"LRAT_NON_INT_DELETE_CID:line={line_no}",
@@ -250,6 +390,7 @@ def verify_lrat_text(
                         "rat_steps": rat_steps,
                         "pure_rup_verified": False,
                     }
+                del_cid = del_cid_opt
                 if del_cid < 1:
                     return {
                         "verified": False,
@@ -297,9 +438,8 @@ def verify_lrat_text(
 
         clause_lits: List[int] = []
         for tok in toks[1:zero_idx]:
-            try:
-                lit = int(tok)
-            except ValueError:
+            lit_opt = _parse_ascii_int(tok)
+            if lit_opt is None:
                 return {
                     "verified": False,
                     "reason": f"LRAT_NON_INT_LITERAL:line={line_no}",
@@ -308,7 +448,9 @@ def verify_lrat_text(
                     "rat_steps": rat_steps,
                     "pure_rup_verified": False,
                 }
-            if not (1 <= abs(lit) <= num_vars):
+            lit = lit_opt
+            max_allowed_var = num_vars if require_pure_rup else max(num_vars, 10_000_000)
+            if not (1 <= abs(lit) <= max_allowed_var):
                 return {
                     "verified": False,
                     "reason": f"LRAT_LITERAL_OUT_OF_RANGE:line={line_no},lit={lit},nv={num_vars}",
@@ -321,9 +463,8 @@ def verify_lrat_text(
 
         hints: List[int] = []
         for tok in toks[zero_idx + 1 : -1]:
-            try:
-                h = int(tok)
-            except ValueError:
+            h_opt = _parse_ascii_int(tok)
+            if h_opt is None:
                 return {
                     "verified": False,
                     "reason": f"LRAT_NON_INT_HINT:line={line_no}",
@@ -332,6 +473,7 @@ def verify_lrat_text(
                     "rat_steps": rat_steps,
                     "pure_rup_verified": False,
                 }
+            h = h_opt
             if h == 0:
                 return {
                     "verified": False,
@@ -359,6 +501,16 @@ def verify_lrat_text(
             rat_steps += 1
         else:
             err = _check_rup(clause_tuple, hints, active, step_id)
+            if (
+                err is not None
+                and err.startswith("LRAT_RUP_NO_CONFLICT:")
+                and len(clause_tuple) > 0
+                and not require_pure_rup
+            ):
+                rat_err = _check_rat(clause_tuple, hints, active, step_id)
+                if rat_err is None:
+                    err = None
+                    rat_steps += 1
 
         if err is not None:
             return {
@@ -375,7 +527,6 @@ def verify_lrat_text(
         add_steps += 1
         if len(clause_tuple) == 0:
             derived_empty_clause = True
-            break
 
     if not derived_empty_clause:
         return {

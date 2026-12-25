@@ -133,13 +133,15 @@
               "type": "string",
               "minLength": 64,
               "maxLength": 64,
-              "description": "64-char lowercase hexadecimal SHA-256 digest"
+              "description": "64-char lowercase hexadecimal SHA-256 digest",
+              "pattern": "^[0-9a-f]{64}"
             },
             "proof_sha256": {
               "type": "string",
               "minLength": 64,
               "maxLength": 64,
-              "description": "64-char lowercase hexadecimal SHA-256 digest"
+              "description": "64-char lowercase hexadecimal SHA-256 digest",
+              "pattern": "^[0-9a-f]{64}"
             },
             "verifier_cmd": {
               "type": "string",
@@ -155,7 +157,8 @@
               "type": "string",
               "minLength": 64,
               "maxLength": 64,
-              "description": "64-char lowercase hexadecimal SHA-256 digest"
+              "description": "64-char lowercase hexadecimal SHA-256 digest",
+              "pattern": "^[0-9a-f]{64}"
             },
             "certificate_scope": {
               "type": "string",
@@ -188,7 +191,8 @@
               "type": "string",
               "minLength": 64,
               "maxLength": 64,
-              "description": "64-char lowercase hexadecimal SHA-256 digest of upstream artifact or receipt"
+              "description": "64-char lowercase hexadecimal SHA-256 digest of upstream artifact or receipt",
+              "pattern": "^[0-9a-f]{64}"
             }
           },
           "allOf": [
@@ -236,8 +240,65 @@
                   }
                 }
               }
+            },
+            {
+              "if": {
+                "required": [
+                  "total_canonical_leaves"
+                ]
+              },
+              "then": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "certified_leaves"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "bnb_only_leaves"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "remaining_open_leaves"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "format": {
+                    "const": "drat"
+                  }
+                },
+                "required": [
+                  "format",
+                  "lrat_sha256"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "verifier_cmd": {
+                    "const": "drat-trim -L"
+                  }
+                }
+              }
             }
-          ]
+          ],
+          "dependentRequired": {
+            "certified_leaves": [
+              "total_canonical_leaves"
+            ],
+            "bnb_only_leaves": [
+              "total_canonical_leaves"
+            ],
+            "remaining_open_leaves": [
+              "total_canonical_leaves"
+            ]
+          }
         }
       },
       "allOf": [
@@ -259,6 +320,12 @@
                 "properties": {
                   "certificate_scope": {
                     "const": "exhaustive_missing_orbit"
+                  },
+                  "bnb_only_leaves": {
+                    "maximum": 0
+                  },
+                  "remaining_open_leaves": {
+                    "maximum": 0
                   }
                 },
                 "required": [
