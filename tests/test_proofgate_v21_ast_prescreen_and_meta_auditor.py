@@ -337,6 +337,39 @@ class TestProductionLlmScoreLeanGateIntegration(unittest.TestCase):
                 self.assertEqual(res.primary_code, "REJECT_INVALID_SCORE_TYPE")
 
 
+    def test_wheel_installed_package_without_benchmarks_dir_runs_ast_prescreen(self) -> None:
+        """Regression: pip-installed wheel only ships proofgate/, not benchmarks/."""
+        import shutil
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        repo_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            site_pkg = Path(tmp_dir) / 'site_packages'
+            shutil.copytree(repo_root / 'proofgate', site_pkg / 'proofgate')
+            probe = '; '.join([
+                'import sys',
+                f'sys.path.insert(0, {str(site_pkg)!r})',
+                'from proofgate.llm_score_lean_gate import verify_candidate_with_pre_llm_ast_prescreen_and_lean436_gate',
+                'called = []',
+                'res, llm_called = verify_candidate_with_pre_llm_ast_prescreen_and_lean436_gate("wheel-pgv4-290", "theorem t (a : Real) : (a * 0) / 0 = (0 : Real) := by simp", lambda s: (called.append(s) or {"llm_score": 0.99, "verdict": "ACCEPT"}), require_toolchain=False)',
+                'assert llm_called is False',
+                'assert res.primary_code == "REJECT_PGV21_AST_ZERO_HDIV"',
+                'print("WHEEL_ISOLATED_OK")',
+            ])
+            proc = subprocess.run(
+                [sys.executable, '-I', '-c', probe],
+                cwd=tmp_dir,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f'stderr={proc.stderr} stdout={proc.stdout}')
+            self.assertIn('WHEEL_ISOLATED_OK', proc.stdout)
+
+
 class TestMetaAuditorAndJointPipelineLiveLean(unittest.TestCase):
     """Gate 2 (`MetaAuditor.lean` + `#assert_no_sorry`) and joint Gate 1 + Gate 2 Lean 4.36.0 tests."""
 

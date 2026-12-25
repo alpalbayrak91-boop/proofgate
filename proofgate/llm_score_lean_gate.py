@@ -24,18 +24,11 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .leanchecker_bridge import KernelReplayResult, replay_lean_kernel
 from .meta_auditor_v21_gate import audit_lean_source_v21
-import sys
+from .ast_prescreen_a3 import run_ast_prescreen_a3
+
 
 def _load_ast_prescreen_a3():
-    try:
-        from benchmarks.proofgate_v21.ast_prescreen_a3 import run_ast_prescreen_a3
-        return run_ast_prescreen_a3
-    except Exception:
-        repo_root = str(pathlib.Path(__file__).resolve().parents[1])
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
-        from benchmarks.proofgate_v21.ast_prescreen_a3 import run_ast_prescreen_a3
-        return run_ast_prescreen_a3
+    return run_ast_prescreen_a3
 
 GATE_VERSION: str = "1.0.0"
 REQUIRED_LEAN_MIN_VERSION: Tuple[int, int, int] = (4, 36, 0)
