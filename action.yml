@@ -52,6 +52,30 @@ inputs:
     description: "Optional maximum Lean 4 worker count override for check-repo-ci (defaults to min(4, os.cpu_count() or 2))"
     required: false
     default: ""
+  scan_imports:
+    description: "Recursively scan transitive local Lean 4 imports in check-lean mode (true/false)"
+    required: false
+    default: "false"
+  project_root:
+    description: "Optional Lean project root directory for resolving transitive local imports in check-lean mode"
+    required: false
+    default: ""
+  max_import_depth:
+    description: "Optional maximum transitive import depth for check-lean --scan-imports (>= 0)"
+    required: false
+    default: ""
+  max_import_files:
+    description: "Optional maximum local imported files scanned for check-lean --scan-imports (>= 1)"
+    required: false
+    default: ""
+  require_all_imports_resolved:
+    description: "Fail closed when any non-external local import cannot be resolved in check-lean --scan-imports (true/false)"
+    required: false
+    default: "false"
+  no_print_axioms:
+    description: "Skip kernel #print axioms invocation in check-lean mode for Lean-free CI runners (true/false)"
+    required: false
+    default: "false"
   sarif_out:
     description: "Optional relative file path to write zero-chr36 SARIF v2.1.0 report"
     required: false

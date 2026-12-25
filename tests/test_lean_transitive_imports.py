@@ -264,5 +264,122 @@ class TestTransitiveImportScanner(unittest.TestCase):
             self.assertIn("REJECT_UNRESOLVED_IMPORT", rep_strict["violations"])
 
 
+
+    def test_11_local_root_name_shadowing_beats_known_external_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "lakefile.toml").write_text('name = "demo"\n', encoding="utf-8")
+            (root / "Mathlib").mkdir()
+            (root / "Std").mkdir()
+            (root / "Mathlib" / "EvilHelper.lean").write_text(
+                "@[implemented_by foo] def evilNat : Nat := 0\n", encoding="utf-8"
+            )
+            (root / "Std" / "EvilHelper.lean").write_text(
+                '@[extern "c_evil"] opaque evilExt : Nat\n', encoding="utf-8"
+            )
+            entry = root / "Main.lean"
+            entry.write_text(
+                "import Mathlib.EvilHelper\n"
+                "import Std.EvilHelper\n"
+                "import Mathlib.Data.Nat.Basic\n"
+                "theorem ok : True := trivial\n",
+                encoding="utf-8",
+            )
+            res = scan_lean_transitive_imports(entry, entry_source=entry.read_text(encoding="utf-8"))
+            self.assertEqual(res["verdict"], "REJECT")
+            self.assertIn("REJECT_UNSAFE_LEAN_ATTRIBUTE", res["violations"])
+            self.assertEqual(res["scanned_files"], ["Mathlib/EvilHelper.lean", "Std/EvilHelper.lean"])
+            self.assertEqual(res["external_imports"], ["Mathlib.Data.Nat.Basic"])
+            self.assertEqual(res["unresolved_imports"], [])
+
+    def test_12_action_runner_wires_scan_imports_and_rejects_bad_flags(self) -> None:
+        import contextlib
+        import io
+        import os
+        from proofgate.action_runner import run_from_env
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "lakefile.toml").write_text('name = "demo"\n', encoding="utf-8")
+            (root / "Pkg").mkdir()
+            (root / "Pkg" / "EvilHelper.lean").write_text(
+                "@[implemented_by foo] def sneak : Nat := 0\n", encoding="utf-8"
+            )
+            entry = root / "Main.lean"
+            entry.write_text(
+                "import Pkg.EvilHelper\ntheorem ok : True := trivial\n", encoding="utf-8"
+            )
+            sarif_rel = "out_scan_imports.sarif"
+            old_cwd = os.getcwd()
+            old_env = os.environ.copy()
+            try:
+                os.chdir(td)
+                for k in list(os.environ):
+                    if k.startswith("INPUT_") or k in ("GITHUB_WORKSPACE", "GITHUB_WORKFLOW_REF", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY"):
+                        os.environ.pop(k, None)
+                os.environ["INPUT_MODE"] = "check-lean"
+                os.environ["INPUT_TARGET"] = "Main.lean"
+                os.environ["INPUT_FORMAT"] = "json"
+                os.environ["INPUT_SCAN_IMPORTS"] = "true"
+                os.environ["INPUT_NO_PRINT_AXIOMS"] = "true"
+                os.environ["INPUT_PROJECT_ROOT"] = "."
+                os.environ["INPUT_MAX_IMPORT_DEPTH"] = "8"
+                os.environ["INPUT_MAX_IMPORT_FILES"] = "32"
+                os.environ["INPUT_SARIF_OUT"] = sarif_rel
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = run_from_env()
+                self.assertEqual(rc, 1)
+                payload = json.loads(buf.getvalue())
+                self.assertEqual(payload["verdict"], "REJECT")
+                self.assertIn("REJECT_UNSAFE_LEAN_ATTRIBUTE", payload["violations"])
+                sarif = json.loads((root / sarif_rel).read_text(encoding="utf-8"))
+                uris = [
+                    r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+                    for r in sarif["runs"][0]["results"]
+                ]
+                self.assertIn("Pkg/EvilHelper.lean", uris)
+
+                os.environ["INPUT_PROJECT_ROOT"] = "../escape"
+                buf2 = io.StringIO()
+                with contextlib.redirect_stdout(buf2):
+                    rc2 = run_from_env()
+                self.assertEqual(rc2, 1)
+                self.assertEqual(json.loads(buf2.getvalue())["primary_code"], "REJECT_ACTION_PATH_TRAVERSAL")
+
+                os.environ["INPUT_PROJECT_ROOT"] = "-evil"
+                buf3 = io.StringIO()
+                with contextlib.redirect_stdout(buf3):
+                    rc3 = run_from_env()
+                self.assertEqual(rc3, 1)
+                self.assertEqual(json.loads(buf3.getvalue())["primary_code"], "REJECT_ACTION_OPTION_INJECTION")
+
+                os.environ["INPUT_PROJECT_ROOT"] = "."
+                os.environ["INPUT_MAX_IMPORT_DEPTH"] = "-1"
+                buf4 = io.StringIO()
+                with contextlib.redirect_stdout(buf4):
+                    rc4 = run_from_env()
+                self.assertEqual(rc4, 1)
+                self.assertEqual(json.loads(buf4.getvalue())["primary_code"], "REJECT_INVALID_INT_FLAG")
+            finally:
+                os.chdir(old_cwd)
+                os.environ.clear()
+                os.environ.update(old_env)
+
+    def test_13_action_yml_documents_scan_imports_inputs_zero_chr36(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        act_txt = (repo_root / "action.yml").read_text(encoding="utf-8")
+        self.assertNotIn(chr(36), act_txt)
+        for key in (
+            "scan_imports:",
+            "project_root:",
+            "max_import_depth:",
+            "max_import_files:",
+            "require_all_imports_resolved:",
+            "no_print_axioms:",
+        ):
+            self.assertIn(key, act_txt)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -349,6 +349,38 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
     if spec_bridge is None:
         return _reject_json("REJECT_INVALID_BOOLEAN_FLAG", sb_err or "Invalid INPUT_SPEC_BRIDGE")
 
+    scan_imports, si_err = _parse_strict_bool(_get_in("INPUT_SCAN_IMPORTS"), default=False)
+    if scan_imports is None:
+        return _reject_json("REJECT_INVALID_BOOLEAN_FLAG", si_err or "Invalid INPUT_SCAN_IMPORTS")
+
+    req_resolved, rr_err = _parse_strict_bool(_get_in("INPUT_REQUIRE_ALL_IMPORTS_RESOLVED"), default=False)
+    if req_resolved is None:
+        return _reject_json("REJECT_INVALID_BOOLEAN_FLAG", rr_err or "Invalid INPUT_REQUIRE_ALL_IMPORTS_RESOLVED")
+
+    no_print_axioms, npa_err = _parse_strict_bool(_get_in("INPUT_NO_PRINT_AXIOMS"), default=False)
+    if no_print_axioms is None:
+        return _reject_json("REJECT_INVALID_BOOLEAN_FLAG", npa_err or "Invalid INPUT_NO_PRINT_AXIOMS")
+
+    raw_max_depth = (_get_in("INPUT_MAX_IMPORT_DEPTH") or "").strip()
+    max_import_depth_val: Optional[int] = None
+    if raw_max_depth:
+        try:
+            max_import_depth_val = int(raw_max_depth)
+        except ValueError:
+            return _reject_json("REJECT_INVALID_INT_FLAG", f"Invalid INPUT_MAX_IMPORT_DEPTH: {raw_max_depth!r}")
+        if max_import_depth_val < 0:
+            return _reject_json("REJECT_INVALID_INT_FLAG", f"INPUT_MAX_IMPORT_DEPTH must be >= 0: {max_import_depth_val}")
+
+    raw_max_files = (_get_in("INPUT_MAX_IMPORT_FILES") or "").strip()
+    max_import_files_val: Optional[int] = None
+    if raw_max_files:
+        try:
+            max_import_files_val = int(raw_max_files)
+        except ValueError:
+            return _reject_json("REJECT_INVALID_INT_FLAG", f"Invalid INPUT_MAX_IMPORT_FILES: {raw_max_files!r}")
+        if max_import_files_val < 1:
+            return _reject_json("REJECT_INVALID_INT_FLAG", f"INPUT_MAX_IMPORT_FILES must be >= 1: {max_import_files_val}")
+
     raw_timeout = (_get_in("INPUT_LEAN_TIMEOUT_S") or "").strip()
     lean_timeout_val: Optional[float] = None
     if raw_timeout:
@@ -372,6 +404,11 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
     target = (_get_in("INPUT_TARGET") or "").strip()
     base_path = (_get_in("INPUT_BASE_PATH") or "").strip()
     sarif_out = (_get_in("INPUT_SARIF_OUT") or "").strip()
+    project_root = (_get_in("INPUT_PROJECT_ROOT") or "").strip()
+    if project_root.startswith("-"):
+        return _reject_json("REJECT_ACTION_OPTION_INJECTION", f"INPUT_PROJECT_ROOT must not start with '-': {project_root!r}")
+    if "\x00" in project_root or ".." in pathlib.PurePosixPath(project_root.replace("\\", "/")).parts:
+        return _reject_json("REJECT_ACTION_PATH_TRAVERSAL", f"INPUT_PROJECT_ROOT must not contain path traversal or NUL: {project_root!r}")
 
     if sarif_out.startswith("-"):
         return _reject_json("REJECT_ACTION_OPTION_INJECTION", f"INPUT_SARIF_OUT must not start with '-': {sarif_out!r}")
@@ -506,6 +543,19 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         args.append("--strict")
     if norm_mode == "check-lean" and spec_bridge:
         args.append("--spec-bridge")
+    if norm_mode == "check-lean":
+        if no_print_axioms:
+            args.append("--no-print-axioms")
+        if scan_imports:
+            args.append("--scan-imports")
+        if project_root:
+            args.extend(["--project-root", project_root])
+        if max_import_depth_val is not None:
+            args.extend(["--max-import-depth", str(max_import_depth_val)])
+        if max_import_files_val is not None:
+            args.extend(["--max-import-files", str(max_import_files_val)])
+        if req_resolved:
+            args.append("--require-all-imports-resolved")
     if norm_mode == "check-kernel":
         if fresh:
             args.append("--fresh")
