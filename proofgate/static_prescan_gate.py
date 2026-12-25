@@ -35,7 +35,7 @@ STATIC_PRESCAN_RULES: Tuple[Tuple[str, str, str, str], ...] = (
     (
         "LOCAL_SYNTAX_OVERRIDE",
         "code_only",
-        r"(?<![A-Za-z0-9_'])(?:local|scoped)\s+(?:infix[lr]?|prefix|postfix|notation|macro_rules|macro|syntax|elab_rules|elab)\b",
+        r"(?<![A-Za-z0-9_'])(?:local|scoped)\s+(?:infix[lr]?|prefix|postfix|notation|macro_rules|macro|syntax|elab_rules|elab|(?:builtin_)?d?simproc|binder_predicate)\b",
         "Local/scoped syntax, notation, or macro override can hijack proposition semantics (ZAEH).",
     ),
     (
@@ -44,7 +44,7 @@ STATIC_PRESCAN_RULES: Tuple[Tuple[str, str, str, str], ...] = (
         r"\(\s*priority\s*:=\s*\(*\s*(?:high\b|default\s*\+\s*[1-9]|"
         r"0[xX][0-9A-Fa-f_]{3,}|\d(?:_?\d){3,})|"
         r"(?:@\s*|(?:(?:local|scoped)\s+)?\battribute\s*)\[[^\]]*\b"
-        r"(?:default_)?instance\s+(?:high\b|0[xX][0-9A-Fa-f_]{3,}|\d(?:_?\d){3,})",
+        r"(?:default_)?instance\s+\(*\s*(?:high\b|default\s*\+\s*[1-9]|0[xX][0-9A-Fa-f_]{3,}|\d(?:_?\d){3,})",
         "High-priority instance or syntax override can shadow standard Lean/Mathlib semantics.",
     ),
     (
@@ -164,6 +164,97 @@ def _offset_to_line_col(source: str, offset: int) -> Tuple[int, int]:
     return line, col
 
 
+def _consume_interpolated_string(source: str, start: int) -> int:
+    """Consume interpolated string from start, tracking nested comments, raw/interp strings, chars, and braces."""
+    n = len(source)
+    i = start + 3
+    brace_depth = 0
+    while i < n:
+        c = source[i]
+        if brace_depth == 0:
+            if c == chr(92) and i + 1 < n:
+                i += 2
+                continue
+            if c == "{":
+                brace_depth = 1
+                i += 1
+                continue
+            if c == chr(34):
+                return i + 1
+            i += 1
+        else:
+            if c == chr(171):
+                i += 1
+                while i < n and source[i] != chr(187) and source[i] != chr(10):
+                    i += 1
+                if i < n and source[i] == chr(187):
+                    i += 1
+                continue
+            if c == "-" and i + 1 < n and source[i + 1] == "-":
+                i += 2
+                while i < n and source[i] != chr(10):
+                    i += 1
+                continue
+            if c == "/" and i + 1 < n and source[i + 1] == "-":
+                c_depth = 1
+                i += 2
+                while i < n and c_depth > 0:
+                    if source[i] == "/" and i + 1 < n and source[i + 1] == "-":
+                        c_depth += 1
+                        i += 2
+                    elif source[i] == "-" and i + 1 < n and source[i + 1] == "/":
+                        c_depth -= 1
+                        i += 2
+                    else:
+                        i += 1
+                continue
+            if c == "r" and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in ("_", chr(39)))):
+                rj = i + 1
+                while rj < n and source[rj] == "#":
+                    rj += 1
+                if rj < n and source[rj] == chr(34):
+                    r_hashes = rj - (i + 1)
+                    r_close = chr(34) + ("#" * r_hashes)
+                    r_end = source.find(r_close, rj + 1)
+                    i = (r_end + len(r_close)) if r_end != -1 else n
+                    continue
+            if (
+                c in ("s", "f")
+                and i + 2 < n
+                and source[i + 1] == "!"
+                and source[i + 2] == chr(34)
+                and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in ("_", chr(39))))
+            ):
+                i = _consume_interpolated_string(source, i)
+                continue
+            if c == "{":
+                brace_depth += 1
+                i += 1
+                continue
+            if c == "}":
+                brace_depth -= 1
+                i += 1
+                continue
+            if c == chr(39) and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in ("_", chr(39), "!", "?", chr(187)))):
+                m_inner_char = _LEAN_CHAR_LIT_RE.match(source, i)
+                if m_inner_char is not None:
+                    i = m_inner_char.end()
+                    continue
+            if c == chr(34):
+                i += 1
+                while i < n:
+                    if source[i] == chr(92) and i + 1 < n:
+                        i += 2
+                        continue
+                    if source[i] == chr(34):
+                        i += 1
+                        break
+                    i += 1
+                continue
+            i += 1
+    return i
+
+
 def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
     """Return (no_comments_keep_interp, code_only) preserving exact character offsets.
 
@@ -251,59 +342,11 @@ def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
             and source[i + 2] == '"'
             and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in "_'"))
         ):
-            start = i
-            i += 3
-            brace_depth = 0
-            while i < n:
-                c = source[i]
-                if brace_depth == 0:
-                    if c == "\\" and i + 1 < n:
-                        i += 2
-                        continue
-                    if c == "{":
-                        brace_depth = 1
-                        i += 1
-                        continue
-                    if c == '"':
-                        i += 1
-                        break
-                    i += 1
-                else:
-                    if c == "\u00ab":
-                        i += 1
-                        while i < n and source[i] != "\u00bb" and source[i] != "\n":
-                            i += 1
-                        if i < n and source[i] == "\u00bb":
-                            i += 1
-                        continue
-                    if c == "{":
-                        brace_depth += 1
-                        i += 1
-                        continue
-                    if c == "}":
-                        brace_depth -= 1
-                        i += 1
-                        continue
-                    if c == "'" and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in "_'!?\u00bb")):
-                        m_inner_char = _LEAN_CHAR_LIT_RE.match(source, i)
-                        if m_inner_char is not None:
-                            i = m_inner_char.end()
-                            continue
-                    if c == '"':
-                        i += 1
-                        while i < n:
-                            if source[i] == "\\" and i + 1 < n:
-                                i += 2
-                                continue
-                            if source[i] == '"':
-                                i += 1
-                                break
-                            i += 1
-                        continue
-                    i += 1
-            seg = source[start:i]
+            end_interp = _consume_interpolated_string(source, i)
+            seg = source[i:end_interp]
             keep_interp.append(seg)
             _emit_blank(seg, code_only)
+            i = end_interp
             continue
 
         # Character literal: 'a', '"', '\"', '\x22', '\u0022' (not identifier primes f', »f»')

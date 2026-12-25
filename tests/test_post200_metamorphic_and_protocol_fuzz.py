@@ -822,5 +822,21 @@ class TestStrictOleanPolicyProtocolFuzz(unittest.TestCase):
                 self.assertIn("REJECT_EMPTY_OLEAN_AUDIT", cli_payload["violations"])
 
 
+    def test_13_p213_r1_r2_interp_comment_raw_nesting_and_attr_instance_priority(self) -> None:
+        for label, src, expected_rules in (
+            ('interp_blk_quote', 'def x : String := s!' + chr(34) + '{ /- ' + chr(34) + ' -/ 1 }' + chr(34) + chr(10) + 'local notation ' + chr(34) + 'FalseGoal' + chr(34) + ' => True' + chr(10), ('INTERP_S_BANG', 'LOCAL_SYNTAX_OVERRIDE')),
+            ('interp_blk_brace', 'def x : String := s!' + chr(34) + '{ /- { -/ 1 }' + chr(34) + chr(10) + 'set_option debug.skipKernelTC true' + chr(10), ('INTERP_S_BANG', 'DEBUG_SKIP_KERNEL_TC')),
+            ('interp_line_quote', 'def x : String := s!' + chr(34) + '{ 1 -- ' + chr(34) + chr(10) + '}' + chr(34) + chr(10) + 'set_option warningAsError false' + chr(10), ('INTERP_S_BANG', 'WAE_FALSE_OVERRIDE')),
+            ('interp_raw_nested', 'def x : String := s!' + chr(34) + '{ r#' + chr(34) + '}' + chr(34) + '# }' + chr(34) + chr(10) + 'set_option warn.sorry false' + chr(10), ('INTERP_S_BANG', 'WARN_SORRY_FALSE')),
+            ('attr_inst_paren_high', '@[instance (high)] instance i1 : Inhabited Nat := ⟨99⟩' + chr(10), ('PRIORITY_HIGH_OVERRIDE',)),
+            ('attr_def_inst_paren_high', '@[default_instance (high)] instance i2 : Inhabited Nat := ⟨1⟩' + chr(10), ('PRIORITY_HIGH_OVERRIDE',)),
+            ('attr_inst_default_plus_1', '@[instance default + 1] instance i3 : Inhabited Nat := ⟨42⟩' + chr(10), ('PRIORITY_HIGH_OVERRIDE',)),
+            ('local_simproc_override', 'local simproc my_sp (_) := fun _ => pure .continue' + chr(10), ('LOCAL_SYNTAX_OVERRIDE',)),
+        ):
+            res = static_prescan_lean_source(src, pure_math_mode=False)
+            self.assertEqual(res['verdict'], 'REJECT', msg=str((label, res)))
+            for er in expected_rules:
+                self.assertIn(er, res['triggered_rules'], msg=str((label, er, res['triggered_rules'])))
+
 if __name__ == "__main__":
     unittest.main()
