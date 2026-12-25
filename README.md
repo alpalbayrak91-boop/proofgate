@@ -65,7 +65,7 @@ pip install "proofgate[mcp] @ git+https://github.com/alpalbayrak91-boop/proofgat
 Drop ProofGate into any Lean 4 repository without installing Lean or Python dependencies on the runner:
 
 ```yaml
-- uses: alpalbayrak91-boop/proofgate@main
+- uses: alpalbayrak91-boop/proofgate@03cfaa86cc9d197b40b7a2970fc4c57db72f56c3 # verified 5/5 CI (pre-v2.14.1)
   with:
     mode: check-lean
     target: Solution.lean
