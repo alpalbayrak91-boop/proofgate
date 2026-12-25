@@ -50,6 +50,8 @@ REQUIRED_CLI_SUBCOMMANDS = (
     "check-lean-deadend",
     "check-g67",
     "check-g90-v2",
+    "check-orbit",
+    "check-lrat",
 )
 
 

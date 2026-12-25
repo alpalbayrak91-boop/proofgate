@@ -13,7 +13,22 @@ Enforces:
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+import argparse
+import hashlib
+import json
+import os
+import stat
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+
+DEFAULT_MAX_LRAT_FILE_BYTES: int = 64 * 1024 * 1024
+LRAT_TRUST_BOUNDARY_NOTE: str = (
+    "LRAT verification proves ONLY that the bound DIMACS CNF (cnf_sha256) is "
+    "unsatisfiable; it does NOT prove faithful semantic encoding of any external "
+    "mathematical claim. Without independent semantic encoding verification, "
+    "qed_accept_allowed remains false."
+)
 
 _FORBIDDEN_LINE_BREAK_ORDS: Tuple[int, ...] = (
     0x0000,
@@ -292,6 +307,17 @@ def verify_lrat_text(
     expected_add_steps: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Verify an LRAT proof against a DIMACS CNF string (fail-closed)."""
+    if expected_add_steps is not None:
+        if isinstance(expected_add_steps, bool) or not isinstance(expected_add_steps, int) or expected_add_steps < 1:
+            return {
+                "verified": False,
+                "reason": f"INVALID_EXPECTED_ADD_STEPS_POLICY:{expected_add_steps}",
+                "add_steps": 0,
+                "delete_steps": 0,
+                "rat_steps": 0,
+                "extension_vars_used": False,
+                "pure_rup_verified": False,
+            }
     parsed, cnf_err = parse_dimacs_cnf(cnf_text)
     if cnf_err is not None or parsed is None:
         return {
@@ -309,6 +335,7 @@ def verify_lrat_text(
     add_steps = 0
     delete_steps = 0
     rat_steps = 0
+    used_extension_var = False
     derived_empty_clause = False
 
     lrat_lines, lrat_line_err = _split_strict_lines(lrat_text, "LRAT")
@@ -457,8 +484,11 @@ def verify_lrat_text(
                     "add_steps": add_steps,
                     "delete_steps": delete_steps,
                     "rat_steps": rat_steps,
+                    "extension_vars_used": used_extension_var,
                     "pure_rup_verified": False,
                 }
+            if abs(lit) > num_vars:
+                used_extension_var = True
             clause_lits.append(lit)
 
         hints: List[int] = []
@@ -566,5 +596,649 @@ def verify_lrat_text(
         "add_steps": add_steps,
         "delete_steps": delete_steps,
         "rat_steps": rat_steps,
-        "pure_rup_verified": rat_steps == 0,
+        "extension_vars_used": used_extension_var,
+        "pure_rup_verified": rat_steps == 0 and not used_extension_var,
     }
+
+
+def _is_lower_hex64(val: Any) -> bool:
+    if not isinstance(val, str) or len(val) != 64:
+        return False
+    for ch in val:
+        if ch not in "0123456789abcdef":
+            return False
+    return True
+
+
+def _sanitize_kural3(text: str) -> str:
+    return text.replace(chr(36), "[CHR36]")
+
+
+def load_regular_utf8_file_atomic(
+    path: Union[Path, str],
+    *,
+    label: str = "INPUT",
+    max_bytes: int = DEFAULT_MAX_LRAT_FILE_BYTES,
+) -> Tuple[str, str]:
+    """Single-open fail-closed regular-file reader returning (utf8_text, sha256_hex).
+
+    Enforces O_NOFOLLOW, S_ISREG, max_bytes cap on both fstat and streamed read,
+    UTF-8 BOM rejection, strict UTF-8 decoding, and computes SHA-256 over the exact
+    in-memory byte buffer that is verified (eliminating hash-vs-verify TOCTOU).
+    """
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
+        raise ValueError(f"INVALID_MAX_BYTES:{max_bytes}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        err_msg = exc.strerror or str(exc)
+        raise OSError(f"{label}_OPEN_FAILED:{_sanitize_kural3(err_msg)}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}_NOT_REGULAR_FILE")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}_TOO_LARGE:{st.st_size}>{max_bytes}")
+        chunks: List[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}_TOO_LARGE:>{max_bytes}")
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+    finally:
+        os.close(fd)
+
+    if raw.startswith(bytes([0xEF, 0xBB, 0xBF])):
+        raise ValueError(f"{label}_UTF8_BOM_FORBIDDEN")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{label}_INVALID_UTF8:{_sanitize_kural3(str(exc))}") from exc
+    digest = hashlib.sha256(raw).hexdigest()
+    return text, digest
+
+
+def write_regular_utf8_file_no_symlink(
+    path: Union[Path, str],
+    content: str,
+    *,
+    label: str = "OUTPUT",
+) -> None:
+    """Write UTF-8 text fail-closed, refusing symlink or non-regular targets."""
+    target = Path(path)
+    try:
+        lst = os.lstat(str(target))
+        if stat.S_ISLNK(lst.st_mode):
+            raise ValueError(f"{label}_SYMLINK_FORBIDDEN")
+        if not stat.S_ISREG(lst.st_mode):
+            raise ValueError(f"{label}_NOT_REGULAR_FILE")
+    except FileNotFoundError:
+        parent = target.parent
+        if not parent.exists() or not parent.is_dir():
+            raise OSError(f"{label}_PARENT_DIR_MISSING")
+
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_TRUNC
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    try:
+        fd = os.open(str(target), flags, 0o644)
+    except OSError as exc:
+        err_msg = exc.strerror or str(exc)
+        raise OSError(f"{label}_OPEN_FAILED:{_sanitize_kural3(err_msg)}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}_NOT_REGULAR_FILE")
+        data = _sanitize_kural3(content).encode("utf-8")
+        view = memoryview(data)
+        written = 0
+        while written < len(data):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError(f"{label}_SHORT_WRITE")
+            written += n
+    finally:
+        os.close(fd)
+
+
+def _rejected_file_verdict(
+    reason: str,
+    *,
+    require_pure_rup: bool,
+    expected_add_steps: Optional[int],
+    cnf_sha256: Optional[str] = None,
+    proof_sha256: Optional[str] = None,
+    cnf_sha256_pin: Optional[str] = None,
+    proof_sha256_pin: Optional[str] = None,
+    add_steps: int = 0,
+    delete_steps: int = 0,
+    rat_steps: int = 0,
+    extension_vars_used: bool = False,
+) -> Dict[str, Any]:
+    return {
+        "verdict": "REJECTED",
+        "verified": False,
+        "reason": _sanitize_kural3(reason),
+        "verifier": "proofgate.builtin-lrat",
+        "cnf_sha256": cnf_sha256,
+        "proof_sha256": proof_sha256,
+        "num_vars": None,
+        "num_clauses": None,
+        "add_steps": add_steps,
+        "delete_steps": delete_steps,
+        "rat_steps": rat_steps,
+        "extension_vars_used": extension_vars_used,
+        "pure_rup_verified": False,
+        "policy": {
+            "require_pure_rup": bool(require_pure_rup),
+            "expected_add_steps": expected_add_steps,
+            "cnf_sha256_pinned": cnf_sha256_pin is not None,
+            "proof_sha256_pinned": proof_sha256_pin is not None,
+        },
+        "qed_accept_allowed": False,
+        "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
+        "exit_code": 2,
+    }
+
+
+def verify_lrat_files(
+    cnf_path: Union[Path, str],
+    proof_path: Union[Path, str],
+    *,
+    require_pure_rup: bool = False,
+    expected_add_steps: Optional[int] = None,
+    cnf_sha256_pin: Optional[str] = None,
+    proof_sha256_pin: Optional[str] = None,
+    max_bytes: int = DEFAULT_MAX_LRAT_FILE_BYTES,
+) -> Dict[str, Any]:
+    """Fail-closed file-level DIMACS CNF + LRAT proof verifier."""
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
+        return _rejected_file_verdict(
+            f"INVALID_MAX_BYTES:{max_bytes}",
+            require_pure_rup=require_pure_rup,
+            expected_add_steps=expected_add_steps,
+            cnf_sha256_pin=cnf_sha256_pin,
+            proof_sha256_pin=proof_sha256_pin,
+        )
+    if expected_add_steps is not None:
+        if isinstance(expected_add_steps, bool) or not isinstance(expected_add_steps, int) or expected_add_steps < 1:
+            return _rejected_file_verdict(
+                f"INVALID_EXPECTED_ADD_STEPS_POLICY:{expected_add_steps}",
+                require_pure_rup=require_pure_rup,
+                expected_add_steps=expected_add_steps,
+                cnf_sha256_pin=cnf_sha256_pin,
+                proof_sha256_pin=proof_sha256_pin,
+            )
+    if cnf_sha256_pin is not None and not _is_lower_hex64(cnf_sha256_pin):
+        return _rejected_file_verdict(
+            "INVALID_CNF_SHA256_PIN_FORMAT",
+            require_pure_rup=require_pure_rup,
+            expected_add_steps=expected_add_steps,
+            cnf_sha256_pin=cnf_sha256_pin,
+            proof_sha256_pin=proof_sha256_pin,
+        )
+    if proof_sha256_pin is not None and not _is_lower_hex64(proof_sha256_pin):
+        return _rejected_file_verdict(
+            "INVALID_PROOF_SHA256_PIN_FORMAT",
+            require_pure_rup=require_pure_rup,
+            expected_add_steps=expected_add_steps,
+            cnf_sha256_pin=cnf_sha256_pin,
+            proof_sha256_pin=proof_sha256_pin,
+        )
+
+    try:
+        cnf_text, cnf_sha = load_regular_utf8_file_atomic(cnf_path, label="CNF", max_bytes=max_bytes)
+    except (OSError, ValueError) as exc:
+        return _rejected_file_verdict(
+            str(exc),
+            require_pure_rup=require_pure_rup,
+            expected_add_steps=expected_add_steps,
+            cnf_sha256_pin=cnf_sha256_pin,
+            proof_sha256_pin=proof_sha256_pin,
+        )
+
+    if cnf_sha256_pin is not None and cnf_sha != cnf_sha256_pin:
+        return _rejected_file_verdict(
+            f"CNF_SHA256_PIN_MISMATCH:expected={cnf_sha256_pin},got={cnf_sha}",
+            require_pure_rup=require_pure_rup,
+            expected_add_steps=expected_add_steps,
+            cnf_sha256=cnf_sha,
+            cnf_sha256_pin=cnf_sha256_pin,
+            proof_sha256_pin=proof_sha256_pin,
+        )
+
+    try:
+        proof_text, proof_sha = load_regular_utf8_file_atomic(proof_path, label="PROOF", max_bytes=max_bytes)
+    except (OSError, ValueError) as exc:
+        return _rejected_file_verdict(
+            str(exc),
+            require_pure_rup=require_pure_rup,
+            expected_add_steps=expected_add_steps,
+            cnf_sha256=cnf_sha,
+            cnf_sha256_pin=cnf_sha256_pin,
+            proof_sha256_pin=proof_sha256_pin,
+        )
+
+    if proof_sha256_pin is not None and proof_sha != proof_sha256_pin:
+        return _rejected_file_verdict(
+            f"PROOF_SHA256_PIN_MISMATCH:expected={proof_sha256_pin},got={proof_sha}",
+            require_pure_rup=require_pure_rup,
+            expected_add_steps=expected_add_steps,
+            cnf_sha256=cnf_sha,
+            proof_sha256=proof_sha,
+            cnf_sha256_pin=cnf_sha256_pin,
+            proof_sha256_pin=proof_sha256_pin,
+        )
+
+    res = verify_lrat_text(
+        cnf_text,
+        proof_text,
+        require_pure_rup=bool(require_pure_rup),
+        expected_add_steps=expected_add_steps,
+    )
+    if not res.get("verified"):
+        return _rejected_file_verdict(
+            str(res.get("reason") or "LRAT_REJECTED"),
+            require_pure_rup=require_pure_rup,
+            expected_add_steps=expected_add_steps,
+            cnf_sha256=cnf_sha,
+            proof_sha256=proof_sha,
+            cnf_sha256_pin=cnf_sha256_pin,
+            proof_sha256_pin=proof_sha256_pin,
+            add_steps=int(res.get("add_steps", 0)),
+            delete_steps=int(res.get("delete_steps", 0)),
+            rat_steps=int(res.get("rat_steps", 0)),
+            extension_vars_used=bool(res.get("extension_vars_used", False)),
+        )
+
+    return {
+        "verdict": "VERIFIED",
+        "verified": True,
+        "reason": "LRAT_VERIFIED",
+        "verifier": "proofgate.builtin-lrat",
+        "cnf_sha256": cnf_sha,
+        "proof_sha256": proof_sha,
+        "num_vars": res["num_vars"],
+        "num_clauses": res["num_clauses"],
+        "add_steps": res["add_steps"],
+        "delete_steps": res["delete_steps"],
+        "rat_steps": res["rat_steps"],
+        "extension_vars_used": bool(res.get("extension_vars_used", False)),
+        "pure_rup_verified": bool(res["pure_rup_verified"]),
+        "policy": {
+            "require_pure_rup": bool(require_pure_rup),
+            "expected_add_steps": expected_add_steps,
+            "cnf_sha256_pinned": cnf_sha256_pin is not None,
+            "proof_sha256_pinned": proof_sha256_pin is not None,
+        },
+        "qed_accept_allowed": False,
+        "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
+        "exit_code": 0,
+    }
+
+
+def to_lrat_sarif_210(
+    result: Mapping[str, Any],
+    *,
+    cnf_uri: str,
+    proof_uri: str,
+) -> Dict[str, Any]:
+    """Build KURAL-3 zero-chr(36) OASIS SARIF v2.1.0 report for `check-lrat`."""
+    safe_cnf = _sanitize_kural3(cnf_uri)
+    safe_proof = _sanitize_kural3(proof_uri)
+    results: List[Dict[str, Any]] = []
+    if not result.get("verified"):
+        reason = _sanitize_kural3(str(result.get("reason") or "LRAT_REJECTED"))
+        results.append({
+            "ruleId": "PG-LRAT-001",
+            "level": "error",
+            "message": {
+                "text": f"LRAT proof verification rejected ({reason}).",
+            },
+            "locations": [
+                {
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": safe_proof},
+                    }
+                }
+            ],
+            "relatedLocations": [
+                {
+                    "id": 1,
+                    "message": {"text": "Bound DIMACS CNF input"},
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": safe_cnf},
+                    },
+                }
+            ],
+        })
+    return {
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "ProofGate builtin-lrat",
+                        "informationUri": "https://github.com/alpalbayrak91-boop/proofgate",
+                        "rules": [
+                            {
+                                "id": "PG-LRAT-001",
+                                "name": "LratCertificateVerificationFailure",
+                                "shortDescription": {
+                                    "text": "DIMACS CNF + LRAT UNSAT certificate failed fail-closed verification.",
+                                },
+                            }
+                        ],
+                    }
+                },
+                "results": results,
+                "properties": {
+                    "verdict": str(result.get("verdict", "REJECTED")),
+                    "reason": _sanitize_kural3(str(result.get("reason", ""))),
+                    "cnf_sha256": result.get("cnf_sha256"),
+                    "proof_sha256": result.get("proof_sha256"),
+                    "pure_rup_verified": bool(result.get("pure_rup_verified", False)),
+                    "qed_accept_allowed": False,
+                },
+            }
+        ],
+    }
+
+
+def format_lrat_text_summary(result: Mapping[str, Any]) -> str:
+    lines = [
+        f"verdict: {result.get('verdict')}",
+        f"reason: {_sanitize_kural3(str(result.get('reason')))}",
+        f"verifier: {result.get('verifier')}",
+        f"cnf_sha256: {result.get('cnf_sha256')}",
+        f"proof_sha256: {result.get('proof_sha256')}",
+        f"formula: vars={result.get('num_vars')} clauses={result.get('num_clauses')}",
+        (
+            f"steps: add={result.get('add_steps')} delete={result.get('delete_steps')} "
+            f"rat={result.get('rat_steps')} pure_rup_verified={result.get('pure_rup_verified')}"
+        ),
+        "qed_accept_allowed: false",
+        f"trust_boundary: {LRAT_TRUST_BOUNDARY_NOTE}",
+    ]
+    return "\n".join(lines)
+
+
+def run_lrat_self_test() -> Dict[str, Any]:
+    """Zero-setup built-in self-test covering Pure-RUP, RAT/BVA, and tamper rejections."""
+    cnf_unsat = (
+        "p cnf 2 4\n"
+        "1 2 0\n"
+        "1 -2 0\n"
+        "-1 2 0\n"
+        "-1 -2 0\n"
+    )
+    lrat_rup = (
+        "5 1 0 1 2 0\n"
+        "6 -1 0 3 4 0\n"
+        "6 d 1 2 0\n"
+        "7 0 5 6 0\n"
+    )
+    r_rup = verify_lrat_text(cnf_unsat, lrat_rup, require_pure_rup=True, expected_add_steps=3)
+
+    # Kissat-style BVA fresh variable (var 5 > num_vars=2) + RAT step
+    lrat_rat_bva = (
+        "5 5 -1 0 0\n"
+        "6 1 0 1 2 0\n"
+        "7 -1 0 3 4 0\n"
+        "8 0 6 7 0\n"
+    )
+    r_rat_ok = verify_lrat_text(cnf_unsat, lrat_rat_bva, require_pure_rup=False, expected_add_steps=4)
+    r_rat_blocked = verify_lrat_text(cnf_unsat, lrat_rat_bva, require_pure_rup=True)
+
+    # Tautology on extension variable (10 > num_vars=2): pure_rup_verified must be False
+    lrat_ext_taut = (
+        "5 10 -10 0 0\n"
+        "6 1 0 1 2 0\n"
+        "7 -1 0 3 4 0\n"
+        "8 0 6 7 0\n"
+    )
+    r_ext_taut = verify_lrat_text(cnf_unsat, lrat_ext_taut, require_pure_rup=False)
+    r_ext_taut_strict = verify_lrat_text(cnf_unsat, lrat_ext_taut, require_pure_rup=True)
+
+    # Use-after-delete tamper
+    lrat_uad = (
+        "5 1 0 1 2 0\n"
+        "5 d 5 0\n"
+        "6 -1 0 3 4 0\n"
+        "7 0 5 6 0\n"
+    )
+    r_uad = verify_lrat_text(cnf_unsat, lrat_uad)
+
+    # Truncated proof without empty clause
+    r_no_empty = verify_lrat_text(cnf_unsat, "5 1 0 1 2 0\n6 -1 0 3 4 0\n")
+
+    # Bare-CR comment smuggling
+    r_bare_cr = verify_lrat_text(cnf_unsat, "c comment\r5 1 0 1 2 0\n")
+
+    checks = {
+        "pure_rup_verified": bool(r_rup["verified"] and r_rup["pure_rup_verified"] and r_rup["add_steps"] == 3),
+        "rat_bva_accepted_by_default_and_blocked_by_pure_rup": bool(
+            r_rat_ok["verified"]
+            and not r_rat_ok["pure_rup_verified"]
+            and r_rat_ok["extension_vars_used"]
+            and not r_rat_blocked["verified"]
+        ),
+        "extension_var_tautology_pure_rup_parity": bool(
+            r_ext_taut["verified"]
+            and not r_ext_taut["pure_rup_verified"]
+            and not r_ext_taut_strict["verified"]
+        ),
+        "use_after_delete_rejected": bool(
+            not r_uad["verified"] and "LRAT_USE_AFTER_DELETE_OR_UNKNOWN_CLAUSE" in str(r_uad["reason"])
+        ),
+        "missing_empty_clause_rejected": bool(
+            not r_no_empty["verified"] and r_no_empty["reason"] == "LRAT_NO_EMPTY_CLAUSE_DERIVED"
+        ),
+        "bare_cr_comment_smuggling_rejected": bool(
+            not r_bare_cr["verified"] and r_bare_cr["reason"] == "LRAT_BARE_CR_FORBIDDEN"
+        ),
+    }
+    all_pass = all(checks.values())
+    return {
+        "verdict": "ACCEPT" if all_pass else "REJECT",
+        "all_pass": all_pass,
+        "verifier": "proofgate.builtin-lrat",
+        "checks": checks,
+        "qed_accept_allowed": False,
+        "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
+    }
+
+
+def register_check_lrat_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Run built-in zero-setup Pure-RUP, RAT/BVA, and tamper-rejection self-test",
+    )
+    parser.add_argument(
+        "--cnf",
+        type=Path,
+        default=None,
+        help="Path to DIMACS CNF file (O_NOFOLLOW, regular file, strict UTF-8)",
+    )
+    parser.add_argument(
+        "--proof",
+        type=Path,
+        default=None,
+        help="Path to LRAT proof certificate file (O_NOFOLLOW, regular file, strict UTF-8)",
+    )
+    parser.add_argument(
+        "--require-pure-rup",
+        action="store_true",
+        help="Trusted policy: reject any negative/RAT hint or BVA extension variable outside 1..num_vars",
+    )
+    parser.add_argument(
+        "--expected-add-steps",
+        type=int,
+        default=None,
+        help="Trusted policy: require exact LRAT addition-step count (>= 1)",
+    )
+    parser.add_argument(
+        "--cnf-sha256",
+        type=str,
+        default=None,
+        help="Optional 64-lowercase-hex SHA-256 pin that --cnf must match before verification",
+    )
+    parser.add_argument(
+        "--proof-sha256",
+        type=str,
+        default=None,
+        help="Optional 64-lowercase-hex SHA-256 pin that --proof must match before verification",
+    )
+    parser.add_argument(
+        "--max-bytes",
+        type=int,
+        default=DEFAULT_MAX_LRAT_FILE_BYTES,
+        help="Maximum allowed file size in bytes for --cnf and --proof (default: 67108864)",
+    )
+    parser.add_argument(
+        "--format",
+        choices=("json", "text", "sarif"),
+        default="json",
+        help="Output format on stdout: json (default), text, or sarif (OASIS SARIF v2.1.0)",
+    )
+    parser.add_argument(
+        "--sarif-out",
+        type=Path,
+        default=None,
+        help="Optional file path to write KURAL-3 zero-chr(36) SARIF v2.1.0 output",
+    )
+
+
+def dispatch_check_lrat_args(args: argparse.Namespace) -> int:
+    has_files = args.cnf is not None or args.proof is not None
+    if bool(args.self_test) and has_files:
+        print(
+            json.dumps(
+                {
+                    "verdict": "REJECTED",
+                    "verified": False,
+                    "error": "--self-test cannot be combined with --cnf or --proof",
+                    "qed_accept_allowed": False,
+                    "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
+                },
+                indent=2,
+                ensure_ascii=True,
+            )
+        )
+        return 2
+
+    if bool(args.self_test):
+        if any(
+            x is not None
+            for x in (args.expected_add_steps, args.cnf_sha256, args.proof_sha256, args.sarif_out)
+        ) or bool(args.require_pure_rup):
+            print(
+                json.dumps(
+                    {
+                        "verdict": "REJECTED",
+                        "verified": False,
+                        "error": "--self-test cannot be combined with policy pins or --sarif-out",
+                        "qed_accept_allowed": False,
+                        "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
+                    },
+                    indent=2,
+                    ensure_ascii=True,
+                )
+            )
+            return 2
+        st = run_lrat_self_test()
+        if args.format == "text":
+            print(f"verdict: {st['verdict']}\nall_pass: {st['all_pass']}")
+        else:
+            print(json.dumps(st, indent=2, ensure_ascii=True))
+        return 0 if st["all_pass"] else 2
+
+    if args.cnf is None or args.proof is None:
+        print(
+            json.dumps(
+                {
+                    "verdict": "REJECTED",
+                    "verified": False,
+                    "error": "Specify either --self-test or both --cnf <path> and --proof <path>",
+                    "qed_accept_allowed": False,
+                    "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
+                },
+                indent=2,
+                ensure_ascii=True,
+            )
+        )
+        return 2
+
+    result = verify_lrat_files(
+        args.cnf,
+        args.proof,
+        require_pure_rup=bool(args.require_pure_rup),
+        expected_add_steps=args.expected_add_steps,
+        cnf_sha256_pin=args.cnf_sha256,
+        proof_sha256_pin=args.proof_sha256,
+        max_bytes=int(args.max_bytes),
+    )
+
+    sarif_doc: Optional[Dict[str, Any]] = None
+    if args.format == "sarif" or args.sarif_out is not None:
+        sarif_doc = to_lrat_sarif_210(
+            result,
+            cnf_uri=str(args.cnf),
+            proof_uri=str(args.proof),
+        )
+
+    if args.sarif_out is not None and sarif_doc is not None:
+        try:
+            write_regular_utf8_file_no_symlink(
+                args.sarif_out,
+                json.dumps(sarif_doc, indent=2, ensure_ascii=True) + "\n",
+                label="SARIF_OUT",
+            )
+        except (OSError, ValueError) as exc:
+            err_res = dict(result)
+            err_res["verdict"] = "REJECTED"
+            err_res["verified"] = False
+            err_res["reason"] = _sanitize_kural3(str(exc))
+            err_res["exit_code"] = 2
+            print(json.dumps(err_res, indent=2, ensure_ascii=True))
+            return 2
+
+    if args.format == "sarif" and sarif_doc is not None:
+        print(json.dumps(sarif_doc, indent=2, ensure_ascii=True))
+    elif args.format == "text":
+        print(format_lrat_text_summary(result))
+    else:
+        print(json.dumps(result, indent=2, ensure_ascii=True))
+    return int(result["exit_code"])
+
+
+def build_lrat_cli_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python3 -m proofgate.lrat_checker",
+        description=(
+            "Zero-dependency stdlib LRAT (RUP/RAT/DEL) UNSAT certificate verifier "
+            "with fail-closed file & policy guards."
+        ),
+    )
+    register_check_lrat_arguments(parser)
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_lrat_cli_parser()
+    args = parser.parse_args(argv)
+    return dispatch_check_lrat_args(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

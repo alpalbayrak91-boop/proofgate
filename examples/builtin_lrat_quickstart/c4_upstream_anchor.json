@@ -1,0 +1,11 @@
+{
+  "anchor_id": "C4-2SUBSETS-EXACT-ENUMERATION-V1",
+  "canonical_orbits": [
+    3,
+    5
+  ],
+  "ground_set_size": 4,
+  "group": "C4",
+  "labeled_subset_count": 6,
+  "subset_cardinality": 2
+}

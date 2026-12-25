@@ -1906,6 +1906,14 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_orbit.add_argument("--require-pure-rup", action="store_true", help="Trusted policy: reject any LRAT negative/RAT hint")
     p_orbit.add_argument("--expected-add-steps", type=int, default=None, help="Trusted policy: require exact LRAT add-step count")
 
+    from .lrat_checker import register_check_lrat_arguments
+
+    p_lrat = sub.add_parser(
+        "check-lrat",
+        help="Verify a standalone DIMACS CNF + LRAT UNSAT certificate with zero external binaries (stdlib RUP/RAT/DEL) or run --self-test",
+    )
+    register_check_lrat_arguments(p_lrat)
+
     return parser
 
 
@@ -6013,6 +6021,11 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
 
         print(json.dumps(res, indent=2, ensure_ascii=True))
         return int(res["exit_code"])
+
+    if args.cmd == "check-lrat":
+        from . import lrat_checker as lc
+
+        return lc.dispatch_check_lrat_args(args)
 
     if args.cmd == "check-preproof":
         return _dispatch_check_preproof(args)

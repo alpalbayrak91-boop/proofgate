@@ -1,0 +1,38 @@
+{
+  "schema_version": "proofgate.precheck.v2.2",
+  "claim_id": "EXAMPLE-C4-2SUBSETS-BUILTIN-LRAT",
+  "status": "NO_COUNTEREXAMPLE",
+  "qed_accept_allowed": false,
+  "trust_boundary": {
+    "drat_lrat_proves_cnf_unsat_only": true,
+    "semantic_encoding_verified": false,
+    "scope_note": "DRAT/LRAT proves ONLY UNSAT of the bound DIMACS CNF (cnf_sha256); it does NOT prove faithful semantic encoding of the 'missing orbit exists' query. Without independent semantic encoding verification, qed_accept_allowed remains false and scope remains open."
+  },
+  "domain_spec": {
+    "kind": "finite_orbit_exhaustion",
+    "group_order": 4,
+    "coverage_mode": "exhaustive",
+    "generation_method": "direct_exact",
+    "hereditary_closure_proved": true,
+    "declared_orbit_count": 2,
+    "declared_labeled_count": 6,
+    "canonical_orbit_masks": [
+      3,
+      5
+    ],
+    "completeness_certificate": {
+      "format": "lrat",
+      "cnf_sha256": "bbd931a09a8401c7ce595a7a58669d046c8b75d2aa3861de79b438bce60f29ac",
+      "proof_sha256": "278db59d57d3d086bc0239cf8f73b0a8c79dfea5f236a3e9dbe939f7bbfca3f2",
+      "lrat_sha256": "278db59d57d3d086bc0239cf8f73b0a8c79dfea5f236a3e9dbe939f7bbfca3f2",
+      "verifier_cmd": "builtin-lrat",
+      "certificate_scope": "exhaustive_missing_orbit",
+      "problem_status": "PROVED_UNSAT",
+      "certified_leaves": 2,
+      "bnb_only_leaves": 0,
+      "remaining_open_leaves": 0,
+      "total_canonical_leaves": 2,
+      "upstream_receipt_sha256": "34d23d2420d8c9ff5cd29b77035214f0899a2f1fa02f88a3fc9c9fa833ccdade"
+    }
+  }
+}

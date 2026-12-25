@@ -40,7 +40,7 @@ Four independent projects currently share the `ProofGate` name; this repository 
 
 | Project | Domain & Technical Scope | Distribution |
 |---|---|---|
-| **`ProofGate` (this repository, `alpalbayrak91-boop/proofgate`)** | Deterministic, zero-dependency Python 3.10+ Lean 4 source/execution policy (`check-lean --scan-imports`, `check-olean-policy` with `Lean.collectAxioms` `T0` + `isUnsafe`/`implemented_by`/`extern`, `PG-OLEAN-001..003` SARIF v2.1.0), finite-orbit certification (`check-orbit`), AST/trajectory gates, and RFC 8785 JCS / RFC 6962 Merkle receipts | `git+https://github.com/alpalbayrak91-boop/proofgate@v2.14.4` (planned standalone Lean-only PyPI split: `proofgate-lean` / `lean-proofgate`) |
+| **`ProofGate` (this repository, `alpalbayrak91-boop/proofgate`)** | Deterministic, zero-dependency Python 3.10+ Lean 4 source/execution policy (`check-lean --scan-imports`, `check-olean-policy` with `Lean.collectAxioms` `T0` + `isUnsafe`/`implemented_by`/`extern`, `PG-OLEAN-001..003` SARIF v2.1.0), zero-binary stdlib LRAT & finite-orbit certification (`check-lrat`, `check-orbit`), AST/trajectory gates, and RFC 8785 JCS / RFC 6962 Merkle receipts | `git+https://github.com/alpalbayrak91-boop/proofgate@v2.14.4` (planned standalone Lean-only PyPI split: `proofgate-lean` / `lean-proofgate`) |
 | **Yang et al., *ProofGate* (ICML 2026 AI4Math Workshop, OpenReview `uMTF54muYL`, `edisonly1/proofgate`)** | Lean 4 corpus auditing (`audit-corpus`) combining `#print axioms` (`Lean.ofReduceBool`/`Lean.trustCompiler`), tactic linter, negation probe, and SBERT semantic alignment (`Faithful-Pass`) | GitHub (`pip install -e .`) |
 | **`proofgate` on PyPI (`proofgate.xyz`, `ProofGate/proofgate-python`)** | Unrelated domain: blockchain transaction guardrails for AI agent wallets (`from proofgate import ProofGate`) | PyPI package `proofgate` (unrelated blockchain package — do not install for Lean 4) |
 | **`proofgate-runtime` on PyPI (`gamAI`)** | Unrelated domain: general AI agent claim verification and Ed25519 receipt runtime (not Lean 4) | PyPI package `proofgate-runtime` (unrelated agent runtime) |
@@ -178,18 +178,32 @@ proofgate check-preproof --verify-bundle precheck_v2_bundle.json --sarif-out tam
 
 > **Exit codes for `--verify-bundle`:** `0` = all receipts verified with no counterexample, `1` = bundle verified and contains a confirmed counterexample, `2` = malformed/tampered/rejected bundle (no SARIF file written). Note that `--demo` emits legacy `proofgate.precheck.v1` receipts and is intentionally rejected by `--verify-bundle` with `BAD_SCHEMA_VERSION` (`RC=2`).
 
-### Finite Orbit Exhaustion & DRAT/LRAT Completeness Gate (`check-orbit`)
+### Zero-Binary LRAT Verifier & Finite Orbit Exhaustion Gate (`check-lrat` & `check-orbit`)
 
-Verify symmetry-reduced finite orbit exhaustion receipts (Orbit-Stabilizer accounting + independent bounded replay or live `drat-trim -L` / `lrat-check` UNSAT certificates) with fail-closed receipt loading (`O_NOFOLLOW`, regular-file check, 10 MiB cap, strict JSON without BOM/duplicates/NaN):
+Verify standalone DIMACS `.cnf` + `.lrat` UNSAT certificates in pure Python 3.10+ stdlib (`proofgate check-lrat` / `python3 -m proofgate.lrat_checker` — RUP, Kissat BVA extension-variable RAT, deletion tracking, single-open `O_NOFOLLOW` SHA-256 pinning, and SARIF v2.1.0 export with zero C binaries), or verify symmetry-reduced finite orbit exhaustion receipts (`proofgate check-orbit`) up to `UPSTREAM_AND_POLICY_VERIFIED`:
 
 ```bash
-# Zero-setup built-in C4 self-test (valid exhaustive replay + fail-closed tamper checks)
+# Zero-setup built-in LRAT verifier self-test (Pure-RUP, RAT/BVA, and tamper rejections)
+proofgate check-lrat --self-test
+
+# Verify a standalone DIMACS CNF + LRAT proof with Pure-RUP and exact add-step policy
+proofgate check-lrat \
+  --cnf examples/builtin_lrat_quickstart/c4_missing_orbit.cnf \
+  --proof examples/builtin_lrat_quickstart/c4_missing_orbit.lrat \
+  --require-pure-rup --expected-add-steps 9
+
+# Zero-binary end-to-end C4 orbit receipt + live builtin-lrat + trusted upstream pin
+proofgate check-orbit --verify \
+  --receipt examples/builtin_lrat_quickstart/c4_orbit_builtin_lrat_receipt.json \
+  --adapter examples/builtin_lrat_quickstart/c4_orbit_adapter.py \
+  --cnf examples/builtin_lrat_quickstart/c4_missing_orbit.cnf \
+  --proof examples/builtin_lrat_quickstart/c4_missing_orbit.lrat \
+  --require-pure-rup --expected-add-steps 9 \
+  --upstream-artifact examples/builtin_lrat_quickstart/c4_upstream_anchor.json
+
+# Built-in C4 orbit self-test, v2.2 schema check, and bounded adapter replay
 proofgate check-orbit --self-test
-
-# Validate a v2.2 receipt against the JSON schema
 proofgate check-orbit --validate-schema --receipt examples/orbit_exhaustion_e643/e643_c0_a00_ref05_receipt.json
-
-# Verify a receipt against a domain adapter with independent bounded replay
 proofgate check-orbit --verify --receipt examples/orbit_exhaustion_e643/e643_c0_a00_ref05_receipt.json --adapter examples/orbit_exhaustion_e643/e643_c0_a00_adapter.py --replay-from-adapter
 ```
 
