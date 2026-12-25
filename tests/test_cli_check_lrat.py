@@ -236,6 +236,48 @@ class TestCliCheckLrat(unittest.TestCase):
                 self.assertEqual(rc_fifo, 2)
                 self.assertIn("PROOF_NOT_REGULAR_FILE", json.loads(out_fifo)["reason"])
 
+    def test_07_differential_mutation_regressions_undefined_delete_and_strict_boundaries(self) -> None:
+        base_cnf = "p cnf 2 4\n1 2 0\n1 -2 0\n-1 2 0\n-1 -2 0\n"
+        # B12a: Out-of-bounds undefined deletion CID (crashes C lrat-check with SIGSEGV) must reject fail-closed
+        r_b12a = lc.verify_lrat_text(base_cnf, "5 1 0 1 2 0\n5 d 999999 0\n6 -1 0 3 4 0\n7 0 5 6 0\n")
+        self.assertFalse(r_b12a["verified"])
+        self.assertEqual(r_b12a["reason"], "LRAT_DELETE_UNDEFINED_CLAUSE_ID:line=2,cid=999999")
+
+        # B12b: Unallocated gap CID < max_id must also reject fail-closed
+        r_b12b = lc.verify_lrat_text(base_cnf, "100 1 0 1 2 0\n100 d 50 0\n101 -1 0 3 4 0\n102 0 100 101 0\n")
+        self.assertFalse(r_b12b["verified"])
+        self.assertEqual(r_b12b["reason"], "LRAT_DELETE_UNDEFINED_CLAUSE_ID:line=2,cid=50")
+
+        # B13: Idempotent re-deletion of an already-defined CID (emitted by drat-trim -L) remains valid
+        r_b13 = lc.verify_lrat_text(base_cnf, "5 1 0 1 2 0\n5 d 1 1 0\n5 d 1 0\n6 -1 0 3 4 0\n7 0 5 6 0\n")
+        self.assertTrue(r_b13["verified"])
+
+        # A15: Trailing malformed line after derived empty clause must reject
+        r_a15 = lc.verify_lrat_text(base_cnf, "5 1 0 1 2 0\n6 -1 0 3 4 0\n7 0 5 6 0\ntrailing_garbage\n")
+        self.assertFalse(r_a15["verified"])
+        self.assertIn("LRAT_MISSING_ZERO_TERMINATOR", r_a15["reason"])
+
+        # C02: Contradictory fresh BVA units (5) then (-5) on SAT CNF must reject
+        r_c02 = lc.verify_lrat_text("p cnf 1 1\n1 0\n", "2 5 0 0\n3 -5 0 0\n4 0 2 3 0\n")
+        self.assertFalse(r_c02["verified"])
+        self.assertEqual(r_c02["reason"], "LRAT_RUP_NO_CONFLICT:step=3")
+
+        # C18: RAT step with conflicting rup_prefix that omits an active -pivot resolvent must reject
+        rat_cnf6 = "p cnf 3 6\n1 2 0\n1 -2 0\n-1 2 0\n-1 -2 0\n1 -3 0\n2 -3 0\n"
+        r_c18 = lc.verify_lrat_text(rat_cnf6, "7 1 3 0 1 2 -5 0\n8 1 0 1 2 0\n9 -1 0 3 4 0\n10 0 8 9 0\n")
+        self.assertFalse(r_c18["verified"])
+        self.assertIn("LRAT_RAT_MISSING_RESOLVENT", r_c18["reason"])
+
+        # D01 & D05: Empty clause in CNF with empty LRAT, and SAT p cnf 0 0 with fake empty step must reject
+        self.assertEqual(lc.verify_lrat_text("p cnf 1 1\n0\n", "")["reason"], "LRAT_NO_EMPTY_CLAUSE_DERIVED")
+        self.assertIn("LRAT_RUP_NO_CONFLICT", lc.verify_lrat_text("p cnf 0 0\n", "1 0 0\n")["reason"])
+
+        # E11..E14: Control-character comment smuggling must reject
+        for ctrl in (chr(0), chr(11), chr(12), chr(0x2028)):
+            r_ctrl = lc.verify_lrat_text(base_cnf, f"c ctrl{ctrl}5 1 0 1 2 0\n6 -1 0 3 4 0\n7 0 5 6 0\n")
+            self.assertFalse(r_ctrl["verified"])
+            self.assertIn("LRAT_FORBIDDEN_CONTROL_CHAR", r_ctrl["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()
