@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 STATIC_PRESCAN_RULES: Tuple[Tuple[str, str, str, str], ...] = (
     (
@@ -92,7 +92,7 @@ PURE_MATH_RAW_TEXT_RULES: Tuple[Tuple[str, str, str, str], ...] = (
     (
         "DG_L2A_DANGEROUS_ATTR",
         "raw",
-        r"(?:@\s*|(?:(?:local|scoped)\s+)?\battribute\s+)\[[^\]]*\b"
+        r"(?:@\s*|(?:(?:local|scoped)\s+)?\battribute\s*)\[[^\]]*\b"
         r"(?:(?:builtin_)?(?:init|tactic|command_elab|term_elab|macro|elab|"
         r"simproc|dsimproc)|env_linter|implemented_by|extern|csimp)\b[^\]]*\]",
         "Dangerous attribute registration detected in raw text (pure_math_mode).",
@@ -302,25 +302,36 @@ def static_prescan_lean_source(
         skey: _strip_lean_guillemets_with_map(stext)
         for skey, stext in surfaces.items()
     }
+    seen_finding_keys: Set[Tuple[str, int, int]] = set()
     for rule_id, surface_key, regex, desc in active_rules:
-        target_text, idx_map = norm_surfaces[surface_key]
-        for match in regex.finditer(target_text):
-            src_offset = idx_map[match.start()] if idx_map is not None else match.start()
-            line_no, col_no = _offset_to_line_col(lean_source, src_offset)
-            snippet = (raw_lines[line_no - 1].strip() if 1 <= line_no <= len(raw_lines) else "")[:200]
-            findings.append(
-                {
-                    "rule_id": rule_id,
-                    "code": f"PG-PRESCAN-{rule_id}",
-                    "line": line_no,
-                    "col": col_no,
-                    "severity": severity,
-                    "message": desc,
-                    "snippet": snippet.replace(chr(36), "USD_"),
-                }
-            )
-            if rule_id not in triggered_rules:
-                triggered_rules.append(rule_id)
+        scan_keys: Tuple[str, ...] = (
+            ("raw", "code_only")
+            if (pure_math_mode and surface_key == "raw")
+            else (surface_key,)
+        )
+        for skey in scan_keys:
+            target_text, idx_map = norm_surfaces[skey]
+            for match in regex.finditer(target_text):
+                src_offset = idx_map[match.start()] if idx_map is not None else match.start()
+                line_no, col_no = _offset_to_line_col(lean_source, src_offset)
+                fkey = (rule_id, line_no, col_no)
+                if fkey in seen_finding_keys:
+                    continue
+                seen_finding_keys.add(fkey)
+                snippet = (raw_lines[line_no - 1].strip() if 1 <= line_no <= len(raw_lines) else "")[:200]
+                findings.append(
+                    {
+                        "rule_id": rule_id,
+                        "code": f"PG-PRESCAN-{rule_id}",
+                        "line": line_no,
+                        "col": col_no,
+                        "severity": severity,
+                        "message": desc,
+                        "snippet": snippet.replace(chr(36), "USD_"),
+                    }
+                )
+                if rule_id not in triggered_rules:
+                    triggered_rules.append(rule_id)
 
     findings.sort(key=lambda item: (item["line"], item["col"], item["rule_id"]))
     passed = len(findings) == 0
@@ -372,6 +383,8 @@ def run_meta_auditor_precompile_gate(
          Any violation halts before invoking Lean 4.36.0.
       3. Lean 4.36.0 --trust=0 compilation + C++ leanchecker replay (`replay_lean_kernel`).
     """
+    if not isinstance(pure_math_mode, bool):
+        raise ValueError(f"pure_math_mode must be a bool, got {pure_math_mode!r}")
     if prescan_mode not in ("reject", "warn"):
         raise ValueError(f"Unsupported prescan_mode: {prescan_mode!r}; expected 'reject' or 'warn'.")
 

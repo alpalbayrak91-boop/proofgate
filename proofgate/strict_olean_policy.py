@@ -632,7 +632,7 @@ def parse_strict_olean_audit_output_v2(
         if line.startswith("PG_POLICY_OK|"):
             parts = line.split("|")
             if expected_nonce is not None:
-                if len(parts) == 3 and parts[1].isdigit() and unescape_protocol_field(parts[2].strip()) == safe_nonce:
+                if len(parts) == 3 and parts[1].isascii() and parts[1].isdigit() and unescape_protocol_field(parts[2].strip()) == safe_nonce:
                     saw_ok = True
                     ok_count += 1
                     checked_count = int(parts[1])
@@ -641,11 +641,11 @@ def parse_strict_olean_audit_output_v2(
                     nonce_error = f"PG_POLICY_OK sentinel missing or mismatched cryptographic nonce: {line[:120]}"
                     malformed.append(line)
             else:
-                if len(parts) == 2 and parts[1].isdigit():
+                if len(parts) == 2 and parts[1].isascii() and parts[1].isdigit():
                     saw_ok = True
                     ok_count += 1
                     checked_count = int(parts[1])
-                elif len(parts) == 3 and parts[1].isdigit() and parts[2].strip():
+                elif len(parts) == 3 and parts[1].isascii() and parts[1].isdigit() and parts[2].strip():
                     saw_ok = True
                     ok_count += 1
                     checked_count = int(parts[1])

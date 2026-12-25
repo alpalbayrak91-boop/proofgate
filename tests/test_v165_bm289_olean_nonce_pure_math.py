@@ -11,6 +11,7 @@ import unittest
 
 from proofgate.static_prescan_gate import (
     PURE_MATH_RAW_TEXT_RULES,
+    run_meta_auditor_precompile_gate,
     static_prescan_lean_source,
 )
 from proofgate.strict_olean_policy import (
@@ -117,6 +118,22 @@ class TestV165Bm289StrictOleanNonceAndLoadExts(unittest.TestCase):
         self.assertEqual(dec.verdict, "ACCEPT")
         self.assertEqual(dec.checked_const_count, 2)
 
+    def test_06_non_ascii_unicode_digits_in_ok_sentinel_fail_closed(self) -> None:
+        nonce = "0123456789abcdef0123456789abcdef"
+        for bad_digit in ("²", "٣"):
+            framed = (
+                f"PG_POLICY_NONCE_START|{nonce}\n"
+                "PG_POLICY_AUDITED_MOD|CleanMod\n"
+                f"PG_POLICY_OK|{bad_digit}|{nonce}\n"
+                f"PG_POLICY_NONCE_END|{nonce}\n"
+            )
+            dec = evaluate_strict_olean_policy_v2(framed, expected_nonce=nonce)
+            self.assertEqual(dec.verdict, "REJECT")
+            self.assertIn("REJECT_POLICY_NONCE_MISMATCH", dec.violations)
+            dec_legacy = evaluate_strict_olean_policy_v2(f"PG_POLICY_AUDITED_MOD|CleanMod\nPG_POLICY_OK|{bad_digit}\n")
+            self.assertEqual(dec_legacy.verdict, "REJECT")
+            self.assertIn("REJECT_POLICY_AUDIT_ERROR", dec_legacy.violations)
+
 
 class TestV165Bm289PureMathStaticPrescan(unittest.TestCase):
     def test_01_clean_pure_math_passes_both_modes(self) -> None:
@@ -189,6 +206,27 @@ class TestV165Bm289PureMathStaticPrescan(unittest.TestCase):
             self.assertEqual(res["verdict"], "REJECT", f"Guillemet vector not rejected: {src!r}")
             self.assertIn(expected_rule, res["triggered_rules"])
             self.assertGreaterEqual(res["findings"][0]["line"], 1)
+
+    def test_06_tight_attribute_bracket_and_block_comment_interleaving_caught(self) -> None:
+        interleaved_vectors = [
+            ("DG_L2A_DANGEROUS_ATTR", "attribute[csimp] eq12\n"),
+            ("DG_L2A_DANGEROUS_ATTR", "local attribute[init] myHook\n"),
+            ("DG_L2A_DANGEROUS_ATTR", "attribute /- x -/ [csimp] eq12\n"),
+            ("DG_L2A_DANGEROUS_ATTR", "@[simp /- ] -/, csimp] theorem eq12 : 1 = 1 := rfl\n"),
+            ("DG_L2A_HASH_COMMAND", "# /- x -/ eval 1 + 1\n"),
+        ]
+        for expected_rule, src in interleaved_vectors:
+            res = static_prescan_lean_source(src, mode="reject", pure_math_mode=True)
+            self.assertEqual(res["verdict"], "REJECT", f"Vector bypassed prescan: {src!r}")
+            self.assertIn(expected_rule, res["triggered_rules"])
+        dedup = static_prescan_lean_source("@[csimp] theorem t : 1 = 1 := rfl\n", mode="reject", pure_math_mode=True)
+        attr_findings = [f for f in dedup["findings"] if f["rule_id"] == "DG_L2A_DANGEROUS_ATTR"]
+        self.assertEqual(len(attr_findings), 1)
+        with self.assertRaises(ValueError):
+            run_meta_auditor_precompile_gate(
+                pathlib.Path("/nonexistent/missing.lean"),
+                pure_math_mode="true",  # type: ignore[arg-type]
+            )
 
 
 class TestV165Bm289LiveLeanDualBuildAndNegControls(unittest.TestCase):
