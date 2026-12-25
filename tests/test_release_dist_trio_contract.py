@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import os
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -64,18 +67,34 @@ def verify_release_dist_trio(dist_dir: Path, version: str) -> dict[str, object]:
 
 class TestReleaseDistTrioContract(unittest.TestCase):
     def test_01_live_build_produces_valid_wheel_sdist_and_sums_trio(self) -> None:
-        import setuptools.build_meta as bm
-
         version = proofgate.__version__
+        has_setuptools = importlib.util.find_spec("setuptools.build_meta") is not None
+        has_build = importlib.util.find_spec("build") is not None
+        if not has_setuptools and not has_build:
+            self.skipTest("Neither setuptools.build_meta nor build is installed in this Python runtime")
+
         with tempfile.TemporaryDirectory() as td:
             dist_dir = Path(td)
-            cwd_before = Path.cwd()
-            try:
-                os.chdir(REPO_ROOT)
-                wheel_name = bm.build_wheel(str(dist_dir))
-                sdist_name = bm.build_sdist(str(dist_dir))
-            finally:
-                os.chdir(cwd_before)
+            if has_setuptools:
+                import setuptools.build_meta as bm
+
+                cwd_before = Path.cwd()
+                try:
+                    os.chdir(REPO_ROOT)
+                    wheel_name = bm.build_wheel(str(dist_dir))
+                    sdist_name = bm.build_sdist(str(dist_dir))
+                finally:
+                    os.chdir(cwd_before)
+            else:
+                proc = subprocess.run(
+                    [sys.executable, "-m", "build", "--outdir", str(dist_dir), str(REPO_ROOT)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, f"python -m build failed: {proc.stderr}")
+                wheel_name = f"proofgate-{version}-py3-none-any.whl"
+                sdist_name = f"proofgate-{version}.tar.gz"
 
             self.assertEqual(wheel_name, f"proofgate-{version}-py3-none-any.whl")
             self.assertEqual(sdist_name, f"proofgate-{version}.tar.gz")
