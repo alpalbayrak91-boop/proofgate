@@ -331,6 +331,7 @@ def verify_lrat_text(
 
     num_vars: int = parsed["num_vars"]
     active: Dict[int, Tuple[int, ...]] = dict(parsed["clauses"])
+    defined_cids: set[int] = set(parsed["clauses"].keys())
     max_id: int = parsed["num_clauses"]
     add_steps = 0
     delete_steps = 0
@@ -425,6 +426,17 @@ def verify_lrat_text(
                         "add_steps": add_steps,
                         "delete_steps": delete_steps,
                         "rat_steps": rat_steps,
+                        "extension_vars_used": used_extension_var,
+                        "pure_rup_verified": False,
+                    }
+                if del_cid not in defined_cids:
+                    return {
+                        "verified": False,
+                        "reason": f"LRAT_DELETE_UNDEFINED_CLAUSE_ID:line={line_no},cid={del_cid}",
+                        "add_steps": add_steps,
+                        "delete_steps": delete_steps,
+                        "rat_steps": rat_steps,
+                        "extension_vars_used": used_extension_var,
                         "pure_rup_verified": False,
                     }
                 active.pop(del_cid, None)
@@ -553,6 +565,7 @@ def verify_lrat_text(
             }
 
         active[step_id] = clause_tuple
+        defined_cids.add(step_id)
         max_id = step_id
         add_steps += 1
         if len(clause_tuple) == 0:
@@ -1025,6 +1038,10 @@ def run_lrat_self_test() -> Dict[str, Any]:
 
     # Bare-CR comment smuggling
     r_bare_cr = verify_lrat_text(cnf_unsat, "c comment\r5 1 0 1 2 0\n")
+    # Undefined / out-of-bounds clause deletion rejected while idempotent defined delete passes
+    r_undef_del = verify_lrat_text(cnf_unsat, "5 1 0 1 2 0\n5 d 999999 0\n6 -1 0 3 4 0\n7 0 5 6 0\n")
+    r_gap_del = verify_lrat_text(cnf_unsat, "100 1 0 1 2 0\n100 d 50 0\n101 -1 0 3 4 0\n102 0 100 101 0\n")
+    r_idem_del = verify_lrat_text(cnf_unsat, "5 1 0 1 2 0\n5 d 1 1 0\n6 -1 0 3 4 0\n7 0 5 6 0\n")
 
     checks = {
         "pure_rup_verified": bool(r_rup["verified"] and r_rup["pure_rup_verified"] and r_rup["add_steps"] == 3),
@@ -1047,6 +1064,13 @@ def run_lrat_self_test() -> Dict[str, Any]:
         ),
         "bare_cr_comment_smuggling_rejected": bool(
             not r_bare_cr["verified"] and r_bare_cr["reason"] == "LRAT_BARE_CR_FORBIDDEN"
+        ),
+        "undefined_and_gap_delete_cid_rejected": bool(
+            not r_undef_del["verified"]
+            and "LRAT_DELETE_UNDEFINED_CLAUSE_ID" in str(r_undef_del["reason"])
+            and not r_gap_del["verified"]
+            and "LRAT_DELETE_UNDEFINED_CLAUSE_ID" in str(r_gap_del["reason"])
+            and r_idem_del["verified"]
         ),
     }
     all_pass = all(checks.values())
