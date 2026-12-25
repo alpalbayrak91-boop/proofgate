@@ -824,11 +824,131 @@ def apply_check_lean_evidence_binding(
             )
             return out_payload
 
+    is_trust0_schema = receipt.get("schema") == "proofgate.lean_trust0_receipt.v1"
+    if is_trust0_schema or "axiom_audit_passed" in receipt:
+        if receipt.get("axiom_audit_passed") is not True:
+            _append_rejection(
+                out_payload,
+                "REJECT_RECEIPT_KERNEL_FAILED",
+                f"Receipt axiom_audit_passed must be strict True, got {receipt.get('axiom_audit_passed')!r}.",
+            )
+            return out_payload
+    if "static_gate_passed" in receipt:
+        if receipt.get("static_gate_passed") is not True:
+            _append_rejection(
+                out_payload,
+                "REJECT_RECEIPT_KERNEL_FAILED",
+                f"Receipt static_gate_passed must be strict True, got {receipt.get('static_gate_passed')!r}.",
+            )
+            return out_payload
+    if is_trust0_schema or "lean_cmd" in receipt:
+        raw_cmd = receipt.get("lean_cmd")
+        if not isinstance(raw_cmd, list) or not all(isinstance(x, str) for x in raw_cmd):
+            _append_rejection(
+                out_payload,
+                "REJECT_RECEIPT_MALFORMED",
+                "Receipt lean_cmd must be a list of strings.",
+            )
+            return out_payload
+        cmd_ok, cmd_err = _validate_trust0_lean_cmd(raw_cmd)
+        if not cmd_ok:
+            _append_rejection(
+                out_payload,
+                "REJECT_RECEIPT_KERNEL_FAILED",
+                f"Receipt lean_cmd failed trust=0 kernel policy: {cmd_err}",
+            )
+            return out_payload
+
     binding_meta["verified"] = True
     binding_meta["file_sha256"] = actual_sha256
     binding_meta["file_bytes"] = actual_bytes
     out_payload["evidence_level"] = "SIGNED_KERNEL_VERIFIED" if need_signed else "KERNEL_RECEIPT_VERIFIED"
     return out_payload
+
+
+_FORBIDDEN_TRUST0_D_TRUE = frozenset({
+    "debug.skipkerneltc",
+    "debug.proofassorry",
+    "debug.byassorry",
+    "terminaltacticsassorry",
+})
+
+_FORBIDDEN_EARLY_EXIT_LEAN_FLAGS = frozenset({
+    "-v",
+    "--version",
+    "-h",
+    "--help",
+    "-g",
+    "--githash",
+    "--print-prefix",
+    "--print-libdir",
+    "--features",
+})
+
+
+def _validate_trust0_lean_cmd(lean_cmd: List[str] | Tuple[str, ...]) -> Tuple[bool, str]:
+    """Verify `lean_cmd` enforces unoverridden `--trust=0` and contains no kernel-bypass or early-exit flags."""
+    cmd_list = [str(tok) for tok in lean_cmd]
+    if len(cmd_list) < 2:
+        return False, "lean_cmd must include compiler binary, '--trust=0', and target Lean path."
+    saw_trust_zero = False
+    idx = 1
+    n = len(cmd_list)
+    while idx < n:
+        tok = cmd_list[idx].strip()
+        if tok == "--":
+            break
+        if tok in _FORBIDDEN_EARLY_EXIT_LEAN_FLAGS:
+            return False, f"Early-exit informational flag {tok!r} is forbidden in kernel receipts."
+        if tok in ("--trust", "-t"):
+            if idx + 1 >= n:
+                return False, f"Dangling trust flag {tok!r} without level argument."
+            val = cmd_list[idx + 1].strip()
+            if val != "0":
+                return False, f"Non-zero trust level {val!r} in lean_cmd overrides '--trust=0'."
+            saw_trust_zero = True
+            idx += 2
+            continue
+        if tok.startswith("--trust=") or tok.startswith("-t="):
+            val = tok.split("=", 1)[1].strip()
+            if val != "0":
+                return False, f"Non-zero trust level {val!r} in lean_cmd overrides '--trust=0'."
+            saw_trust_zero = True
+            idx += 1
+            continue
+        if tok.startswith("-t") and not tok.startswith("--") and len(tok) > 2:
+            val = tok[2:].strip()
+            if val != "0":
+                return False, f"Non-zero glued short trust flag {tok!r} in lean_cmd overrides '--trust=0'."
+            saw_trust_zero = True
+            idx += 1
+            continue
+        d_expr = ""
+        if tok == "-D" and idx + 1 < n:
+            d_expr = cmd_list[idx + 1].strip()
+            idx += 2
+        elif tok.startswith("-D") and len(tok) > 2:
+            d_expr = tok[2:].strip()
+            idx += 1
+        else:
+            idx += 1
+        if d_expr and "=" in d_expr:
+            raw_k, raw_v = d_expr.split("=", 1)
+            norm_k = raw_k.replace("\u00ab", "").replace("\u00bb", "").replace(" ", "").lower()
+            if norm_k.startswith("weak."):
+                norm_k = norm_k[5:]
+            norm_v = raw_v.strip().strip("()").lower()
+            if norm_k in _FORBIDDEN_TRUST0_D_TRUE and norm_v != "false":
+                return False, f"Kernel/sorry bypass flag '-D{raw_k}={raw_v}' is forbidden in kernel receipts."
+            if norm_k == "warningaserror" and norm_v == "false":
+                return False, "Weakened '-DwarningAsError=false' is forbidden in kernel receipts."
+            if (norm_k == "linter.all" or norm_k.startswith("linter.")) and norm_v == "false":
+                return False, f"Weakened linter flag '-D{raw_k}={raw_v}' is forbidden in kernel receipts."
+            if norm_k in ("maxheartbeats", "synthinstance.maxheartbeats") and norm_v == "0":
+                return False, f"Unbounded heartbeat flag '-D{raw_k}=0' is forbidden in kernel receipts."
+    if not saw_trust_zero:
+        return False, "lean_cmd must include '--trust=0' to emit a kernel receipt."
+    return True, ""
 
 
 def build_lean_trust0_receipt(
@@ -844,26 +964,24 @@ def build_lean_trust0_receipt(
     stderr_sha256: Optional[str] = None,
     olean_path: Optional[pathlib.Path] = None,
     axiom_audit_passed: bool = True,
+    static_gate_passed: bool = True,
     canon_version: int = 2,
 ) -> Dict[str, Any]:
-    """Build a canonical kernel-receipt payload from a real `lean --trust=0` run.
-
-    Does not modify or weaken receipt verification. Fails closed if `lean_path`
-    is not a regular file, if `--trust=0` is absent from `lean_cmd`, or if
-    `exit_code`/`timed_out` have invalid types. Non-zero exit codes, timeouts,
-    or failed axiom audits emit `verdict='REJECT'`.
-    """
+    """Build a canonical kernel-receipt payload from a real `lean --trust=0` run."""
     if not is_strict_int(exit_code):
         raise ValueError(f"exit_code must be a strict int, got {exit_code!r}.")
     if type(timed_out) is not bool:
         raise ValueError(f"timed_out must be a strict bool, got {timed_out!r}.")
     if type(axiom_audit_passed) is not bool:
         raise ValueError(f"axiom_audit_passed must be a strict bool, got {axiom_audit_passed!r}.")
+    if type(static_gate_passed) is not bool:
+        raise ValueError(f"static_gate_passed must be a strict bool, got {static_gate_passed!r}.")
     if not is_strict_int(canon_version) or canon_version not in SUPPORTED_CANON_VERSIONS:
         raise ValueError(f"Unsupported canon_version {canon_version!r}.")
     cmd_list = [str(tok) for tok in lean_cmd]
-    if not cmd_list or "--trust=0" not in cmd_list:
-        raise ValueError("lean_cmd must include '--trust=0' to emit a kernel receipt.")
+    cmd_ok, cmd_err = _validate_trust0_lean_cmd(cmd_list)
+    if not cmd_ok:
+        raise ValueError(cmd_err)
 
     lp = pathlib.Path(lean_path)
     file_sha256, file_bytes = hash_regular_file(lp)
@@ -882,7 +1000,12 @@ def build_lean_trust0_receipt(
     else:
         err_sha = hashlib.sha256(str(stderr_text).encode("utf-8")).hexdigest()
 
-    passed = (exit_code == 0) and (timed_out is False) and (axiom_audit_passed is True)
+    passed = (
+        (exit_code == 0)
+        and (timed_out is False)
+        and (axiom_audit_passed is True)
+        and (static_gate_passed is True)
+    )
     receipt: Dict[str, Any] = {
         "schema": "proofgate.lean_trust0_receipt.v1",
         "canon_version": canon_version,
@@ -893,6 +1016,7 @@ def build_lean_trust0_receipt(
         "exit_code": exit_code,
         "timed_out": timed_out,
         "axiom_audit_passed": axiom_audit_passed,
+        "static_gate_passed": static_gate_passed,
         "lean_cmd": cmd_list,
         "lean_version": str(lean_version or "").strip(),
         "stdout_sha256": out_sha,
@@ -903,7 +1027,6 @@ def build_lean_trust0_receipt(
         receipt["olean_sha256"] = olean_sha
         receipt["olean_bytes"] = olean_bytes
 
-    # Validate canonicalization invariants up front (fail closed on float/unsafe-int).
     canonical_receipt_bytes(receipt)
     return receipt
 
