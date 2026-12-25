@@ -32,4 +32,4 @@ This reproduces the earlier `Lean 4.37.1` + `bwrap` findings 1-for-1: the gap on
 ## Decision
 
 1. **Deprecate `check-kernel` and `diff-lean`** for Lean 4.37+: both are strictly superseded by `lake check --paranoid` and `lake comparator --paranoid` (and `check-kernel` has a critical `karakter` FN + `-M 1024` Mathlib OOM FP; `diff-lean` misses T06–T09).
-2. **Keep `check-lean` / `check-spec-diff-v4` strictly as a companion source/execution policy layer** on top of `lake check --paranoid` / `lake comparator --paranoid` — never as a standalone kernel verifier.
+2. **Keep `check-lean` / `check-spec-diff-v4` strictly as a single-file companion source-policy pre-screen** on top of `lake check --paranoid` / `lake comparator --paranoid` — never as a standalone kernel verifier and **not** as project-wide runtime trust (transitive `import` modules are not scanned; `@[implemented_by]` / `@[extern]` inside an imported helper remains an open blind spot until transitive workspace scanning is built).

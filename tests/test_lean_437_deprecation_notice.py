@@ -14,6 +14,7 @@ def test_readme_documents_lean_437_boundary_and_t06_t09():
     assert "docs/LEAN_437_BENCHMARK.md" in readme
     assert "@[implemented_by]" in readme
     assert "@[extern]" in readme
+    assert "transitive `import`" in readme
 
 
 def test_benchmark_doc_records_8_sinama_and_t06_t09():
@@ -43,5 +44,6 @@ def test_cli_help_marks_kernel_diff_deprecated_and_check_lean_companion():
     assert "lake check --paranoid" in help_map["check-kernel"]
     assert "DEPRECATED" in help_map["diff-lean"]
     assert "lake comparator --paranoid" in help_map["diff-lean"]
-    assert "source-policy companion" in help_map["check-lean"]
+    assert "single-file source-policy pre-screen" in help_map["check-lean"]
+    assert "no transitive imports" in help_map["check-lean"]
     assert "lake check --paranoid" in help_map["check-lean"]
