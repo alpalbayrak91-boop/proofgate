@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Lean 4 calibration regressions: PG-G30-JUNK-DIVZERO + check-parity-v8 --public-only."""
 
 from __future__ import annotations
