@@ -196,7 +196,6 @@ class TestLratCheckerTamperVectors(unittest.TestCase):
         r_huge = lrat_checker.verify_lrat_text(SAMPLE_CNF, huge_lit)
         self.assertFalse(r_huge["verified"])
         self.assertIn("LRAT_LITERAL_OUT_OF_RANGE", r_huge["reason"])
-        # Valid Kissat-style BVA extension variable (var 99 > nv=2, zero -99 active clauses) + RUP refutation
         bva_valid = "5 99 -1 0 0\n6 -99 -1 0 -5 3 4 0\n7 -1 0 5 6 0\n8 1 0 1 2 0\n9 0 7 8 0\n"
         r_bva = lrat_checker.verify_lrat_text(SAMPLE_CNF, bva_valid)
         self.assertTrue(r_bva["verified"], r_bva)
@@ -804,6 +803,249 @@ class TestOrbitGateTrustBoundaryAndConservation(unittest.TestCase):
         self.assertEqual(res_27d["outcome"], "UNVERIFIABLE_LOCAL_DATA")
         self.assertEqual(res_27d["exit_code"], 2)
         self.assertTrue(any("PROOF_ARTIFACT_NOT_PROVIDED" in r for r in res_27d["reasons"]))
+
+
+
+    def test_k16_k17_full_320_cell_cartesian_policy_and_verification_level_matrix(self) -> None:
+        """Exhaustive 320-cell matrix: (drat, lrat_rup, lrat_rat, lrat_ext) x proof_mode x require_pure_rup x expected_add_steps x upstream_pin."""
+        drat_bin = gate.find_binary("drat-trim")
+        lrat_bin = gate.find_binary("lrat-check")
+        pin = "d" * 64
+        sample_drat = "1 0\n0\n"
+
+        rat_info = lrat_checker.verify_lrat_text(SAMPLE_RAT_CNF_NEG, SAMPLE_LRAT_WITH_RAT, require_pure_rup=False)
+        self.assertTrue(rat_info["verified"], rat_info)
+        fmt_specs = [
+            ("drat", "drat", "drat-trim", SAMPLE_CNF, sample_drat, 1, False),
+            ("lrat_rup", "lrat", "builtin-lrat", SAMPLE_CNF, SAMPLE_LRAT_PURE_RUP, 3, True),
+            ("lrat_rat", "lrat", "builtin-lrat", SAMPLE_RAT_CNF_NEG, SAMPLE_LRAT_WITH_RAT, int(rat_info["add_steps"]), False),
+            ("lrat_ext", "lrat", "lrat-check", SAMPLE_CNF, SAMPLE_LRAT_PURE_RUP, 3, True),
+        ]
+        proof_modes = (
+            "proof_only",
+            "replay_from_adapter_no_proof",
+            "exact_space_no_proof",
+            "proof_plus_replay_from_adapter",
+            "neither_proof_nor_replay",
+        )
+
+        checked_cells = 0
+        for label, fmt, vcmd, cnf_txt, prf_txt, true_steps, is_pure_rup in fmt_specs:
+            parsed_cnf, cnf_err = lrat_checker.parse_dimacs_cnf(cnf_txt)
+            self.assertIsNone(cnf_err)
+            if parsed_cnf is None:
+                self.fail("parsed_cnf is None")
+            cnf_sha = _sha(cnf_txt)
+            prf_sha = _sha(prf_txt)
+            bundle = {
+                "num_vars": parsed_cnf["num_vars"],
+                "num_clauses": parsed_cnf["num_clauses"],
+                "clauses": [list(parsed_cnf["clauses"][i]) for i in range(1, parsed_cnf["num_clauses"] + 1)],
+                "cnf_sha256": cnf_sha,
+            }
+            for pmode in proof_modes:
+                for req_rup in (False, True):
+                    for step_case in (None, "match", 999, 0):
+                        exp_steps = true_steps if step_case == "match" else step_case
+                        for use_pin in (False, True):
+                            checked_cells += 1
+                            rec = _make_c4_receipt(
+                                cnf_text=cnf_txt,
+                                proof_text=prf_txt,
+                                upstream_sha=pin if use_pin else None,
+                            )
+                            rec["domain_spec"]["completeness_certificate"]["format"] = fmt
+                            rec["domain_spec"]["completeness_certificate"]["verifier_cmd"] = vcmd
+                            rec["domain_spec"]["completeness_certificate"]["cnf_sha256"] = cnf_sha
+                            rec["domain_spec"]["completeness_certificate"]["proof_sha256"] = prf_sha
+
+                            has_proof = pmode in ("proof_only", "proof_plus_replay_from_adapter")
+                            has_replay = pmode in ("replay_from_adapter_no_proof", "proof_plus_replay_from_adapter")
+                            has_exact_space = pmode == "exact_space_no_proof"
+
+                            res = gate.verify_orbit_exhaustion_receipt(
+                                rec,
+                                group_order_expected=4,
+                                is_valid_fn=lambda m: m == 0,
+                                canonical_and_stab_fn=lambda m: (0, 4),
+                                expand_orbits_fn=lambda reps: list(reps),
+                                cnf_bundle=bundle,
+                                expected_full_orbits={0} if has_replay else None,
+                                exact_valid_space_masks={0} if has_exact_space else None,
+                                proof_text=prf_txt if has_proof else None,
+                                upstream_pin_sha256=pin if use_pin else None,
+                                require_pure_rup=req_rup,
+                                expected_add_steps=exp_steps,
+                            )
+                            ctx = f"cell=({label},{pmode},rup={req_rup},steps={exp_steps},pin={use_pin}) -> {res}"
+                            reasons_joined = " | ".join(res.get("reasons", []))
+                            vlevel = res.get("cert_meta", {}).get("verification_level")
+                            policy_req = req_rup or (exp_steps is not None)
+
+                            if exp_steps == 0:
+                                self.assertEqual(res["outcome"], "REJECTED", ctx)
+                                self.assertIn("INVALID_EXPECTED_ADD_STEPS_POLICY:0", reasons_joined, ctx)
+                            elif policy_req and fmt != "lrat":
+                                self.assertEqual(res["outcome"], "REJECTED", ctx)
+                                self.assertIn("LRAT_FORMAT_REQUIRED_FOR_POLICY:fmt=drat", reasons_joined, ctx)
+                            elif policy_req and not has_proof:
+                                self.assertEqual(res["outcome"], "REJECTED", ctx)
+                                self.assertIn("PROOF_REQUIRED_FOR_LRAT_POLICY", reasons_joined, ctx)
+                            elif has_proof and fmt == "lrat":
+                                if req_rup and not is_pure_rup:
+                                    self.assertEqual(res["outcome"], "REJECTED", ctx)
+                                    self.assertIn("LRAT_RAT_HINT_FORBIDDEN_BY_PURE_RUP_POLICY", reasons_joined, ctx)
+                                elif exp_steps == 999:
+                                    self.assertEqual(res["outcome"], "REJECTED", ctx)
+                                    self.assertIn(f"LRAT_ADD_STEPS_MISMATCH:expected=999,got={true_steps}", reasons_joined, ctx)
+                                elif vcmd == "lrat-check" and lrat_bin is None:
+                                    self.assertEqual(res["outcome"], "UNVERIFIABLE_LOCAL_DATA", ctx)
+                                    self.assertIn("VERIFIER_BINARY_UNAVAILABLE:lrat-check", reasons_joined, ctx)
+                                else:
+                                    self.assertEqual(res["outcome"], "VERIFIED", ctx)
+                            elif has_proof and fmt == "drat":
+                                if drat_bin is not None:
+                                    self.assertEqual(res["outcome"], "VERIFIED", ctx)
+                                else:
+                                    self.assertEqual(res["outcome"], "UNVERIFIABLE_LOCAL_DATA", ctx)
+                                    self.assertIn("VERIFIER_BINARY_UNAVAILABLE:drat-trim", reasons_joined, ctx)
+                            else:
+                                if has_replay:
+                                    self.assertEqual(res["outcome"], "VERIFIED", ctx)
+                                else:
+                                    self.assertEqual(res["outcome"], "UNVERIFIABLE_LOCAL_DATA", ctx)
+                                    expected_unver_code = (
+                                        "PROOF_REQUIRED_FOR_BUILTIN_LRAT"
+                                        if vcmd == "builtin-lrat"
+                                        else "PROOF_ARTIFACT_NOT_PROVIDED"
+                                    )
+                                    self.assertIn(expected_unver_code, reasons_joined, ctx)
+
+                            expect_live_proof = (
+                                res["outcome"] == "VERIFIED"
+                                and has_proof
+                                and (
+                                    vcmd == "builtin-lrat"
+                                    or (vcmd == "lrat-check" and lrat_bin is not None)
+                                    or (fmt == "drat" and drat_bin is not None)
+                                )
+                            )
+                            self.assertEqual(bool(res.get("cert_meta", {}).get("live_proof_verified")), expect_live_proof, ctx)
+                            if expect_live_proof and use_pin:
+                                self.assertEqual(vlevel, "UPSTREAM_AND_POLICY_VERIFIED", ctx)
+                            else:
+                                self.assertEqual(vlevel, "INTERNAL_CONSISTENCY_PASS", ctx)
+
+        self.assertEqual(checked_cells, 320)
+
+    def test_k16_k18_replay_from_adapter_never_masks_tamper_and_external_utf8_guard(self) -> None:
+        c4_bundle = {
+            "num_vars": 2,
+            "num_clauses": 4,
+            "clauses": [[1, 2], [1, -2], [-1, 2], [-1, -2]],
+            "cnf_sha256": _sha(SAMPLE_CNF),
+        }
+        rec_leaf_bad = _make_c4_receipt(certified_leaves=2, total_canonical_leaves=999)
+        res_leaf_bad = self._verify_c4(rec_leaf_bad, expected_full_orbits={0})
+        self.assertEqual(res_leaf_bad["outcome"], "REJECTED")
+        self.assertTrue(any("LEAF_CONSERVATION_MISMATCH" in r for r in res_leaf_bad["reasons"]))
+
+        rec_ok = _make_c4_receipt()
+        res_forged_prf = gate.verify_orbit_exhaustion_receipt(
+            rec_ok,
+            group_order_expected=4,
+            is_valid_fn=lambda m: m == 0,
+            canonical_and_stab_fn=lambda m: (0, 4),
+            cnf_bundle=c4_bundle,
+            expected_full_orbits={0},
+            proof_text="FORGED_PROOF_BYTES",
+        )
+        self.assertEqual(res_forged_prf["outcome"], "REJECTED")
+        self.assertTrue(any("PROOF_SHA256_MISMATCH" in r for r in res_forged_prf["reasons"]))
+
+        # Even without cnf_bundle/cnf_path, replay_from_adapter + require_pure_rup without proof MUST reject
+        res_no_cnf_pol = gate.verify_orbit_exhaustion_receipt(
+            _make_c4_receipt(),
+            group_order_expected=4,
+            is_valid_fn=lambda m: m == 0,
+            canonical_and_stab_fn=lambda m: (0, 4),
+            expected_full_orbits=[0],
+            require_pure_rup=True,
+        )
+        self.assertEqual(res_no_cnf_pol["outcome"], "REJECTED")
+        self.assertTrue(any("PROOF_REQUIRED_FOR_LRAT_POLICY" in r for r in res_no_cnf_pol["reasons"]))
+
+        # Without cnf_bundle on exhaustive receipt with cert, missing CNF binding rejects even under replay
+        pin_p = "b" * 64
+        res_replay_no_bundle = gate.verify_orbit_exhaustion_receipt(
+            _make_c4_receipt(upstream_sha=pin_p),
+            group_order_expected=4,
+            is_valid_fn=lambda m: m == 0,
+            canonical_and_stab_fn=lambda m: (0, 4),
+            expected_full_orbits=[0],
+            upstream_pin_sha256=pin_p,
+        )
+        self.assertEqual(res_replay_no_bundle["outcome"], "REJECTED")
+        self.assertTrue(any("MISSING_ORBIT_CNF_BINDING_REQUIRED" in r for r in res_replay_no_bundle["reasons"]))
+
+        # With cnf_bundle bound, replay + upstream_pin without proof passes as INTERNAL_CONSISTENCY_PASS
+        res_replay_pin_no_prf = gate.verify_orbit_exhaustion_receipt(
+            _make_c4_receipt(upstream_sha=pin_p),
+            group_order_expected=4,
+            is_valid_fn=lambda m: m == 0,
+            canonical_and_stab_fn=lambda m: (0, 4),
+            cnf_bundle=c4_bundle,
+            expected_full_orbits=[0],
+            upstream_pin_sha256=pin_p,
+        )
+        self.assertEqual(res_replay_pin_no_prf["outcome"], "VERIFIED", res_replay_pin_no_prf)
+        self.assertEqual(res_replay_pin_no_prf["cert_meta"]["verification_level"], "INTERNAL_CONSISTENCY_PASS")
+        self.assertFalse(res_replay_pin_no_prf["cert_meta"]["live_proof_verified"])
+
+        rec_no_cert = _make_c4_receipt()
+        rec_no_cert["domain_spec"].pop("completeness_certificate", None)
+        res_no_cert_prf = gate.verify_orbit_exhaustion_receipt(
+            rec_no_cert,
+            group_order_expected=4,
+            is_valid_fn=lambda m: m == 0,
+            canonical_and_stab_fn=lambda m: (0, 4),
+            expected_full_orbits={0},
+            proof_text=SAMPLE_LRAT_PURE_RUP,
+        )
+        self.assertEqual(res_no_cert_prf["outcome"], "REJECTED")
+        self.assertTrue(any("MISSING_COMPLETENESS_CERTIFICATE_FOR_PROOF_OR_CNF" in r for r in res_no_cert_prf["reasons"]))
+
+        if gate.find_binary("cake_lpr") is None:
+            pin_c = "c" * 64
+            rec_cake = _make_c4_receipt(upstream_sha=pin_c)
+            rec_cake["domain_spec"]["completeness_certificate"]["verifier_cmd"] = "cake_lpr"
+            res_cake = self._verify_c4(rec_cake, expected_full_orbits=[0], upstream_pin_sha256=pin_c)
+            self.assertEqual(res_cake["outcome"], "UNVERIFIABLE_LOCAL_DATA", res_cake)
+            self.assertEqual(res_cake["cert_meta"]["verification_level"], "INTERNAL_CONSISTENCY_PASS")
+
+        res_bad_orbits = self._verify_c4(_make_c4_receipt(), expected_full_orbits=[True])
+        self.assertEqual(res_bad_orbits["outcome"], "REJECTED")
+        self.assertIn("INVALID_EXPECTED_FULL_ORBITS_FROM_ADAPTER", res_bad_orbits["reasons"])
+
+        # K18: External verifier non-UTF-8 proof_path fails closed cleanly without UnicodeDecodeError
+        if gate.find_binary("lrat-check") is not None:
+            with tempfile.TemporaryDirectory() as td:
+                bad_bytes = b"\xff\xfe\x00\x81"
+                p_bad = Path(td) / "bad.lrat"
+                p_bad.write_bytes(bad_bytes)
+                rec_ext_bad = _make_c4_receipt()
+                rec_ext_bad["domain_spec"]["completeness_certificate"]["verifier_cmd"] = "lrat-check"
+                rec_ext_bad["domain_spec"]["completeness_certificate"]["proof_sha256"] = hashlib.sha256(bad_bytes).hexdigest()
+                res_ext_bad = gate.verify_orbit_exhaustion_receipt(
+                    rec_ext_bad,
+                    group_order_expected=4,
+                    is_valid_fn=lambda m: m == 0,
+                    canonical_and_stab_fn=lambda m: (0, 4),
+                    cnf_bundle=c4_bundle,
+                    proof_path=p_bad,
+                )
+                self.assertEqual(res_ext_bad["outcome"], "REJECTED")
+                self.assertTrue(any("UNREADABLE_OR_INVALID_UTF8_PROOF_INPUT" in r for r in res_ext_bad["reasons"]))
 
 
 if __name__ == "__main__":

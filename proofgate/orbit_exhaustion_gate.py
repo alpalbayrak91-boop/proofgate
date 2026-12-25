@@ -296,6 +296,7 @@ def verify_drat_lrat_completeness_certificate(
     meta: Dict[str, Any] = {
         "drat_trim_live": False,
         "builtin_lrat": False,
+        "live_proof_verified": False,
         "subprocess_called": False,
         "semantic_encoding_verified": False,
         "upstream_verified": False,
@@ -391,6 +392,9 @@ def verify_drat_lrat_completeness_certificate(
             )
         meta["upstream_verified"] = True
         meta["upstream_artifact_sha256"] = actual_up_sha
+    if expected_add_steps is not None:
+        if isinstance(expected_add_steps, bool) or not isinstance(expected_add_steps, int) or expected_add_steps < 1:
+            return "REJECTED", f"INVALID_EXPECTED_ADD_STEPS_POLICY:{expected_add_steps}", meta
     policy_requested = bool(require_pure_rup) or (expected_add_steps is not None)
 
     fmt = cert.get("format")
@@ -422,6 +426,9 @@ def verify_drat_lrat_completeness_certificate(
     else:
         if verifier_cmd not in ALLOWED_LRAT_VERIFIERS:
             return "REJECTED", f"INCOMPATIBLE_VERIFIER_CMD_FOR_LRAT:{verifier_cmd}", meta
+
+    if policy_requested and proof_path is None and proof_text is None:
+        return "REJECTED", "PROOF_REQUIRED_FOR_LRAT_POLICY", meta
 
     if proof_path is not None:
         if not proof_path.is_file():
@@ -510,6 +517,7 @@ def verify_drat_lrat_completeness_certificate(
                 return "REJECTED", str(lrat_res.get("reason", "BUILTIN_LRAT_REJECTED")), meta
             if verifier_cmd == "builtin-lrat":
                 meta["verifier_cmd"] = "builtin-lrat"
+                meta["live_proof_verified"] = True
                 if meta["upstream_verified"]:
                     meta["verification_level"] = "UPSTREAM_AND_POLICY_VERIFIED"
                 return (
@@ -537,6 +545,12 @@ def verify_drat_lrat_completeness_certificate(
                 return "UNVERIFIABLE", "CNF_UNAVAILABLE_FOR_VERIFIER", meta
 
             if proof_path is not None:
+                try:
+                    proof_path.read_text(encoding="utf-8")
+                    if cnf_path is not None and cnf_path.is_file():
+                        cnf_path.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    return "REJECTED", "UNREADABLE_OR_INVALID_UTF8_PROOF_INPUT", meta
                 p_file = proof_path
             else:
                 p_file = tmp / f"proof.{fmt}"
@@ -579,6 +593,7 @@ def verify_drat_lrat_completeness_certificate(
                     meta["drat_trim_live"] = True
                     meta["lrat_sha256"] = lrat_sha
                     meta["lrat_bytes"] = lrat_out.stat().st_size
+                    meta["live_proof_verified"] = True
                     if meta["upstream_verified"]:
                         meta["verification_level"] = "UPSTREAM_AND_POLICY_VERIFIED"
                     return (
@@ -590,6 +605,7 @@ def verify_drat_lrat_completeness_certificate(
             if fmt == "drat":
                 if proc.returncode == 0 and "s VERIFIED" in proc.stdout:
                     meta["drat_trim_live"] = True
+                    meta["live_proof_verified"] = True
                     if meta["upstream_verified"]:
                         meta["verification_level"] = "UPSTREAM_AND_POLICY_VERIFIED"
                     return (
@@ -603,6 +619,7 @@ def verify_drat_lrat_completeness_certificate(
                 and "NOT VERIFIED" not in proc.stdout.upper()
                 and any(ln.strip() in ("c VERIFIED", "s VERIFIED") for ln in proc.stdout.splitlines())
             ):
+                meta["live_proof_verified"] = True
                 if meta["upstream_verified"]:
                     meta["verification_level"] = "UPSTREAM_AND_POLICY_VERIFIED"
                 return (
@@ -762,38 +779,56 @@ def verify_orbit_exhaustion_receipt(
     unverifiable_reasons: List[str] = []
     cert_meta: Dict[str, Any] = {}
 
+    replay_verified = False
     if expected_full_orbits is not None and status == "NO_COUNTEREXAMPLE":
-        missing = expected_full_orbits - seen_reps
-        extra = seen_reps - expected_full_orbits
-        if missing or extra:
-            errors.append(
-                f"ORBIT_EXHAUSTION_INCOMPLETE_REPLAY_MISMATCH:missing={len(missing)},extra={len(extra)}"
-            )
+        try:
+            raw_expected = list(expected_full_orbits)
+        except TypeError:
+            raw_expected = None
+        if raw_expected is None or any(isinstance(x, bool) or not isinstance(x, int) or x < 0 for x in raw_expected):
+            errors.append("INVALID_EXPECTED_FULL_ORBITS_FROM_ADAPTER")
         else:
-            completeness_proof_source = "independent_bounded_replay"
+            expected_set = set(raw_expected)
+            missing = expected_set - seen_reps
+            extra = seen_reps - expected_set
+            if missing or extra:
+                errors.append(
+                    f"ORBIT_EXHAUSTION_INCOMPLETE_REPLAY_MISMATCH:missing={len(missing)},extra={len(extra)}"
+                )
+            else:
+                replay_verified = True
+                completeness_proof_source = "independent_bounded_replay"
 
+    proof_supplied = (proof_path is not None) or (proof_text is not None)
+    lrat_policy_requested = bool(require_pure_rup) or (expected_add_steps is not None)
     trusted_policy_requested = (
         upstream_pin_sha256 is not None
         or upstream_artifact_path is not None
-        or bool(require_pure_rup)
-        or expected_add_steps is not None
+        or lrat_policy_requested
     )
-    if trusted_policy_requested and ds.get("completeness_certificate") is None:
-        errors.append("MISSING_COMPLETENESS_CERTIFICATE_FOR_TRUSTED_POLICY")
-
+    cert_required_by_caller = trusted_policy_requested or proof_supplied or (cnf_path is not None)
     cert = ds.get("completeness_certificate")
-    explicit_proof_supplied = proof_path is not None or proof_text is not None
-    if cert is not None and (
-        completeness_proof_source is None
-        or trusted_policy_requested
-        or explicit_proof_supplied
-        or cnf_path is not None
-        or cnf_bundle is not None
-        or (expand_orbits_fn is not None and build_missing_orbit_cnf_fn is not None)
-        or status == "COUNTEREXAMPLE_FOUND"
-    ):
+    if cert is None:
+        if trusted_policy_requested:
+            errors.append("MISSING_COMPLETENESS_CERTIFICATE_FOR_TRUSTED_POLICY")
+        elif cert_required_by_caller:
+            errors.append(
+                "COMPLETENESS_CERTIFICATE_REJECTED:MISSING_COMPLETENESS_CERTIFICATE_FOR_PROOF_OR_CNF"
+            )
+    elif status in ("NO_COUNTEREXAMPLE", "INCOMPLETE", "COUNTEREXAMPLE_FOUND") or cert_required_by_caller:
         if completeness_certificate_verifier is not None:
-            cert_status, cert_reason = completeness_certificate_verifier(cert, seen_reps, orbit_stab_sum)
+            if cert_required_by_caller:
+                errors.append(
+                    "COMPLETENESS_CERTIFICATE_REJECTED:CUSTOM_VERIFIER_INCOMPATIBLE_WITH_TRUSTED_POLICY"
+                )
+            elif not replay_verified:
+                cert_status, cert_reason = completeness_certificate_verifier(cert, seen_reps, orbit_stab_sum)
+                if cert_status == "VERIFIED":
+                    completeness_proof_source = f"verified_certificate:{cert_reason}"
+                elif cert_status == "REJECTED":
+                    errors.append(f"COMPLETENESS_CERTIFICATE_REJECTED:{cert_reason}")
+                else:
+                    unverifiable_reasons.append(f"COMPLETENESS_CERTIFICATE_UNVERIFIABLE:{cert_reason}")
         else:
             cert_status, cert_reason, cert_meta = verify_drat_lrat_completeness_certificate(
                 cert,
@@ -813,19 +848,16 @@ def verify_orbit_exhaustion_receipt(
                 require_pure_rup=require_pure_rup,
                 expected_add_steps=expected_add_steps,
             )
-        if cert_status == "VERIFIED":
-            completeness_proof_source = f"verified_certificate:{cert_reason}"
-        elif cert_status == "REJECTED":
-            errors.append(f"COMPLETENESS_CERTIFICATE_REJECTED:{cert_reason}")
-        elif (
-            completeness_proof_source == "independent_bounded_replay"
-            and not trusted_policy_requested
-            and not explicit_proof_supplied
-            and cert_reason in ("PROOF_ARTIFACT_NOT_PROVIDED", "PROOF_REQUIRED_FOR_BUILTIN_LRAT")
-        ):
-            pass
-        else:
-            unverifiable_reasons.append(f"COMPLETENESS_CERTIFICATE_UNVERIFIABLE:{cert_reason}")
+            if cert_status == "VERIFIED":
+                if completeness_proof_source is None:
+                    completeness_proof_source = f"verified_certificate:{cert_reason}"
+                else:
+                    completeness_proof_source = f"{completeness_proof_source}+verified_certificate:{cert_reason}"
+            elif cert_status == "REJECTED":
+                errors.append(f"COMPLETENESS_CERTIFICATE_REJECTED:{cert_reason}")
+            else:
+                if not replay_verified or proof_supplied or lrat_policy_requested:
+                    unverifiable_reasons.append(f"COMPLETENESS_CERTIFICATE_UNVERIFIABLE:{cert_reason}")
 
     if errors:
         errors = list(dict.fromkeys(errors))
