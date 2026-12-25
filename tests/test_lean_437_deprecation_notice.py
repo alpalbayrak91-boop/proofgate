@@ -18,6 +18,9 @@ class TestLean437DeprecationNotice(unittest.TestCase):
         self.assertIn("@[implemented_by]", readme)
         self.assertIn("@[extern]", readme)
         self.assertIn("transitive `import`", readme)
+        self.assertIn("uMTF54muYL", readme)
+        self.assertIn("edisonly1/proofgate", readme)
+        self.assertIn("proofgate-runtime", readme)
 
     def test_benchmark_doc_records_8_sinama_and_t06_t09(self) -> None:
         doc = (REPO_ROOT / "docs" / "LEAN_437_BENCHMARK.md").read_text(encoding="utf-8")
@@ -45,8 +48,8 @@ class TestLean437DeprecationNotice(unittest.TestCase):
         self.assertIn("lake check --paranoid", help_map["check-kernel"])
         self.assertIn("DEPRECATED", help_map["diff-lean"])
         self.assertIn("lake comparator --paranoid", help_map["diff-lean"])
-        self.assertIn("single-file source-policy pre-screen", help_map["check-lean"])
-        self.assertIn("no transitive imports", help_map["check-lean"])
+        self.assertIn("source-policy pre-screen", help_map["check-lean"])
+        self.assertIn("--scan-imports", help_map["check-lean"])
         self.assertIn("lake check --paranoid", help_map["check-lean"])
 
 
