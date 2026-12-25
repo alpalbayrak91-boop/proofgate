@@ -165,7 +165,18 @@ proofgate check-preproof --demo --check oeis --strict-unverifiable --sarif-out p
 # Verify your own local OEIS JSON snapshot
 printf '{"A000045": [0, 1, 1, 2, 3, 5, 8]}\n' > oeis_local.json
 proofgate check-preproof --oeis-snapshot oeis_local.json --oeis-id A000045 --expected-prefix 0,1,1,2,3,5 --snapshot-label "OEIS-2026-01" --sarif-out oeis-precheck.sarif
+
+# Generate and replay-verify a v2 receipt bundle (`proofgate.precheck.v2`)
+python3 -c "import json; from proofgate import precheck_v2 as pv2; print(json.dumps({'receipts': [pv2.run_erdos11_small_odd_check(n_max=51).to_dict()]}, indent=2))" > precheck_v2_bundle.json
+proofgate check-preproof --verify-bundle precheck_v2_bundle.json --sarif-out precheck-v2.sarif                     # RC=0 (BUNDLE_VERIFIED, OASIS SARIF 2.1.0)
+proofgate check-preproof --verify-bundle precheck_v2_bundle.json --kural3-zero-chr36 --sarif-out precheck-v2-k3.sarif  # RC=0 (zero chr(36), OASIS SARIF 2.1.0)
+
+# Tamper a receipt hash and re-verify (fail-closed: RC=2, RECEIPT_VERIFICATION_REJECTED, no SARIF written)
+python3 -c "import json; from pathlib import Path; p=Path('precheck_v2_bundle.json'); d=json.loads(p.read_text()); d['receipts'][0]['stdout_sha256']='0'*64; p.write_text(json.dumps(d, indent=2))"
+proofgate check-preproof --verify-bundle precheck_v2_bundle.json --sarif-out tampered.sarif                        # RC=2, tampered.sarif not created
 ```
+
+> **Exit codes for `--verify-bundle`:** `0` = all receipts verified with no counterexample, `1` = bundle verified and contains a confirmed counterexample, `2` = malformed/tampered/rejected bundle (no SARIF file written). Note that `--demo` emits legacy `proofgate.precheck.v1` receipts and is intentionally rejected by `--verify-bundle` with `BAD_SCHEMA_VERSION` (`RC=2`).
 
 ### Finite Orbit Exhaustion & DRAT/LRAT Completeness Gate (`check-orbit`)
 
