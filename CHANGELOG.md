@@ -2,6 +2,12 @@
 
 All notable changes to ProofGate are documented in this file.
 
+## [2.14.0] - 2026-12-25
+
+### Added
+- **Fail-Closed Transitive Local `import` Scanner (`proofgate check-lean --scan-imports`, PR #184):** Closes the single-file blind spot documented in `docs/LEAN_437_BENCHMARK.md` by walking local workspace `.lean` imports (`--project-root`, `--max-import-depth`, `--max-import-files`, `--require-all-imports-resolved`) with comment/string-aware Lean 4.37+ header parsing (`module`, `prelude`, `public`/`private`/`meta` `import [all]`), symlink/traversal confinement (`O_NOFOLLOW` + `S_ISREG` + 10 MiB cap), cycle tracking, `PG-LEAN-016..018` SARIF rule catalog entries, and multi-file SARIF v2.1.0 / JUnit XML locations.
+- **4-Way `ProofGate` Disambiguation & Prior Art (`README.md`, PR #184):** Clearly distinguishes `alpalbayrak91-boop/proofgate` from Yang et al. (ICML 2026 AI4Math Workshop, OpenReview `uMTF54muYL` / `edisonly1/proofgate`), PyPI `proofgate` (`proofgate.xyz`), and PyPI `proofgate-runtime` (`gamAI`).
+
 ## [2.13.2] - 2026-12-25
 
 - **Lean 4.37+ boundary & benchmark (PR #179):** Added `docs/LEAN_437_BENCHMARK.md` (13 live scenarios against `leanprover/lean4:v4.37.0-rc1` `lake check --paranoid` & `lake comparator --paranoid` with `bwrap`), deprecated `check-kernel` and `diff-lean` for Lean 4.37+, and explicitly narrowed `check-lean` to a single-file source-policy pre-screen (T06–T09: `@[implemented_by]`, `@[extern]`, `set_option`, vacuous hypotheses; no transitive import scanning).
