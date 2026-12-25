@@ -78,8 +78,10 @@ class TestSarifOutSchemaValidity(unittest.TestCase):
             sarif_raw = sarif_path.read_text(encoding="utf-8")
             self.assertNotIn(DOLLAR, sarif_raw)
             doc = json.loads(sarif_raw)
-            self.assertIn("sarif_schema_uri", doc)
+            self.assertNotIn("sarif_schema_uri", doc)
             self.assertNotIn(SCHEMA_KEY, doc)
+            self.assertEqual(doc.get("version"), "2.1.0")
+            self.assertTrue(set(doc.keys()).issubset({"version", "runs", "inlineExternalProperties", "properties"}))
 
 
 class TestMcpServerMissingExtraCleanExit(unittest.TestCase):
