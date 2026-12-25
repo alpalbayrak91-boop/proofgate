@@ -378,11 +378,14 @@ def audit_bha_whittle_bundle(
     }
 
 
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
+
+
 def export_bha_whittle_sarif_v210(
     audit_result: Mapping[str, Any],
     artifact_uri: str = "tools/bha_whittle_router.py",
 ) -> Dict[str, Any]:
-    uri = _sanitize_no_chr36(str(audit_result.get("artifact_uri") or artifact_uri))
+    uri = normalize_sarif_artifact_uri_v2(str(audit_result.get("artifact_uri") or artifact_uri))
     results_sarif = [
         {
             "ruleId": _sanitize_no_chr36(str(f.get("code", RULE_LOCK80_OVERAGE))),

@@ -851,6 +851,9 @@ def compute_primary_location_line_hash(src: str, start_line: int, instance_idx: 
     return f"{digest16}:{instance_idx}"
 
 
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
+
+
 def to_sarif_v210(
     audit_result: dict[str, Any],
     candidate_src: str,
@@ -876,6 +879,7 @@ def to_sarif_v210(
         for r in SARIF_RULES
     ]
 
+    safe_artifact_uri = normalize_sarif_artifact_uri_v2(artifact_uri)
     raw_findings = audit_result.get("findings", [])[:GITHUB_SARIF_MAX_RESULTS]
     line_rule_counts: dict[tuple[int, str], int] = {}
     sarif_results: list[dict[str, Any]] = []
@@ -897,7 +901,7 @@ def to_sarif_v210(
             "locations": [
                 {
                     "physicalLocation": {
-                        "artifactLocation": {"uri": artifact_uri},
+                        "artifactLocation": {"uri": safe_artifact_uri},
                         "region": {
                             "startLine": line_no,
                             "startColumn": col_no,
