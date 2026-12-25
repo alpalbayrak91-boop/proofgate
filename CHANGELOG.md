@@ -2,6 +2,13 @@
 
 All notable changes to ProofGate are documented in this file.
 
+## [2.14.1] - 2026-12-25
+
+### Fixed
+- **`strict=True` + `no_print_axioms=True` separation (`proofgate/lean_gate.py`, `proofgate/lean_v3_hardened_gate.py`):** Passing `require_print_axioms=False` (`--no-print-axioms` / Action `no_print_axioms: "true"`) under `strict=True` now exempts only `#print axioms` gates (`PG-LEAN-008`) while keeping `require_auto_implicit_false`, vacuity checks, and `macro`/metaprogramming rejection (`REJECT_METAPROG_KERNEL_EXPANSION`) fully enforced.
+- **GitHub Actions defaults & docs (`README.md`):** Removed the temporary `strict: "false"` workaround from the Lean-free GitHub Actions snippet and aligned all release version parity sources to `2.14.1`.
+- **Regression coverage (`tests/test_strict_no_print_axioms.py`):** Added positive and negative tests across `check_lean_source`, `check_lean_source_v3`, CLI `--strict --no-print-axioms`, `ActionRunner`, and transitive helper imports.
+
 ## [2.14.0] - 2026-12-25
 
 ### Added
