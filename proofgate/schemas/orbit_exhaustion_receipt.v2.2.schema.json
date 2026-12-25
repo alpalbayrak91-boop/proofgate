@@ -147,7 +147,8 @@
                 "drat-trim",
                 "drat-trim -L",
                 "lrat-check",
-                "cake_lpr"
+                "cake_lpr",
+                "builtin-lrat"
               ]
             },
             "lrat_sha256": {
@@ -178,6 +179,16 @@
             "total_canonical_leaves": {
               "type": "integer",
               "minimum": 1
+            },
+            "remaining_open_leaves": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "upstream_receipt_sha256": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64,
+              "description": "64-char lowercase hexadecimal SHA-256 digest of upstream artifact or receipt"
             }
           },
           "allOf": [
@@ -219,7 +230,8 @@
                   "verifier_cmd": {
                     "enum": [
                       "lrat-check",
-                      "cake_lpr"
+                      "cake_lpr",
+                      "builtin-lrat"
                     ]
                   }
                 }

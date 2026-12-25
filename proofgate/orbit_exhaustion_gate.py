@@ -56,10 +56,12 @@ ALLOWED_CERT_KEYS: Set[str] = {
     "problem_status",
     "certified_leaves",
     "bnb_only_leaves",
+    "remaining_open_leaves",
     "total_canonical_leaves",
+    "upstream_receipt_sha256",
 }
 ALLOWED_DRAT_VERIFIERS: Tuple[str, ...] = ("drat-trim", "drat-trim -L")
-ALLOWED_LRAT_VERIFIERS: Tuple[str, ...] = ("lrat-check", "cake_lpr")
+ALLOWED_LRAT_VERIFIERS: Tuple[str, ...] = ("lrat-check", "cake_lpr", "builtin-lrat")
 ALLOWED_CERT_SCOPES: Tuple[str, ...] = ("exhaustive_missing_orbit", "per_leaf_partial")
 
 
@@ -195,7 +197,9 @@ def validate_receipt_schema(receipt: Any) -> List[str]:
                 errs.append(f"PARTIAL_CERTIFICATE_SCOPE_FOR_EXHAUSTIVE:{cscope}")
             if "lrat_sha256" in cert and not is_sha256_hex(cert.get("lrat_sha256")):
                 errs.append("INVALID_LRAT_SHA256")
-            for opt_int in ("certified_leaves", "bnb_only_leaves"):
+            if "upstream_receipt_sha256" in cert and not is_sha256_hex(cert.get("upstream_receipt_sha256")):
+                errs.append("INVALID_UPSTREAM_RECEIPT_SHA256")
+            for opt_int in ("certified_leaves", "bnb_only_leaves", "remaining_open_leaves"):
                 if opt_int in cert:
                     iv = cert.get(opt_int)
                     if not isinstance(iv, int) or isinstance(iv, bool) or iv < 0:
@@ -204,6 +208,26 @@ def validate_receipt_schema(receipt: Any) -> List[str]:
                 tv = cert.get("total_canonical_leaves")
                 if not isinstance(tv, int) or isinstance(tv, bool) or tv < 1:
                     errs.append(f"INVALID_TOTAL_CANONICAL_LEAVES:{tv}")
+            if ds.get("coverage_mode") == "exhaustive":
+                rem_val = cert.get("remaining_open_leaves")
+                if isinstance(rem_val, int) and not isinstance(rem_val, bool) and rem_val > 0:
+                    errs.append(f"OPEN_LEAVES_REMAIN_FOR_EXHAUSTIVE:{rem_val}")
+            has_leaf_part = any(k in cert for k in ("certified_leaves", "bnb_only_leaves", "remaining_open_leaves"))
+            if "total_canonical_leaves" in cert and has_leaf_part:
+                c_l = cert.get("certified_leaves", 0)
+                b_l = cert.get("bnb_only_leaves", 0)
+                r_l = cert.get("remaining_open_leaves", 0)
+                t_l = cert.get("total_canonical_leaves")
+                if (
+                    isinstance(c_l, int) and not isinstance(c_l, bool)
+                    and isinstance(b_l, int) and not isinstance(b_l, bool)
+                    and isinstance(r_l, int) and not isinstance(r_l, bool)
+                    and isinstance(t_l, int) and not isinstance(t_l, bool)
+                    and (c_l + b_l + r_l) != t_l
+                ):
+                    errs.append(
+                        f"LEAF_CONSERVATION_MISMATCH:certified={c_l},bnb_only={b_l},remaining_open={r_l},total={t_l}"
+                    )
             if "problem_status" in cert:
                 ps = cert.get("problem_status")
                 if not isinstance(ps, str) or not ps:
@@ -226,12 +250,19 @@ def verify_drat_lrat_completeness_certificate(
     proof_path: Optional[Path] = None,
     proof_text: Optional[str] = None,
     drat_trim_timeout_s: int = 60,
+    upstream_pin_sha256: Optional[str] = None,
+    upstream_artifact_path: Optional[Path] = None,
+    require_pure_rup: bool = False,
+    expected_add_steps: Optional[int] = None,
 ) -> Tuple[str, str, Dict[str, Any]]:
     """Concrete DRAT/LRAT completeness certificate verifier (domain-agnostic)."""
     meta: Dict[str, Any] = {
         "drat_trim_live": False,
+        "builtin_lrat": False,
         "subprocess_called": False,
         "semantic_encoding_verified": False,
+        "upstream_verified": False,
+        "verification_level": "INTERNAL_CONSISTENCY_PASS",
         "trust_boundary": TRUST_BOUNDARY_NOTE,
     }
     if not isinstance(cert, Mapping):
@@ -259,6 +290,67 @@ def verify_drat_lrat_completeness_certificate(
         bnb_only = cert.get("bnb_only_leaves")
         if isinstance(bnb_only, int) and not isinstance(bnb_only, bool) and bnb_only > 0:
             return "REJECTED", f"UNCERTIFIED_BNB_LEAVES_PRESENT:{bnb_only}", meta
+        rem_open = cert.get("remaining_open_leaves")
+        if isinstance(rem_open, int) and not isinstance(rem_open, bool) and rem_open > 0:
+            return "REJECTED", f"OPEN_LEAVES_REMAIN_FOR_EXHAUSTIVE:{rem_open}", meta
+
+    # Fail-closed leaf conservation guard BEFORE subprocess/checker execution
+    for opt_int in ("certified_leaves", "bnb_only_leaves", "remaining_open_leaves"):
+        if opt_int in cert:
+            iv = cert.get(opt_int)
+            if not isinstance(iv, int) or isinstance(iv, bool) or iv < 0:
+                return "REJECTED", f"INVALID_{opt_int.upper()}:{iv}", meta
+    if "total_canonical_leaves" in cert:
+        tv = cert.get("total_canonical_leaves")
+        if not isinstance(tv, int) or isinstance(tv, bool) or tv < 1:
+            return "REJECTED", f"INVALID_TOTAL_CANONICAL_LEAVES:{tv}", meta
+        if any(k in cert for k in ("certified_leaves", "bnb_only_leaves", "remaining_open_leaves")):
+            c_l = cert.get("certified_leaves", 0)
+            b_l = cert.get("bnb_only_leaves", 0)
+            r_l = cert.get("remaining_open_leaves", 0)
+            if (c_l + b_l + r_l) != tv:
+                return (
+                    "REJECTED",
+                    f"LEAF_CONSERVATION_MISMATCH:certified={c_l},bnb_only={b_l},remaining_open={r_l},total={tv}",
+                    meta,
+                )
+
+    # Fail-closed trusted upstream artifact/pin binding (prevents field-stripping downgrade)
+    if "upstream_receipt_sha256" in cert and not is_sha256_hex(cert.get("upstream_receipt_sha256")):
+        return "REJECTED", "INVALID_UPSTREAM_RECEIPT_SHA256", meta
+    if upstream_pin_sha256 is not None:
+        if not is_sha256_hex(upstream_pin_sha256):
+            return "REJECTED", "INVALID_UPSTREAM_PIN_SHA256", meta
+        rec_up = cert.get("upstream_receipt_sha256")
+        if rec_up is None:
+            return "REJECTED", "MISSING_UPSTREAM_RECEIPT_SHA256_FOR_PIN", meta
+        if rec_up != upstream_pin_sha256:
+            return "REJECTED", f"UPSTREAM_RECEIPT_SHA256_MISMATCH:expected={upstream_pin_sha256},got={rec_up}", meta
+        meta["upstream_verified"] = True
+        meta["upstream_pin_sha256"] = upstream_pin_sha256
+    if upstream_artifact_path is not None:
+        if not upstream_artifact_path.is_file():
+            return "REJECTED", "UPSTREAM_ARTIFACT_MISSING", meta
+        actual_up_sha = sha256_file(upstream_artifact_path)
+        if upstream_pin_sha256 is not None and actual_up_sha != upstream_pin_sha256:
+            return (
+                "REJECTED",
+                f"UPSTREAM_ARTIFACT_PIN_MISMATCH:expected={upstream_pin_sha256},got={actual_up_sha}",
+                meta,
+            )
+        rec_up = cert.get("upstream_receipt_sha256")
+        if rec_up is None:
+            return "REJECTED", "MISSING_UPSTREAM_RECEIPT_SHA256_FOR_ARTIFACT", meta
+        if rec_up != actual_up_sha:
+            return (
+                "REJECTED",
+                f"UPSTREAM_ARTIFACT_RECEIPT_MISMATCH:expected={actual_up_sha},got={rec_up}",
+                meta,
+            )
+        meta["upstream_verified"] = True
+        meta["upstream_artifact_sha256"] = actual_up_sha
+    if meta["upstream_verified"]:
+        meta["verification_level"] = "UPSTREAM_AND_POLICY_VERIFIED"
 
     fmt = cert.get("format")
     if fmt not in ("lrat", "drat"):
@@ -328,6 +420,41 @@ def verify_drat_lrat_completeness_certificate(
                 f"{eval_res['total_clauses_checked']}",
                 meta,
             )
+
+    if fmt == "lrat" and (verifier_cmd == "builtin-lrat" or require_pure_rup or expected_add_steps is not None):
+        if proof_path is not None or proof_text is not None:
+            from .lrat_checker import verify_lrat_text
+
+            if cnf_path is not None and cnf_path.is_file():
+                cnf_str = cnf_path.read_text(encoding="ascii")
+            elif bundle is not None:
+                lines = [f"p cnf {bundle['num_vars']} {bundle['num_clauses']}"]
+                lines.extend(" ".join(str(lit) for lit in cl) + " 0" for cl in bundle["clauses"])
+                cnf_str = chr(10).join(lines) + chr(10)
+            else:
+                return "UNVERIFIABLE", "CNF_UNAVAILABLE_FOR_VERIFIER", meta
+
+            lrat_str = proof_path.read_text(encoding="ascii") if proof_path is not None else (proof_text or "")
+            lrat_res = verify_lrat_text(
+                cnf_str,
+                lrat_str,
+                require_pure_rup=require_pure_rup,
+                expected_add_steps=expected_add_steps,
+            )
+            meta["builtin_lrat"] = True
+            meta["lrat_add_steps"] = lrat_res.get("add_steps", 0)
+            meta["lrat_delete_steps"] = lrat_res.get("delete_steps", 0)
+            meta["lrat_rat_steps"] = lrat_res.get("rat_steps", 0)
+            meta["pure_rup_verified"] = bool(lrat_res.get("pure_rup_verified", False))
+            if not lrat_res.get("verified"):
+                return "REJECTED", str(lrat_res.get("reason", "BUILTIN_LRAT_REJECTED")), meta
+            if verifier_cmd == "builtin-lrat":
+                meta["verifier_cmd"] = "builtin-lrat"
+                return (
+                    "VERIFIED",
+                    f"lrat:builtin-lrat_verified:add_steps={meta['lrat_add_steps']}:cnf={cnf_sha[:12]}:proof={proof_sha[:12]}",
+                    meta,
+                )
 
     bin_name = "drat-trim" if verifier_cmd in ALLOWED_DRAT_VERIFIERS else str(verifier_cmd)
     verifier_bin = find_binary(bin_name)
@@ -447,6 +574,10 @@ def verify_orbit_exhaustion_receipt(
     exact_valid_space_masks: Optional[Set[int]] = None,
     proof_path: Optional[Path] = None,
     proof_text: Optional[str] = None,
+    upstream_pin_sha256: Optional[str] = None,
+    upstream_artifact_path: Optional[Path] = None,
+    require_pure_rup: bool = False,
+    expected_add_steps: Optional[int] = None,
     completeness_certificate_verifier: Optional[
         Callable[[Mapping[str, Any], Set[int], int], Tuple[str, str]]
     ] = None,
@@ -592,6 +723,10 @@ def verify_orbit_exhaustion_receipt(
                     exact_valid_space_masks=exact_valid_space_masks,
                     proof_path=proof_path,
                     proof_text=proof_text,
+                    upstream_pin_sha256=upstream_pin_sha256,
+                    upstream_artifact_path=upstream_artifact_path,
+                    require_pure_rup=require_pure_rup,
+                    expected_add_steps=expected_add_steps,
                 )
             if cert_status == "VERIFIED":
                 completeness_proof_source = f"verified_certificate:{cert_reason}"

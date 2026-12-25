@@ -1881,6 +1881,10 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_orbit.add_argument("--proof", type=pathlib.Path, default=None, help="Optional DRAT/LRAT proof file for live verifier replay")
     p_orbit.add_argument("--witness-mask", type=int, default=None, help="Optional challenge witness mask")
     p_orbit.add_argument("--replay-from-adapter", action="store_true", help="Run adapter's independent bounded replay as completeness proof")
+    p_orbit.add_argument("--upstream-pin", type=str, default=None, help="Trusted 64-hex SHA-256 pin that cert.upstream_receipt_sha256 must match")
+    p_orbit.add_argument("--upstream-artifact", type=pathlib.Path, default=None, help="Trusted upstream artifact file whose SHA-256 must match cert.upstream_receipt_sha256")
+    p_orbit.add_argument("--require-pure-rup", action="store_true", help="Trusted policy: reject any LRAT negative/RAT hint")
+    p_orbit.add_argument("--expected-add-steps", type=int, default=None, help="Trusted policy: require exact LRAT add-step count")
 
     return parser
 
@@ -5941,6 +5945,10 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 challenge_witness_mask=args.witness_mask,
                 cnf_path=args.cnf,
                 proof_path=args.proof,
+                upstream_pin_sha256=args.upstream_pin,
+                upstream_artifact_path=args.upstream_artifact,
+                require_pure_rup=bool(args.require_pure_rup),
+                expected_add_steps=args.expected_add_steps,
             )
         except Exception as exc:
             print(json.dumps({
