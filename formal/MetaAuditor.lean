@@ -56,7 +56,7 @@ theorem decideGate_deterministic (s1 s2 : AuditSubmission) (h : s1 = s2) :
     decideGate s1 = decideGate s2 := by
   rw [h]
 
-/-- Theorem 2: An `allow` verdict guarantees distinct proposer and referee actors (COI=0). -/
+/-- Theorem 2: An `allow` verdict guarantees distinct proposer and referee actors (independent review). -/
 theorem allow_implies_distinct_actors (s : AuditSubmission)
     (h : decideGate s = .allow) : s.proposerId ≠ s.refereeId := by
   unfold decideGate at h

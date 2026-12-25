@@ -274,7 +274,7 @@ jobs:
           python -W error -m proofgate.cli check-pg34-ci-v2 --self-test --require-toolchain --sarif-out pg34_ci_v2_selftest.sarif.json --format json
           python -W error -m proofgate.cli check-pg34-ci-v2 formal/StatementPin.lean --require-toolchain --format json
 
-      - name: ProofGate v21 AST prescreen + MetaAuditor #assert_no_sorry gate (OT-HAVUZ-2612222327-e41a)
+      - name: ProofGate v21 AST prescreen + MetaAuditor #assert_no_sorry gate
         env:
           PROOFGATE_REQUIRE_LEAN_TESTS: "1"
         run: |

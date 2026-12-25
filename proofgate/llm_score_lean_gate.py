@@ -10,7 +10,7 @@ produce an approval on their own. Every candidate must pass:
   4. Real Lean >= 4.36.0 compilation + independent C++ leanchecker replay via replay_lean_kernel (fail-closed when toolchain is missing).
   5. Axiom whitelist check on #print axioms output (only propext, Classical.choice, Quot.sound allowed; sorryAx strictly rejected).
 
-Zero external dependencies. Marginal API cost: 0.0000 USD.
+Zero external dependencies.
 """
 from __future__ import annotations
 from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
