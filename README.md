@@ -11,14 +11,21 @@ Every core gate in `ProofGate` runs purely on the Python 3.10+ standard library 
 
 ---
 
-## What ProofGate Adds Beyond Built-in Lean 4 `leanchecker` / `lake comparator`
+## Lean 4.37+ Deprecation Notice: Use Official `lake check --paranoid` & `lake comparator`
 
-Since `leanprover/lean4checker` was archived (March 2026) and merged into Lean 4 (`lake env leanchecker` / `lake comparator`), single-module kernel replay is available directly in the Lean toolchain. `ProofGate` (`alpalbayrak91-boop/proofgate`) layers CI enforcement and tamper-evident auditing on top of the Lean kernel:
+> **For Lean 4.37+ proof verification, use the official Lean toolchain directly — do not use ProofGate's Lean gates (`check-lean`, `check-kernel`, `diff-lean`).**
 
-- **Per-module transitive `.olean` replay (`check-olean-policy`):** Invoking `leanchecker M5` on a leaf module alone can miss a tampered transitive dependency `M0`; ProofGate replays every audited module individually and fails closed on binary/policy violations.
-- **Specification-faithfulness & shortcut defense (`check-lean`, `diff-lean`):** Detects deleted or weakened theorem statements, typeclass shadowing, `sorryAx` / `native_decide` smuggling, and vacuous proofs.
-- **Cryptographic receipts & CI integration:** Emits offline **Ed25519** signed receipts (RFC 8785 JCS + RFC 6962 Merkle) and GitHub Code Scanning **SARIF v2.1.0** with zero mandatory Python dependencies beyond stdlib.
-- **Agent & Python AST gating (`check-ast`, `check-trajectory`):** Screens Python tool code and multi-step agent trajectories alongside formal proof artifacts.
+Starting with Lean `4.37`, the official toolchain ships **`lake check --paranoid`** (6 independent kernel checkers: `Lean default`, `leanchecker-paranoid`, `lean4lean`, `nanoda`, `con-leche`, `con-ron` + built-in axiom auditing + `bwrap` sandboxing) and **`lake comparator`** (kernel-level challenge-vs-solution theorem statement and axiom comparison).
+
+In our 8-case adversarial and Mathlib benchmark on `leanprover/lean4:v4.37.0-rc1` ([`docs/LEAN_437_BENCHMARK.md`](docs/LEAN_437_BENCHMARK.md)), ProofGate's Lean gates added **nothing** over the official tools and failed on both adversarial and valid Mathlib inputs (`check-kernel` passed `karakter`, a `0 = 1` exploit via `axiom gizli : False` between `Char := '"'` literals, and crashed with `-M 1024` OOM on the valid Mathlib file `saglam`; `check-lean --no-print-axioms` passed `acik17305`, and even `--strict --compile` missed multi-line `@[inline, command_elab]` in `nitelik`).
+
+```bash
+# Recommended official Lean 4.37+ verification (replaces check-lean / check-kernel / diff-lean):
+lake check --paranoid
+lake comparator --paranoid <challenge_module> <solution_module>
+```
+
+ProofGate's Lean verification subcommands are **deprecated for Lean 4.37+**. Non-Lean modules in this repository (`check-ast`, `check-trajectory`, and receipt/SARIF utilities) remain independent of this deprecation.
 
 ---
 
