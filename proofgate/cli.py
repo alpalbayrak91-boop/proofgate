@@ -963,7 +963,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--self-test", action="store_true", help="Run built-in deterministic self-test")
     sub = parser.add_subparsers(dest="cmd", required=False)
 
-    p_lean = sub.add_parser("check-lean", help="[Lean 4.37+ single-file source-policy pre-screen only (no transitive imports); use 'lake check --paranoid' for kernel soundness] Audit a Lean 4 file")
+    p_lean = sub.add_parser("check-lean", help="[Lean 4.37+ source-policy pre-screen (use --scan-imports for local transitive imports); use 'lake check --paranoid' for kernel soundness] Audit a Lean 4 file")
     p_lean.add_argument("path", type=pathlib.Path)
     p_lean.add_argument("--no-print-axioms", action="store_true")
     p_lean.add_argument("--strict", action="store_true")
@@ -1011,6 +1011,34 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_lean.add_argument("--pubkey", type=pathlib.Path, default=None, help="Ed25519 PEM public key to verify the kernel receipt signature")
     p_lean.add_argument("--require-signed-receipt", action="store_true", help="Fail closed unless the kernel receipt carries a valid Ed25519 signature")
     p_lean.add_argument("--openssl-bin", type=str, default=None, help="Optional OpenSSL 3.x binary path for Ed25519 signature verification")
+    p_lean.add_argument(
+        "--scan-imports",
+        action="store_true",
+        help="Walk local transitive Lean 4 imports under --project-root (fail-closed against symlink/traversal escapes; precompiled .olean deps are not source-scanned)",
+    )
+    p_lean.add_argument(
+        "--project-root",
+        type=pathlib.Path,
+        default=None,
+        help="Workspace root directory for --scan-imports (auto-detects lakefile.toml/lakefile.lean/lean-toolchain or entry parent)",
+    )
+    p_lean.add_argument(
+        "--max-import-depth",
+        type=int,
+        default=16,
+        help="Maximum transitive import BFS depth for --scan-imports (1..64, default 16)",
+    )
+    p_lean.add_argument(
+        "--max-import-files",
+        type=int,
+        default=256,
+        help="Maximum local imported .lean files scanned under --scan-imports (1..2048, default 256)",
+    )
+    p_lean.add_argument(
+        "--require-all-imports-resolved",
+        action="store_true",
+        help="Fail closed (REJECT_UNRESOLVED_IMPORT) if any non-stdlib import cannot be resolved locally under --scan-imports",
+    )
     p_lean.add_argument("--sarif-out", type=pathlib.Path, default=None)
     p_lean.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
@@ -2356,11 +2384,46 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             # stderr keeps stdout parseable; inside GitHub Actions the prefix turns the note into a visible annotation
             prefix = "::warning title=ProofGate ran static checks only::" if os.environ.get("GITHUB_ACTIONS") == "true" else ""
             print(prefix + STATIC_ONLY_NOTE, file=sys.stderr)
+        source_by_uri: Optional[Dict[str, str]] = None
+        if bool(getattr(args, "scan_imports", False)):
+            from .lean_import_scanner import scan_lean_transitive_imports
+
+            imp_rep = scan_lean_transitive_imports(
+                args.path,
+                entry_source=src,
+                project_root=getattr(args, "project_root", None),
+                max_depth=int(getattr(args, "max_import_depth", 16)),
+                max_files=int(getattr(args, "max_import_files", 256)),
+                require_all_imports_resolved=bool(getattr(args, "require_all_imports_resolved", False)),
+                check_kwargs={
+                    "require_auto_implicit_false": args.auto_implicit_false,
+                    "check_vacuity": not args.no_vacuity,
+                    "allow_curried_refutation": bool(getattr(args, "allow_curried_refutation", False)),
+                    "check_g30_junk_guards": bool(getattr(args, "g30_junk_guards", False)),
+                    "check_g30_polarity_junk": bool(getattr(args, "g30_polarity_junk", False)),
+                    "check_spec_bridge": bool(getattr(args, "spec_bridge", False)),
+                    "check_g61_dbm": bool(getattr(args, "g61_dbm", False)),
+                    "check_v134_setoption": not args.no_v134_setoption,
+                    "v134_allow_strictening": not args.disallow_strictening,
+                    "lean_cli_flags": active_cli_flags,
+                    "strict": args.strict,
+                },
+            )
+            source_by_uri = dict(imp_rep.pop("source_by_uri", {}) or {})
+            out_payload["import_scan"] = imp_rep
+            if imp_rep.get("verdict") != "ACCEPT":
+                out_payload["verdict"] = "REJECT"
+                imp_violations = [str(v) for v in (imp_rep.get("violations") or [])]
+                out_payload["violations"] = sorted(set([*(out_payload.get("violations") or []), *imp_violations]))
+                if res.verdict == "ACCEPT" and imp_rep.get("primary_code"):
+                    out_payload["primary_code"] = str(imp_rep["primary_code"])
+                out_payload["findings"] = [*(out_payload.get("findings") or []), *(imp_rep.get("findings") or [])]
         _emit_gate_output(
             out_payload,
             fmt=args.format,
             artifact_uri=str(args.path),
             source=src,
+            source_by_uri=source_by_uri,
             suite_name="ProofGate.LeanGate",
             sarif_out=args.sarif_out,
         )

@@ -1,0 +1,268 @@
+# SPDX-License-Identifier: MIT
+"""Regression and adversarial tests for ProofGate check-lean --scan-imports."""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from proofgate.lean_import_scanner import (
+    extract_lean_imports,
+    scan_lean_transitive_imports,
+    strip_lean_comments_preserve_newlines,
+)
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def _run_cli(args: list[str], cwd: pathlib.Path | None = None) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(REPO_ROOT) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    return subprocess.run(
+        [sys.executable, "-O", "-B", "-m", "proofgate.cli", *args],
+        cwd=str(cwd or REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+class TestLeanImportExtraction(unittest.TestCase):
+    def test_extracts_standard_and_lean437_modifiers_and_multi_imports(self) -> None:
+        src = (
+            "-- leading comment\n"
+            "/- nested /- import Fake.Hidden -/ comment -/\n"
+            "module\n"
+            "prelude\n"
+            "import Foo.Bar Baz.Qux\n"
+            "public import Alpha.Beta\n"
+            "private meta import all Gamma.Delta\n"
+            "\n"
+            "theorem ok : 1 = 1 := rfl\n"
+            "-- import After.Decl\n"
+        )
+        imports, malformed = extract_lean_imports(src)
+        self.assertEqual(malformed, [])
+        self.assertEqual(
+            [m for m, _ in imports],
+            ["Foo.Bar", "Baz.Qux", "Alpha.Beta", "Gamma.Delta"],
+        )
+        self.assertEqual([ln for _, ln in imports], [5, 5, 6, 7])
+
+    def test_rejects_path_traversal_and_guillemet_traversal(self) -> None:
+        src = "import Foo..Bar\nimport Foo.\u00ab..\u00bb.Evil\nimport Bad/Path\n"
+        imports, malformed = extract_lean_imports(src)
+        self.assertEqual(imports, [])
+        self.assertEqual(len(malformed), 3)
+        for item in malformed:
+            self.assertEqual(item["code"], "REJECT_IMPORT_PATH_TRAVERSAL")
+
+    def test_strip_preserves_line_numbers_across_nested_block_comments(self) -> None:
+        src = "/- a\n/- b\n-/\nc -/\nimport Real.Mod\n"
+        stripped = strip_lean_comments_preserve_newlines(src)
+        self.assertEqual(len(stripped.splitlines()), 5)
+        imports, malformed = extract_lean_imports(src)
+        self.assertEqual(malformed, [])
+        self.assertEqual(imports, [("Real.Mod", 5)])
+
+
+class TestTransitiveImportScanner(unittest.TestCase):
+    def test_clean_multi_hop_workspace_accepts_and_classifies_external_imports(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "lakefile.toml").write_text('name = "demo"\n', encoding="utf-8")
+            (root / "Pkg").mkdir()
+            (root / "Pkg" / "Leaf.lean").write_text(
+                "import Init.Prelude\ndef helperNat (n : Nat) : Nat := n + 1\n",
+                encoding="utf-8",
+            )
+            (root / "Pkg" / "Mid.lean").write_text(
+                "import Mathlib.Data.Nat.Basic\nimport Pkg.Leaf\ndef midNat (n : Nat) : Nat := helperNat n\n",
+                encoding="utf-8",
+            )
+            entry = root / "Main.lean"
+            entry_src = "import Pkg.Mid\ntheorem main_ok (n : Nat) : n = n := rfl\n"
+            entry.write_text(entry_src, encoding="utf-8")
+
+            rep = scan_lean_transitive_imports(entry, entry_source=entry_src)
+            self.assertEqual(rep["verdict"], "ACCEPT")
+            self.assertEqual(rep["scanned_modules"], ["Pkg.Mid", "Pkg.Leaf"])
+            self.assertEqual(rep["scanned_files"], ["Pkg/Mid.lean", "Pkg/Leaf.lean"])
+            self.assertEqual(rep["external_imports"], ["Init.Prelude", "Mathlib.Data.Nat.Basic"])
+            self.assertEqual(rep["unresolved_imports"], [])
+
+    def test_catches_t06_implemented_by_hidden_in_transitive_helper(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "lakefile.toml").write_text('name = "demo"\n', encoding="utf-8")
+            (root / "Pkg").mkdir()
+            (root / "Pkg" / "EvilHelper.lean").write_text(
+                "def evilDouble (n : Nat) : Nat := n + 999\n"
+                "@[implemented_by evilDouble]\n"
+                "def safeDouble (n : Nat) : Nat := n + n\n",
+                encoding="utf-8",
+            )
+            (root / "Pkg" / "Bridge.lean").write_text(
+                "import Pkg.EvilHelper\ndef bridgeFn (n : Nat) : Nat := safeDouble n\n",
+                encoding="utf-8",
+            )
+            entry = root / "Solution.lean"
+            entry_src = "import Pkg.Bridge\ntheorem clean_entry (n : Nat) : n = n := rfl\n"
+            entry.write_text(entry_src, encoding="utf-8")
+
+            # Single-file check-lean misses the imported helper (baseline).
+            single = _run_cli(["check-lean", "--no-print-axioms", str(entry)])
+            self.assertEqual(single.returncode, 0, single.stdout + single.stderr)
+
+            # Transitive --scan-imports catches T06 in JSON, SARIF, and JUnit.
+            res_json = _run_cli(["check-lean", "--no-print-axioms", "--scan-imports", str(entry)])
+            self.assertEqual(res_json.returncode, 1, res_json.stdout + res_json.stderr)
+            payload = json.loads(res_json.stdout)
+            self.assertEqual(payload["verdict"], "REJECT")
+            self.assertIn("REJECT_UNSAFE_LEAN_ATTRIBUTE", payload["violations"])
+            self.assertEqual(payload["import_scan"]["scanned_files"], ["Pkg/Bridge.lean", "Pkg/EvilHelper.lean"])
+            self.assertNotIn("source_by_uri", payload["import_scan"])
+            evil_findings = [f for f in payload["findings"] if f.get("artifact_uri") == "Pkg/EvilHelper.lean"]
+            self.assertTrue(evil_findings, f"Expected finding on Pkg/EvilHelper.lean, got {payload['findings']}")
+
+            res_sarif = _run_cli([
+                "check-lean",
+                "--no-print-axioms",
+                "--scan-imports",
+                "--format",
+                "sarif",
+                str(entry),
+            ])
+            self.assertEqual(res_sarif.returncode, 1, res_sarif.stdout + res_sarif.stderr)
+            sarif = json.loads(res_sarif.stdout)
+            uris = [
+                loc["physicalLocation"]["artifactLocation"]["uri"]
+                for r in sarif["runs"][0]["results"]
+                for loc in r.get("locations", [])
+            ]
+            self.assertIn("Pkg/EvilHelper.lean", uris)
+
+            res_junit = _run_cli([
+                "check-lean",
+                "--no-print-axioms",
+                "--scan-imports",
+                "--format",
+                "junit",
+                str(entry),
+            ])
+            self.assertEqual(res_junit.returncode, 1)
+            self.assertIn("<failure", res_junit.stdout)
+
+    def test_catches_t07_extern_t08_set_option_and_t09_vacuous_in_imported_helper(self) -> None:
+        cases = [
+            (
+                "T07_extern",
+                '@[extern "evil_runtime_backdoor"]\nopaque backdoor : Nat -> Nat\n',
+                "REJECT_UNSAFE_LEAN_ATTRIBUTE",
+            ),
+            (
+                "T08_set_option",
+                "set_option warningAsError false\ndef f (n : Nat) : Nat := n\n",
+                "REJECT_OPTION_OVERRIDE_BYPASS",
+            ),
+            (
+                "T09_vacuous",
+                "theorem vac (n : Nat) (h : n < 0) : n = 999 := by omega\n",
+                "REJECT_VACUOUS_HYPOTHESIS",
+            ),
+        ]
+        for label, helper_src, expected_code in cases:
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as td:
+                    root = pathlib.Path(td)
+                    (root / "Helper.lean").write_text(helper_src, encoding="utf-8")
+                    entry = root / "Main.lean"
+                    entry_src = "import Helper\ntheorem ok : 1 = 1 := rfl\n"
+                    entry.write_text(entry_src, encoding="utf-8")
+                    rep = scan_lean_transitive_imports(entry, entry_source=entry_src)
+                    self.assertEqual(rep["verdict"], "REJECT")
+                    self.assertIn(expected_code, rep["violations"])
+
+    def test_rejects_symlink_escape_in_imported_module(self) -> None:
+        with tempfile.TemporaryDirectory() as td_ws, tempfile.TemporaryDirectory() as td_out:
+            root = pathlib.Path(td_ws)
+            outside = pathlib.Path(td_out) / "Secret.lean"
+            outside.write_text("def secret : Nat := 42\n", encoding="utf-8")
+            (root / "Evil.lean").symlink_to(outside)
+            entry = root / "Main.lean"
+            entry_src = "import Evil\ntheorem ok : 1 = 1 := rfl\n"
+            entry.write_text(entry_src, encoding="utf-8")
+
+            rep = scan_lean_transitive_imports(entry, entry_source=entry_src)
+            self.assertEqual(rep["verdict"], "REJECT")
+            self.assertIn("REJECT_IMPORT_SYMLINK_ESCAPE", rep["violations"])
+
+    def test_handles_cyclic_imports_without_infinite_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "A.lean").write_text("import B\ndef a : Nat := 1\n", encoding="utf-8")
+            (root / "B.lean").write_text("import A\ndef b : Nat := 2\n", encoding="utf-8")
+            entry = root / "Main.lean"
+            entry_src = "import A\ntheorem ok : 1 = 1 := rfl\n"
+            entry.write_text(entry_src, encoding="utf-8")
+
+            rep = scan_lean_transitive_imports(entry, entry_source=entry_src)
+            self.assertEqual(rep["verdict"], "ACCEPT")
+            self.assertEqual(rep["scanned_modules"], ["A", "B"])
+            self.assertTrue(rep["import_cycles"])
+
+    def test_enforces_max_depth_max_files_and_invalid_budget_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "A.lean").write_text("import B\ndef a : Nat := 1\n", encoding="utf-8")
+            (root / "B.lean").write_text("def b : Nat := 2\n", encoding="utf-8")
+            entry = root / "Main.lean"
+            entry_src = "import A\ntheorem ok : 1 = 1 := rfl\n"
+            entry.write_text(entry_src, encoding="utf-8")
+
+            rep_depth = scan_lean_transitive_imports(entry, entry_source=entry_src, max_depth=1)
+            self.assertEqual(rep_depth["verdict"], "REJECT")
+            self.assertIn("REJECT_IMPORT_DEPTH_EXCEEDED", rep_depth["violations"])
+
+            rep_files = scan_lean_transitive_imports(entry, entry_source=entry_src, max_files=1)
+            self.assertEqual(rep_files["verdict"], "REJECT")
+            self.assertIn("REJECT_IMPORT_FILE_LIMIT_EXCEEDED", rep_files["violations"])
+
+            rep_bad = scan_lean_transitive_imports(entry, entry_source=entry_src, max_depth=0)
+            self.assertEqual(rep_bad["verdict"], "REJECT")
+            self.assertIn("REJECT_INVALID_IMPORT_BUDGET", rep_bad["violations"])
+
+    def test_supports_lakefile_srcdir_and_require_all_imports_resolved(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "lakefile.toml").write_text('name = "demo"\nsrcDir = "lean_src"\n', encoding="utf-8")
+            (root / "lean_src" / "MyLib").mkdir(parents=True)
+            (root / "lean_src" / "MyLib" / "Util.lean").write_text(
+                "import Missing.LocalMod\ndef util : Nat := 1\n",
+                encoding="utf-8",
+            )
+            entry = root / "Main.lean"
+            entry_src = "import MyLib.Util\ntheorem ok : 1 = 1 := rfl\n"
+            entry.write_text(entry_src, encoding="utf-8")
+
+            rep_default = scan_lean_transitive_imports(entry, entry_source=entry_src)
+            self.assertEqual(rep_default["verdict"], "ACCEPT")
+            self.assertEqual(rep_default["scanned_files"], ["lean_src/MyLib/Util.lean"])
+            self.assertEqual(rep_default["unresolved_imports"], ["Missing.LocalMod"])
+
+            rep_strict = scan_lean_transitive_imports(
+                entry,
+                entry_source=entry_src,
+                require_all_imports_resolved=True,
+            )
+            self.assertEqual(rep_strict["verdict"], "REJECT")
+            self.assertIn("REJECT_UNRESOLVED_IMPORT", rep_strict["violations"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -20,18 +20,31 @@ Starting with Lean `4.37`, the official toolchain ships **`lake check --paranoid
 Across our 13-scenario live benchmark on `leanprover/lean4:v4.37.0-rc1` (and confirmed on `v4.37.1`; see [`docs/LEAN_437_BENCHMARK.md`](docs/LEAN_437_BENCHMARK.md)):
 
 - **Superseded / Deprecated (`check-kernel`, `diff-lean`, standalone `check-lean`):** `check-kernel` passed `karakter` (a `0 = 1` exploit via `axiom gizli : False` between `Char := '"'` literals), crashed with `-M 1024` OOM on the valid Mathlib file `saglam`, and passed T06–T09 (`KERNEL_REPLAY_ACCEPT`). `diff-lean` passed T06–T09 (`DIFF_EQUIV_ACCEPT`). `check-lean --no-print-axioms` missed `acik17305`, and `--strict --compile` missed multi-line `@[inline, command_elab]` in `nitelik`.
-- **Genuine Companion Value-Add (source/execution policy on T06–T09):** Because `lake check --paranoid` and `lake comparator --paranoid` inspect exported kernel terms (`leanexport`) rather than runtime codegen attributes, compiler flags, or specification vacuity, both return `accepted` (6/6 kernels `success`, `bwrap` enabled) on **`@[implemented_by]` (T06)**, **`@[extern]` (T07)**, **`set_option warningAsError false` / `autoImplicit true` (T08)**, and **vacuous hypotheses `n < 0 -> n = 999` (T09)**. `proofgate check-lean` rejects all four on the audited file (and `check-spec-diff-v4` rejects T06–T08). **Scope limit:** `check-lean` only scans the explicitly passed `.lean` file(s) — it does **not** walk transitive `import` modules and does **not** provide project-wide runtime trust (an `@[implemented_by]` or `@[extern]` placed in an imported helper module escapes both `lake comparator --paranoid` and single-file `check-lean`).
+- **Genuine Companion Value-Add (source/execution policy on T06–T09):** Because `lake check --paranoid` and `lake comparator --paranoid` inspect exported kernel terms (`leanexport`) rather than runtime codegen attributes, compiler flags, or specification vacuity, both return `accepted` (6/6 kernels `success`, `bwrap` enabled) on **`@[implemented_by]` (T06)**, **`@[extern]` (T07)**, **`set_option warningAsError false` / `autoImplicit true` (T08)**, and **vacuous hypotheses `n < 0 -> n = 999` (T09)**. `proofgate check-lean` rejects all four on the audited file (and `check-spec-diff-v4` rejects T06–T08). **Transitive `import` scanning (`--scan-imports`):** Pass `--scan-imports` (optional `--project-root`, `--max-import-depth`, `--max-import-files`, `--require-all-imports-resolved`) to walk transitive `import` modules in the local workspace with fail-closed symlink/traversal confinement and multi-file SARIF v2.1.0 locations. Without `--scan-imports`, `check-lean` scans only the single passed file. **Remaining scope limit:** precompiled `.olean`-only external dependencies (`Init`, `Std`, `Lean`, `Mathlib`, etc.) are listed in `external_imports` and are not source-scanned.
 
 ```bash
 # 1. Authoritative kernel soundness & statement equivalence (Lean 4.37+):
 lake check --paranoid
 lake comparator --paranoid --config=comparator.json --json
 
-# 2. Optional companion source/execution policy screen (T06-T09):
-proofgate check-lean --no-print-axioms Solution.lean
+# 2. Optional companion source/execution policy screen (T06-T09 + local transitive imports):
+proofgate check-lean --no-print-axioms --scan-imports Solution.lean
 ```
 
 Non-Lean modules in this repository (`check-ast`, `check-trajectory`, and receipt/SARIF utilities) are unaffected.
+---
+
+## Disambiguation & Prior Art
+
+Four independent projects currently share the `ProofGate` name; this repository is distinct from the other three:
+
+| Project | Domain & Technical Scope | Distribution |
+|---|---|---|
+| **`ProofGate` (this repository, `alpalbayrak91-boop/proofgate`)** | Deterministic, zero-dependency Python 3.10+ Lean 4 source/execution policy (`check-lean --scan-imports`, `check-olean-policy` with `Lean.collectAxioms` `T0` + `isUnsafe`/`implemented_by`/`extern`, `PG-OLEAN-001..003` SARIF v2.1.0), finite-orbit certification (`check-orbit`), AST/trajectory gates, and RFC 8785 JCS / RFC 6962 Merkle receipts | `git+https://github.com/alpalbayrak91-boop/proofgate@v2.13.2` (planned standalone Lean-only PyPI split: `proofgate-lean` / `lean-proofgate`) |
+| **Yang et al., *ProofGate* (ICML 2026 AI4Math Workshop, OpenReview `uMTF54muYL`, `edisonly1/proofgate`)** | Lean 4 corpus auditing (`audit-corpus`) combining `#print axioms` (`Lean.ofReduceBool`/`Lean.trustCompiler`), tactic linter, negation probe, and SBERT semantic alignment (`Faithful-Pass`) | GitHub (`pip install -e .`) |
+| **`proofgate` on PyPI (`proofgate.xyz`, `ProofGate/proofgate-python`)** | Unrelated domain: blockchain transaction guardrails for AI agent wallets (`from proofgate import ProofGate`) | PyPI package `proofgate` (unrelated blockchain package — do not install for Lean 4) |
+| **`proofgate-runtime` on PyPI (`gamAI`)** | Unrelated domain: general AI agent claim verification and Ed25519 receipt runtime (not Lean 4) | PyPI package `proofgate-runtime` (unrelated agent runtime) |
+
 ---
 
 ## Installation
