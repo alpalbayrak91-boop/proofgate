@@ -300,7 +300,10 @@ def _emit_gate_output(
     do_strip = bool(zero_chr36 or strip_chr36)
     if fmt == "sarif" or sarif_out is not None:
         findings = findings_from_gate_result(result_dict, artifact_uri=artifact_uri, source=source, source_by_uri=source_by_uri)
-        sarif_raw = json.dumps(export_sarif(findings), indent=2, ensure_ascii=False)
+        sarif_doc = export_sarif(findings)
+        if do_strip:
+            sarif_doc.pop(chr(36) + "schema", None)
+        sarif_raw = json.dumps(sarif_doc, indent=2, ensure_ascii=False)
         sarif_txt = _strip_chr36(sarif_raw) if do_strip else sarif_raw
         if sarif_out is not None:
             sarif_out.parent.mkdir(parents=True, exist_ok=True)
