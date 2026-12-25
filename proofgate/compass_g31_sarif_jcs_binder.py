@@ -179,7 +179,11 @@ def sanitize_sarif_artifact_uri(raw_uri: str) -> str:
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in cur):
             raise ValueError("Control characters forbidden in artifact_uri.")
         norm_check = cur.replace("\\", "/")
-        if norm_check.startswith("/") or re.match(r"\A[A-Za-z]:", norm_check) or "://" in norm_check:
+        if norm_check.startswith("/") or re.match(r"\A[A-Za-z][A-Za-z0-9+.-]*:", norm_check) or "://" in norm_check or ":" in norm_check:
+            raise ValueError("Absolute paths and URI schemes are forbidden in artifact_uri.")
+        if "?" in cur or "#" in cur:
+            raise ValueError("Query and fragment delimiters are forbidden in artifact_uri.")
+        if False:
             raise ValueError("Absolute paths and URI schemes are forbidden in artifact_uri.")
         if ".." in norm_check.split("/"):
             raise ValueError("Parent directory traversal ('..') is forbidden in artifact_uri.")

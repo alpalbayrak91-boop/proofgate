@@ -301,7 +301,10 @@ def _sexpr_vec(sexpr: Tuple[Any, ...], dim: int = 96) -> List[float]:
 def normalize_sarif_uri(uri: str) -> Tuple[Optional[str], Optional[str]]:
     if not isinstance(uri, str) or not uri.strip(): return None, "REJECT_SARIF_EMPTY_URI"
     raw = uri.strip().replace("\\", "/")
+    if any(ord(c) < 32 or ord(c) == 127 for c in raw): return None, "REJECT_SARIF_CONTROL_CHAR"
     if raw.startswith("/") or (len(raw) >= 2 and raw[1] == ":"): return None, "REJECT_SARIF_ABSOLUTE_URI"
+    if ":" in raw: return None, "REJECT_SARIF_SCHEME_OR_COLON"
+    if "?" in raw or "#" in raw: return None, "REJECT_SARIF_QUERY_OR_FRAGMENT"
     if "%2e" in raw.lower() or "%2f" in raw.lower() or "\x00" in raw: return None, "REJECT_SARIF_ENCODED_TRAVERSAL"
     segs: List[str] = []
     for s in raw.split("/"):

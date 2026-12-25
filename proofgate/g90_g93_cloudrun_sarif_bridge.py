@@ -442,6 +442,10 @@ def _score_pr_for_ci_release(pr_result: Mapping[str, Any], merkle_cert: Mapping[
     return ci_bps, rings
 
 
+import copy
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
+
+
 def build_enriched_pr_sarif_v210(
     pr_result: Mapping[str, Any],
     merkle_cert: Mapping[str, Any],
@@ -451,7 +455,18 @@ def build_enriched_pr_sarif_v210(
     """Build GitHub Code Scanning compliant OASIS SARIF v2.1.0 document."""
     base_sarif = pr_result.get("sarif", {})
     base_runs = base_sarif.get("runs", []) if isinstance(base_sarif, Mapping) else []
-    results = list(base_runs[0].get("results", [])) if base_runs else []
+    results = copy.deepcopy(list(base_runs[0].get("results", []))) if base_runs else []
+    for _res in results:
+        if not isinstance(_res, dict):
+            continue
+        for _loc in _res.get("locations", []):
+            if not isinstance(_loc, dict):
+                continue
+            _pl = _loc.get("physicalLocation")
+            if isinstance(_pl, dict):
+                _al = _pl.get("artifactLocation")
+                if isinstance(_al, dict) and "uri" in _al:
+                    _al["uri"] = normalize_sarif_artifact_uri_v2(str(_al["uri"]))
     merge_allow = pr_result.get("merge_decision") == "ALLOW"
 
     return {

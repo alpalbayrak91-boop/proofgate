@@ -85,15 +85,16 @@ def strict_json_loads_v271(raw_text: str) -> Any:
     return json.loads(raw_text, object_pairs_hook=_no_dup_pairs)
 
 
+from proofgate.sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
+
+
 def sanitize_sarif_uri_v271(raw_uri: str) -> str:
     """Confine arbitrary input paths to safe relative POSIX URIs for GitHub Code Scanning."""
-    cleaned = str(raw_uri or "audit_target.json").strip().replace("\\", "/")
-    cleaned = re.sub(r"\A[a-zA-Z][a-zA-Z0-9+.-]*://+", "", cleaned)
-    cleaned = re.sub(r"\A[a-zA-Z]:/+", "", cleaned)
-    cleaned = cleaned.lstrip("/")
-    parts = [seg for seg in cleaned.split("/") if seg and seg not in (".", "..")]
-    safe = "/".join(parts) if parts else "audit_target.json"
-    return safe.replace(chr(36), "USD_")
+    raw_str = str(raw_uri or "").strip()
+    if not raw_str:
+        return "audit_target.json"
+    safe = normalize_sarif_artifact_uri_v2(raw_str)
+    return safe if safe and safe != "unknown_artifact" else "audit_target.json"
 
 
 def proofgate_ci_v271_sarif_action_6ring_gate_bps(r0: Any, r1: Any, r2: Any, r3: Any, r4: Any, r5: Any) -> int:
