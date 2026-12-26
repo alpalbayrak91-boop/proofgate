@@ -413,5 +413,63 @@ class TestActionRunnerLratAndOrbit(unittest.TestCase):
             self.assertEqual(out_ok["verdict"], "VERIFIED")
 
 
+
+    def test_11_mixed_explicit_env_then_hydrated_with_advances_ordinal(self) -> None:
+        cnf = LRAT_EXAMPLES / "c4_missing_orbit.cnf"
+        lrat = LRAT_EXAMPLES / "c4_missing_orbit.lrat"
+        with tempfile.TemporaryDirectory() as td:
+            wf_dir = pathlib.Path(td) / ".github" / "workflows"
+            wf_dir.mkdir(parents=True)
+            wf_file = wf_dir / "mixed_env_with.yml"
+            wf_file.write_text(
+                "name: mixed-env-with\n"
+                "jobs:\n"
+                "  mixed-job:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - name: Step 1 (explicit env + valid with block)\n"
+                "        uses: ./\n"
+                "        with:\n"
+                "          mode: check-lrat\n"
+                f"          target: {cnf}\n"
+                f"          proof_path: {lrat}\n"
+                "      - name: Step 2 (hydrated with block with mismatched pin, must REJECT)\n"
+                "        uses: ./\n"
+                "        with:\n"
+                "          mode: check-lrat\n"
+                f"          target: {cnf}\n"
+                f"          proof_path: {lrat}\n"
+                "          cnf_sha256: \"0000000000000000000000000000000000000000000000000000000000000000\"\n",
+                encoding="utf-8",
+            )
+            gh_env_path = pathlib.Path(td) / "gh_env.txt"
+            step1_env = {
+                "GITHUB_WORKSPACE": td,
+                "GITHUB_WORKFLOW_REF": "alpalbayrak91-boop/proofgate/.github/workflows/mixed_env_with.yml@refs/heads/main",
+                "GITHUB_JOB": "mixed-job",
+                "GITHUB_ENV": str(gh_env_path),
+                "INPUT_MODE": "check-lrat",
+                "INPUT_TARGET": str(cnf),
+                "INPUT_PROOF_PATH": str(lrat),
+                "INPUT_REQUIRE_PURE_RUP": "true",
+                "INPUT_EXPECTED_ADD_STEPS": "9",
+            }
+            rc1, raw1 = _run_action_env(step1_env)
+            self.assertEqual(rc1, 0, raw1)
+            self.assertEqual(json.loads(raw1)["verdict"], "VERIFIED")
+            env_lines = [ln for ln in gh_env_path.read_text(encoding="utf-8").splitlines() if ln.startswith("PROOFGATE_COMPOSITE_STEP_INDEX=")]
+            self.assertEqual(env_lines[-1], "PROOFGATE_COMPOSITE_STEP_INDEX=1")
+
+            step2_env = {
+                "GITHUB_WORKSPACE": td,
+                "GITHUB_WORKFLOW_REF": "alpalbayrak91-boop/proofgate/.github/workflows/mixed_env_with.yml@refs/heads/main",
+                "GITHUB_JOB": "mixed-job",
+                "GITHUB_ENV": str(gh_env_path),
+                "PROOFGATE_COMPOSITE_STEP_INDEX": "1",
+            }
+            rc2, raw2 = _run_action_env(step2_env)
+            self.assertNotEqual(rc2, 0, f"Step 2 must REJECT mismatched pin, not replay Step 1: {raw2}")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -328,6 +328,19 @@ def _advance_composite_step_index(next_index: int) -> None:
         pass
 
 
+def _advance_composite_step_index_from_env() -> None:
+    raw = os.environ.get("PROOFGATE_COMPOSITE_STEP_INDEX", "").strip()
+    cur = 0
+    if raw:
+        try:
+            cur = int(raw)
+        except ValueError:
+            return
+        if cur < 0:
+            return
+    _advance_composite_step_index(cur + 1)
+
+
 def _hydrate_composite_with_inputs_from_workflow() -> Dict[str, str]:
     """Extract literal step 'with:' inputs from calling workflow YAML when running in zero-chr(36) composite mode."""
     ws = os.environ.get("GITHUB_WORKSPACE", "").strip()
@@ -465,7 +478,11 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
     if argv is not None:
         return cli_main(list(argv))
 
-    hydrated = _hydrate_composite_with_inputs_from_workflow() if not os.environ.get("INPUT_MODE") else {}
+    if os.environ.get("INPUT_MODE"):
+        _advance_composite_step_index_from_env()
+        hydrated = {}
+    else:
+        hydrated = _hydrate_composite_with_inputs_from_workflow()
     if "__HYDRATION_ERROR__" in hydrated:
         code = hydrated.get("__HYDRATION_CODE__", "REJECT_COMPOSITE_STEP_INDEX_OUT_OF_RANGE")
         return _reject_json(code, hydrated["__HYDRATION_ERROR__"])

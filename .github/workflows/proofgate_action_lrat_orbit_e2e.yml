@@ -183,3 +183,44 @@ jobs:
           import os
           assert os.environ.get("PROOFGATE_VERDICT") == "ACCEPT", f"Got {os.environ.get('PROOFGATE_VERDICT')!r}"
           print("CONDITIONAL_SKIP_EXPLICIT_ENV_ACCEPT_PASS")
+
+  action-e2e-mixed-env-then-with:
+    name: action-e2e-mixed-env-then-with
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Step 1 - explicit env INPUT_* (with valid with block too)
+        uses: ./
+        env:
+          INPUT_MODE: check-lrat
+          INPUT_TARGET: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          INPUT_PROOF_PATH: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          INPUT_REQUIRE_PURE_RUP: "true"
+          INPUT_EXPECTED_ADD_STEPS: "9"
+        with:
+          mode: check-lrat
+          target: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+      - name: Assert Step 1 ACCEPT and ordinal advanced to 1
+        shell: python3 {0}
+        run: |
+          import os
+          assert os.environ.get("PROOFGATE_VERDICT") == "ACCEPT"
+          assert os.environ.get("PROOFGATE_COMPOSITE_STEP_INDEX") == "1", f"Got {os.environ.get('PROOFGATE_COMPOSITE_STEP_INDEX')!r}"
+          print("MIXED_STEP1_ENV_PASS")
+      - name: Step 2 - hydrated with block with mismatched pin (must REJECT, proving Step 1 with block is not replayed)
+        continue-on-error: true
+        uses: ./
+        with:
+          mode: check-lrat
+          target: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          cnf_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      - name: Assert Step 2 REJECT and ordinal advanced to 2
+        shell: python3 {0}
+        run: |
+          import os
+          assert os.environ.get("PROOFGATE_VERDICT") == "REJECT", f"Got {os.environ.get('PROOFGATE_VERDICT')!r}"
+          assert os.environ.get("PROOFGATE_PRIMARY_CODE") == "ACTION_REJECT", f"Got {os.environ.get('PROOFGATE_PRIMARY_CODE')!r}"
+          assert os.environ.get("PROOFGATE_COMPOSITE_STEP_INDEX") == "2", f"Got {os.environ.get('PROOFGATE_COMPOSITE_STEP_INDEX')!r}"
+          print("MIXED_STEP2_WITH_REJECT_PASS")
