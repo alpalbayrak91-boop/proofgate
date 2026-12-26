@@ -194,23 +194,18 @@ def _validate_sha256_pin(raw: str, env_name: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-def _hydrate_composite_with_inputs_from_workflow() -> Dict[str, str]:
-    """Extract literal step 'with:' inputs from calling workflow YAML when running in zero-chr(36) composite mode."""
-    ws = os.environ.get("GITHUB_WORKSPACE", "").strip()
-    wf_ref = os.environ.get("GITHUB_WORKFLOW_REF", "").strip()
-    if not ws or not wf_ref or ".github/workflows/" not in wf_ref:
-        return {}
-    wf_rel = wf_ref.split("@", 1)[0]
-    idx = wf_rel.find(".github/workflows/")
-    if idx < 0:
-        return {}
-    wf_path = pathlib.Path(ws) / wf_rel[idx:]
-    if not wf_path.is_file():
-        return {}
-    try:
-        lines = wf_path.read_text(encoding="utf-8", errors="ignore").splitlines()
-    except OSError:
-        return {}
+_LOCAL_ACTION_USES_RE = re.compile(r'''uses:\s*['"]?\./['"]?(?:\s|#|\Z)''')
+
+
+def _is_proofgate_uses_line(stripped: str) -> bool:
+    if "uses:" not in stripped:
+        return False
+    if "proofgate" in stripped:
+        return True
+    return _LOCAL_ACTION_USES_RE.search(stripped) is not None
+
+
+def _extract_first_pg_with_block(lines: Sequence[str]) -> Dict[str, str]:
     extracted: Dict[str, str] = {}
     in_pg_step = False
     step_indent = 0
@@ -222,13 +217,15 @@ def _hydrate_composite_with_inputs_from_workflow() -> Dict[str, str]:
             continue
         indent = len(raw_line) - len(raw_line.lstrip(" "))
         if stripped.startswith("- "):
+            if in_pg_step and extracted:
+                break
             in_pg_step = False
             in_with = False
             step_indent = indent
-            if "uses:" in stripped and "proofgate" in stripped:
+            if _is_proofgate_uses_line(stripped):
                 in_pg_step = True
             continue
-        if not in_pg_step and indent > step_indent and stripped.startswith("uses:") and "proofgate" in stripped:
+        if not in_pg_step and indent > step_indent and stripped.startswith("uses:") and _is_proofgate_uses_line(stripped):
             in_pg_step = True
             continue
         if in_pg_step:
@@ -250,6 +247,67 @@ def _hydrate_composite_with_inputs_from_workflow() -> Dict[str, str]:
                         v = v[1:-1]
                     extracted[f"INPUT_{k}"] = v
     return extracted
+
+
+def _slice_workflow_job_lines(lines: Sequence[str], job_id: str) -> List[str]:
+    if not job_id:
+        return []
+    in_jobs = False
+    jobs_indent = 0
+    in_target_job = False
+    job_indent = 0
+    out: List[str] = []
+    for raw_line in lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            if in_target_job:
+                out.append(raw_line)
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        if not in_jobs:
+            if stripped == "jobs:":
+                in_jobs = True
+                jobs_indent = indent
+            continue
+        if indent <= jobs_indent:
+            break
+        if not in_target_job:
+            if stripped == f"{job_id}:":
+                in_target_job = True
+                job_indent = indent
+                out.append(raw_line)
+            continue
+        if indent <= job_indent:
+            break
+        out.append(raw_line)
+    return out
+
+
+def _hydrate_composite_with_inputs_from_workflow() -> Dict[str, str]:
+    """Extract literal step 'with:' inputs from calling workflow YAML when running in zero-chr(36) composite mode."""
+    ws = os.environ.get("GITHUB_WORKSPACE", "").strip()
+    wf_ref = os.environ.get("GITHUB_WORKFLOW_REF", "").strip()
+    if not ws or not wf_ref or ".github/workflows/" not in wf_ref:
+        return {}
+    wf_rel = wf_ref.split("@", 1)[0]
+    idx = wf_rel.find(".github/workflows/")
+    if idx < 0:
+        return {}
+    wf_path = pathlib.Path(ws) / wf_rel[idx:]
+    if not wf_path.is_file():
+        return {}
+    try:
+        lines = wf_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return {}
+    gh_job = os.environ.get("GITHUB_JOB", "").strip()
+    if gh_job:
+        job_lines = _slice_workflow_job_lines(lines, gh_job)
+        if job_lines:
+            scoped = _extract_first_pg_with_block(job_lines)
+            if scoped:
+                return scoped
+    return _extract_first_pg_with_block(lines)
 
 
 def _write_github_action_metadata(verdict: str, primary_code: str, sarif_out: str, rc: int) -> None:

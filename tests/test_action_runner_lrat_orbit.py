@@ -225,5 +225,49 @@ class TestActionRunnerLratAndOrbit(unittest.TestCase):
             self.assertEqual(json.loads(out).get("verdict"), "VERIFIED")
 
 
+    def test_08_composite_workflow_uses_dot_slash_and_github_job_scoping(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = pathlib.Path(td)
+            wf_dir = ws / ".github" / "workflows"
+            wf_dir.mkdir(parents=True)
+            wf = wf_dir / "multi_job.yml"
+            wf_lines = [
+                "name: Multi Job E2E",
+                "jobs:",
+                "  job-lrat:",
+                "    steps:",
+                "      - name: LRAT",
+                "        uses: ./",
+                "        with:",
+                "          mode: check-lrat",
+                f"          target: {LRAT_EXAMPLES / 'c4_missing_orbit.cnf'}",
+                f"          proof_path: {LRAT_EXAMPLES / 'c4_missing_orbit.lrat'}",
+                '          require_pure_rup: "true"',
+                '          expected_add_steps: "9"',
+                "  job-orbit:",
+                "    steps:",
+                "      - name: Orbit",
+                "        uses: ./",
+                "        with:",
+                "          mode: check-orbit",
+                "          orbit_mode: verify",
+                f"          target: {LRAT_EXAMPLES / 'c4_orbit_builtin_lrat_receipt.json'}",
+                f"          adapter_path: {LRAT_EXAMPLES / 'c4_orbit_adapter.py'}",
+                f"          cnf_path: {LRAT_EXAMPLES / 'c4_missing_orbit.cnf'}",
+                f"          proof_path: {LRAT_EXAMPLES / 'c4_missing_orbit.lrat'}",
+                '          require_pure_rup: "true"',
+                '          expected_add_steps: "9"',
+                f"          upstream_artifact: {LRAT_EXAMPLES / 'c4_upstream_anchor.json'}",
+            ]
+            wf.write_text(chr(10).join(wf_lines) + chr(10), encoding="utf-8")
+            rc_orbit, out_orbit = _run_action_env({
+                "GITHUB_WORKSPACE": str(ws),
+                "GITHUB_WORKFLOW_REF": "alpalbayrak91-boop/proofgate/.github/workflows/multi_job.yml@refs/heads/main",
+                "GITHUB_JOB": "job-orbit",
+            })
+            self.assertEqual(rc_orbit, 0, out_orbit)
+            self.assertIn("UPSTREAM_AND_POLICY_VERIFIED", out_orbit)
+
+
 if __name__ == "__main__":
     unittest.main()

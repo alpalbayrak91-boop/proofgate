@@ -1,0 +1,84 @@
+name: ProofGate Action E2E (check-lrat & check-orbit)
+
+on:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  action-e2e-check-lrat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run ProofGate Composite Action (check-lrat + SARIF v2.1.0)
+        uses: ./
+        with:
+          mode: check-lrat
+          target: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          require_pure_rup: "true"
+          expected_add_steps: "9"
+          sarif_out: proofgate-lrat-e2e.sarif
+      - name: Assert check-lrat verdict and zero-chr36 SARIF v2.1.0 output
+        shell: python3 {0}
+        run: |
+          import json, os, pathlib
+          verdict = os.environ.get("PROOFGATE_VERDICT", "")
+          assert verdict == "ACCEPT", f"Expected PROOFGATE_VERDICT=ACCEPT, got {verdict!r}"
+          sarif_path = pathlib.Path("proofgate-lrat-e2e.sarif")
+          assert sarif_path.is_file(), "Expected SARIF file was not created"
+          raw = sarif_path.read_text(encoding="utf-8")
+          assert chr(36) not in raw, "SARIF output contains forbidden ASCII-36 byte"
+          doc = json.loads(raw)
+          assert doc.get("version") == "2.1.0", f"Unexpected SARIF version: {doc.get('version')!r}"
+          print("ACTION_E2E_CHECK_LRAT_PASS", verdict, len(raw))
+
+  action-e2e-check-orbit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run ProofGate Composite Action (check-orbit verify)
+        uses: ./
+        with:
+          mode: check-orbit
+          orbit_mode: verify
+          target: examples/builtin_lrat_quickstart/c4_orbit_builtin_lrat_receipt.json
+          adapter_path: examples/builtin_lrat_quickstart/c4_orbit_adapter.py
+          cnf_path: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          require_pure_rup: "true"
+          expected_add_steps: "9"
+          upstream_artifact: examples/builtin_lrat_quickstart/c4_upstream_anchor.json
+      - name: Assert check-orbit verdict
+        shell: python3 {0}
+        run: |
+          import os
+          verdict = os.environ.get("PROOFGATE_VERDICT", "")
+          assert verdict == "ACCEPT", f"Expected PROOFGATE_VERDICT=ACCEPT, got {verdict!r}"
+          print("ACTION_E2E_CHECK_ORBIT_PASS", verdict)
+
+  action-e2e-lrat-negative-fail-closed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run ProofGate Composite Action with mismatched CNF SHA-256 pin (must fail closed)
+        continue-on-error: true
+        uses: ./
+        with:
+          mode: check-lrat
+          target: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          cnf_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      - name: Assert negative fail-closed REJECT verdict
+        shell: python3 {0}
+        run: |
+          import os
+          verdict = os.environ.get("PROOFGATE_VERDICT", "")
+          code = os.environ.get("PROOFGATE_PRIMARY_CODE", "")
+          assert verdict == "REJECT", f"Expected PROOFGATE_VERDICT=REJECT, got {verdict!r}"
+          assert code == "ACTION_REJECT", f"Expected PROOFGATE_PRIMARY_CODE=ACTION_REJECT, got {code!r}"
+          print("ACTION_E2E_NEGATIVE_FAIL_CLOSED_PASS", verdict, code)
