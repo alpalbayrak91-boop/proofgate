@@ -210,7 +210,7 @@ proofgate check-orbit --verify --receipt examples/orbit_exhaustion_e643/e643_c0_
 **GitHub Actions CI (Zero-Binary LRAT + SARIF v2.1.0 & Orbit Receipt Gate):**
 
 ```yaml
-- uses: alpalbayrak91-boop/proofgate@v2.14.5
+- uses: alpalbayrak91-boop/proofgate@main  # requires main or v2.14.6+ (v2.14.5 predates check-lrat/check-orbit action modes)
   with:
     mode: check-lrat
     target: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
@@ -219,7 +219,7 @@ proofgate check-orbit --verify --receipt examples/orbit_exhaustion_e643/e643_c0_
     expected_add_steps: "9"
     sarif_out: proofgate-lrat.sarif
 
-- uses: alpalbayrak91-boop/proofgate@v2.14.5
+- uses: alpalbayrak91-boop/proofgate@main  # requires main or v2.14.6+
   with:
     mode: check-orbit
     orbit_mode: verify
