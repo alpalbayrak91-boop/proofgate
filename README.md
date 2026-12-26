@@ -60,6 +60,65 @@ pip install "proofgate[mcp] @ git+https://github.com/alpalbayrak91-boop/proofgat
 > **ProofGate is not on PyPI.** The `proofgate` package published there is an unrelated project, so a plain
 > `pip install proofgate` installs someone else's code.
 
+Install directly from a verified GitHub Release wheel or source archive (zero external Python dependencies, no `git` binary required inside minimal containers such as `python:3.12-slim`):
+
+```bash
+# Download release wheel + SHA256SUMS.txt, verify SHA-256, and install offline
+curl -fsSLO https://github.com/alpalbayrak91-boop/proofgate/releases/download/v2.14.5/proofgate-2.14.5-py3-none-any.whl
+curl -fsSLO https://github.com/alpalbayrak91-boop/proofgate/releases/download/v2.14.5/SHA256SUMS.txt
+grep 'proofgate-2.14.5-py3-none-any.whl' SHA256SUMS.txt | sha256sum -c -
+pip install --no-deps ./proofgate-2.14.5-py3-none-any.whl
+```
+
+### Copy-Paste Quickstart: Compressed & Binary LRAT Streaming (`.cnf.gz` + `.blrat.xz`)
+
+Verify single-member `.cnf.gz` + `.blrat.xz` UNSAT certificates in O(1) RAM from any empty directory outside the repository (`main` / `v2.14.6+`), with single-open `O_NOFOLLOW` SHA-256 input pinning, OASIS SARIF v2.1.0 output, and fail-closed `exit 2` on corrupted proofs or pin mismatches:
+
+<!-- PROOFGATE_LRAT_QS_FIXTURES_START -->
+```bash
+# 1. Materialize deterministic 4-clause UNSAT demo.cnf.gz, valid demo.blrat.xz, and corrupted corrupt.blrat.xz
+python3 -c "from pathlib import Path; Path('demo.cnf.gz').write_bytes(bytes.fromhex('1f8b08000000000002032b5048ce4b53305230e1320492065cba10ca504117ca03d3004eda55e126000000')); Path('demo.blrat.xz').write_bytes(bytes.fromhex('fd377a585a000004e6d6b4460200210116000000742fe5a3010017610a040002040064020400610c0500060800610e000a0c00009639762e9a34f460000130188e1bacec1fb6f37d010000000004595a')); Path('corrupt.blrat.xz').write_bytes(bytes.fromhex('fd377a585a000004e6d6b4460200210116000000742fe5a3010016610a040002040064020400610c0500060800610e000a000000ca47e3d3ea642cf900012f17810849b11fb6f37d010000000004595a'))"
+```
+<!-- PROOFGATE_LRAT_QS_FIXTURES_END -->
+
+<!-- PROOFGATE_LRAT_QS_VERIFY_START -->
+```bash
+# 2. Verify .cnf.gz + .blrat.xz with SHA-256 pins -> VERIFIED JSON + demo-lrat.sarif (exit 0)
+proofgate check-lrat   --cnf demo.cnf.gz   --proof demo.blrat.xz   --cnf-sha256 9209c99ae33fbc4400a617bb473ff2c3346bef383b125de3b5c47b2b72a18719   --proof-sha256 044ecfb8f13cd68bcf35264f4e145f5e942491d0b3f1eaf7f08e2fde268c4564   --require-pure-rup   --expected-add-steps 3   --format json   --sarif-out demo-lrat.sarif
+
+# Emit OASIS SARIF v2.1.0 directly on stdout (exit 0)
+proofgate check-lrat   --cnf demo.cnf.gz   --proof demo.blrat.xz   --cnf-sha256 9209c99ae33fbc4400a617bb473ff2c3346bef383b125de3b5c47b2b72a18719   --proof-sha256 044ecfb8f13cd68bcf35264f4e145f5e942491d0b3f1eaf7f08e2fde268c4564   --require-pure-rup   --expected-add-steps 3   --format sarif
+```
+<!-- PROOFGATE_LRAT_QS_VERIFY_END -->
+
+Expected `VERIFIED` JSON fields (`exit 0`) and SARIF v2.1.0 contract:
+
+```json
+{
+  "verdict": "VERIFIED",
+  "verified": true,
+  "reason": "LRAT_VERIFIED",
+  "proof_format": "binary",
+  "cnf_sha256": "9209c99ae33fbc4400a617bb473ff2c3346bef383b125de3b5c47b2b72a18719",
+  "proof_sha256": "044ecfb8f13cd68bcf35264f4e145f5e942491d0b3f1eaf7f08e2fde268c4564",
+  "add_steps": 3,
+  "pure_rup_verified": true,
+  "exit_code": 0
+}
+```
+
+<!-- PROOFGATE_LRAT_QS_REJECT_START -->
+```bash
+# 3. Corrupted RUP step inside .blrat.xz fails closed -> REJECTED + corrupt-lrat.sarif (exit 2)
+proofgate check-lrat   --cnf demo.cnf.gz   --proof corrupt.blrat.xz   --cnf-sha256 9209c99ae33fbc4400a617bb473ff2c3346bef383b125de3b5c47b2b72a18719   --proof-sha256 716ed32c618848675960ec8d8d4841ccac27fa8a9e837202f06c5dc2f7ab5524   --format json   --sarif-out corrupt-lrat.sarif
+
+# 4. Tampered proof against pinned good --proof-sha256 fails closed before replay (exit 2)
+proofgate check-lrat   --cnf demo.cnf.gz   --proof corrupt.blrat.xz   --cnf-sha256 9209c99ae33fbc4400a617bb473ff2c3346bef383b125de3b5c47b2b72a18719   --proof-sha256 044ecfb8f13cd68bcf35264f4e145f5e942491d0b3f1eaf7f08e2fde268c4564   --format json
+```
+<!-- PROOFGATE_LRAT_QS_REJECT_END -->
+
+In GitHub Actions workflows (`main` or `v2.14.6+`), pass the same `.cnf.gz` + `.blrat.xz` paths and SHA-256 pins to the Composite Action (`mode: check-lrat`, `target`, `proof_path`, `cnf_sha256`, `proof_sha256`, `require_pure_rup`, `expected_add_steps`, `sarif_out`).
+
 ### GitHub Actions CI (Zero-Install Lean 4 Transitive Import Gate + SARIF)
 
 Drop ProofGate into any Lean 4 repository without installing Lean or Python dependencies on the runner:

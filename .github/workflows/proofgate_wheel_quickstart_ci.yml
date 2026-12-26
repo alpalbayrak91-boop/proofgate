@@ -1,0 +1,72 @@
+name: ProofGate Out-of-Tree Wheel Sdist and Docker Quickstart CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+      - "docs/**"
+      - "ci/**"
+    paths:
+      - "README.md"
+      - "pyproject.toml"
+      - "proofgate/**"
+      - "tools/proofgate_wheel_quickstart_smoke_ci.py"
+      - "tests/test_wheel_quickstart_smoke.py"
+      - ".github/workflows/proofgate_wheel_quickstart_ci.yml"
+  pull_request:
+    branches:
+      - main
+      - "feat/**"
+      - "ci/**"
+    paths:
+      - "README.md"
+      - "pyproject.toml"
+      - "proofgate/**"
+      - "tools/proofgate_wheel_quickstart_smoke_ci.py"
+      - "tests/test_wheel_quickstart_smoke.py"
+      - ".github/workflows/proofgate_wheel_quickstart_ci.yml"
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+permissions:
+  contents: read
+
+jobs:
+  wheel-sdist-docker-quickstart-gate:
+    name: Clean Wheel Sdist & Docker .cnf.gz + .blrat.xz Quickstart Gate
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build Wheel + Sdist + SHA256SUMS Trio and Run Out-of-Tree Venv Gate
+        run: |
+          python3 tools/proofgate_wheel_quickstart_smoke_ci.py --full-out-of-tree-gate --dist-out /tmp/pg_dist_out --report-out wheel-quickstart-report.json
+          cd /tmp/pg_dist_out && sha256sum -c SHA256SUMS.txt
+
+      - name: Run Clean Offline Docker Container Wheel & Sdist Quickstart (Zero Repo Mount)
+        run: |
+          mkdir -p /tmp/pg_build_deps
+          python3 -c "import json, urllib.request; d = json.loads(urllib.request.urlopen('https://pypi.org/pypi/setuptools/json', timeout=15).read()); u = [x['url'] for x in d['urls'] if x['filename'].endswith('.whl')][0]; urllib.request.urlretrieve(u, '/tmp/pg_build_deps/' + u.rsplit('/', 1)[1])"
+          cp tools/proofgate_wheel_quickstart_smoke_ci.py /tmp/pg_dist_out/proofgate_wheel_quickstart_smoke_ci.py
+          docker run --rm --network none -v /tmp/pg_dist_out:/dist:ro -w /tmp python:3.12-slim sh -eu -c "cd /dist && sha256sum -c SHA256SUMS.txt && cd /tmp && pip install --root-user-action=ignore --quiet --no-index --no-deps /dist/proofgate-*-py3-none-any.whl && python3 /dist/proofgate_wheel_quickstart_smoke_ci.py --run-installed-quickstart --readme /dist/README.md"
+          docker run --rm --network none -v /tmp/pg_dist_out:/dist:ro -v /tmp/pg_build_deps:/build_deps:ro -w /tmp python:3.12-slim sh -eu -c "pip install --root-user-action=ignore --quiet --no-index --find-links /build_deps --no-deps /dist/proofgate-*.tar.gz && python3 /dist/proofgate_wheel_quickstart_smoke_ci.py --run-installed-quickstart --readme /dist/README.md"
+
+      - name: Run Quickstart and Release Dist Trio Unit Suite
+        run: |
+          python3 -W error::DeprecationWarning -m unittest tests.test_wheel_quickstart_smoke tests.test_release_dist_trio_contract tests.test_release_version_parity -v
+
+      - name: Upload Out-of-Tree Quickstart Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proofgate-wheel-quickstart-report
+          path: wheel-quickstart-report.json
