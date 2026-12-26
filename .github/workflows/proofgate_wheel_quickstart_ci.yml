@@ -49,6 +49,7 @@ jobs:
 
       - name: Build Wheel + Sdist + SHA256SUMS Trio and Run Out-of-Tree Venv Gate
         run: |
+          python3 -m pip install --quiet "setuptools>=70.1"
           python3 tools/proofgate_wheel_quickstart_smoke_ci.py --full-out-of-tree-gate --dist-out /tmp/pg_dist_out --report-out wheel-quickstart-report.json
           cd /tmp/pg_dist_out && sha256sum -c SHA256SUMS.txt
 
