@@ -205,19 +205,21 @@ def _is_proofgate_uses_line(stripped: str) -> bool:
     return _LOCAL_ACTION_USES_RE.search(stripped) is not None
 
 
-def _extract_all_pg_with_blocks(lines: Sequence[str]) -> List[Dict[str, str]]:
-    blocks: List[Dict[str, str]] = []
+def _extract_all_pg_step_records(lines: Sequence[str]) -> List[Tuple[Dict[str, str], bool]]:
+    records: List[Tuple[Dict[str, str], bool]] = []
     current: Optional[Dict[str, str]] = None
     in_pg_step = False
+    step_has_if = False
     step_indent = 0
     in_with = False
     with_indent = 0
 
     def _flush() -> None:
-        nonlocal current
+        nonlocal current, step_has_if
         if current is not None:
-            blocks.append(current)
+            records.append((current, step_has_if))
             current = None
+        step_has_if = False
 
     for raw_line in lines:
         stripped = raw_line.strip()
@@ -230,19 +232,27 @@ def _extract_all_pg_with_blocks(lines: Sequence[str]) -> List[Dict[str, str]]:
             in_pg_step = False
             in_with = False
             step_indent = indent
+            step_has_if = stripped.startswith("- if:")
             if _is_proofgate_uses_line(stripped):
                 in_pg_step = True
                 current = {}
             continue
-        if not in_pg_step and indent > step_indent and stripped.startswith("uses:") and _is_proofgate_uses_line(stripped):
-            in_pg_step = True
-            current = {}
-            continue
+        if not in_pg_step and indent > step_indent:
+            if stripped.startswith("if:"):
+                step_has_if = True
+                continue
+            if stripped.startswith("uses:") and _is_proofgate_uses_line(stripped):
+                in_pg_step = True
+                current = {}
+                continue
         if in_pg_step:
             if indent <= step_indent:
                 _flush()
                 in_pg_step = False
                 in_with = False
+                continue
+            if not in_with and stripped.startswith("if:"):
+                step_has_if = True
                 continue
             if stripped == "with:":
                 in_with = True
@@ -261,7 +271,11 @@ def _extract_all_pg_with_blocks(lines: Sequence[str]) -> List[Dict[str, str]]:
                     current[f"INPUT_{k}"] = v
     if in_pg_step:
         _flush()
-    return blocks
+    return records
+
+
+def _extract_all_pg_with_blocks(lines: Sequence[str]) -> List[Dict[str, str]]:
+    return [blk for blk, _ in _extract_all_pg_step_records(lines)]
 
 
 def _extract_first_pg_with_block(lines: Sequence[str]) -> Dict[str, str]:
@@ -341,23 +355,33 @@ def _hydrate_composite_with_inputs_from_workflow() -> Dict[str, str]:
         if step_idx < 0:
             return {"__HYDRATION_ERROR__": f"Negative PROOFGATE_COMPOSITE_STEP_INDEX: {step_idx}"}
     gh_job = os.environ.get("GITHUB_JOB", "").strip()
-    blocks: List[Dict[str, str]] = []
+    records: List[Tuple[Dict[str, str], bool]] = []
     if gh_job:
         job_lines = _slice_workflow_job_lines(lines, gh_job)
         if job_lines:
-            blocks = _extract_all_pg_with_blocks(job_lines)
-    if not blocks:
-        blocks = _extract_all_pg_with_blocks(lines)
-    if not blocks:
+            records = _extract_all_pg_step_records(job_lines)
+    if not records:
+        records = _extract_all_pg_step_records(lines)
+    if not records:
         return {}
-    if step_idx >= len(blocks):
+    if len(records) > 1 and any(has_if for _, has_if in records):
         return {
+            "__HYDRATION_CODE__": "REJECT_CONDITIONAL_MULTISTEP_AMBIGUITY",
             "__HYDRATION_ERROR__": (
-                f"PROOFGATE_COMPOSITE_STEP_INDEX={step_idx} out of range for {len(blocks)} ProofGate step(s)"
-            )
+                "Conditional if: on a ProofGate step inside a multi-ProofGate-step job makes "
+                "composite ordinal hydration ambiguous; move conditional ProofGate steps into "
+                "separate jobs or pass explicit INPUT_MODE and INPUT_* environment variables."
+            ),
+        }
+    if step_idx >= len(records):
+        return {
+            "__HYDRATION_CODE__": "REJECT_COMPOSITE_STEP_INDEX_OUT_OF_RANGE",
+            "__HYDRATION_ERROR__": (
+                f"PROOFGATE_COMPOSITE_STEP_INDEX={step_idx} out of range for {len(records)} ProofGate step(s)"
+            ),
         }
     _advance_composite_step_index(step_idx + 1)
-    return blocks[step_idx]
+    return records[step_idx][0]
 
 
 def _write_github_action_metadata(verdict: str, primary_code: str, sarif_out: str, rc: int) -> None:
@@ -443,7 +467,8 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
 
     hydrated = _hydrate_composite_with_inputs_from_workflow() if not os.environ.get("INPUT_MODE") else {}
     if "__HYDRATION_ERROR__" in hydrated:
-        return _reject_json("REJECT_COMPOSITE_STEP_INDEX_OUT_OF_RANGE", hydrated["__HYDRATION_ERROR__"])
+        code = hydrated.get("__HYDRATION_CODE__", "REJECT_COMPOSITE_STEP_INDEX_OUT_OF_RANGE")
+        return _reject_json(code, hydrated["__HYDRATION_ERROR__"])
 
     def _get_in(key: str) -> Optional[str]:
         v = os.environ.get(key)

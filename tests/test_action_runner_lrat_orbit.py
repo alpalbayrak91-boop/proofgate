@@ -354,5 +354,64 @@ class TestActionRunnerLratAndOrbit(unittest.TestCase):
             self.assertEqual(json.loads(out4).get("primary_code"), "REJECT_COMPOSITE_STEP_INDEX_OUT_OF_RANGE")
 
 
+
+    def test_10_conditional_if_in_multistep_job_fails_closed_and_explicit_env_passes(self) -> None:
+        cnf = LRAT_EXAMPLES / "c4_missing_orbit.cnf"
+        lrat = LRAT_EXAMPLES / "c4_missing_orbit.lrat"
+        receipt = LRAT_EXAMPLES / "c4_orbit_builtin_lrat_receipt.json"
+        adapter = LRAT_EXAMPLES / "c4_orbit_adapter.py"
+        with tempfile.TemporaryDirectory() as td:
+            wf_dir = pathlib.Path(td) / ".github" / "workflows"
+            wf_dir.mkdir(parents=True)
+            wf_file = wf_dir / "cond_multi.yml"
+            wf_file.write_text(
+                "name: cond-multi\n"
+                "jobs:\n"
+                "  multi-cond:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - name: Step 1 (conditionally skipped)\n"
+                "        if: false\n"
+                "        uses: ./\n"
+                "        with:\n"
+                "          mode: check-lrat\n"
+                f"          target: {cnf}\n"
+                f"          proof_path: {lrat}\n"
+                "      - name: Step 2 (runs after skipped step)\n"
+                "        uses: ./\n"
+                "        with:\n"
+                "          mode: check-orbit\n"
+                "          orbit_mode: verify\n"
+                f"          target: {receipt}\n"
+                f"          adapter_path: {adapter}\n",
+                encoding="utf-8",
+            )
+            gh_env_path = pathlib.Path(td) / "gh_env.txt"
+            base_env = {
+                "GITHUB_WORKSPACE": td,
+                "GITHUB_WORKFLOW_REF": "alpalbayrak91-boop/proofgate/.github/workflows/cond_multi.yml@refs/heads/main",
+                "GITHUB_JOB": "multi-cond",
+                "GITHUB_ENV": str(gh_env_path),
+            }
+            rc_ambig, raw_ambig = _run_action_env(base_env)
+            out_ambig = json.loads(raw_ambig)
+            self.assertNotEqual(rc_ambig, 0)
+            self.assertEqual(out_ambig["verdict"], "REJECT")
+            self.assertEqual(out_ambig["primary_code"], "REJECT_CONDITIONAL_MULTISTEP_AMBIGUITY")
+
+            explicit_env = dict(base_env)
+            explicit_env.update({
+                "INPUT_MODE": "check-lrat",
+                "INPUT_TARGET": str(cnf),
+                "INPUT_PROOF_PATH": str(lrat),
+                "INPUT_REQUIRE_PURE_RUP": "true",
+                "INPUT_EXPECTED_ADD_STEPS": "9",
+            })
+            rc_ok, raw_ok = _run_action_env(explicit_env)
+            out_ok = json.loads(raw_ok)
+            self.assertEqual(rc_ok, 0, f"Expected ACCEPT with explicit env, got {out_ok}")
+            self.assertEqual(out_ok["verdict"], "VERIFIED")
+
+
 if __name__ == "__main__":
     unittest.main()

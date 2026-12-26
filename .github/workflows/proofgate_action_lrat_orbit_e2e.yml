@@ -139,3 +139,47 @@ jobs:
           assert os.environ.get("PROOFGATE_PRIMARY_CODE") == "ACTION_REJECT"
           assert os.environ.get("PROOFGATE_COMPOSITE_STEP_INDEX") == "3"
           print("SAME_JOB_STEP3_NEGATIVE_REJECT_PASS")
+
+  action-e2e-conditional-skip-fail-closed:
+    name: action-e2e-conditional-skip-fail-closed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Step 1 - conditionally skipped ProofGate step (if false)
+        if: false
+        uses: ./
+        with:
+          mode: check-lrat
+          target: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          require_pure_rup: "true"
+          expected_add_steps: "9"
+      - name: Step 2 - unguarded ProofGate step after skipped step (must fail-closed REJECT)
+        continue-on-error: true
+        uses: ./
+        with:
+          mode: check-orbit
+          orbit_mode: verify
+          target: examples/builtin_lrat_quickstart/c4_orbit_builtin_lrat_receipt.json
+          adapter_path: examples/builtin_lrat_quickstart/c4_orbit_adapter.py
+      - name: Assert Step 2 fail-closed REJECT_CONDITIONAL_MULTISTEP_AMBIGUITY
+        shell: python3 {0}
+        run: |
+          import os
+          assert os.environ.get("PROOFGATE_VERDICT") == "REJECT", f"Got {os.environ.get('PROOFGATE_VERDICT')!r}"
+          assert os.environ.get("PROOFGATE_PRIMARY_CODE") == "REJECT_CONDITIONAL_MULTISTEP_AMBIGUITY", f"Got {os.environ.get('PROOFGATE_PRIMARY_CODE')!r}"
+          print("CONDITIONAL_SKIP_FAIL_CLOSED_PASS")
+      - name: Step 3 - explicit env INPUT_* bypasses ordinal hydration and passes ACCEPT
+        uses: ./
+        env:
+          INPUT_MODE: check-lrat
+          INPUT_TARGET: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          INPUT_PROOF_PATH: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          INPUT_REQUIRE_PURE_RUP: "true"
+          INPUT_EXPECTED_ADD_STEPS: "9"
+      - name: Assert Step 3 explicit env ACCEPT
+        shell: python3 {0}
+        run: |
+          import os
+          assert os.environ.get("PROOFGATE_VERDICT") == "ACCEPT", f"Got {os.environ.get('PROOFGATE_VERDICT')!r}"
+          print("CONDITIONAL_SKIP_EXPLICIT_ENV_ACCEPT_PASS")
