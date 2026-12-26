@@ -207,6 +207,33 @@ proofgate check-orbit --validate-schema --receipt examples/orbit_exhaustion_e643
 proofgate check-orbit --verify --receipt examples/orbit_exhaustion_e643/e643_c0_a00_ref05_receipt.json --adapter examples/orbit_exhaustion_e643/e643_c0_a00_adapter.py --replay-from-adapter
 ```
 
+**GitHub Actions CI (Zero-Binary LRAT + SARIF v2.1.0 & Orbit Receipt Gate):**
+
+```yaml
+- uses: alpalbayrak91-boop/proofgate@main  # requires main or v2.14.6+ (v2.14.5 predates check-lrat/check-orbit action modes)
+  with:
+    mode: check-lrat
+    target: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+    proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+    require_pure_rup: "true"
+    expected_add_steps: "9"
+    sarif_out: proofgate-lrat.sarif
+
+- uses: alpalbayrak91-boop/proofgate@main  # requires main or v2.14.6+
+  with:
+    mode: check-orbit
+    orbit_mode: verify
+    target: examples/builtin_lrat_quickstart/c4_orbit_builtin_lrat_receipt.json
+    adapter_path: examples/builtin_lrat_quickstart/c4_orbit_adapter.py
+    cnf_path: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+    proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+    require_pure_rup: "true"
+    expected_add_steps: "9"
+    upstream_artifact: examples/builtin_lrat_quickstart/c4_upstream_anchor.json
+```
+
+> **Multi-Step Jobs:** Unconditional sequential ProofGate steps inside a single job automatically advance `PROOFGATE_COMPOSITE_STEP_INDEX` via `GITHUB_ENV`. If any ProofGate step in a multi-ProofGate-step job uses a conditional `if:`, composite ordinal hydration fails closed (`REJECT_CONDITIONAL_MULTISTEP_AMBIGUITY`) to prevent silent step-shift false greens; place conditional ProofGate steps in separate jobs or pass explicit `env:` (`INPUT_MODE`, `INPUT_TARGET`, and any other `INPUT_*` fields for that step).
+
 > **Trust Boundary:** A verified DRAT/LRAT `completeness_certificate` proves only that the bound DIMACS CNF (`cnf_sha256`) is UNSAT; it does not prove semantic encoding faithfulness. `qed_accept_allowed` remains `false` until independent semantic encoding verification is completed.
 
 ---
