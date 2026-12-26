@@ -17,8 +17,8 @@ STATIC_PRESCAN_RULES: Tuple[Tuple[str, str, str, str], ...] = (
     (
         "INTERP_S_BANG",
         "no_comments_keep_interp",
-        r"(?<![A-Za-z0-9_'])s!" + chr(34),
-        "Interpolated s! string literal can smuggle tactic/sorry splices past naive lexers.",
+        r"(?<![A-Za-z0-9_'])(?!f!" + chr(34) + r")[A-Za-z0-9_']*!" + chr(34),
+        "Interpolated string literal (s!/m!/custom!) can smuggle tactic/sorry splices past naive lexers.",
     ),
     (
         "INTERP_F_BANG",
@@ -35,7 +35,7 @@ STATIC_PRESCAN_RULES: Tuple[Tuple[str, str, str, str], ...] = (
     (
         "LOCAL_SYNTAX_OVERRIDE",
         "code_only",
-        r"(?<![A-Za-z0-9_'])(?:local|scoped)\s+(?:infix[lr]?|prefix|postfix|notation|macro|syntax)\b",
+        r"(?<![A-Za-z0-9_'])(?:local|scoped)\s+(?:infix[lr]?|prefix|postfix|notation|macro_rules|macro|syntax|elab_rules|elab|(?:builtin_)?d?simproc|binder_predicate|unif_hint)\b",
         "Local/scoped syntax, notation, or macro override can hijack proposition semantics (ZAEH).",
     ),
     (
@@ -44,7 +44,7 @@ STATIC_PRESCAN_RULES: Tuple[Tuple[str, str, str, str], ...] = (
         r"\(\s*priority\s*:=\s*\(*\s*(?:high\b|default\s*\+\s*[1-9]|"
         r"0[xX][0-9A-Fa-f_]{3,}|\d(?:_?\d){3,})|"
         r"(?:@\s*|(?:(?:local|scoped)\s+)?\battribute\s*)\[[^\]]*\b"
-        r"(?:default_)?instance\s+(?:high\b|0[xX][0-9A-Fa-f_]{3,}|\d(?:_?\d){3,})",
+        r"(?:default_)?instance\s+\(*\s*(?:high\b|default\s*\+\s*[1-9]|0[xX][0-9A-Fa-f_]{3,}|\d(?:_?\d){3,})",
         "High-priority instance or syntax override can shadow standard Lean/Mathlib semantics.",
     ),
     (
@@ -71,6 +71,12 @@ STATIC_PRESCAN_RULES: Tuple[Tuple[str, str, str, str], ...] = (
         r"#guard_msgs\s*\([^)]*\bdrop\b",
         "#guard_msgs (drop ...) suppresses compiler diagnostic messages.",
     ),
+    (
+        "DEBUG_SKIP_KERNEL_TC",
+        "code_only",
+        r"\bset_option\s+(?:weak\.)?(?:[A-Za-z_][A-Za-z0-9_']*\.)*debug\.skipKernelTC\b",
+        "In-file set_option debug.skipKernelTC bypasses Lean kernel type-checking.",
+    ),
 )
 
 _COMPILED_PRESCAN_RULES: Tuple[Tuple[str, str, re.Pattern[str], str], ...] = tuple(
@@ -88,7 +94,7 @@ PURE_MATH_RAW_TEXT_RULES: Tuple[Tuple[str, str, str, str], ...] = (
         "DG_L2A_META_EXTENSION",
         "raw",
         r"\b(?:builtin_initialize|initialize|declare_syntax_cat|macro_rules|macro|syntax|"
-        r"elab_rules|elab|command_elab|term_elab|d?simproc|by_elab|"
+        r"elab_rules|elab|command_elab|term_elab|d?simproc|by_elab|unif_hint|"
         r"implemented_by|extern|native_decide)\b",
         "Metaprogramming/compiler-extension keyword detected in raw text (pure_math_mode).",
     ),
@@ -158,15 +164,268 @@ def _offset_to_line_col(source: str, offset: int) -> Tuple[int, int]:
     return line, col
 
 
-def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
-    """Return (no_comments_keep_interp, code_only) preserving exact character offsets.
+_PRIO_KEYWORDS: Dict[str, int] = {
+    "low": 100,
+    "mid": 500,
+    "default": 1000,
+    "high": 10000,
+}
+_PRIO_TOKEN_RE: re.Pattern[str] = re.compile(
+    r"\s*(?:(\(\s*|\))|([+-])|(0[xX][0-9A-Fa-f_]+|\d[0-9_]*)|([A-Za-z_][A-Za-z0-9_']*))"
+)
+_DEFAULT_INSTANCE_ATTR_RE: re.Pattern[str] = re.compile(
+    r"(?:@\s*|(?:(?:local|scoped)\s+)?\battribute\s*)\[[^\]]*\bdefault_instance\b"
+)
+_ATTR_BLOCK_RE: re.Pattern[str] = re.compile(
+    r"(?:@\s*|(?:(?:local|scoped)\s+)?\battribute\s*)\[([^\]]*)\]"
+)
+_ATTR_INSTANCE_ITEM_RE: re.Pattern[str] = re.compile(
+    r"(?:^|,)\s*(?:(?:local|scoped)\s+)?instance\b([^,]*)"
+)
+_KW_PRIORITY_START_RE: re.Pattern[str] = re.compile(r"\(\s*priority\s*:=")
 
-    - Comments (-- ... and nested /- ... -/) are blanked in both views.
-    - Plain non-interpolated strings ("...") and raw strings (r#"..."#) are blanked in both views.
-    - Interpolated strings (s!"...", f!"...") are preserved in `no_comments_keep_interp` so
-      INTERP_S_BANG, INTERP_F_BANG, and DOUBLE_BRACE_ESCAPE are detected, while blanked in
-      `code_only` so string text does not false-positive on syntax/option rules.
+
+def _eval_lean_prio_expr(expr: str) -> Tuple[Optional[int], bool]:
+    """Evaluate Lean 4 Init/Notation.lean `prio` arithmetic expression.
+
+    Returns (value_or_None, is_bare_default). Any unknown/macro prio token or
+    malformed expression returns (None, False) so callers fail closed.
     """
+    stripped = expr.strip()
+    if not stripped or len(stripped) > 256:
+        return None, False
+    tokens: List[Tuple[str, Any]] = []
+    pos = 0
+    n = len(stripped)
+    while pos < n:
+        if stripped[pos].isspace():
+            pos += 1
+            continue
+        ch = stripped[pos]
+        if ch in ("(", ")"):
+            tokens.append(("PAREN", ch))
+            pos += 1
+            continue
+        if ch in ("+", "-"):
+            tokens.append(("OP", ch))
+            pos += 1
+            continue
+        m = _PRIO_TOKEN_RE.match(stripped, pos)
+        if m is None or m.end() == pos:
+            return None, False
+        _, _, num_tok, kw_tok = m.groups()
+        if num_tok is not None:
+            clean_num = num_tok.replace("_", "")
+            if clean_num.lower().startswith("0x"):
+                if len(clean_num) <= 2 or len(clean_num) > 18:
+                    return None, False
+                val = min(10**9, int(clean_num, 16))
+            else:
+                if len(clean_num) > 18:
+                    val = 10**9
+                else:
+                    val = min(10**9, int(clean_num, 10))
+            tokens.append(("NUM", val))
+        elif kw_tok is not None:
+            if kw_tok not in _PRIO_KEYWORDS:
+                return None, False
+            tokens.append(("KW", kw_tok))
+        else:
+            return None, False
+        pos = m.end()
+
+    if not tokens:
+        return None, False
+    non_paren = [t for t in tokens if t[0] != "PAREN"]
+    is_bare_default = len(non_paren) == 1 and non_paren[0] == ("KW", "default")
+
+    idx = 0
+    tlen = len(tokens)
+
+    def _parse_expr(depth: int) -> Optional[int]:
+        nonlocal idx
+        if depth > 32:
+            return None
+        lhs = _parse_atom(depth)
+        if lhs is None:
+            return None
+        while idx < tlen and tokens[idx][0] == "OP":
+            op = tokens[idx][1]
+            idx += 1
+            rhs = _parse_atom(depth)
+            if rhs is None:
+                return None
+            if op == "+":
+                lhs = min(10**9, lhs + rhs)
+            else:
+                lhs = max(0, lhs - rhs)
+        return lhs
+
+    def _parse_atom(depth: int) -> Optional[int]:
+        nonlocal idx
+        if idx >= tlen:
+            return None
+        tkind, tval = tokens[idx]
+        if tkind == "NUM":
+            idx += 1
+            return int(tval)
+        if tkind == "KW":
+            idx += 1
+            return _PRIO_KEYWORDS[tval]
+        if tkind == "PAREN" and tval == "(":
+            idx += 1
+            inner = _parse_expr(depth + 1)
+            if inner is None or idx >= tlen or tokens[idx] != ("PAREN", ")"):
+                return None
+            idx += 1
+            return inner
+        return None
+
+    result = _parse_expr(0)
+    if result is None or idx != tlen:
+        return None, False
+    return result, is_bare_default
+
+
+def _is_high_or_unknown_prio_expr(expr: str) -> bool:
+    val, is_bare_default = _eval_lean_prio_expr(expr)
+    if val is None:
+        return True
+    if val > 1000:
+        return True
+    if val == 1000 and not is_bare_default:
+        return True
+    return False
+
+
+def _find_extra_priority_high_offsets(code_text: str) -> List[int]:
+    """Return start offsets in `code_text` for high/macro `prio` expressions and bare `default_instance`."""
+    offsets: List[int] = []
+    for m_def in _DEFAULT_INSTANCE_ATTR_RE.finditer(code_text):
+        offsets.append(m_def.start())
+    for m_kw in _KW_PRIORITY_START_RE.finditer(code_text):
+        j = m_kw.end()
+        n = len(code_text)
+        depth = 1
+        while j < n and depth > 0:
+            if code_text[j] == "(":
+                depth += 1
+            elif code_text[j] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        expr = code_text[m_kw.end():j]
+        if depth != 0 or _is_high_or_unknown_prio_expr(expr):
+            offsets.append(m_kw.start())
+    for m_attr in _ATTR_BLOCK_RE.finditer(code_text):
+        body = m_attr.group(1)
+        for m_item in _ATTR_INSTANCE_ITEM_RE.finditer(body):
+            rest = m_item.group(1).strip()
+            if rest and _is_high_or_unknown_prio_expr(rest):
+                offsets.append(m_attr.start())
+                break
+    return offsets
+
+
+def _consume_interpolated_from_bang(source: str, bang_idx: int) -> int:
+    """Consume `!*\"...\"` interpolated string starting at `bang_idx` (`source[bang_idx] == '!'`)."""
+    n = len(source)
+    i = bang_idx + 2
+    brace_depth = 0
+    while i < n:
+        c = source[i]
+        if brace_depth == 0:
+            if c == chr(92) and i + 1 < n:
+                i += 2
+                continue
+            if c == "{":
+                brace_depth = 1
+                i += 1
+                continue
+            if c == chr(34):
+                return i + 1
+            i += 1
+        else:
+            if c == chr(171):
+                i += 1
+                while i < n and source[i] != chr(187) and source[i] != chr(10):
+                    i += 1
+                if i < n and source[i] == chr(187):
+                    i += 1
+                continue
+            if c == "-" and i + 1 < n and source[i + 1] == "-":
+                i += 2
+                while i < n and source[i] != chr(10):
+                    i += 1
+                continue
+            if c == "/" and i + 1 < n and source[i + 1] == "-":
+                c_depth = 1
+                i += 2
+                while i < n and c_depth > 0:
+                    if source[i] == "/" and i + 1 < n and source[i + 1] == "-":
+                        c_depth += 1
+                        i += 2
+                    elif source[i] == "-" and i + 1 < n and source[i + 1] == "/":
+                        c_depth -= 1
+                        i += 2
+                    else:
+                        i += 1
+                continue
+            if c == "r" and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in ("_", chr(39)))):
+                rj = i + 1
+                while rj < n and source[rj] == "#":
+                    rj += 1
+                if rj < n and source[rj] == chr(34):
+                    r_hashes = rj - (i + 1)
+                    r_close = chr(34) + ("#" * r_hashes)
+                    r_end = source.find(r_close, rj + 1)
+                    i = (r_end + len(r_close)) if r_end != -1 else n
+                    continue
+            if c == "!" and i + 1 < n and source[i + 1] == chr(34):
+                i = _consume_interpolated_from_bang(source, i)
+                continue
+            if c == "{":
+                brace_depth += 1
+                i += 1
+                continue
+            if c == "}":
+                brace_depth -= 1
+                i += 1
+                continue
+            if c == chr(39) and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in ("_", chr(39), "!", "?", chr(187)))):
+                m_inner_char = _LEAN_CHAR_LIT_RE.match(source, i)
+                if m_inner_char is not None:
+                    i = m_inner_char.end()
+                    continue
+            if c == chr(34):
+                i += 1
+                while i < n:
+                    if source[i] == chr(92) and i + 1 < n:
+                        i += 2
+                        continue
+                    if source[i] == chr(34):
+                        i += 1
+                        break
+                    i += 1
+                continue
+            i += 1
+    return i
+
+
+def _consume_interpolated_string(source: str, start: int) -> int:
+    """Consume `<ident>!\"...\"` or `!\"...\"` from `start`."""
+    n = len(source)
+    k = start
+    while k < n and source[k] != "!":
+        k += 1
+    if k + 1 < n and source[k] == "!" and source[k + 1] == chr(34):
+        return _consume_interpolated_from_bang(source, k)
+    return min(n, start + 1)
+
+
+def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
+    """Return (no_comments_keep_interp, code_only) preserving exact character offsets."""
     n = len(source)
     keep_interp: List[str] = []
     code_only: List[str] = []
@@ -178,7 +437,18 @@ def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
 
     while i < n:
         ch = source[i]
-        # Line comment: -- ...
+        if ch == "\u00ab":
+            start = i
+            i += 1
+            while i < n and source[i] != "\u00bb" and source[i] != "\n":
+                i += 1
+            if i < n and source[i] == "\u00bb":
+                i += 1
+            seg = source[start:i]
+            keep_interp.append(seg)
+            code_only.append(seg)
+            continue
+
         if ch == "-" and i + 1 < n and source[i + 1] == "-":
             start = i
             i += 2
@@ -189,7 +459,6 @@ def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
             _emit_blank(seg, code_only)
             continue
 
-        # Nested block comment: /- ... -/
         if ch == "/" and i + 1 < n and source[i + 1] == "-":
             start = i
             depth = 1
@@ -208,7 +477,6 @@ def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
             _emit_blank(seg, code_only)
             continue
 
-        # Raw string literal: r#"..."# (with >=0 hashes)
         if ch == "r" and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in "_'")):
             j = i + 1
             while j < n and source[j] == "#":
@@ -224,30 +492,29 @@ def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
                 i = end_idx
                 continue
 
-        # Interpolated string literal: s!"..." or f!"..."
         if (
-            ch in ("s", "f")
-            and i + 2 < n
-            and source[i + 1] == "!"
-            and source[i + 2] == '"'
-            and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in "_'"))
+            (ch.isalpha() or ch == "_")
+            and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in "_'\u00bb"))
         ):
-            start = i
-            i += 3
-            while i < n:
-                if source[i] == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                if source[i] == '"':
-                    i += 1
-                    break
-                i += 1
-            seg = source[start:i]
+            k = i
+            while k < n and (source[k].isalnum() or source[k] in "_'"):
+                k += 1
+            if k + 1 < n and source[k] == "!" and source[k + 1] == '"':
+                end_interp = _consume_interpolated_from_bang(source, k)
+                seg = source[i:end_interp]
+                keep_interp.append(seg)
+                _emit_blank(seg, code_only)
+                i = end_interp
+                continue
+
+        if ch == "!" and i + 1 < n and source[i + 1] == '"':
+            end_interp = _consume_interpolated_from_bang(source, i)
+            seg = source[i:end_interp]
             keep_interp.append(seg)
             _emit_blank(seg, code_only)
+            i = end_interp
             continue
 
-        # Character literal: 'a', '"', '\"', '\x22', '\u0022' (not identifier primes f', »f»')
         if ch == "'" and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in "_'!?\u00bb")):
             m_char = _LEAN_CHAR_LIT_RE.match(source, i)
             if m_char is not None:
@@ -257,7 +524,6 @@ def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
                 i = m_char.end()
                 continue
 
-        # Plain string literal: "..."
         if ch == '"':
             start = i
             i += 1
@@ -348,6 +614,30 @@ def static_prescan_lean_source(
                 )
                 if rule_id not in triggered_rules:
                     triggered_rules.append(rule_id)
+
+    code_norm_text, code_idx_map = norm_surfaces["code_only"]
+    prio_desc = "High-priority instance or syntax override can shadow standard Lean/Mathlib semantics."
+    for extra_off in _find_extra_priority_high_offsets(code_norm_text):
+        src_offset = code_idx_map[extra_off] if code_idx_map is not None else extra_off
+        line_no, col_no = _offset_to_line_col(lean_source, src_offset)
+        fkey = ("PRIORITY_HIGH_OVERRIDE", line_no, col_no)
+        if fkey in seen_finding_keys:
+            continue
+        seen_finding_keys.add(fkey)
+        snippet = (raw_lines[line_no - 1].strip() if 1 <= line_no <= len(raw_lines) else "")[:200]
+        findings.append(
+            {
+                "rule_id": "PRIORITY_HIGH_OVERRIDE",
+                "code": "PG-PRESCAN-PRIORITY_HIGH_OVERRIDE",
+                "line": line_no,
+                "col": col_no,
+                "severity": severity,
+                "message": prio_desc,
+                "snippet": snippet.replace(chr(36), "USD_"),
+            }
+        )
+        if "PRIORITY_HIGH_OVERRIDE" not in triggered_rules:
+            triggered_rules.append("PRIORITY_HIGH_OVERRIDE")
 
     findings.sort(key=lambda item: (item["line"], item["col"], item["rule_id"]))
     passed = len(findings) == 0

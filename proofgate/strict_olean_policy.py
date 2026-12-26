@@ -366,9 +366,9 @@ def _validate_lean_name(name: str, *, label: str) -> str:
 def _validate_nonce(nonce: str) -> str:
     if not isinstance(nonce, str):
         raise ValueError(f"Invalid cryptographic audit nonce (expected str): {nonce!r}")
-    if _FORBIDDEN_PROTO_CHARS_RE.search(nonce) is not None:
+    if _has_control_or_line_sep(nonce):
         raise ValueError(f"Invalid cryptographic audit nonce: {nonce!r}")
-    cleaned = nonce.strip()
+    cleaned = nonce.strip(" ")
     if not cleaned or _NONCE_RE.fullmatch(cleaned) is None:
         raise ValueError(f"Invalid cryptographic audit nonce: {nonce!r}")
     return cleaned
@@ -632,7 +632,7 @@ def parse_strict_olean_audit_output_v2(
     nonce_error: Optional[str] = None
 
     norm_stdout = (stdout_text or "").replace("\r\n", "\n")
-    split_lines = [ln.strip(" ") for ln in norm_stdout.split("\n") if ln.strip(" ")]
+    split_lines = [ln for ln in norm_stdout.split("\n") if ln]
     lines_to_parse: List[str] = []
     if expected_nonce is not None:
         safe_nonce = _validate_nonce(expected_nonce)
@@ -653,7 +653,8 @@ def parse_strict_olean_audit_output_v2(
             outside = raw_lines[:s_idx] + raw_lines[e_idx + 1:]
             spoofed_outside = [
                 ln for ln in outside
-                if ln.startswith("PG_POLICY_") or ("PG_POLICY_" in ln and _FORBIDDEN_PROTO_CHARS_RE.search(ln) is not None)
+                if ln.lstrip().startswith("PG_POLICY_")
+                or ("PG_POLICY_" in ln and (_FORBIDDEN_PROTO_CHARS_RE.search(ln) is not None or _has_control_or_line_sep(ln)))
             ]
             if spoofed_outside:
                 nonce_verified = False
@@ -670,11 +671,17 @@ def parse_strict_olean_audit_output_v2(
     for line in lines_to_parse:
         if not line:
             continue
-        if _FORBIDDEN_PROTO_CHARS_RE.search(line) is not None and ("PG_POLICY_" in line or expected_nonce is not None):
+        if (_FORBIDDEN_PROTO_CHARS_RE.search(line) is not None or _has_control_or_line_sep(line)) and ("PG_POLICY_" in line or expected_nonce is not None):
             malformed.append(line)
             if expected_nonce is not None:
                 nonce_verified = False
                 nonce_error = f"Forbidden control or non-LF line separator in protocol frame: {line[:120]!r}"
+            continue
+        if "PG_POLICY_" in line and (line != line.strip() or line.lstrip().startswith("PG_POLICY_") and not line.startswith("PG_POLICY_")):
+            malformed.append(line)
+            if expected_nonce is not None:
+                nonce_verified = False
+                nonce_error = f"Non-canonical whitespace around PG_POLICY_* protocol line: {line[:120]!r}"
             continue
         if line.startswith("PG_POLICY_NONCE_START|") or line.startswith("PG_POLICY_NONCE_END|"):
             if expected_nonce is not None:
@@ -691,7 +698,7 @@ def parse_strict_olean_audit_output_v2(
                 if (
                     len(parts) == 3
                     and _CANONICAL_OK_COUNT_RE.fullmatch(parts[1]) is not None
-                    and unescape_protocol_field(parts[2].strip(" ")) == safe_nonce
+                    and unescape_protocol_field(parts[2]) == safe_nonce
                 ):
                     saw_ok = True
                     ok_count += 1
@@ -708,8 +715,8 @@ def parse_strict_olean_audit_output_v2(
                 elif (
                     len(parts) == 3
                     and _CANONICAL_OK_COUNT_RE.fullmatch(parts[1]) is not None
-                    and (unescape_protocol_field(parts[2].strip(" ")) or "") != ""
-                    and _NONCE_RE.fullmatch(unescape_protocol_field(parts[2].strip(" ")) or "") is not None
+                    and (unescape_protocol_field(parts[2]) or "") != ""
+                    and _NONCE_RE.fullmatch(unescape_protocol_field(parts[2]) or "") is not None
                 ):
                     saw_ok = True
                     ok_count += 1
@@ -754,9 +761,9 @@ def parse_strict_olean_audit_output_v2(
             if len(parts) != 3:
                 malformed.append(line)
                 continue
-            err_code = unescape_protocol_field(parts[1].strip())
-            err_detail = unescape_protocol_field(parts[2].strip())
-            if err_code and err_detail:
+            err_code = unescape_protocol_field(parts[1].strip(" "))
+            err_detail = unescape_protocol_field(parts[2].strip(" "))
+            if err_code and err_detail and "\x00" not in err_code and "\x00" not in err_detail:
                 errors.append(f"PG_POLICY_ERR|{err_code}|{err_detail}")
             else:
                 malformed.append(line)
@@ -834,6 +841,7 @@ def evaluate_strict_olean_policy_v2(
     *,
     policy: StrictOleanAuditPolicyV2 = DEFAULT_STRICT_POLICY_V2,
     expected_nonce: Optional[str] = None,
+    require_audited_modules: bool = False,
 ) -> StrictOleanPolicyDecisionV2:
     parsed = parse_strict_olean_audit_output_v2(stdout_text, expected_nonce=expected_nonce)
     violation_codes: List[str] = []
@@ -907,6 +915,8 @@ def evaluate_strict_olean_policy_v2(
         _add("REJECT_POLICY_AUDIT_ERROR", "Contradictory PG_POLICY_OK sentinel emitted alongside policy violations (fail-closed).")
     if parsed.saw_ok_sentinel and parsed.checked_const_count == 0:
         _add("REJECT_EMPTY_OLEAN_AUDIT", "Lean .olean policy auditor reported PG_POLICY_OK|0 with zero audited declarations (fail-closed).")
+    if require_audited_modules and parsed.saw_ok_sentinel and not parsed.audited_modules:
+        _add("REJECT_EMPTY_OLEAN_AUDIT", "Lean .olean policy auditor reported PG_POLICY_OK without any PG_POLICY_AUDITED_MOD line (fail-closed).")
 
     if returncode != 0:
         err_excerpt = (stderr_text or stdout_text or "non-zero exit status").strip()[:300]
@@ -1380,6 +1390,7 @@ def audit_and_seal_olean_project(
             r_run.returncode,
             policy=eff_policy,
             expected_nonce=audit_nonce,
+            require_audited_modules=True,
         )
         if time.monotonic() >= deadline:
             return _build_timeout_rejection(
@@ -1431,23 +1442,26 @@ def audit_and_seal_olean_project(
     payload["kernel_replay_verified"] = False
     payload["kernel_replay_modules"] = []
 
-    if passed and seal_olean and not compiled_oleans:
-        payload["verdict"] = "REJECT"
-        payload["passed"] = False
-        payload["primary_code"] = "REJECT_UNSEALED_OLEAN_ARTIFACT"
-        payload["violations"] = ["REJECT_UNSEALED_OLEAN_ARTIFACT"]
-        payload["findings"] = [
-            {
-                "code": "REJECT_UNSEALED_OLEAN_ARTIFACT",
-                "kind": "UNSEALED_OLEAN_ARTIFACT",
-                "decl": target_module,
-                "detail": "seal_olean=True requested but no .olean artifacts were available to seal",
-                "message": f"[UNSEALED_OLEAN_ARTIFACT] {target_module}: seal_olean=True requested but no .olean artifacts were available to seal",
-                "line": 1,
-                "col": 1,
-            }
-        ]
-        return payload
+    if seal_olean and not compiled_oleans:
+        unsealed_finding = {
+            "code": "REJECT_UNSEALED_OLEAN_ARTIFACT",
+            "kind": "UNSEALED_OLEAN_ARTIFACT",
+            "decl": target_module,
+            "detail": "seal_olean=True requested but no .olean artifacts were available to seal",
+            "message": f"[UNSEALED_OLEAN_ARTIFACT] {target_module}: seal_olean=True requested but no .olean artifacts were available to seal",
+            "line": 1,
+            "col": 1,
+        }
+        if passed:
+            payload["verdict"] = "REJECT"
+            payload["passed"] = False
+            payload["primary_code"] = "REJECT_UNSEALED_OLEAN_ARTIFACT"
+            payload["violations"] = ["REJECT_UNSEALED_OLEAN_ARTIFACT"]
+            payload["findings"] = [unsealed_finding]
+            return payload
+        if dec.saw_ok_sentinel and "REJECT_UNSEALED_OLEAN_ARTIFACT" not in payload["violations"]:
+            payload["violations"].append("REJECT_UNSEALED_OLEAN_ARTIFACT")
+            payload["findings"].append(unsealed_finding)
 
     if passed and seal_olean and compiled_oleans:
         compiled_by_mod = {
@@ -1471,44 +1485,43 @@ def audit_and_seal_olean_project(
                 }
             ]
             return payload
-        if dec.audited_modules:
-            audited_set = set(dec.audited_modules)
-            unaudited = sorted(m for m in compiled_by_mod if m not in audited_set)
-            if unaudited:
-                payload["verdict"] = "REJECT"
-                payload["passed"] = False
-                payload["primary_code"] = "REJECT_UNAUDITED_OLEAN_IN_SEAL_SCOPE"
-                payload["violations"] = ["REJECT_UNAUDITED_OLEAN_IN_SEAL_SCOPE"]
-                payload["findings"] = [
-                    {
-                        "code": "REJECT_UNAUDITED_OLEAN_IN_SEAL_SCOPE",
-                        "kind": "UNAUDITED_OLEAN_IN_SEAL_SCOPE",
-                        "decl": target_module,
-                        "detail": f"unaudited .olean modules in project seal scope: {unaudited}",
-                        "message": f"Refusing to seal unaudited .olean modules not in target audit closure: {unaudited}",
-                        "line": 1,
-                        "col": 1,
-                    }
-                ]
-                return payload
-            missing_from_seal = sorted(m for m in audited_set if m not in compiled_by_mod)
-            if missing_from_seal:
-                payload["verdict"] = "REJECT"
-                payload["passed"] = False
-                payload["primary_code"] = "REJECT_MISSING_AUDITED_OLEAN_IN_SEAL_SCOPE"
-                payload["violations"] = ["REJECT_MISSING_AUDITED_OLEAN_IN_SEAL_SCOPE"]
-                payload["findings"] = [
-                    {
-                        "code": "REJECT_MISSING_AUDITED_OLEAN_IN_SEAL_SCOPE",
-                        "kind": "MISSING_AUDITED_OLEAN_IN_SEAL_SCOPE",
-                        "decl": target_module,
-                        "detail": f"audited .olean modules missing from project seal scope: {missing_from_seal}",
-                        "message": f"Refusing partial Merkle seal: audited modules not present in project .olean seal scope: {missing_from_seal}",
-                        "line": 1,
-                        "col": 1,
-                    }
-                ]
-                return payload
+        audited_set = set(dec.audited_modules)
+        unaudited = sorted(m for m in compiled_by_mod if m not in audited_set)
+        if unaudited:
+            payload["verdict"] = "REJECT"
+            payload["passed"] = False
+            payload["primary_code"] = "REJECT_UNAUDITED_OLEAN_IN_SEAL_SCOPE"
+            payload["violations"] = ["REJECT_UNAUDITED_OLEAN_IN_SEAL_SCOPE"]
+            payload["findings"] = [
+                {
+                    "code": "REJECT_UNAUDITED_OLEAN_IN_SEAL_SCOPE",
+                    "kind": "UNAUDITED_OLEAN_IN_SEAL_SCOPE",
+                    "decl": target_module,
+                    "detail": f"unaudited .olean modules in project seal scope: {unaudited}",
+                    "message": f"Refusing to seal unaudited .olean modules not in target audit closure: {unaudited}",
+                    "line": 1,
+                    "col": 1,
+                }
+            ]
+            return payload
+        missing_from_seal = sorted(m for m in audited_set if m not in compiled_by_mod)
+        if missing_from_seal:
+            payload["verdict"] = "REJECT"
+            payload["passed"] = False
+            payload["primary_code"] = "REJECT_MISSING_AUDITED_OLEAN_IN_SEAL_SCOPE"
+            payload["violations"] = ["REJECT_MISSING_AUDITED_OLEAN_IN_SEAL_SCOPE"]
+            payload["findings"] = [
+                {
+                    "code": "REJECT_MISSING_AUDITED_OLEAN_IN_SEAL_SCOPE",
+                    "kind": "MISSING_AUDITED_OLEAN_IN_SEAL_SCOPE",
+                    "decl": target_module,
+                    "detail": f"audited .olean modules missing from project seal scope: {missing_from_seal}",
+                    "message": f"Refusing partial Merkle seal: audited modules not present in project .olean seal scope: {missing_from_seal}",
+                    "line": 1,
+                    "col": 1,
+                }
+            ]
+            return payload
 
     # Run fail-closed C++ leanchecker replay before accepting or sealing pre-existing .olean files
     effective_replay = (not compile_sources) if verify_kernel_replay is None else bool(verify_kernel_replay)
