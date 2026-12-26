@@ -899,6 +899,25 @@ def verify_lrat_files(
     }
 
 
+def _classify_lrat_failure_target(reason: str) -> str:
+    """Classify an LRAT rejection reason as 'cnf', 'backend', or 'proof'."""
+    text = str(reason or "").strip()
+    if text.startswith(("CNF_", "INVALID_CNF_")):
+        return "cnf"
+    if text.startswith((
+        "CAKE_BINARY_",
+        "CAKE_SHA256_PIN_",
+        "INVALID_CAKE_",
+        "INVALID_BACKEND",
+        "AUTO_BACKEND_CAKE_UNAVAILABLE",
+        "BACKEND_BINARY_NOT_FOUND",
+        "BACKEND_SPAWN_FAILED",
+        "BACKEND_TIMEOUT",
+    )):
+        return "backend"
+    return "proof"
+
+
 def to_lrat_sarif_210(
     result: Mapping[str, Any],
     *,
@@ -910,32 +929,82 @@ def to_lrat_sarif_210(
 
     safe_cnf = _sanitize_kural3(cnf_uri)
     safe_proof = _sanitize_kural3(proof_uri)
+    norm_cnf = normalize_sarif_artifact_uri_v2(safe_cnf)
+    norm_proof = normalize_sarif_artifact_uri_v2(safe_proof)
+
+    selected_backend = result.get("selected_backend")
+    requested_backend = result.get("requested_backend")
+    verifier = result.get("verifier")
+    if selected_backend == "cake_lsr":
+        driver_name = "ProofGate cakeml-cake_lsr"
+    elif selected_backend == "cake_lpr":
+        driver_name = "ProofGate cakeml-cake_lpr"
+    elif selected_backend == "python" or (
+        selected_backend is None and verifier == "proofgate.builtin-lrat"
+    ):
+        driver_name = "ProofGate builtin-lrat"
+    elif requested_backend in ("cake_lsr", "cake_lpr"):
+        driver_name = f"ProofGate cakeml-{requested_backend}"
+    else:
+        driver_name = "ProofGate dual-track-lrat"
+
     results: List[Dict[str, Any]] = []
+    failure_target: Optional[str] = None
     if not result.get("verified"):
         reason = _sanitize_kural3(str(result.get("reason") or "LRAT_REJECTED"))
+        failure_target = _classify_lrat_failure_target(reason)
+        if failure_target == "cnf":
+            primary_uri = norm_cnf
+            related_uri = norm_proof
+            related_msg = "Candidate LRAT proof input"
+            msg_text = f"DIMACS CNF input validation rejected ({reason})."
+        elif failure_target == "backend":
+            primary_uri = norm_cnf
+            related_uri = norm_proof
+            related_msg = "Candidate LRAT proof input"
+            msg_text = f"LRAT backend policy/execution rejected ({reason})."
+        else:
+            primary_uri = norm_proof
+            related_uri = norm_cnf
+            related_msg = "Bound DIMACS CNF input"
+            msg_text = f"LRAT proof verification rejected ({reason})."
         results.append({
             "ruleId": "PG-LRAT-001",
             "level": "error",
             "message": {
-                "text": f"LRAT proof verification rejected ({reason}).",
+                "text": msg_text,
             },
             "locations": [
                 {
                     "physicalLocation": {
-                        "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(safe_proof)},
+                        "artifactLocation": {"uri": primary_uri},
                     }
                 }
             ],
             "relatedLocations": [
                 {
                     "id": 1,
-                    "message": {"text": "Bound DIMACS CNF input"},
+                    "message": {"text": related_msg},
                     "physicalLocation": {
-                        "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(safe_cnf)},
+                        "artifactLocation": {"uri": related_uri},
                     },
                 }
             ],
         })
+
+    artifacts: List[Dict[str, Any]] = []
+    for uri, role, raw_sha in (
+        (norm_cnf, "cnf", result.get("cnf_sha256")),
+        (norm_proof, "proof", result.get("proof_sha256")),
+    ):
+        artifact_entry: Dict[str, Any] = {
+            "location": {"uri": uri},
+            "properties": {"role": role},
+        }
+        if _is_lower_hex64(raw_sha):
+            artifact_entry["hashes"] = {"sha-256": str(raw_sha)}
+        artifacts.append(artifact_entry)
+
     props: Dict[str, Any] = {
         "verdict": str(result.get("verdict", "REJECTED")),
         "reason": _sanitize_kural3(str(result.get("reason", ""))),
@@ -944,6 +1013,8 @@ def to_lrat_sarif_210(
         "pure_rup_verified": bool(result.get("pure_rup_verified", False)),
         "qed_accept_allowed": False,
     }
+    if failure_target is not None:
+        props["failure_target"] = failure_target
     for opt_key in (
         "requested_backend",
         "selected_backend",
@@ -961,7 +1032,7 @@ def to_lrat_sarif_210(
             {
                 "tool": {
                     "driver": {
-                        "name": "ProofGate builtin-lrat",
+                        "name": driver_name,
                         "informationUri": "https://github.com/alpalbayrak91-boop/proofgate",
                         "rules": [
                             {
@@ -974,6 +1045,7 @@ def to_lrat_sarif_210(
                         ],
                     }
                 },
+                "artifacts": artifacts,
                 "results": results,
                 "properties": props,
             }
@@ -1351,28 +1423,10 @@ def dispatch_check_lrat_args(args: argparse.Namespace) -> int:
             forbid_extension_vars=forbid_ext,
             strict_deletions=strict_del,
             max_disk_bytes=args.max_bytes,
+            expected_add_steps=args.expected_add_steps,
+            cnf_sha256_pin=args.cnf_sha256,
+            proof_sha256_pin=args.proof_sha256,
         )
-        if conv_res.get("ok"):
-            if args.cnf_sha256 is not None and conv_res.get("cnf_sha256") != args.cnf_sha256:
-                try:
-                    Path(convert_out).unlink(missing_ok=True)
-                except OSError:
-                    pass
-                return _emit_cli_arg_error("CNF_SHA256_PIN_MISMATCH")
-            if args.proof_sha256 is not None and conv_res.get("proof_sha256") != args.proof_sha256:
-                try:
-                    Path(convert_out).unlink(missing_ok=True)
-                except OSError:
-                    pass
-                return _emit_cli_arg_error("PROOF_SHA256_PIN_MISMATCH")
-            if args.expected_add_steps is not None and conv_res.get("add_steps") != args.expected_add_steps:
-                try:
-                    Path(convert_out).unlink(missing_ok=True)
-                except OSError:
-                    pass
-                return _emit_cli_arg_error(
-                    f"LRAT_ADD_STEPS_MISMATCH:expected={args.expected_add_steps},got={conv_res.get('add_steps')}"
-                )
         if args.format == "text":
             print(f"verdict: {conv_res.get('verdict')}\nreason: {conv_res.get('reason')}")
         else:

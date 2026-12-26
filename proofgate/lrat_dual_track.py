@@ -30,12 +30,15 @@ import json
 import lzma
 import os
 import re
+import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
 import threading
 import time
+import zlib
 from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple, Union
 
@@ -43,6 +46,11 @@ DEFAULT_MAX_BINARY_LRAT_BYTES: int = 64 * 1024 * 1024
 DEFAULT_PYTHON_MAX_BYTES: int = 512 * 1024
 DEFAULT_MAX_STREAM_BYTES: int = 16 * 1024 * 1024 * 1024
 VERIFIED_CAKEML_TOKEN: str = "s VERIFIED UNSAT"
+MAX_BACKEND_STDIO_BYTES: int = 65536
+_CML_HEAP_FLAG_NEEDLE: bytes = b"--CML_HEAP_SIZE"
+_DEFAULT_CML_HEAP_MIB: int = 4096
+_DECOMP_CHUNK_BYTES: int = 65536
+_STDIO_DRAIN_CHUNK_BYTES: int = 4096
 VALID_BACKENDS = ("auto", "python", "cake_lpr", "cake_lsr")
 VALID_FORMATS = ("auto", "ascii", "binary", "blrat")
 VALID_ACCEL_MODES = ("auto", "c", "python")
@@ -436,6 +444,159 @@ def decode_binary_lrat_to_ascii(
     return "\n".join(lines) + "\n", None
 
 
+def _kill_process_group(proc: subprocess.Popen[Any]) -> None:
+    """Kill the entire session/process group of proc and reap proc."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.kill()
+        except (ProcessLookupError, OSError):
+            pass
+    try:
+        proc.wait(timeout=2.0)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
+def _binary_supports_cml_heap_flag(bin_path: Path) -> bool:
+    """Return True if bin_path contains the CakeML basis_ffi --CML_HEAP_SIZE flag marker."""
+    needle = _CML_HEAP_FLAG_NEEDLE
+    overlap = len(needle) - 1
+    prev_tail = b""
+    try:
+        with bin_path.open("rb") as fh:
+            while True:
+                chunk = fh.read(_DECOMP_CHUNK_BYTES)
+                if not chunk:
+                    return False
+                window = prev_tail + chunk
+                if needle in window:
+                    return True
+                prev_tail = window[-overlap:] if overlap > 0 else b""
+    except OSError:
+        return False
+
+
+def _build_cml_cmd(
+    target_bin: str,
+    proof_args: List[str],
+    cml_heap_mib: int,
+) -> List[str]:
+    """Build CakeML argv, prepending --CML_HEAP_SIZE=<n> when supported or non-default."""
+    heap_val = max(1, int(cml_heap_mib))
+    if (
+        _binary_supports_cml_heap_flag(Path(target_bin))
+        or int(cml_heap_mib) != _DEFAULT_CML_HEAP_MIB
+    ):
+        return [target_bin, f"--CML_HEAP_SIZE={heap_val}", *proof_args]
+    return [target_bin, *proof_args]
+
+
+def _drain_bounded_stream(
+    stream: Optional[Any],
+    cap_bytes: int,
+    box: Dict[str, Any],
+) -> None:
+    """Read stream in chunks, storing at most cap_bytes and discarding overflow."""
+    buf = bytearray()
+    total = 0
+    overflow = False
+    try:
+        if stream is None:
+            return
+        while True:
+            chunk = stream.read(_STDIO_DRAIN_CHUNK_BYTES)
+            if not chunk:
+                break
+            total += len(chunk)
+            if len(buf) < cap_bytes:
+                take = cap_bytes - len(buf)
+                buf.extend(chunk[:take])
+                if len(chunk) > take:
+                    overflow = True
+            else:
+                overflow = True
+    except (ValueError, OSError):
+        pass
+    finally:
+        if stream is not None:
+            try:
+                stream.close()
+            except (ValueError, OSError):
+                pass
+        box["bytes"] = total
+        box["overflow"] = overflow
+        box["text"] = bytes(buf).decode("utf-8", errors="replace").strip()
+
+
+def _run_bounded_file_backend(
+    cmd: List[str],
+    *,
+    timeout_s: float,
+    env: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Run a file-based backend in its own process group with bounded stdio and orphan cleanup."""
+    deadline = time.monotonic() + max(0.05, float(timeout_s))
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        start_new_session=True,
+    )
+    out_box: Dict[str, Any] = {"bytes": 0, "overflow": False, "text": ""}
+    err_box: Dict[str, Any] = {"bytes": 0, "overflow": False, "text": ""}
+    out_th = threading.Thread(
+        target=_drain_bounded_stream,
+        args=(proc.stdout, MAX_BACKEND_STDIO_BYTES, out_box),
+        daemon=True,
+    )
+    err_th = threading.Thread(
+        target=_drain_bounded_stream,
+        args=(proc.stderr, MAX_BACKEND_STDIO_BYTES, err_box),
+        daemon=True,
+    )
+    out_th.start()
+    err_th.start()
+    timed_out = False
+    rc: Optional[int] = None
+    try:
+        rem_wait = max(0.01, deadline - time.monotonic())
+        try:
+            rc = proc.wait(timeout=rem_wait)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _kill_process_group(proc)
+        if not timed_out:
+            grace = min(0.05, max(0.01, deadline - time.monotonic()))
+            out_th.join(timeout=grace)
+            err_th.join(timeout=max(0.0, grace / 2.0))
+            if out_th.is_alive() or err_th.is_alive():
+                rem_drain = deadline - time.monotonic()
+                if rem_drain > 0:
+                    out_th.join(timeout=rem_drain)
+                rem_drain2 = deadline - time.monotonic()
+                if rem_drain2 > 0:
+                    err_th.join(timeout=rem_drain2)
+                if out_th.is_alive() or err_th.is_alive():
+                    timed_out = True
+                    _kill_process_group(proc)
+    finally:
+        _kill_process_group(proc)
+        out_th.join(timeout=5.0)
+        err_th.join(timeout=5.0)
+    return {
+        "timed_out": timed_out,
+        "rc": rc,
+        "out": str(out_box.get("text", "")),
+        "err": str(err_box.get("text", "")),
+        "out_overflow": bool(out_box.get("overflow", False)),
+        "err_overflow": bool(err_box.get("overflow", False)),
+    }
+
+
 def verify_lrat_with_cake_backend(
     backend_bin: str,
     cnf_path: Path,
@@ -509,29 +670,34 @@ def verify_lrat_with_cake_backend(
         base["backend_sha256"] = _sha256_file_path(bin_p)
 
     try:
-        proc = subprocess.run(
+        run_meta = _run_bounded_file_backend(
             [backend_bin, str(cnf_path), str(proof_path)],
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
+            timeout_s=timeout_s,
         )
     except FileNotFoundError:
         base["reason"] = "BACKEND_BINARY_NOT_FOUND"
         return base
-    except subprocess.TimeoutExpired:
+    except OSError as exc:
+        base["reason"] = f"BACKEND_SPAWN_FAILED:{type(exc).__name__}"
+        return base
+
+    if run_meta["timed_out"]:
         base["reason"] = "BACKEND_TIMEOUT"
         return base
 
-    out = (proc.stdout or "").strip()
-    err = (proc.stderr or "").strip()
-    base["raw_backend_rc"] = proc.returncode
+    out = run_meta["out"]
+    err = run_meta["err"]
+    rc_val = int(run_meta["rc"] if run_meta["rc"] is not None else -1)
+    base["raw_backend_rc"] = rc_val
 
-    if proc.returncode != 0:
-        base["reason"] = f"BACKEND_NONZERO_RC:{proc.returncode}"
+    if run_meta["out_overflow"]:
+        base["reason"] = "BACKEND_STDOUT_OVERFLOW"
         return base
-    if err != "":
-        base["reason"] = f"BACKEND_STDERR_NONEMPTY:{_sanitize_kural3(err[:80])}"
+    if rc_val != 0:
+        base["reason"] = f"BACKEND_NONZERO_RC:{rc_val}"
+        return base
+    if err != "" or run_meta["err_overflow"]:
+        base["reason"] = f"BACKEND_STDERR_NONEMPTY:{_sanitize_kural3((err or 'STDERR_OVERFLOW')[:80])}"
         return base
     if out != VERIFIED_CAKEML_TOKEN:
         base["reason"] = f"BACKEND_MISSING_VERIFIED_TOKEN:{_sanitize_kural3(out[:80] or 'EMPTY_STDOUT')}"
@@ -811,88 +977,167 @@ def _open_regular_fd_and_hash(
         raise
 
 
-class _PeekableDecompStream:
-    """Wraps an open FD with optional gzip/lzma decompression and 1-chunk peek buffer."""
+class _DecompressedSizeLimitError(ValueError):
+    """Raised when a decompressed stream exceeds the configured byte budget."""
 
-    def __init__(self, fd: int, comp: Optional[str]) -> None:
+
+class _PeekableDecompStream:
+    """Strict single-member gzip/xz (or raw) incremental streaming reader.
+
+    Enforces:
+    - Exact single-member boundary for gzip (RFC 1952) and xz (single stream).
+    - Immediate fail-closed rejection of trailing garbage, trailing NUL padding,
+      and concatenated multi-member streams.
+    - Fail-closed rejection of 0-byte and truncated compressed streams.
+    - Bounded backpressure + decompressed-byte budget against compression bombs.
+    """
+
+    def __init__(
+        self,
+        fd: int,
+        comp: Optional[str],
+        *,
+        max_decompressed_bytes: Optional[int] = None,
+        label: str = "STREAM",
+    ) -> None:
+        if comp not in (None, "gz", "xz"):
+            os.close(fd)
+            raise ValueError(f"UNSUPPORTED_COMPRESSION:{comp}")
         self._raw = os.fdopen(fd, "rb")
-        try:
-            if comp == "gz":
-                self._outer: Any = gzip.GzipFile(fileobj=self._raw, mode="rb")
-            elif comp == "xz":
-                self._outer = lzma.LZMAFile(self._raw, mode="rb")
-            else:
-                self._outer = self._raw
-        except Exception:
-            self._raw.close()
-            raise
+        self._comp = comp
+        self._max_decompressed_bytes = max_decompressed_bytes
+        self._label = label
+        self._total_out = 0
         self._buf = bytearray()
         self._eof = False
+        self._closed = False
+        self._zlib_decomp: Optional[Any] = None
+        self._lzma_decomp: Optional[lzma.LZMADecompressor] = None
+        if comp == "gz":
+            self._zlib_decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        elif comp == "xz":
+            self._lzma_decomp = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
+
+    def _next_max_length(self) -> int:
+        if self._max_decompressed_bytes is None:
+            return _DECOMP_CHUNK_BYTES
+        remaining = self._max_decompressed_bytes - self._total_out
+        if remaining < 0:
+            return 1
+        return min(_DECOMP_CHUNK_BYTES, remaining + 1)
+
+    def _account_and_buffer(self, chunk: bytes) -> None:
+        if not chunk:
+            return
+        self._total_out += len(chunk)
+        if (
+            self._max_decompressed_bytes is not None
+            and self._total_out > self._max_decompressed_bytes
+        ):
+            raise _DecompressedSizeLimitError(
+                f"{self._label}_TOO_LARGE:{self._total_out}>{self._max_decompressed_bytes}"
+            )
+        self._buf.extend(chunk)
+
+    def _check_trailing_after_member(self, unused_data: bytes, *, is_gzip: bool) -> None:
+        if unused_data:
+            if is_gzip:
+                raise gzip.BadGzipFile("GZIP_TRAILING_OR_MULTIMEMBER_BYTES")
+            raise lzma.LZMAError("XZ_TRAILING_OR_MULTIMEMBER_BYTES")
+        extra = self._raw.read(_DECOMP_CHUNK_BYTES)
+        if extra:
+            if is_gzip:
+                raise gzip.BadGzipFile("GZIP_TRAILING_OR_MULTIMEMBER_BYTES")
+            raise lzma.LZMAError("XZ_TRAILING_OR_MULTIMEMBER_BYTES")
+        self._eof = True
+
+    def _refill_one(self) -> None:
+        if self._eof:
+            return
+        max_len = self._next_max_length()
+        if self._comp is None:
+            raw_chunk = self._raw.read(max_len)
+            if not raw_chunk:
+                self._eof = True
+                return
+            self._account_and_buffer(raw_chunk)
+            return
+
+        if self._comp == "gz":
+            decomp = self._zlib_decomp
+            if decomp is None:
+                raise gzip.BadGzipFile("GZIP_DECOMPRESSOR_MISSING")
+            if decomp.unconsumed_tail:
+                inp = decomp.unconsumed_tail
+            else:
+                inp = self._raw.read(_DECOMP_CHUNK_BYTES)
+                if not inp:
+                    raise EOFError("TRUNCATED_COMPRESSED_STREAM")
+            try:
+                out = decomp.decompress(inp, max_len)
+            except zlib.error as exc:
+                raise gzip.BadGzipFile(str(exc)) from exc
+            self._account_and_buffer(out)
+            if decomp.eof:
+                self._check_trailing_after_member(decomp.unused_data, is_gzip=True)
+            return
+
+        decomp_xz = self._lzma_decomp
+        if decomp_xz is None:
+            raise lzma.LZMAError("XZ_DECOMPRESSOR_MISSING")
+        if decomp_xz.needs_input:
+            inp = self._raw.read(_DECOMP_CHUNK_BYTES)
+            if not inp:
+                raise EOFError("TRUNCATED_COMPRESSED_STREAM")
+        else:
+            inp = b""
+        out = decomp_xz.decompress(inp, max_length=max_len)
+        self._account_and_buffer(out)
+        if decomp_xz.eof:
+            self._check_trailing_after_member(decomp_xz.unused_data, is_gzip=False)
+
+    def _ensure(self, min_bytes: int) -> None:
+        while not self._eof and len(self._buf) < min_bytes:
+            self._refill_one()
 
     def peek(self, size: int = 4096) -> bytes:
-        while len(self._buf) < size and not self._eof:
-            chunk = self._outer.read(max(size - len(self._buf), 65536))
-            if not chunk:
-                self._eof = True
-                break
-            self._buf.extend(chunk)
+        if size <= 0:
+            return b""
+        self._ensure(size)
         return bytes(self._buf[:size])
 
     def read(self, size: int = 262144) -> bytes:
-        if size < 0:
-            chunks = [bytes(self._buf)]
-            self._buf.clear()
-            while not self._eof:
-                c = self._outer.read(262144)
-                if not c:
-                    self._eof = True
-                    break
-                chunks.append(c)
-            return b"".join(chunks)
-        if self._buf:
-            if len(self._buf) <= size:
-                out = bytes(self._buf)
-                self._buf.clear()
-                return out
-            out = bytes(self._buf[:size])
-            del self._buf[:size]
-            return out
-        if self._eof:
+        if size == 0:
             return b""
-        chunk = self._outer.read(size)
-        if not chunk:
-            self._eof = True
-        return bytes(chunk)
+        if size < 0:
+            while not self._eof:
+                self._refill_one()
+            out = bytes(self._buf)
+            self._buf.clear()
+            return out
+        self._ensure(size)
+        out = bytes(self._buf[:size])
+        del self._buf[:size]
+        return out
 
     def readline(self) -> bytes:
-        nl = self._buf.find(b"\n")
-        if nl != -1:
-            out = bytes(self._buf[: nl + 1])
-            del self._buf[: nl + 1]
-            return out
-        while not self._eof:
-            chunk = self._outer.read(262144)
-            if not chunk:
-                self._eof = True
-                break
-            prev_len = len(self._buf)
-            self._buf.extend(chunk)
-            nl = self._buf.find(b"\n", prev_len)
+        while True:
+            nl = self._buf.find(b"\n")
             if nl != -1:
                 out = bytes(self._buf[: nl + 1])
                 del self._buf[: nl + 1]
                 return out
-        if self._buf:
-            out = bytes(self._buf)
-            self._buf.clear()
-            return out
-        return b""
+            if self._eof:
+                if self._buf:
+                    out = bytes(self._buf)
+                    self._buf.clear()
+                    return out
+                return b""
+            self._refill_one()
 
     def close(self) -> None:
-        try:
-            if self._outer is not self._raw:
-                self._outer.close()
-        finally:
+        if not self._closed:
+            self._closed = True
             self._raw.close()
 
     def __enter__(self) -> "_PeekableDecompStream":
@@ -900,7 +1145,6 @@ class _PeekableDecompStream:
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.close()
-
 
 def _parse_strict_ascii_decimal(tok: str, *, allow_plus: bool = False) -> Optional[int]:
     if not tok:
@@ -1098,6 +1342,7 @@ def ascii_to_blrat_stream(
     require_pure_rup: bool = False,
     forbid_extension_vars: bool = False,
     strict_deletions: bool = False,
+    stop_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     """O(1)-RAM ASCII-LRAT pre-validator and streaming Binary-LRAT encoder."""
     in_sha = hashlib.sha256()
@@ -1123,7 +1368,7 @@ def ascii_to_blrat_stream(
     out_buf = bytearray()
 
     def flush_out() -> None:
-        nonlocal blrat_bytes
+        nonlocal blrat_bytes, err_reason
         if not out_buf:
             return
         b = bytes(out_buf)
@@ -1134,10 +1379,14 @@ def ascii_to_blrat_stream(
             try:
                 out_stream.write(b)
             except (BrokenPipeError, ValueError, OSError):
-                pass
+                if err_reason is None:
+                    err_reason = "BACKEND_PIPE_CLOSED_EARLY"
 
     line_no = 0
     while err_reason is None:
+        if stop_event is not None and stop_event.is_set():
+            err_reason = "BACKEND_STREAM_ABORTED"
+            break
         raw_line = in_stream.readline()
         if not raw_line:
             break
@@ -1309,12 +1558,13 @@ def ascii_to_blrat_stream(
     if err_reason is None and not derived_empty:
         err_reason = "LRAT_NO_EMPTY_CLAUSE_DERIVED"
 
-    flush_out()
-    if out_stream is not None:
+    if err_reason is None:
+        flush_out()
+    if err_reason is None and out_stream is not None:
         try:
             out_stream.flush()
         except (BrokenPipeError, ValueError, OSError):
-            pass
+            err_reason = "BACKEND_PIPE_CLOSED_EARLY"
 
     return {
         "ok": err_reason is None,
@@ -1530,6 +1780,7 @@ def pregate_blrat_stream(
     require_pure_rup: bool = False,
     forbid_extension_vars: bool = False,
     strict_deletions: bool = False,
+    stop_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     """O(1)-RAM Fail-Closed Binary-LRAT Framing & Policy Pre-Gate (M01..M10, T09, T14, M15).
 
@@ -1561,8 +1812,12 @@ def pregate_blrat_stream(
     re_multi = _RE_3PLUS_BYTE_LEB128 if num_vars >= 8191 else _RE_MULTI_BYTE_LEB128
     re_single = _RE_SINGLE_LEB128
 
+    rec_iter = 0
     while err_reason is None:
-        chunk = in_stream.read(524288)
+        if stop_event is not None and stop_event.is_set():
+            err_reason = "BACKEND_STREAM_ABORTED"
+            break
+        chunk = in_stream.read(65536 if stop_event is not None else 262144)
         if not chunk:
             break
         blrat_bytes += len(chunk)
@@ -1573,6 +1828,10 @@ def pregate_blrat_stream(
         pos = 0
         n = len(rem)
         while pos < n:
+            rec_iter += 1
+            if (rec_iter & 511) == 0 and stop_event is not None and stop_event.is_set():
+                err_reason = "BACKEND_STREAM_ABORTED"
+                break
             tag = rem[pos]
             if tag == 97:  # 'a'
                 if derived_empty:
@@ -1814,7 +2073,7 @@ def pregate_blrat_stream(
                 try:
                     out_stream.write(bytes(rem[:pos]))
                 except (BrokenPipeError, ValueError, OSError):
-                    pass
+                    err_reason = "BACKEND_PIPE_CLOSED_EARLY"
             del rem[:pos]
 
     if err_reason is None:
@@ -1829,11 +2088,11 @@ def pregate_blrat_stream(
         elif not derived_empty:
             err_reason = "LRAT_NO_EMPTY_CLAUSE_DERIVED"
 
-    if out_stream is not None:
+    if err_reason is None and out_stream is not None:
         try:
             out_stream.flush()
         except (BrokenPipeError, ValueError, OSError):
-            pass
+            err_reason = "BACKEND_PIPE_CLOSED_EARLY"
 
     return {
         "ok": err_reason is None,
@@ -1918,6 +2177,51 @@ def _build_stream_verdict(
     }
 
 
+def _create_exclusive_temp_file(parent_dir: Path, base_name: str) -> Tuple[int, Path]:
+    """Create an unpredictable O_EXCL | O_NOFOLLOW temporary file in parent_dir."""
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    last_err: Optional[OSError] = None
+    for _ in range(8):
+        cand = parent_dir / f".{base_name}.tmp.{os.getpid()}.{secrets.token_hex(8)}"
+        try:
+            fd = os.open(str(cand), flags, 0o644)
+            return fd, cand
+        except FileExistsError as exc:
+            last_err = exc
+    if last_err is not None:
+        raise last_err
+    raise OSError("BLRAT_TMP_CREATE_EXHAUSTED")
+
+
+def _check_blrat_out_target(
+    out_p: Path,
+    *,
+    cnf_stat: Optional[os.stat_result] = None,
+    prf_stat: Optional[os.stat_result] = None,
+) -> Tuple[Optional[os.stat_result], Optional[str]]:
+    """Inspect out_p via lstat; reject symlinks, non-regular files, and input aliases."""
+    try:
+        lst = os.lstat(str(out_p))
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        return None, f"BLRAT_OUT_STAT_FAILED:{type(exc).__name__}"
+    if stat.S_ISLNK(lst.st_mode):
+        return lst, "BLRAT_OUT_SYMLINK_FORBIDDEN"
+    if not stat.S_ISREG(lst.st_mode):
+        return lst, "BLRAT_OUT_NOT_REGULAR_FILE"
+    if cnf_stat is not None and os.path.samestat(lst, cnf_stat):
+        return lst, "BLRAT_OUT_ALIASES_INPUT"
+    if prf_stat is not None and os.path.samestat(lst, prf_stat):
+        return lst, "BLRAT_OUT_ALIASES_INPUT"
+    return lst, None
+
+
 def convert_ascii_to_blrat_file(
     cnf_path: Union[Path, str],
     proof_path: Union[Path, str],
@@ -1927,8 +2231,11 @@ def convert_ascii_to_blrat_file(
     forbid_extension_vars: bool = False,
     strict_deletions: bool = False,
     max_disk_bytes: Optional[int] = None,
+    expected_add_steps: Optional[int] = None,
+    cnf_sha256_pin: Optional[str] = None,
+    proof_sha256_pin: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """O(1)-RAM streaming converter from ASCII LRAT(.gz/.xz) to Binary-LRAT(.gz/.xz)."""
+    """O(1)-RAM atomic streaming converter from ASCII LRAT(.gz/.xz) to Binary-LRAT(.gz/.xz)."""
     from proofgate.lrat_checker import LRAT_TRUST_BOUNDARY_NOTE
 
     t0 = time.perf_counter()
@@ -1936,140 +2243,227 @@ def convert_ascii_to_blrat_file(
     prf_p = Path(proof_path)
     out_p = Path(out_path)
 
+    def _conv_reject(reason: str, **extra: Any) -> Dict[str, Any]:
+        res: Dict[str, Any] = {
+            "ok": False,
+            "verified": False,
+            "verdict": "REJECTED",
+            "reason": _sanitize_kural3(reason),
+            "qed_accept_allowed": False,
+            "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
+            "exit_code": 2,
+        }
+        res.update(extra)
+        return res
+
+    if max_disk_bytes is not None and (
+        isinstance(max_disk_bytes, bool) or not isinstance(max_disk_bytes, int) or max_disk_bytes < 1
+    ):
+        return _conv_reject(f"INVALID_MAX_BYTES:{max_disk_bytes}")
+    if expected_add_steps is not None and (
+        isinstance(expected_add_steps, bool) or not isinstance(expected_add_steps, int) or expected_add_steps < 1
+    ):
+        return _conv_reject(f"INVALID_EXPECTED_ADD_STEPS_POLICY:{expected_add_steps}")
+    if cnf_sha256_pin is not None and not _is_valid_sha256_pin(cnf_sha256_pin):
+        return _conv_reject("INVALID_CNF_SHA256_PIN_FORMAT")
+    if proof_sha256_pin is not None and not _is_valid_sha256_pin(proof_sha256_pin):
+        return _conv_reject("INVALID_PROOF_SHA256_PIN_FORMAT")
+
+    out_init_stat, out_err = _check_blrat_out_target(out_p)
+    if out_err is not None:
+        return _conv_reject(out_err)
+
+    parent_p = out_p.parent
     try:
-        lst = os.lstat(str(out_p))
-        if stat.S_ISLNK(lst.st_mode):
-            return {
-                "ok": False,
-                "verdict": "REJECTED",
-                "reason": "BLRAT_OUT_SYMLINK_FORBIDDEN",
-                "qed_accept_allowed": False,
-                "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
-                "exit_code": 2,
-            }
+        parent_lst = os.lstat(str(parent_p))
+        if stat.S_ISLNK(parent_lst.st_mode):
+            return _conv_reject("BLRAT_OUT_PARENT_SYMLINK_FORBIDDEN")
+        if not stat.S_ISDIR(parent_lst.st_mode):
+            return _conv_reject("BLRAT_OUT_PARENT_NOT_DIR")
+        parent_exists = True
     except FileNotFoundError:
-        pass
+        parent_exists = False
+    except OSError as exc:
+        return _conv_reject(f"BLRAT_OUT_PARENT_STAT_FAILED:{type(exc).__name__}")
+
+    stream_cap = max_disk_bytes if max_disk_bytes is not None else DEFAULT_MAX_STREAM_BYTES
 
     try:
         cnf_fd, _, cnf_disk_sha = _open_regular_fd_and_hash(cnf_p, label="CNF", max_disk_bytes=max_disk_bytes)
     except (OSError, ValueError) as exc:
-        return {
-            "ok": False,
-            "verdict": "REJECTED",
-            "reason": _sanitize_kural3(str(exc)),
-            "qed_accept_allowed": False,
-            "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
-            "exit_code": 2,
-        }
+        return _conv_reject(str(exc))
+
+    try:
+        cnf_stat = os.fstat(cnf_fd)
+    except OSError as exc:
+        os.close(cnf_fd)
+        return _conv_reject(f"CNF_FSTAT_FAILED:{type(exc).__name__}")
+
+    if cnf_sha256_pin is not None and cnf_disk_sha != cnf_sha256_pin:
+        os.close(cnf_fd)
+        return _conv_reject("CNF_SHA256_PIN_MISMATCH", cnf_sha256=cnf_disk_sha)
+    if out_init_stat is not None and os.path.samestat(out_init_stat, cnf_stat):
+        os.close(cnf_fd)
+        return _conv_reject("BLRAT_OUT_ALIASES_INPUT", cnf_sha256=cnf_disk_sha)
 
     _, cnf_comp = _strip_compression_suffix(cnf_p.name.lower())
     try:
-        with _PeekableDecompStream(cnf_fd, cnf_comp) as cnf_stream:
+        with _PeekableDecompStream(
+            cnf_fd, cnf_comp, max_decompressed_bytes=stream_cap, label="CNF"
+        ) as cnf_stream:
             cnf_meta = validate_cnf_stream(cnf_stream, None)
+    except _DecompressedSizeLimitError as exc:
+        return _conv_reject(str(exc), cnf_sha256=cnf_disk_sha)
     except (EOFError, gzip.BadGzipFile, lzma.LZMAError, OSError) as exc:
-        return {
-            "ok": False,
-            "verdict": "REJECTED",
-            "reason": f"CNF_DECOMPRESS_ERROR:{type(exc).__name__}",
-            "cnf_sha256": cnf_disk_sha,
-            "qed_accept_allowed": False,
-            "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
-            "exit_code": 2,
-        }
+        return _conv_reject(f"CNF_DECOMPRESS_ERROR:{type(exc).__name__}", cnf_sha256=cnf_disk_sha)
 
     if not cnf_meta.get("ok"):
-        return {
-            "ok": False,
-            "verdict": "REJECTED",
-            "reason": str(cnf_meta.get("reason") or "CNF_INVALID"),
-            "cnf_sha256": cnf_disk_sha,
-            "qed_accept_allowed": False,
-            "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
-            "exit_code": 2,
-        }
+        return _conv_reject(str(cnf_meta.get("reason") or "CNF_INVALID"), cnf_sha256=cnf_disk_sha)
 
     try:
         prf_fd, _, prf_disk_sha = _open_regular_fd_and_hash(prf_p, label="PROOF", max_disk_bytes=max_disk_bytes)
     except (OSError, ValueError) as exc:
-        return {
-            "ok": False,
-            "verdict": "REJECTED",
-            "reason": _sanitize_kural3(str(exc)),
-            "cnf_sha256": cnf_disk_sha,
-            "qed_accept_allowed": False,
-            "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
-            "exit_code": 2,
-        }
+        return _conv_reject(str(exc), cnf_sha256=cnf_disk_sha)
+
+    try:
+        prf_stat = os.fstat(prf_fd)
+    except OSError as exc:
+        os.close(prf_fd)
+        return _conv_reject(f"PROOF_FSTAT_FAILED:{type(exc).__name__}", cnf_sha256=cnf_disk_sha)
+
+    if proof_sha256_pin is not None and prf_disk_sha != proof_sha256_pin:
+        os.close(prf_fd)
+        return _conv_reject(
+            "PROOF_SHA256_PIN_MISMATCH",
+            cnf_sha256=cnf_disk_sha,
+            proof_sha256=prf_disk_sha,
+        )
+    if out_init_stat is not None and os.path.samestat(out_init_stat, prf_stat):
+        os.close(prf_fd)
+        return _conv_reject(
+            "BLRAT_OUT_ALIASES_INPUT",
+            cnf_sha256=cnf_disk_sha,
+            proof_sha256=prf_disk_sha,
+        )
 
     _, prf_comp = _strip_compression_suffix(prf_p.name.lower())
     _, out_comp = _strip_compression_suffix(out_p.name.lower())
     num_vars = int(cnf_meta["num_vars"])
     num_clauses = int(cnf_meta["num_clauses"])
 
-    out_p.parent.mkdir(parents=True, exist_ok=True)
-    tmp_out = out_p.with_name(f".{out_p.name}.tmp.{os.getpid()}")
+    if not parent_exists:
+        try:
+            parent_p.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            os.close(prf_fd)
+            return _conv_reject(
+                f"BLRAT_OUT_PARENT_CREATE_FAILED:{type(exc).__name__}",
+                cnf_sha256=cnf_disk_sha,
+                proof_sha256=prf_disk_sha,
+            )
+
     try:
-        with _PeekableDecompStream(prf_fd, prf_comp) as pin:
-            if out_comp == "xz":
-                with lzma.open(tmp_out, "wb", preset=3) as pout:
+        tmp_fd, tmp_out = _create_exclusive_temp_file(parent_p, out_p.name)
+    except OSError as exc:
+        os.close(prf_fd)
+        return _conv_reject(
+            f"BLRAT_TMP_CREATE_FAILED:{type(exc).__name__}",
+            cnf_sha256=cnf_disk_sha,
+            proof_sha256=prf_disk_sha,
+        )
+
+    committed = False
+    try:
+        try:
+            raw_out = os.fdopen(tmp_fd, "wb")
+        except Exception:
+            os.close(tmp_fd)
+            raise
+        with raw_out:
+            with _PeekableDecompStream(
+                prf_fd, prf_comp, max_decompressed_bytes=stream_cap, label="PROOF"
+            ) as pin:
+                if out_comp == "xz":
+                    with lzma.LZMAFile(raw_out, mode="wb", preset=3) as pout:
+                        conv_meta = ascii_to_blrat_stream(
+                            pin,
+                            pout,  # type: ignore[arg-type]
+                            num_vars,
+                            num_clauses,
+                            require_pure_rup=require_pure_rup,
+                            forbid_extension_vars=forbid_extension_vars,
+                            strict_deletions=strict_deletions,
+                        )
+                elif out_comp == "gz":
+                    with gzip.GzipFile(fileobj=raw_out, mode="wb", compresslevel=6) as pout:
+                        conv_meta = ascii_to_blrat_stream(
+                            pin,
+                            pout,  # type: ignore[arg-type]
+                            num_vars,
+                            num_clauses,
+                            require_pure_rup=require_pure_rup,
+                            forbid_extension_vars=forbid_extension_vars,
+                            strict_deletions=strict_deletions,
+                        )
+                else:
                     conv_meta = ascii_to_blrat_stream(
                         pin,
-                        pout,  # type: ignore[arg-type]
+                        raw_out,
                         num_vars,
                         num_clauses,
                         require_pure_rup=require_pure_rup,
                         forbid_extension_vars=forbid_extension_vars,
                         strict_deletions=strict_deletions,
                     )
-            elif out_comp == "gz":
-                with gzip.open(tmp_out, "wb", compresslevel=6) as pout:
-                    conv_meta = ascii_to_blrat_stream(
-                        pin,
-                        pout,  # type: ignore[arg-type]
-                        num_vars,
-                        num_clauses,
-                        require_pure_rup=require_pure_rup,
-                        forbid_extension_vars=forbid_extension_vars,
-                        strict_deletions=strict_deletions,
-                    )
-            else:
-                with tmp_out.open("wb") as pout:
-                    conv_meta = ascii_to_blrat_stream(
-                        pin,
-                        pout,
-                        num_vars,
-                        num_clauses,
-                        require_pure_rup=require_pure_rup,
-                        forbid_extension_vars=forbid_extension_vars,
-                        strict_deletions=strict_deletions,
-                    )
+            raw_out.flush()
+            os.fsync(raw_out.fileno())
+    except _DecompressedSizeLimitError as exc:
+        tmp_out.unlink(missing_ok=True)
+        return _conv_reject(str(exc), cnf_sha256=cnf_disk_sha, proof_sha256=prf_disk_sha)
     except (EOFError, gzip.BadGzipFile, lzma.LZMAError, OSError) as exc:
         tmp_out.unlink(missing_ok=True)
-        return {
-            "ok": False,
-            "verdict": "REJECTED",
-            "reason": f"PROOF_DECOMPRESS_ERROR:{type(exc).__name__}",
-            "cnf_sha256": cnf_disk_sha,
-            "proof_sha256": prf_disk_sha,
-            "qed_accept_allowed": False,
-            "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
-            "exit_code": 2,
-        }
+        return _conv_reject(
+            f"PROOF_DECOMPRESS_ERROR:{type(exc).__name__}",
+            cnf_sha256=cnf_disk_sha,
+            proof_sha256=prf_disk_sha,
+        )
 
     if not conv_meta.get("ok"):
         tmp_out.unlink(missing_ok=True)
-        return {
-            "ok": False,
-            "verdict": "REJECTED",
-            "reason": str(conv_meta.get("reason") or "BLRAT_CONVERT_FAILED"),
-            "cnf_sha256": cnf_disk_sha,
-            "proof_sha256": prf_disk_sha,
-            "qed_accept_allowed": False,
-            "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
-            "exit_code": 2,
-        }
+        return _conv_reject(
+            str(conv_meta.get("reason") or "BLRAT_CONVERT_FAILED"),
+            cnf_sha256=cnf_disk_sha,
+            proof_sha256=prf_disk_sha,
+        )
 
-    os.replace(tmp_out, out_p)
+    if expected_add_steps is not None and int(conv_meta["add_steps"]) != expected_add_steps:
+        tmp_out.unlink(missing_ok=True)
+        return _conv_reject(
+            f"LRAT_ADD_STEPS_MISMATCH:expected={expected_add_steps},got={conv_meta['add_steps']}",
+            cnf_sha256=cnf_disk_sha,
+            proof_sha256=prf_disk_sha,
+            add_steps=int(conv_meta["add_steps"]),
+        )
+
+    _, recheck_err = _check_blrat_out_target(out_p, cnf_stat=cnf_stat, prf_stat=prf_stat)
+    if recheck_err is not None:
+        tmp_out.unlink(missing_ok=True)
+        return _conv_reject(recheck_err, cnf_sha256=cnf_disk_sha, proof_sha256=prf_disk_sha)
+
+    try:
+        os.replace(tmp_out, out_p)
+        committed = True
+    except OSError as exc:
+        tmp_out.unlink(missing_ok=True)
+        return _conv_reject(
+            f"BLRAT_OUT_COMMIT_FAILED:{type(exc).__name__}",
+            cnf_sha256=cnf_disk_sha,
+            proof_sha256=prf_disk_sha,
+        )
+    finally:
+        if not committed:
+            tmp_out.unlink(missing_ok=True)
+
     return {
         "ok": True,
         "verdict": "CONVERTED",
@@ -2091,7 +2485,6 @@ def convert_ascii_to_blrat_file(
         "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
         "exit_code": 0,
     }
-
 
 def verify_lrat_stream_files(
     cnf_path: Union[Path, str],
@@ -2220,11 +2613,18 @@ def verify_lrat_stream_files(
         os.chmod(tmp_dir, 0o700)
         verified_cnf_p = tmp_dir / "verified.cnf"
 
-        # 2. Stream-validate CNF (closing T11, T12, BOM, non-ASCII, and CNF swap TOCTOU)
+        stream_cap = max_disk_bytes if max_disk_bytes is not None else DEFAULT_MAX_STREAM_BYTES
+
+        # 2. Stream-validate CNF (closing T11, T12, BOM, non-ASCII, bomb cap, and CNF swap TOCTOU)
         try:
-            with _PeekableDecompStream(cnf_fd, cnf_comp) as cnf_stream:
+            with _PeekableDecompStream(
+                cnf_fd, cnf_comp, max_decompressed_bytes=stream_cap, label="CNF"
+            ) as cnf_stream:
                 with verified_cnf_p.open("wb") as cnf_out:
                     cnf_meta = validate_cnf_stream(cnf_stream, cnf_out)
+        except _DecompressedSizeLimitError as exc:
+            os.close(prf_fd)
+            return _reject(str(exc), c_sha=cnf_disk_sha, p_sha=prf_disk_sha)
         except (EOFError, gzip.BadGzipFile, lzma.LZMAError, OSError) as exc:
             os.close(prf_fd)
             return _reject(f"CNF_DECOMPRESS_ERROR:{type(exc).__name__}", c_sha=cnf_disk_sha, p_sha=prf_disk_sha)
@@ -2244,7 +2644,9 @@ def verify_lrat_stream_files(
 
         # 3. Open proof decompressor stream & classify format with format-confusion defense
         try:
-            prf_stream = _PeekableDecompStream(prf_fd, prf_comp)
+            prf_stream = _PeekableDecompStream(
+                prf_fd, prf_comp, max_decompressed_bytes=stream_cap, label="PROOF"
+            )
         except (EOFError, gzip.BadGzipFile, lzma.LZMAError, OSError) as exc:
             return _reject(
                 f"PROOF_DECOMPRESS_ERROR:{type(exc).__name__}",
@@ -2255,9 +2657,19 @@ def verify_lrat_stream_files(
                 nc=num_clauses,
             )
 
-        with prf_stream:
+        defer_prf_close = False
+        try:
             try:
                 head_peek = prf_stream.peek(max(python_max_bytes + 1, 4096))
+            except _DecompressedSizeLimitError as exc:
+                return _reject(
+                    str(exc),
+                    c_sha=cnf_disk_sha,
+                    p_sha=prf_disk_sha,
+                    cc_sha=cnf_content_sha,
+                    nv=num_vars,
+                    nc=num_clauses,
+                )
             except (EOFError, gzip.BadGzipFile, lzma.LZMAError, OSError) as exc:
                 return _reject(
                     f"PROOF_DECOMPRESS_ERROR:{type(exc).__name__}",
@@ -2394,6 +2806,17 @@ def verify_lrat_stream_files(
                                 nc=num_clauses,
                             )
                         chunks.append(c)
+                except _DecompressedSizeLimitError as exc:
+                    return _reject(
+                        str(exc),
+                        selected="python",
+                        fmt=fmt_label,
+                        c_sha=cnf_disk_sha,
+                        p_sha=prf_disk_sha,
+                        cc_sha=cnf_content_sha,
+                        nv=num_vars,
+                        nc=num_clauses,
+                    )
                 except (EOFError, gzip.BadGzipFile, lzma.LZMAError, OSError) as exc:
                     return _reject(
                         f"PROOF_DECOMPRESS_ERROR:{type(exc).__name__}",
@@ -2588,16 +3011,21 @@ def verify_lrat_stream_files(
 
             env = dict(os.environ)
             env["CML_HEAP_SIZE"] = str(max(256, int(cml_heap_mib)))
+            cake_out_overflow = False
+            cake_err_overflow = False
 
             if selected == "cake_lsr":
-                # True O(1)-RAM streaming pipe: decompressor -> pregate/BLRAT encoder -> cake_lsr -- <verified_cnf>
+                # True O(1)-RAM streaming pipe: decompressor -> pregate/BLRAT encoder -> cake_lsr [--CML_HEAP_SIZE=N] -- <verified_cnf>
+                lsr_cmd = _build_cml_cmd(target_bin, ["--", str(verified_cnf_p)], cml_heap_mib)
+                deadline = time.monotonic() + max(0.05, float(timeout_s))
                 try:
                     cake_p = subprocess.Popen(
-                        [target_bin, "--", str(verified_cnf_p)],
+                        lsr_cmd,
                         stdin=subprocess.PIPE,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
                         env=env,
+                        start_new_session=True,
                     )
                 except OSError as exc:
                     return _reject(
@@ -2613,6 +3041,7 @@ def verify_lrat_stream_files(
                     )
 
                 holder: Dict[str, Any] = {}
+                pump_stop = threading.Event()
 
                 def _pump_to_cake_lsr() -> None:
                     sink = cake_p.stdin
@@ -2626,6 +3055,7 @@ def verify_lrat_stream_files(
                                 require_pure_rup=require_pure_rup,
                                 forbid_extension_vars=forbid_extension_vars,
                                 strict_deletions=strict_deletions,
+                                stop_event=pump_stop,
                             )
                         else:
                             holder["meta"] = ascii_to_blrat_stream(
@@ -2636,9 +3066,14 @@ def verify_lrat_stream_files(
                                 require_pure_rup=require_pure_rup,
                                 forbid_extension_vars=forbid_extension_vars,
                                 strict_deletions=strict_deletions,
+                                stop_event=pump_stop,
                             )
+                    except _DecompressedSizeLimitError as exc:
+                        holder["meta"] = {"ok": False, "reason": str(exc)}
                     except (EOFError, gzip.BadGzipFile, lzma.LZMAError, OSError) as exc:
                         holder["meta"] = {"ok": False, "reason": f"PROOF_DECOMPRESS_ERROR:{type(exc).__name__}"}
+                    except ValueError as exc:
+                        holder["meta"] = {"ok": False, "reason": f"PROOF_STREAM_ABORTED:{type(exc).__name__}"}
                     finally:
                         if sink is not None:
                             try:
@@ -2646,36 +3081,64 @@ def verify_lrat_stream_files(
                             except Exception:
                                 pass
 
-                io_box: Dict[str, bytes] = {"out": b"", "err": b""}
-
-                def _drain_stdout() -> None:
-                    if cake_p.stdout is not None:
-                        try:
-                            io_box["out"] = cake_p.stdout.read()
-                        finally:
-                            cake_p.stdout.close()
-
-                def _drain_stderr() -> None:
-                    if cake_p.stderr is not None:
-                        try:
-                            io_box["err"] = cake_p.stderr.read()
-                        finally:
-                            cake_p.stderr.close()
-
-                out_th = threading.Thread(target=_drain_stdout, daemon=True)
-                err_th = threading.Thread(target=_drain_stderr, daemon=True)
+                out_box: Dict[str, Any] = {"bytes": 0, "overflow": False, "text": ""}
+                err_box: Dict[str, Any] = {"bytes": 0, "overflow": False, "text": ""}
+                out_th = threading.Thread(
+                    target=_drain_bounded_stream,
+                    args=(cake_p.stdout, MAX_BACKEND_STDIO_BYTES, out_box),
+                    daemon=True,
+                )
+                err_th = threading.Thread(
+                    target=_drain_bounded_stream,
+                    args=(cake_p.stderr, MAX_BACKEND_STDIO_BYTES, err_box),
+                    daemon=True,
+                )
                 pump_th = threading.Thread(target=_pump_to_cake_lsr, daemon=True)
                 out_th.start()
                 err_th.start()
                 pump_th.start()
+
+                timed_out = False
+                cake_rc = -1
                 try:
-                    cake_rc = cake_p.wait(timeout=timeout_s)
-                except subprocess.TimeoutExpired:
-                    cake_p.kill()
-                    cake_p.wait()
-                    pump_th.join(timeout=2.0)
-                    out_th.join(timeout=2.0)
-                    err_th.join(timeout=2.0)
+                    rem_wait = max(0.01, deadline - time.monotonic())
+                    try:
+                        cake_rc = cake_p.wait(timeout=rem_wait)
+                    except subprocess.TimeoutExpired:
+                        timed_out = True
+                        pump_stop.set()
+                        _kill_process_group(cake_p)
+                    else:
+                        pump_stop.set()
+                        rem_pump = max(0.01, deadline - time.monotonic())
+                        pump_th.join(timeout=rem_pump)
+                        if pump_th.is_alive():
+                            timed_out = True
+                            _kill_process_group(cake_p)
+                        else:
+                            grace = min(0.05, max(0.01, deadline - time.monotonic()))
+                            out_th.join(timeout=grace)
+                            err_th.join(timeout=max(0.0, grace / 2.0))
+                            if out_th.is_alive() or err_th.is_alive():
+                                rem_out = deadline - time.monotonic()
+                                if rem_out > 0:
+                                    out_th.join(timeout=rem_out)
+                                rem_err = deadline - time.monotonic()
+                                if rem_err > 0:
+                                    err_th.join(timeout=rem_err)
+                                if out_th.is_alive() or err_th.is_alive():
+                                    timed_out = True
+                                _kill_process_group(cake_p)
+                finally:
+                    pump_stop.set()
+                    _kill_process_group(cake_p)
+                    pump_th.join(timeout=10.0)
+                    out_th.join(timeout=5.0)
+                    err_th.join(timeout=5.0)
+                    if pump_th.is_alive():
+                        defer_prf_close = True
+
+                if timed_out:
                     return _reject(
                         "BACKEND_TIMEOUT",
                         selected="cake_lsr",
@@ -2687,14 +3150,12 @@ def verify_lrat_stream_files(
                         nc=num_clauses,
                         b_sha=actual_cake_sha,
                     )
-                pump_th.join()
-                out_th.join()
-                err_th.join()
-                out_b = io_box["out"]
-                err_b = io_box["err"]
+
                 pre_meta = holder.get("meta", {"ok": False, "reason": "PREGATE_STREAM_ERROR"})
-                cake_out = out_b.decode("utf-8", errors="replace").strip()
-                cake_err = err_b.decode("utf-8", errors="replace").strip()
+                cake_out = str(out_box.get("text", ""))
+                cake_err = str(err_box.get("text", ""))
+                cake_out_overflow = bool(out_box.get("overflow", False))
+                cake_err_overflow = bool(err_box.get("overflow", False))
             else:
                 # cake_lpr file-based path: run streaming pregate into verified_proof.blrat inside 0o700 tmp_dir
                 verified_prf_p = tmp_dir / "verified.blrat"
@@ -2720,6 +3181,18 @@ def verify_lrat_stream_files(
                                 forbid_extension_vars=forbid_extension_vars,
                                 strict_deletions=strict_deletions,
                             )
+                except _DecompressedSizeLimitError as exc:
+                    return _reject(
+                        str(exc),
+                        selected="cake_lpr",
+                        fmt=fmt_label,
+                        c_sha=cnf_disk_sha,
+                        p_sha=prf_disk_sha,
+                        cc_sha=cnf_content_sha,
+                        nv=num_vars,
+                        nc=num_clauses,
+                        b_sha=actual_cake_sha,
+                    )
                 except (EOFError, gzip.BadGzipFile, lzma.LZMAError, OSError) as exc:
                     return _reject(
                         f"PROOF_DECOMPRESS_ERROR:{type(exc).__name__}",
@@ -2750,16 +3223,24 @@ def verify_lrat_stream_files(
                         b_sha=actual_cake_sha,
                     )
 
+                lpr_cmd = _build_cml_cmd(
+                    target_bin, [str(verified_cnf_p), str(verified_prf_p)], cml_heap_mib
+                )
                 try:
-                    proc = subprocess.run(
-                        [target_bin, str(verified_cnf_p), str(verified_prf_p)],
-                        capture_output=True,
-                        text=True,
-                        timeout=timeout_s,
-                        env=env,
-                        check=False,
+                    lpr_run = _run_bounded_file_backend(lpr_cmd, timeout_s=timeout_s, env=env)
+                except OSError as exc:
+                    return _reject(
+                        f"BACKEND_SPAWN_FAILED:{type(exc).__name__}",
+                        selected="cake_lpr",
+                        fmt=fmt_label,
+                        c_sha=cnf_disk_sha,
+                        p_sha=prf_disk_sha,
+                        cc_sha=cnf_content_sha,
+                        nv=num_vars,
+                        nc=num_clauses,
+                        b_sha=actual_cake_sha,
                     )
-                except subprocess.TimeoutExpired:
+                if lpr_run["timed_out"]:
                     return _reject(
                         "BACKEND_TIMEOUT",
                         selected="cake_lpr",
@@ -2771,19 +3252,24 @@ def verify_lrat_stream_files(
                         nc=num_clauses,
                         b_sha=actual_cake_sha,
                     )
-                cake_rc = proc.returncode
-                cake_out = (proc.stdout or "").strip()
-                cake_err = (proc.stderr or "").strip()
+                cake_rc = int(lpr_run["rc"] if lpr_run["rc"] is not None else -1)
+                cake_out = str(lpr_run["out"])
+                cake_err = str(lpr_run["err"])
+                cake_out_overflow = bool(lpr_run["out_overflow"])
+                cake_err_overflow = bool(lpr_run["err_overflow"])
 
             adds = int(pre_meta.get("add_steps", 0))
             dels = int(pre_meta.get("delete_steps", 0))
             rats = int(pre_meta.get("rat_steps", 0))
             ext_used = bool(pre_meta.get("extension_vars_used", False))
             prf_content_sha = str(pre_meta.get("ascii_sha256") or pre_meta.get("blrat_sha256") or "")
+            pre_reason = str(pre_meta.get("reason") or "LRAT_NO_EMPTY_CLAUSE_DERIVED")
+            early_pipe_abort = pre_reason in ("BACKEND_PIPE_CLOSED_EARLY", "BACKEND_STREAM_ABORTED")
 
-            if not pre_meta.get("ok") or not pre_meta.get("derived_empty_clause"):
+            # Genuine framing/policy/decompression errors from pregate take first priority.
+            if (not pre_meta.get("ok") or not pre_meta.get("derived_empty_clause")) and not early_pipe_abort:
                 return _reject(
-                    str(pre_meta.get("reason") or "LRAT_NO_EMPTY_CLAUSE_DERIVED"),
+                    pre_reason,
                     selected=selected,
                     fmt=fmt_label,
                     c_sha=cnf_disk_sha,
@@ -2800,9 +3286,9 @@ def verify_lrat_stream_files(
                     raw_rc=cake_rc,
                 )
 
-            if expected_add_steps is not None and adds != expected_add_steps:
+            if cake_out_overflow:
                 return _reject(
-                    f"LRAT_ADD_STEPS_MISMATCH:expected={expected_add_steps},got={adds}",
+                    "BACKEND_STDOUT_OVERFLOW",
                     selected=selected,
                     fmt=fmt_label,
                     c_sha=cnf_disk_sha,
@@ -2837,9 +3323,9 @@ def verify_lrat_stream_files(
                     b_sha=actual_cake_sha,
                     raw_rc=cake_rc,
                 )
-            if cake_err != "":
+            if cake_err != "" or cake_err_overflow:
                 return _reject(
-                    f"BACKEND_STDERR_NONEMPTY:{cake_err[:80]}",
+                    f"BACKEND_STDERR_NONEMPTY:{(cake_err or 'STDERR_OVERFLOW')[:80]}",
                     selected=selected,
                     fmt=fmt_label,
                     c_sha=cnf_disk_sha,
@@ -2858,6 +3344,45 @@ def verify_lrat_stream_files(
             if cake_out != VERIFIED_CAKEML_TOKEN:
                 return _reject(
                     f"BACKEND_MISSING_VERIFIED_TOKEN:{cake_out[:80] or 'EMPTY_STDOUT'}",
+                    selected=selected,
+                    fmt=fmt_label,
+                    c_sha=cnf_disk_sha,
+                    p_sha=prf_disk_sha,
+                    cc_sha=cnf_content_sha,
+                    pc_sha=prf_content_sha,
+                    nv=num_vars,
+                    nc=num_clauses,
+                    adds=adds,
+                    dels=dels,
+                    rats=rats,
+                    ext_used=ext_used,
+                    b_sha=actual_cake_sha,
+                    raw_rc=cake_rc,
+                )
+
+            # Block spoofed/broken early rc=0 + 's VERIFIED UNSAT' that exited before reading stdin to EOF.
+            if early_pipe_abort or not pre_meta.get("ok") or not pre_meta.get("derived_empty_clause"):
+                return _reject(
+                    pre_reason,
+                    selected=selected,
+                    fmt=fmt_label,
+                    c_sha=cnf_disk_sha,
+                    p_sha=prf_disk_sha,
+                    cc_sha=cnf_content_sha,
+                    pc_sha=prf_content_sha,
+                    nv=num_vars,
+                    nc=num_clauses,
+                    adds=adds,
+                    dels=dels,
+                    rats=rats,
+                    ext_used=ext_used,
+                    b_sha=actual_cake_sha,
+                    raw_rc=cake_rc,
+                )
+
+            if expected_add_steps is not None and adds != expected_add_steps:
+                return _reject(
+                    f"LRAT_ADD_STEPS_MISMATCH:expected={expected_add_steps},got={adds}",
                     selected=selected,
                     fmt=fmt_label,
                     c_sha=cnf_disk_sha,
@@ -2903,3 +3428,6 @@ def verify_lrat_stream_files(
                 raw_backend_rc=cake_rc,
                 elapsed_ms=(time.perf_counter() - t0) * 1000.0,
             )
+        finally:
+            if not defer_prf_close:
+                prf_stream.close()

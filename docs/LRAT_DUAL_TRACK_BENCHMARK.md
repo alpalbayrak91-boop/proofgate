@@ -66,3 +66,10 @@ python3 -B -O -W error -m unittest tests.test_lrat_dual_track_contract tests.tes
 # Strict live HOL4/CakeML contract (requires cake_lpr and cake_lsr on PATH; 0 skipped)
 PROOFGATE_REQUIRE_LIVE_CAKE=1 python3 -B -O -W error -m unittest tests.test_lrat_dual_track_contract -v
 ```
+
+## Blind-Spot Hardening (B1..B4)
+
+- **B1 (`cake_lsr` / `cake_lpr` Process Group & Early-Pipe Abort)**: Backends execute inside a dedicated session/process group (`start_new_session=True` + `os.killpg` cleanup), forward `--CML_HEAP_SIZE=<MiB>` when supported by `basis_ffi.c` or non-default, cap stdout/stderr buffering at 64 KiB (`BACKEND_STDOUT_OVERFLOW`), abort streaming immediately on `BrokenPipeError`/timeout without `prf_stream.close()` thread races, and reject spoofed early `rc=0` exits that close `stdin` before EOF (`BACKEND_PIPE_CLOSED_EARLY`).
+- **B2 (`--convert-blrat-out` Pre-Commit Pin & Target Preservation)**: `--cnf-sha256`, `--proof-sha256`, and `--expected-add-steps` are verified prior to `os.replace` over unpredictable `O_EXCL | O_NOFOLLOW` temporary files, preserving any pre-existing target file byte-for-byte on failure and rejecting directory, symlink, or input-aliasing output paths.
+- **B3 (Strict Single-Member `.gz`/`.xz` & Decompressed Byte Budget)**: Incremental `zlib.decompressobj` and `lzma.LZMADecompressor` enforce canonical single-member compressed streams (rejecting trailing garbage, trailing NUL padding, and multi-member concatenation) while enforcing `--max-bytes` on decompressed stream output.
+- **B4 (SARIF v2.1.0 Artifact & Driver Provenance)**: `to_lrat_sarif_210` classifies `failure_target` (`cnf`, `proof`, `backend`), binds primary `locations[0]` and per-artifact `hashes` without cross-attributing CNF failures to `proof_uri`, and emits backend-accurate `tool.driver.name`.
