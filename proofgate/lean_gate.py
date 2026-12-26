@@ -230,7 +230,107 @@ _FORBIDDEN_CLI_D_PREFIXES: Tuple[str, ...] = (
     "debug.skipKernelTC",
     "debug.proofAsSorry",
     "debug.byAsSorry",
+    "terminalTacticsAsSorry",
 )
+_FORBIDDEN_NON_KERNEL_CLI_FLAGS: frozenset[str] = frozenset({
+    "--",
+    "-h",
+    "--help",
+    "--features",
+    "-v",
+    "--version",
+    "-V",
+    "--short-version",
+    "-g",
+    "--githash",
+    "--deps",
+    "--src-deps",
+    "--print-prefix",
+    "--print-libdir",
+    "--stdin",
+    "--run",
+    "--server",
+    "--worker",
+    "--plugin",
+    "--load-dynlib",
+    "--setup",
+    "--incr-load",
+})
+_FORBIDDEN_NON_KERNEL_CLI_PREFIXES: Tuple[str, ...] = (
+    "--plugin=",
+    "--load-dynlib=",
+    "--setup=",
+    "--incr-load=",
+    "--run=",
+)
+_ALLOWED_NOARG_CLI_FLAGS: frozenset[str] = frozenset({
+    "-q",
+    "--quiet",
+    "--json",
+    "--profile",
+    "--stats",
+})
+_ALLOWED_VALUE_CLI_FLAGS: frozenset[str] = frozenset({
+    "-R",
+    "--root",
+    "-M",
+    "--memory",
+    "-T",
+    "--timeout",
+    "-j",
+    "--threads",
+    "-s",
+    "--tstack",
+    "-o",
+    "--o",
+    "-i",
+    "--i",
+    "-c",
+    "--c",
+    "-b",
+    "--bc",
+    "-E",
+    "--error",
+    "--incr-save",
+    "--incr-header-save",
+})
+_ALLOWED_EQ_CLI_PREFIXES: Tuple[str, ...] = (
+    "--root=",
+    "--memory=",
+    "--timeout=",
+    "--threads=",
+    "--tstack=",
+    "--o=",
+    "--i=",
+    "--c=",
+    "--bc=",
+    "--error=",
+    "--incr-save=",
+    "--incr-header-save=",
+)
+_ALLOWED_GLUED_SHORT_CLI_PREFIXES: Tuple[str, ...] = (
+    "-R",
+    "-M",
+    "-T",
+    "-j",
+    "-s",
+    "-o",
+    "-i",
+    "-c",
+    "-b",
+    "-E",
+)
+
+
+def _normalize_cli_d_kv(raw_kv: str) -> Tuple[str, str]:
+    k_part, v_part = raw_kv.split("=", 1)
+    norm_k = k_part.replace(chr(171), "").replace(chr(187), "").replace(" ", "").strip()
+    if norm_k.lower().startswith("weak."):
+        norm_k = norm_k[5:]
+    norm_v = v_part.strip()
+    while len(norm_v) >= 2 and norm_v[0] == "(" and norm_v[-1] == ")":
+        norm_v = norm_v[1:-1].strip()
+    return norm_k, norm_v
 
 
 def audit_lean_cli_flags(lean_cli_flags: Sequence[str]) -> List[Dict[str, str]]:
@@ -239,26 +339,92 @@ def audit_lean_cli_flags(lean_cli_flags: Sequence[str]) -> List[Dict[str, str]]:
     flags = [str(f).strip() for f in (lean_cli_flags or ())]
     trust_values: List[str] = []
     d_map: Dict[str, str] = {}
+    d_map_lower: Dict[str, Tuple[str, str]] = {}
     idx = 0
     while idx < len(flags):
         tok = flags[idx]
-        if tok.startswith("--trust="):
+        if not tok:
+            issues.append({
+                "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+                "flag": "<empty>",
+                "message": "Empty CLI flag token is forbidden in hardened Lean CLI flags.",
+            })
+            idx += 1
+            continue
+        if tok in _FORBIDDEN_NON_KERNEL_CLI_FLAGS or tok.startswith(_FORBIDDEN_NON_KERNEL_CLI_PREFIXES):
+            issues.append({
+                "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+                "flag": tok,
+                "message": f"Forbidden non-kernel, early-exit, stdin, or plugin Lean CLI flag {tok!r}.",
+            })
+            idx += 1
+            continue
+        if tok.startswith("--trust=") or tok.startswith("-t="):
             trust_values.append(tok.split("=", 1)[1].strip())
-        elif tok in ("--trust", "-t"):
+            idx += 1
+            continue
+        if tok in ("--trust", "-t"):
             if idx + 1 < len(flags):
                 trust_values.append(flags[idx + 1].strip())
-                idx += 1
+                idx += 2
             else:
                 trust_values.append("<missing>")
-        elif tok.startswith("-t") and len(tok) > 2 and tok[2:].isdigit():
-            trust_values.append(tok[2:])
-        elif tok.startswith("-D") and "=" in tok:
+                idx += 1
+            continue
+        if tok.startswith("-t") and not tok.startswith("--") and len(tok) > 2:
+            trust_values.append(tok[2:].strip())
+            idx += 1
+            continue
+        if tok == "-D":
+            if idx + 1 < len(flags) and "=" in flags[idx + 1]:
+                norm_k, norm_v = _normalize_cli_d_kv(flags[idx + 1])
+                d_map[norm_k] = norm_v
+                d_map_lower[norm_k.lower()] = (norm_k, norm_v)
+                idx += 2
+            else:
+                issues.append({
+                    "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+                    "flag": "-D",
+                    "message": "Malformed or dangling '-D' Lean CLI flag without key=value assignment.",
+                })
+                idx += 1
+            continue
+        if tok.startswith("-D") and len(tok) > 2:
             raw_kv = tok[2:]
-            k_part, v_part = raw_kv.split("=", 1)
-            norm_k = k_part.strip()
-            if norm_k.startswith("weak."):
-                norm_k = norm_k[5:]
-            d_map[norm_k] = v_part.strip()
+            if "=" not in raw_kv:
+                issues.append({
+                    "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+                    "flag": tok,
+                    "message": f"Malformed '-D' Lean CLI flag {tok!r} missing '=' assignment.",
+                })
+            else:
+                norm_k, norm_v = _normalize_cli_d_kv(raw_kv)
+                d_map[norm_k] = norm_v
+                d_map_lower[norm_k.lower()] = (norm_k, norm_v)
+            idx += 1
+            continue
+        if tok in _ALLOWED_NOARG_CLI_FLAGS or tok.startswith(_ALLOWED_EQ_CLI_PREFIXES):
+            idx += 1
+            continue
+        if tok in _ALLOWED_VALUE_CLI_FLAGS:
+            if idx + 1 >= len(flags) or not flags[idx + 1]:
+                issues.append({
+                    "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+                    "flag": tok,
+                    "message": f"Dangling Lean CLI option {tok!r} missing argument value.",
+                })
+                idx += 1
+            else:
+                idx += 2
+            continue
+        if not tok.startswith("--") and len(tok) > 2 and tok[:2] in _ALLOWED_GLUED_SHORT_CLI_PREFIXES:
+            idx += 1
+            continue
+        issues.append({
+            "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+            "flag": tok,
+            "message": f"Unrecognized or positional CLI token {tok!r} is forbidden in hardened Lean CLI flags.",
+        })
         idx += 1
 
     if not trust_values:
@@ -273,6 +439,13 @@ def audit_lean_cli_flags(lean_cli_flags: Sequence[str]) -> List[Dict[str, str]]:
             "flag": f"--trust={trust_values[-1]}",
             "message": f"Hardened Lean CLI trust level must remain '--trust=0' (saw {trust_values!r}).",
         })
+
+    canonical_by_lower = {rk.lower(): rk for rk, _ in _REQUIRED_HARDENED_D_FLAGS}
+    canonical_by_lower["maxheartbeats"] = "maxHeartbeats"
+    for low_k, (orig_k, orig_v) in d_map_lower.items():
+        canon_k = canonical_by_lower.get(low_k)
+        if canon_k is not None and orig_k != canon_k:
+            d_map[canon_k] = orig_v
 
     for req_key, req_val in _REQUIRED_HARDENED_D_FLAGS:
         eff_val = d_map.get(req_key)
@@ -297,14 +470,29 @@ def audit_lean_cli_flags(lean_cli_flags: Sequence[str]) -> List[Dict[str, str]]:
             ),
         })
 
-    for d_key, d_val in sorted(d_map.items()):
-        if any(d_key == p or d_key.startswith(p + ".") for p in _FORBIDDEN_CLI_D_PREFIXES):
+    shb_entry = d_map_lower.get("synthinstance.maxheartbeats")
+    if shb_entry is not None and shb_entry[1] == "0":
+        issues.append({
+            "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+            "flag": f"-D{shb_entry[0]}=0",
+            "message": f"Unbounded typeclass heartbeat CLI flag '-D{shb_entry[0]}=0' detected.",
+        })
+
+    forbidden_low = tuple(p.lower() for p in _FORBIDDEN_CLI_D_PREFIXES)
+    for low_k, (d_key, d_val) in sorted(d_map_lower.items()):
+        if any(low_k == p or low_k.startswith(p + ".") for p in forbidden_low):
             if d_val.lower() != "false":
                 issues.append({
                     "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
                     "flag": f"-D{d_key}={d_val}",
                     "message": f"Forbidden kernel-bypass CLI flag '-D{d_key}={d_val}' detected.",
                 })
+        if (low_k == "linter.all" or low_k.startswith("linter.")) and d_val.lower() == "false":
+            issues.append({
+                "code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+                "flag": f"-D{d_key}={d_val}",
+                "message": f"Weakened linter CLI flag '-D{d_key}={d_val}' detected.",
+            })
 
     return issues
 
@@ -1783,79 +1971,408 @@ def _g30_extract_polarity_safe_guards(hyps: Sequence[str], types: Mapping[str, s
 _G30_RAT_TYPES = frozenset({"\u211a", "Rat", "_root_.Rat"})
 
 
-def _g30_is_rat_den_access(clean: str, tok: str, tok_end: int, pos: int, types: Mapping[str, str], is_shadowed_fn: Any) -> bool:
-    """Return True when `/ tok.den` divides by `Rat.den`, which is structurally positive (`Rat.den_pos`)."""
-    if is_shadowed_fn(tok, pos):
-        return False
-    if not re.match(r"\.den\b", clean[tok_end:]):
-        return False
-    if types.get(tok, "").strip() in _G30_RAT_TYPES:
-        return True
-    pat = re.compile(
-        rf"(?:\bforall\b|\u2200|\bfun\b|\u03bb|[({{])\s*[^\n:=,]*\b{re.escape(tok)}\b\s*:\s*(?:\u211a|Rat|_root_\.Rat)\b"
-    )
-    return bool(pat.search(clean[:pos]))
+def _g30_prop_scope_end(s: str, start_idx: int) -> int:
+    """Return end offset of a proposition/quantifier scope (stops at enclosing delimiter or unmatched depth-0 `:=`)."""
+    depth = 0
+    pending_let_assigns = 0
+    j, n = start_idx, len(s)
+    while j < n:
+        ch = s[j]
+        if ch in "([{\u27e8":
+            depth += 1
+            j += 1
+            continue
+        if ch in ")]}\u27e9":
+            if depth == 0:
+                return j
+            depth -= 1
+            j += 1
+            continue
+        if depth == 0:
+            if (j == 0 or not (s[j - 1].isalnum() or s[j - 1] in "_'")) and re.match(r"(?:let|have)\b", s[j:]):
+                pending_let_assigns += 1
+            elif s.startswith(":=", j):
+                if pending_let_assigns > 0:
+                    pending_let_assigns -= 1
+                    j += 2
+                    continue
+                return j
+            elif (j == 0 or not (s[j - 1].isalnum() or s[j - 1] in "_'")) and re.match(r"where\b", s[j:]):
+                return j
+        j += 1
+    return n
 
 
-def _g30_has_local_nonzero_guard(clean: str, tok: str, pos: int) -> bool:
-    """Return True when `tok` has an explicit, unnegated local positivity/nonzero guard in scope before `pos`."""
-    esc = re.escape(tok)
-    prefix = clean[:pos]
-    scope_start = 0
-    for pat in (
-        rf"(?:\bforall\b|\u2200)\s+[^,\n]*\b{esc}\b[^,\n]*,",
-        rf"(?:\bfun\b|\u03bb)\s+[^=\n]*\b{esc}\b[^=\n]*=>",
-        rf"\blet\s+{esc}\b[^:=\n]*:=",
+def _g30_layout_anchor_col(s: str, kw_pos: int) -> int:
+    line_start = s.rfind("\n", 0, kw_pos) + 1
+    lead = s[line_start:kw_pos]
+    if re.fullmatch(r"[ \t]*(?:\u00b7|\|)?[ \t]*", lead):
+        return kw_pos - line_start
+    stripped = s[line_start:]
+    return len(stripped) - len(stripped.lstrip(" \t"))
+
+
+def _g30_tactic_block_end(s: str, kw_pos: int, scan_start: int) -> int:
+    """Return end offset of a tactic/term binding started at `kw_pos` (bounded by enclosing delimiter and layout dedent)."""
+    delim_end = _g30_enclosing_scope_end(s, kw_pos)
+    col_anchor = _g30_layout_anchor_col(s, kw_pos)
+    depth = 0
+    j = min(scan_start, delim_end)
+    at_line_head = False
+    line_head_idx = j
+    while j < delim_end:
+        ch = s[j]
+        if ch == "\n":
+            at_line_head = True
+            line_head_idx = j + 1
+            j += 1
+            continue
+        if at_line_head:
+            if ch in " \t":
+                j += 1
+                continue
+            at_line_head = False
+            if depth == 0:
+                col = j - line_head_idx
+                if col < col_anchor:
+                    return j
+        if ch in "([{\u27e8":
+            depth += 1
+        elif ch in ")]}\u27e9" and depth > 0:
+            depth -= 1
+        j += 1
+    return delim_end
+
+
+def _g30_statement_rhs_end(s: str, kw_pos: int, rhs_start: int, scope_end: int) -> int:
+    """Return the offset where `have`/`let` RHS proof finishes and subsequent statements in the same block begin."""
+    col_anchor = _g30_layout_anchor_col(s, kw_pos)
+    line_end = s.find("\n", rhs_start, scope_end)
+    first_line_end = scope_end if line_end == -1 else line_end
+    depth = 0
+    for idx in range(rhs_start, first_line_end):
+        ch = s[idx]
+        if ch in "([{\u27e8":
+            depth += 1
+        elif ch in ")]}\u27e9" and depth > 0:
+            depth -= 1
+        elif ch == ";" and depth == 0:
+            return idx + 1
+    if line_end == -1:
+        return scope_end
+    j = line_end + 1
+    depth = 0
+    while j < scope_end:
+        nl = s.find("\n", j, scope_end)
+        seg_end = scope_end if nl == -1 else nl
+        seg = s[j:seg_end]
+        lstripped = seg.lstrip(" \t")
+        if lstripped:
+            col = len(seg) - len(lstripped)
+            if depth == 0 and col <= col_anchor:
+                return j
+            for ch in lstripped:
+                if ch in "([{\u27e8":
+                    depth += 1
+                elif ch in ")]}\u27e9" and depth > 0:
+                    depth -= 1
+        if nl == -1:
+            break
+        j = nl + 1
+    return scope_end
+
+
+_G30_LOCAL_BINDER_KEYWORDS = frozenset({
+    "fun", "forall", "exists", "let", "have", "by", "in", "intro", "rintro", "rcases", "obtain", "with",
+})
+
+
+def _g30_extract_binder_var_types(binder_txt: str) -> List[Tuple[str, str]]:
+    """Extract `(var_name, declared_type_or_empty)` pairs from a Lean binder segment."""
+    out: List[Tuple[str, str]] = []
+    i, n = 0, len(binder_txt)
+    used_spans: List[Tuple[int, int]] = []
+    while i < n:
+        if binder_txt[i] in "([{":
+            close_i = _g30_find_matching_delim(binder_txt, i)
+            inner = binder_txt[i + 1 : close_i]
+            used_spans.append((i, close_i + 1))
+            if ":" in inner:
+                lhs, rhs = inner.split(":", 1)
+                typ = rhs.strip()
+                for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", lhs):
+                    out.append((tok, typ))
+            else:
+                for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", inner):
+                    out.append((tok, ""))
+            i = close_i + 1
+            continue
+        i += 1
+    rem_chars = list(binder_txt)
+    for lo, hi in used_spans:
+        for k in range(lo, min(hi, len(rem_chars))):
+            rem_chars[k] = " "
+    rem = "".join(rem_chars).strip()
+    if rem:
+        if ":" in rem:
+            lhs, rhs = rem.split(":", 1)
+            typ = rhs.strip()
+            for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", lhs):
+                out.append((tok, typ))
+        else:
+            for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", rem):
+                out.append((tok, ""))
+    return [(v, t) for v, t in out if v not in _G30_LOCAL_BINDER_KEYWORDS]
+
+
+def _g30_collect_all_local_binders(clean: str) -> Dict[str, List[Tuple[int, int, int, str]]]:
+    """Collect all local variable bindings as `var -> [(decl_pos, active_lo, active_hi, declared_type)]`."""
+    binds: Dict[str, List[Tuple[int, int, int, str]]] = defaultdict(list)
+    for m in re.finditer(r"\b(?:fun|\u03bb)\b", clean):
+        scan_hi = min(len(clean), m.end() + 512)
+        seg = clean[m.end() : scan_hi]
+        arrow_idx = seg.find("=>")
+        if arrow_idx == -1:
+            continue
+        assign_idx = seg.find(":=", 0, arrow_idx)
+        if assign_idx != -1:
+            continue
+        binder_seg = seg[:arrow_idx]
+        arrow_end = m.end() + arrow_idx + 2
+        end_scope = _g30_enclosing_scope_end(clean, m.start())
+        for tok, typ in _g30_extract_binder_var_types(binder_seg):
+            binds[tok].append((m.start(), arrow_end, end_scope, typ))
+    for m in re.finditer(r"(?:\bforall\b|\bexists\b|\u2200|\u2203)\s+([^,\n]+?),", clean):
+        if ":=" in m.group(1):
+            continue
+        end_scope = _g30_prop_scope_end(clean, m.end())
+        for tok, typ in _g30_extract_binder_var_types(m.group(1)):
+            binds[tok].append((m.start(), m.end(), end_scope, typ))
+    for m in re.finditer(
+        r"\b(let|have)\s+(\([^()\n]+\)|\u27e8[^\u27e9\n]+\u27e9|[A-Za-z_][A-Za-z0-9_']*)\s*(?::([^:=\n]+))?\s*:=",
+        clean,
     ):
-        for m in re.finditer(pat, prefix):
-            if m.end() > scope_start:
-                scope_start = m.end()
-    window = prefix[scope_start:]
-    pos_atom = (
-        rf"(?:[1-9]\d*\s*(?:<=|\u2264)\s*{esc}\b"
-        rf"|\b{esc}\s*(?:>=|\u2265)\s*[1-9]\d*\b"
-        rf"|\b\d+\s*<\s*{esc}\b"
-        rf"|\b{esc}\s*>\s*\d+\b"
-        rf"|\b{esc}\s*(?:\u2260|!=)\s*0\b"
-        rf"|\b0\s*(?:\u2260|!=)\s*{esc}\b"
-        rf"|\bNeZero\s+{esc}\b)"
-    )
-    for m in re.finditer(rf"{pos_atom}\s*(?:\u2192|->|\u2227|/\\)", window):
-        pre = window[max(0, m.start() - 12) : m.start()]
-        if not re.search(r"(?:\u00ac|\bNot\b|!)\s*\(?\s*\Z", pre):
-            return True
-    for m in re.finditer(rf"\bhave\s+(?:[A-Za-z_][A-Za-z0-9_']*\s*)?:\s*{pos_atom}\s*:=", window):
-        return True
-    m_tonat = re.search(rf"\blet\s+{esc}\s*(?::\s*(?:\u2115|Nat))?\s*:=\s*(?:Int\.)?toNat\s+([A-Za-z_][A-Za-z0-9_']*)", prefix)
-    if m_tonat:
-        src_var = m_tonat.group(1)
-        if src_var != tok and _g30_has_local_nonzero_guard(clean, src_var, m_tonat.start()):
-            return True
-    return False
+        end_scope = _g30_tactic_block_end(clean, m.start(), m.end())
+        active_lo = _g30_statement_rhs_end(clean, m.start(), m.end(), end_scope)
+        raw_lhs = m.group(2)
+        decl_typ = (m.group(3) or "").strip()
+        if raw_lhs.startswith("(") and ":" in raw_lhs:
+            for tok, typ in _g30_extract_binder_var_types(raw_lhs):
+                binds[tok].append((m.start(), active_lo, end_scope, typ))
+        else:
+            for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", raw_lhs):
+                if tok not in _G30_LOCAL_BINDER_KEYWORDS:
+                    binds[tok].append(
+                        (m.start(), active_lo, end_scope, decl_typ if _G30_IDENT_RE.match(raw_lhs.strip()) else "")
+                    )
+    for m in re.finditer(r"\|\s*([^|=\n]+?)=>", clean):
+        end_scope = _g30_tactic_block_end(clean, m.start(), m.end())
+        pat_txt = re.sub(r":[^)\]},]+", " ", m.group(1))
+        for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", pat_txt):
+            if tok not in _G30_LOCAL_BINDER_KEYWORDS:
+                binds[tok].append((m.start(), m.end(), end_scope, ""))
+    for m in re.finditer(r"\b(?:intro|rintro)\s+([^\n;]+)", clean):
+        end_scope = _g30_tactic_block_end(clean, m.start(), m.end())
+        for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", m.group(1)):
+            if tok not in _G30_LOCAL_BINDER_KEYWORDS:
+                binds[tok].append((m.start(), m.end(), end_scope, ""))
+    return binds
 
 
 def _g30_collect_scoped_shadows(clean: str, tracked_vars: Set[str]) -> Dict[str, List[Tuple[int, int]]]:
+    all_binds = _g30_collect_all_local_binders(clean)
     spans: Dict[str, List[Tuple[int, int]]] = defaultdict(list)
-    for m in re.finditer(r"\b(?:fun|\u03bb)\s+([^=\n]+?)=\s*>", clean):
-        end_scope = _g30_enclosing_scope_end(clean, m.start())
-        cleaned = re.sub(r":[^)\]}]+", " ", m.group(1))
-        for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", cleaned):
-            if tok in tracked_vars: spans[tok].append((m.end(), end_scope))
-    for m in re.finditer(r"(?:\bforall\b|\bexists\b|\u2200|\u2203)\s+([^,\n]+?),", clean):
-        end_scope = _g30_enclosing_scope_end(clean, m.start())
-        cleaned = re.sub(r":[^)\]},]+", " ", m.group(1))
-        for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", cleaned):
-            if tok in tracked_vars: spans[tok].append((m.end(), end_scope))
-    for m in re.finditer(r"\b(?:let|have)\s+(\([^()\n]+\)|\u27e8[^\u27e9\n]+\u27e9|[A-Za-z_][A-Za-z0-9_']*)\s*(?::[^:=\n]+)?\s*:=", clean):
-        end_scope = _g30_enclosing_scope_end(clean, m.start())
-        for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", m.group(1)):
-            if tok in tracked_vars: spans[tok].append((m.end(), end_scope))
-    for m in re.finditer(r"\|\s*([^|=\n]+?)=>", clean):
-        end_scope = _g30_enclosing_scope_end(clean, m.start())
-        pat_txt = re.sub(r":[^)\]},]+", " ", m.group(1))
-        for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", pat_txt):
-            if tok in tracked_vars: spans[tok].append((m.end(), end_scope))
+    for tok in tracked_vars:
+        for _decl_pos, lo, hi, _typ in all_binds.get(tok, ()):
+            spans[tok].append((lo, hi))
     return spans
+
+
+def _g30_has_rebinding_after(
+    local_binders: Mapping[str, Sequence[Tuple[int, int, int, str]]],
+    tok: str,
+    guard_pos: int,
+    use_pos: int,
+) -> bool:
+    return any(
+        decl_pos > guard_pos and lo <= use_pos < hi
+        for decl_pos, lo, hi, _typ in local_binders.get(tok, ())
+    )
+
+
+def _g30_is_rat_den_access(
+    clean: str,
+    tok: str,
+    tok_end: int,
+    pos: int,
+    types: Mapping[str, str],
+    is_shadowed_fn: Any,
+    local_binders: Optional[Mapping[str, Sequence[Tuple[int, int, int, str]]]] = None,
+) -> bool:
+    """Return True when `/ tok.den` divides by `Rat.den`, which is structurally positive (`Rat.den_pos`)."""
+    if not re.match(r"\.den\b", clean[tok_end:]):
+        return False
+    binders_map = local_binders if local_binders is not None else _g30_collect_all_local_binders(clean)
+    active_local = [
+        (decl_pos, typ.strip())
+        for decl_pos, lo, hi, typ in binders_map.get(tok, ())
+        if lo <= pos < hi
+    ]
+    if active_local:
+        _latest_pos, latest_typ = max(active_local, key=lambda item: item[0])
+        return latest_typ in _G30_RAT_TYPES
+    if is_shadowed_fn(tok, pos):
+        return False
+    return types.get(tok, "").strip() in _G30_RAT_TYPES
+
+
+def _g30_local_guard_kinds(
+    clean: str,
+    tok: str,
+    pos: int,
+    *,
+    header_guards: Optional[Mapping[str, Set[str]]] = None,
+    local_binders: Optional[Mapping[str, Sequence[Tuple[int, int, int, str]]]] = None,
+    _depth: int = 0,
+) -> Set[str]:
+    """Compute sound polarity-safe guard tags (`NONZERO`, `POS`, `NONNEG`) active for `tok` at `pos`."""
+    if _depth > 4:
+        return set()
+    binders_map = local_binders if local_binders is not None else _g30_collect_all_local_binders(clean)
+    found: Set[str] = set()
+    if header_guards is not None and tok in header_guards:
+        if not _g30_has_rebinding_after(binders_map, tok, -1, pos):
+            found.update(header_guards[tok])
+
+    prop_starts: List[Tuple[int, int]] = []
+    m_hdr = re.search(r"\b(?:theorem|lemma|def|example)\s+[A-Za-z_][A-Za-z0-9_.']*(?:\.\{[^}]*\})?", clean)
+    if m_hdr:
+        i, n = m_hdr.end(), len(clean)
+        while i < n:
+            if clean[i] in "([{":
+                i = _g30_find_matching_delim(clean, i) + 1
+                continue
+            if clean[i] == ":" and not clean.startswith(":=", i):
+                p_end = _g30_prop_scope_end(clean, i + 1)
+                if i + 1 <= pos < p_end:
+                    prop_starts.append((i + 1, p_end))
+                break
+            if clean.startswith(":=", i):
+                break
+            i += 1
+    for m_hv in re.finditer(
+        r"\b(?:have|let)\s+(?:\([^()\n]+\)|\u27e8[^\u27e9\n]+\u27e9|[A-Za-z_][A-Za-z0-9_']*\s*)?:",
+        clean[:pos],
+    ):
+        if clean.startswith(":=", m_hv.end() - 1):
+            continue
+        p_start = m_hv.end()
+        p_end = _g30_prop_scope_end(clean, p_start)
+        if p_start <= pos < p_end:
+            prop_starts.append((p_start, p_end))
+    for m_fa in re.finditer(r"(?:\bforall\b|\u2200)\s+([^,\n]+?),", clean[:pos]):
+        if ":=" in m_fa.group(1):
+            continue
+        p_start = m_fa.end()
+        p_end = _g30_prop_scope_end(clean, p_start)
+        if p_start <= pos < p_end:
+            prop_starts.append((p_start, p_end))
+
+    for p_start, p_end in prop_starts:
+        prop_slice = clean[p_start:p_end]
+        rel_pos = pos - p_start
+        arrows = _g30_split_depth0(prop_slice, ("\u2192", "->"))
+        if len(arrows) > 1:
+            cursor = 0
+            active_prems: List[str] = []
+            for prem in arrows[:-1]:
+                idx_p = prop_slice.find(prem, cursor)
+                prem_end = (idx_p + len(prem)) if idx_p != -1 else cursor + len(prem)
+                if rel_pos > prem_end:
+                    if not _g30_has_rebinding_after(binders_map, tok, p_start + max(0, idx_p), pos):
+                        active_prems.append(prem)
+                    cursor = prem_end
+                else:
+                    break
+            if active_prems:
+                g_map = _g30_extract_polarity_safe_guards(active_prems, {})
+                found.update(g_map.get(tok, set()))
+        conjs = _g30_split_depth0(prop_slice, ("\u2227", "/\\"))
+        if len(conjs) > 1:
+            cursor = 0
+            active_conjs: List[str] = []
+            for cj in conjs[:-1]:
+                idx_c = prop_slice.find(cj, cursor)
+                cj_end = (idx_c + len(cj)) if idx_c != -1 else cursor + len(cj)
+                if rel_pos > cj_end:
+                    if not _g30_has_rebinding_after(binders_map, tok, p_start + max(0, idx_c), pos):
+                        active_conjs.append(cj)
+                    cursor = cj_end
+                else:
+                    break
+            if active_conjs:
+                g_map = _g30_extract_polarity_safe_guards(active_conjs, {})
+                found.update(g_map.get(tok, set()))
+
+    for m_h in re.finditer(
+        r"\bhave\s+(?:[A-Za-z_][A-Za-z0-9_']*\s*)?:",
+        clean[:pos],
+    ):
+        if clean.startswith(":=", m_h.end() - 1):
+            continue
+        prop_lo = m_h.end()
+        prop_hi = _g30_prop_scope_end(clean, prop_lo)
+        if prop_hi >= len(clean) or not clean.startswith(":=", prop_hi):
+            continue
+        rhs_lo = prop_hi + 2
+        block_hi = _g30_tactic_block_end(clean, m_h.start(), rhs_lo)
+        active_lo = _g30_statement_rhs_end(clean, m_h.start(), rhs_lo, block_hi)
+        if active_lo <= pos < block_hi:
+            if not _g30_has_rebinding_after(binders_map, tok, m_h.start(), pos):
+                prop_txt = clean[prop_lo:prop_hi].strip()
+                g_map = _g30_extract_polarity_safe_guards([prop_txt], {})
+                found.update(g_map.get(tok, set()))
+
+    esc = re.escape(tok)
+    for m_tonat in re.finditer(
+        rf"\blet\s+{esc}\b\s*(?::\s*(?:\u2115|Nat|_root_\.Nat))?\s*:=\s*(?:Int\.)?toNat\s+([A-Za-z_][A-Za-z0-9_']*)",
+        clean[:pos],
+    ):
+        src_var = m_tonat.group(1)
+        if src_var == tok:
+            continue
+        block_hi = _g30_tactic_block_end(clean, m_tonat.start(), m_tonat.end())
+        active_lo = _g30_statement_rhs_end(clean, m_tonat.start(), m_tonat.end(), block_hi)
+        if active_lo <= pos < block_hi and not _g30_has_rebinding_after(binders_map, tok, m_tonat.start(), pos):
+            src_guards = _g30_local_guard_kinds(
+                clean,
+                src_var,
+                m_tonat.start(),
+                header_guards=header_guards,
+                local_binders=binders_map,
+                _depth=_depth + 1,
+            )
+            if "POS" in src_guards:
+                found.update({"NONZERO", "POS", "NONNEG"})
+    return found
+
+
+def _g30_has_local_nonzero_guard(
+    clean: str,
+    tok: str,
+    pos: int,
+    *,
+    header_guards: Optional[Mapping[str, Set[str]]] = None,
+    local_binders: Optional[Mapping[str, Sequence[Tuple[int, int, int, str]]]] = None,
+) -> bool:
+    """Return True when `tok` has an active, unshadowed, polarity-positive nonzero/positivity guard at `pos`."""
+    return "NONZERO" in _g30_local_guard_kinds(
+        clean,
+        tok,
+        pos,
+        header_guards=header_guards,
+        local_binders=local_binders,
+    )
 
 
 def _g30_is_algebraic_zero_or_nonpos_expr(expr: str) -> Optional[str]:
@@ -1931,8 +2448,12 @@ def audit_lean_declaration_g30(
         if not (allow_curried_refutation and classify_unsat_refutation_g30(header) == "GENUINE_REFUTATION"):
             findings.append(_g30_make_witness("PG-G30-DBM-VACUOUS", decl_name, TAINT_VACUOUS, start_line, "dbm_unsat", dbm_wit))
 
-    tracked = set(guards.keys()) | set(types.keys())
-    shadows = _g30_collect_scoped_shadows(clean, tracked)
+    local_binders = _g30_collect_all_local_binders(clean)
+    tracked = set(guards.keys()) | set(types.keys()) | set(local_binders.keys())
+    shadows: Dict[str, List[Tuple[int, int]]] = defaultdict(list)
+    for tok_k in tracked:
+        for _decl_pos, lo, hi, _typ in local_binders.get(tok_k, ()):
+            shadows[tok_k].append((lo, hi))
 
     def is_shadowed(v: str, pos: int) -> bool:
         return any(lo <= pos < hi for lo, hi in shadows.get(v, ()))
@@ -1955,11 +2476,17 @@ def audit_lean_declaration_g30(
         elif tok == "0":
             findings.append(_g30_make_witness("PG-G30-JUNK-DIVZERO", decl_name, TAINT_JUNK_VALUE, line_no, "literal_div_zero", "/0"))
         elif _G30_IDENT_RE.match(tok):
-            if _g30_is_rat_den_access(clean, tok, m.end(1), pos, types, is_shadowed):
+            if _g30_is_rat_den_access(clean, tok, m.end(1), pos, types, is_shadowed, local_binders=local_binders):
                 continue
             has_g = "NONZERO" in guards.get(tok, set())
-            has_local_g = _g30_has_local_nonzero_guard(clean, tok, pos)
-            if not has_local_g and (not has_g or is_shadowed(tok, pos)):
+            has_valid_guard = _g30_has_local_nonzero_guard(
+                clean,
+                tok,
+                pos,
+                header_guards=guards,
+                local_binders=local_binders,
+            )
+            if not has_valid_guard:
                 wk = "shadowed_nonzero_guard" if (has_g and is_shadowed(tok, pos)) else "unguarded_denom"
                 findings.append(_g30_make_witness("PG-G30-JUNK-DIVZERO", decl_name, TAINT_JUNK_VALUE, line_no, wk, tok))
 
@@ -2477,6 +3004,24 @@ def iter_lean_attribute_entries(code_only: str) -> List[Tuple[str, int, int]]:
             abs_end = inner_start + s1
             entries.append((head_leaf, abs_start, abs_end))
     return entries
+
+def extract_lean_expected_axiom_receipts(src: str, *, require_nonempty: bool = False) -> Tuple[str, ...]:
+    """Return resolved `#print axioms` target FQNs expected in Lean compiler stdout."""
+    lex = lex_lean_source(src)
+    struct = _analyze_structure(lex["code_only"])
+    resolved = tuple(sorted(str(x) for x in struct.get("resolved_prints", ()) if x))
+    if resolved:
+        return resolved
+    if require_nonempty:
+        pub_fqns = tuple(str(t["fqn"]) for t in struct.get("public_theorems", ()) if t.get("fqn"))
+        if pub_fqns:
+            return pub_fqns
+        all_fqns = tuple(str(t["fqn"]) for t in struct.get("theorems", ()) if t.get("fqn"))
+        if all_fqns:
+            return all_fqns
+        return ("__MISSING_PRINT_AXIOMS_RECEIPT__",)
+    return ()
+
 
 def check_lean_source(
     lean_source: str,
