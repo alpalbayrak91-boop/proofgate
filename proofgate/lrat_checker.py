@@ -12,11 +12,11 @@ Enforces:
 """
 
 from __future__ import annotations
-import math
 
 import argparse
 import hashlib
 import json
+import math
 import os
 import stat
 import sys
@@ -952,7 +952,7 @@ def verify_lrat_files(
 
 
 def _classify_lrat_failure_target(reason: str) -> str:
-    """Classify an LRAT rejection reason as cnf, backend, or proof."""
+    """Classify an LRAT rejection reason as 'cnf', 'backend', or 'proof'."""
     text = str(reason or "").strip()
     if text.startswith(("CNF_", "INVALID_CNF_")):
         return "cnf"
@@ -982,39 +982,76 @@ def to_lrat_sarif_210(
 
     safe_cnf = _sanitize_kural3(cnf_uri)
     safe_proof = _sanitize_kural3(proof_uri)
-    selected_backend = str(result.get("selected_backend") or "")
-    requested_backend = str(result.get("requested_backend") or "")
-    if selected_backend in ("cake_lsr", "cake_lpr"):
-        driver_name = f"ProofGate cakeml-{selected_backend}"
+
+    selected_backend = result.get("selected_backend")
+    requested_backend = result.get("requested_backend")
+    verifier = result.get("verifier")
+    if selected_backend == "cake_lsr":
+        driver_name = "ProofGate cakeml-cake_lsr"
+    elif selected_backend == "cake_lpr":
+        driver_name = "ProofGate cakeml-cake_lpr"
+    elif selected_backend == "python" or (
+        selected_backend is None and verifier == "proofgate.builtin-lrat"
+    ):
+        driver_name = "ProofGate builtin-lrat"
     elif requested_backend in ("cake_lsr", "cake_lpr"):
         driver_name = f"ProofGate cakeml-{requested_backend}"
     else:
-        driver_name = "ProofGate builtin-lrat"
+        driver_name = "ProofGate dual-track-lrat"
 
     results: List[Dict[str, Any]] = []
     failure_target: Optional[str] = None
     if not result.get("verified"):
         reason = _sanitize_kural3(str(result.get("reason") or "LRAT_REJECTED"))
         failure_target = _classify_lrat_failure_target(reason)
-        if failure_target in ("cnf", "backend"):
+        if failure_target == "cnf":
             primary_raw = safe_cnf
             related_raw = safe_proof
-            related_msg = "Bound LRAT certificate input"
+            related_msg = "Candidate LRAT proof input"
+            msg_text = f"DIMACS CNF input validation rejected ({reason})."
+        elif failure_target == "backend":
+            primary_raw = safe_cnf
+            related_raw = safe_proof
+            related_msg = "Candidate LRAT proof input"
+            msg_text = f"LRAT backend policy/execution rejected ({reason})."
         else:
             primary_raw = safe_proof
             related_raw = safe_cnf
             related_msg = "Bound DIMACS CNF input"
+            msg_text = f"LRAT proof verification rejected ({reason})."
         results.append({
             "ruleId": "PG-LRAT-001",
             "level": "error",
-            "message": {"text": f"LRAT proof verification rejected ({reason})."},
-            "locations": [{"physicalLocation": {"artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(primary_raw)}}}],
-            "relatedLocations": [{"id": 1, "message": {"text": related_msg}, "physicalLocation": {"artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(related_raw)}}}],
+            "message": {
+                "text": msg_text,
+            },
+            "locations": [
+                {
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(primary_raw)},
+                    }
+                }
+            ],
+            "relatedLocations": [
+                {
+                    "id": 1,
+                    "message": {"text": related_msg},
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(related_raw)},
+                    },
+                }
+            ],
         })
 
     artifacts: List[Dict[str, Any]] = []
-    for raw_uri, role, raw_sha in ((safe_cnf, "cnf", result.get("cnf_sha256")), (safe_proof, "proof", result.get("proof_sha256"))):
-        artifact_entry: Dict[str, Any] = {"location": {"uri": normalize_sarif_artifact_uri_v2(raw_uri)}, "properties": {"role": role}}
+    for raw_uri, role, raw_sha in (
+        (safe_cnf, "cnf", result.get("cnf_sha256")),
+        (safe_proof, "proof", result.get("proof_sha256")),
+    ):
+        artifact_entry: Dict[str, Any] = {
+            "location": {"uri": normalize_sarif_artifact_uri_v2(raw_uri)},
+            "properties": {"role": role},
+        }
         if _is_lower_hex64(raw_sha):
             artifact_entry["hashes"] = {"sha-256": str(raw_sha)}
         artifacts.append(artifact_entry)
@@ -1029,19 +1066,43 @@ def to_lrat_sarif_210(
     }
     if failure_target is not None:
         props["failure_target"] = failure_target
-    for opt_key in ("requested_backend", "selected_backend", "proof_format", "cnf_content_sha256", "proof_content_sha256", "backend_sha256"):
+    for opt_key in (
+        "requested_backend",
+        "selected_backend",
+        "proof_format",
+        "cnf_content_sha256",
+        "proof_content_sha256",
+        "backend_sha256",
+    ):
         if opt_key in result and result.get(opt_key) is not None:
             val = result.get(opt_key)
             props[opt_key] = _sanitize_kural3(val) if isinstance(val, str) else val
     return {
         "version": "2.1.0",
-        "runs": [{
-            "tool": {"driver": {"name": driver_name, "informationUri": "https://github.com/alpalbayrak91-boop/proofgate", "rules": [{"id": "PG-LRAT-001", "name": "LratCertificateVerificationFailure", "shortDescription": {"text": "DIMACS CNF + LRAT UNSAT certificate failed fail-closed verification."}}]}},
-            "artifacts": artifacts,
-            "results": results,
-            "properties": props,
-        }],
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": driver_name,
+                        "informationUri": "https://github.com/alpalbayrak91-boop/proofgate",
+                        "rules": [
+                            {
+                                "id": "PG-LRAT-001",
+                                "name": "LratCertificateVerificationFailure",
+                                "shortDescription": {
+                                    "text": "DIMACS CNF + LRAT UNSAT certificate failed fail-closed verification.",
+                                },
+                            }
+                        ],
+                    }
+                },
+                "artifacts": artifacts,
+                "results": results,
+                "properties": props,
+            }
+        ],
     }
+
 
 def format_lrat_text_summary(result: Mapping[str, Any]) -> str:
     lines = [
@@ -1336,12 +1397,19 @@ def _emit_cli_arg_error(message: str, *, fmt: str = "json") -> int:
         "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
     }
     if fmt == "sarif":
-        print(json.dumps(to_lrat_sarif_210(payload_res, cnf_uri="cli/cnf", proof_uri="cli/proof"), indent=2, ensure_ascii=True))
+        print(
+            json.dumps(
+                to_lrat_sarif_210(payload_res, cnf_uri="cli/cnf", proof_uri="cli/proof"),
+                indent=2,
+                ensure_ascii=True,
+            )
+        )
     elif fmt == "text":
         print("verdict: REJECTED" + chr(10) + "reason: " + _sanitize_kural3(message))
     else:
         print(json.dumps(payload_res, indent=2, ensure_ascii=True))
     return 2
+
 
 def dispatch_check_lrat_args(args: argparse.Namespace) -> int:
     from .lrat_dual_track import convert_ascii_to_blrat_file, verify_lrat_stream_files
@@ -1371,7 +1439,10 @@ def dispatch_check_lrat_args(args: argparse.Namespace) -> int:
     cml_heap_mib = int(getattr(args, "cml_heap_mib", 4096))
     timeout_sec = float(getattr(args, "timeout_sec", 300.0))
     if not math.isfinite(timeout_sec) or timeout_sec <= 0.0:
-        return _emit_cli_arg_error("INVALID_TIMEOUT_SECONDS: --timeout-sec must be finite and > 0", fmt=str(getattr(args, "format", "json") or "json"))
+        return _emit_cli_arg_error(
+            "INVALID_TIMEOUT_SECONDS: --timeout-sec must be finite and > 0",
+            fmt=str(getattr(args, "format", "json") or "json"),
+        )
 
     if bool(args.self_test):
         if (
@@ -1413,10 +1484,10 @@ def dispatch_check_lrat_args(args: argparse.Namespace) -> int:
             require_pure_rup=bool(args.require_pure_rup),
             forbid_extension_vars=forbid_ext,
             strict_deletions=strict_del,
+            max_disk_bytes=args.max_bytes,
             expected_add_steps=args.expected_add_steps,
             cnf_sha256_pin=args.cnf_sha256,
             proof_sha256_pin=args.proof_sha256,
-            max_disk_bytes=args.max_bytes,
         )
         if args.format == "text":
             print(f"verdict: {conv_res.get('verdict')}\nreason: {conv_res.get('reason')}")
