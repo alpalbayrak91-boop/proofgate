@@ -205,32 +205,45 @@ def _is_proofgate_uses_line(stripped: str) -> bool:
     return _LOCAL_ACTION_USES_RE.search(stripped) is not None
 
 
-def _extract_first_pg_with_block(lines: Sequence[str]) -> Dict[str, str]:
-    extracted: Dict[str, str] = {}
+def _extract_all_pg_with_blocks(lines: Sequence[str]) -> List[Dict[str, str]]:
+    blocks: List[Dict[str, str]] = []
+    current: Optional[Dict[str, str]] = None
     in_pg_step = False
     step_indent = 0
     in_with = False
     with_indent = 0
+
+    def _flush() -> None:
+        nonlocal current
+        if current is not None:
+            blocks.append(current)
+            current = None
+
     for raw_line in lines:
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
             continue
         indent = len(raw_line) - len(raw_line.lstrip(" "))
         if stripped.startswith("- "):
-            if in_pg_step and extracted:
-                break
+            if in_pg_step:
+                _flush()
             in_pg_step = False
             in_with = False
             step_indent = indent
             if _is_proofgate_uses_line(stripped):
                 in_pg_step = True
+                current = {}
             continue
         if not in_pg_step and indent > step_indent and stripped.startswith("uses:") and _is_proofgate_uses_line(stripped):
             in_pg_step = True
+            current = {}
             continue
         if in_pg_step:
             if indent <= step_indent:
-                break
+                _flush()
+                in_pg_step = False
+                in_with = False
+                continue
             if stripped == "with:":
                 in_with = True
                 with_indent = indent
@@ -240,13 +253,20 @@ def _extract_first_pg_with_block(lines: Sequence[str]) -> Dict[str, str]:
                     in_with = False
                     continue
                 m = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.*?)\s*\Z", stripped)
-                if m:
+                if m and current is not None:
                     k = m.group(1).upper().replace("-", "_")
                     v = m.group(2).strip()
                     if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
                         v = v[1:-1]
-                    extracted[f"INPUT_{k}"] = v
-    return extracted
+                    current[f"INPUT_{k}"] = v
+    if in_pg_step:
+        _flush()
+    return blocks
+
+
+def _extract_first_pg_with_block(lines: Sequence[str]) -> Dict[str, str]:
+    blocks = _extract_all_pg_with_blocks(lines)
+    return blocks[0] if blocks else {}
 
 
 def _slice_workflow_job_lines(lines: Sequence[str], job_id: str) -> List[str]:
@@ -283,6 +303,17 @@ def _slice_workflow_job_lines(lines: Sequence[str], job_id: str) -> List[str]:
     return out
 
 
+def _advance_composite_step_index(next_index: int) -> None:
+    gh_env = os.environ.get("GITHUB_ENV", "").strip()
+    if not gh_env:
+        return
+    try:
+        with open(gh_env, "a", encoding="utf-8") as fh:
+            fh.write(f"PROOFGATE_COMPOSITE_STEP_INDEX={next_index}{chr(10)}")
+    except OSError:
+        pass
+
+
 def _hydrate_composite_with_inputs_from_workflow() -> Dict[str, str]:
     """Extract literal step 'with:' inputs from calling workflow YAML when running in zero-chr(36) composite mode."""
     ws = os.environ.get("GITHUB_WORKSPACE", "").strip()
@@ -300,14 +331,33 @@ def _hydrate_composite_with_inputs_from_workflow() -> Dict[str, str]:
         lines = wf_path.read_text(encoding="utf-8", errors="ignore").splitlines()
     except OSError:
         return {}
+    raw_step_idx = os.environ.get("PROOFGATE_COMPOSITE_STEP_INDEX", "").strip()
+    step_idx = 0
+    if raw_step_idx:
+        try:
+            step_idx = int(raw_step_idx)
+        except ValueError:
+            return {"__HYDRATION_ERROR__": f"Invalid PROOFGATE_COMPOSITE_STEP_INDEX: {raw_step_idx!r}"}
+        if step_idx < 0:
+            return {"__HYDRATION_ERROR__": f"Negative PROOFGATE_COMPOSITE_STEP_INDEX: {step_idx}"}
     gh_job = os.environ.get("GITHUB_JOB", "").strip()
+    blocks: List[Dict[str, str]] = []
     if gh_job:
         job_lines = _slice_workflow_job_lines(lines, gh_job)
         if job_lines:
-            scoped = _extract_first_pg_with_block(job_lines)
-            if scoped:
-                return scoped
-    return _extract_first_pg_with_block(lines)
+            blocks = _extract_all_pg_with_blocks(job_lines)
+    if not blocks:
+        blocks = _extract_all_pg_with_blocks(lines)
+    if not blocks:
+        return {}
+    if step_idx >= len(blocks):
+        return {
+            "__HYDRATION_ERROR__": (
+                f"PROOFGATE_COMPOSITE_STEP_INDEX={step_idx} out of range for {len(blocks)} ProofGate step(s)"
+            )
+        }
+    _advance_composite_step_index(step_idx + 1)
+    return blocks[step_idx]
 
 
 def _write_github_action_metadata(verdict: str, primary_code: str, sarif_out: str, rc: int) -> None:
@@ -392,6 +442,8 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         return cli_main(list(argv))
 
     hydrated = _hydrate_composite_with_inputs_from_workflow() if not os.environ.get("INPUT_MODE") else {}
+    if "__HYDRATION_ERROR__" in hydrated:
+        return _reject_json("REJECT_COMPOSITE_STEP_INDEX_OUT_OF_RANGE", hydrated["__HYDRATION_ERROR__"])
 
     def _get_in(key: str) -> Optional[str]:
         v = os.environ.get(key)

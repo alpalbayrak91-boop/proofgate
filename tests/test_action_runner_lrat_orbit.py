@@ -269,5 +269,90 @@ class TestActionRunnerLratAndOrbit(unittest.TestCase):
             self.assertIn("UPSTREAM_AND_POLICY_VERIFIED", out_orbit)
 
 
+    def test_09_same_job_sequential_steps_hydrate_distinct_with_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = pathlib.Path(td)
+            wf_dir = ws / ".github" / "workflows"
+            wf_dir.mkdir(parents=True)
+            wf = wf_dir / "same_job.yml"
+            sarif_out = ws / "seq.sarif"
+            gh_env = ws / "gh_env.txt"
+            wf_lines = [
+                "name: Same Job Sequential",
+                "jobs:",
+                "  verify-all:",
+                "    steps:",
+                "      - name: Step 1 LRAT",
+                "        uses: ./",
+                "        with:",
+                "          mode: check-lrat",
+                f"          target: {LRAT_EXAMPLES / 'c4_missing_orbit.cnf'}",
+                f"          proof_path: {LRAT_EXAMPLES / 'c4_missing_orbit.lrat'}",
+                '          require_pure_rup: "true"',
+                '          expected_add_steps: "9"',
+                f"          sarif_out: {sarif_out}",
+                "      - name: Step 2 Orbit",
+                "        uses: ./",
+                "        with:",
+                "          mode: check-orbit",
+                "          orbit_mode: verify",
+                f"          target: {LRAT_EXAMPLES / 'c4_orbit_builtin_lrat_receipt.json'}",
+                f"          adapter_path: {LRAT_EXAMPLES / 'c4_orbit_adapter.py'}",
+                f"          cnf_path: {LRAT_EXAMPLES / 'c4_missing_orbit.cnf'}",
+                f"          proof_path: {LRAT_EXAMPLES / 'c4_missing_orbit.lrat'}",
+                '          require_pure_rup: "true"',
+                '          expected_add_steps: "9"',
+                f"          upstream_artifact: {LRAT_EXAMPLES / 'c4_upstream_anchor.json'}",
+                "      - name: Step 3 Negative LRAT",
+                "        uses: ./",
+                "        with:",
+                "          mode: check-lrat",
+                f"          target: {LRAT_EXAMPLES / 'c4_missing_orbit.cnf'}",
+                f"          proof_path: {LRAT_EXAMPLES / 'c4_missing_orbit.lrat'}",
+                '          cnf_sha256: "0000000000000000000000000000000000000000000000000000000000000000"',
+            ]
+            wf.write_text(chr(10).join(wf_lines) + chr(10), encoding="utf-8")
+            common = {
+                "GITHUB_WORKSPACE": str(ws),
+                "GITHUB_WORKFLOW_REF": "alpalbayrak91-boop/proofgate/.github/workflows/same_job.yml@refs/heads/main",
+                "GITHUB_JOB": "verify-all",
+                "GITHUB_ENV": str(gh_env),
+            }
+            def _parse_gh_env() -> dict[str, str]:
+                res: dict[str, str] = {}
+                if gh_env.is_file():
+                    for ln in gh_env.read_text(encoding="utf-8").splitlines():
+                        if "=" in ln:
+                            k, v = ln.split("=", 1)
+                            res[k] = v
+                return res
+
+            # Step 1: check-lrat -> ACCEPT + SARIF + index=1
+            rc1, out1 = _run_action_env(dict(common))
+            self.assertEqual(rc1, 0, out1)
+            self.assertTrue(sarif_out.is_file())
+            env1 = _parse_gh_env()
+            self.assertEqual(env1.get("PROOFGATE_COMPOSITE_STEP_INDEX"), "1")
+
+            # Step 2: check-orbit -> ACCEPT + UPSTREAM_AND_POLICY_VERIFIED + index=2
+            rc2, out2 = _run_action_env({**common, **env1})
+            self.assertEqual(rc2, 0, out2)
+            self.assertIn("UPSTREAM_AND_POLICY_VERIFIED", out2)
+            env2 = _parse_gh_env()
+            self.assertEqual(env2.get("PROOFGATE_COMPOSITE_STEP_INDEX"), "2")
+
+            # Step 3: negative check-lrat -> non-zero RC + REJECT + index=3
+            rc3, out3 = _run_action_env({**common, **env2})
+            self.assertNotEqual(rc3, 0, out3)
+            env3 = _parse_gh_env()
+            self.assertEqual(env3.get("PROOFGATE_VERDICT"), "REJECT")
+            self.assertEqual(env3.get("PROOFGATE_COMPOSITE_STEP_INDEX"), "3")
+
+            # Step 4 (out of range) -> fail-closed RC=1
+            rc4, out4 = _run_action_env({**common, **env3})
+            self.assertEqual(rc4, 1, out4)
+            self.assertEqual(json.loads(out4).get("primary_code"), "REJECT_COMPOSITE_STEP_INDEX_OUT_OF_RANGE")
+
+
 if __name__ == "__main__":
     unittest.main()

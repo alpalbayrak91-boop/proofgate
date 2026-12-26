@@ -82,3 +82,60 @@ jobs:
           assert verdict == "REJECT", f"Expected PROOFGATE_VERDICT=REJECT, got {verdict!r}"
           assert code == "ACTION_REJECT", f"Expected PROOFGATE_PRIMARY_CODE=ACTION_REJECT, got {code!r}"
           print("ACTION_E2E_NEGATIVE_FAIL_CLOSED_PASS", verdict, code)
+
+  action-e2e-same-job-sequential:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Step 1 - check-lrat (writes SARIF)
+        uses: ./
+        with:
+          mode: check-lrat
+          target: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          require_pure_rup: "true"
+          expected_add_steps: "9"
+          sarif_out: same-job-lrat.sarif
+      - name: Assert Step 1 ACCEPT + SARIF + ordinal=1
+        shell: python3 {0}
+        run: |
+          import os, pathlib
+          assert os.environ.get("PROOFGATE_VERDICT") == "ACCEPT"
+          assert os.environ.get("PROOFGATE_COMPOSITE_STEP_INDEX") == "1"
+          assert pathlib.Path("same-job-lrat.sarif").is_file()
+          print("SAME_JOB_STEP1_LRAT_PASS")
+      - name: Step 2 - check-orbit (same job)
+        uses: ./
+        with:
+          mode: check-orbit
+          orbit_mode: verify
+          target: examples/builtin_lrat_quickstart/c4_orbit_builtin_lrat_receipt.json
+          adapter_path: examples/builtin_lrat_quickstart/c4_orbit_adapter.py
+          cnf_path: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          require_pure_rup: "true"
+          expected_add_steps: "9"
+          upstream_artifact: examples/builtin_lrat_quickstart/c4_upstream_anchor.json
+      - name: Assert Step 2 ACCEPT + ordinal=2
+        shell: python3 {0}
+        run: |
+          import os
+          assert os.environ.get("PROOFGATE_VERDICT") == "ACCEPT"
+          assert os.environ.get("PROOFGATE_COMPOSITE_STEP_INDEX") == "2"
+          print("SAME_JOB_STEP2_ORBIT_PASS")
+      - name: Step 3 - negative check-lrat mismatched pin (must REJECT, proving Step 1 is not replayed)
+        continue-on-error: true
+        uses: ./
+        with:
+          mode: check-lrat
+          target: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          cnf_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      - name: Assert Step 3 REJECT + ordinal=3
+        shell: python3 {0}
+        run: |
+          import os
+          assert os.environ.get("PROOFGATE_VERDICT") == "REJECT", f"Got {os.environ.get('PROOFGATE_VERDICT')!r}"
+          assert os.environ.get("PROOFGATE_PRIMARY_CODE") == "ACTION_REJECT"
+          assert os.environ.get("PROOFGATE_COMPOSITE_STEP_INDEX") == "3"
+          print("SAME_JOB_STEP3_NEGATIVE_REJECT_PASS")

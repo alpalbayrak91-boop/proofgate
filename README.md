@@ -232,6 +232,8 @@ proofgate check-orbit --verify --receipt examples/orbit_exhaustion_e643/e643_c0_
     upstream_artifact: examples/builtin_lrat_quickstart/c4_upstream_anchor.json
 ```
 
+> **Multi-Step Jobs:** Unconditional sequential ProofGate steps inside a single job automatically advance `PROOFGATE_COMPOSITE_STEP_INDEX` via `GITHUB_ENV`. If a ProofGate step uses a conditional `if:` that may be skipped, place it in its own job or pass explicit `env: INPUT_MODE: ...`.
+
 > **Trust Boundary:** A verified DRAT/LRAT `completeness_certificate` proves only that the bound DIMACS CNF (`cnf_sha256`) is UNSAT; it does not prove semantic encoding faithfulness. `qed_accept_allowed` remains `false` until independent semantic encoding verification is completed.
 
 ---
