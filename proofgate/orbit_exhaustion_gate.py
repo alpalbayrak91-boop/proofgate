@@ -25,12 +25,15 @@ import errno
 import hashlib
 import json
 import lzma
+import math
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import zlib
@@ -85,6 +88,10 @@ ALLOWED_CERT_KEYS: Set[str] = {
 ALLOWED_DRAT_VERIFIERS: Tuple[str, ...] = ("drat-trim", "drat-trim -L")
 ALLOWED_LRAT_VERIFIERS: Tuple[str, ...] = ("lrat-check", "cake_lpr", "cake_lsr", "builtin-lrat")
 MAX_ORBIT_ARTIFACT_BYTES: int = 64 * 1024 * 1024
+MAX_ORBIT_STREAM_ARTIFACT_BYTES: int = 16 * 1024 * 1024 * 1024
+MAX_ORBIT_LRAT_CLAUSE_ID: int = 268_435_455
+MAX_ORBIT_PURE_RUP_GUARD_VARS: int = 1_000_000
+MAX_ORBIT_VERIFIER_STDIO_BYTES: int = 65536
 ALLOWED_CERT_SCOPES: Tuple[str, ...] = ("exhaustive_missing_orbit", "per_leaf_partial")
 
 
@@ -131,6 +138,92 @@ def write_cnf_bundle(path: Path, cnf_bundle: Mapping[str, Any]) -> str:
     return sha256_file(path)
 
 
+def _is_valid_positive_timeout(timeout_s: Any) -> bool:
+    if isinstance(timeout_s, bool):
+        return False
+    try:
+        val = float(timeout_s)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(val) and val > 0.0
+
+
+def _try_load_dual_track_stream_verifier() -> Optional[Callable[..., Dict[str, Any]]]:
+    try:
+        from .lrat_dual_track import verify_lrat_stream_files
+
+        return verify_lrat_stream_files
+    except ImportError:
+        return None
+
+
+class _OrbitClauseBitset:
+    """Compact O(N/8)-byte 1-bit/clause set avoiding O(N) Python int allocations."""
+
+    __slots__ = ("_buf",)
+
+    def __init__(self, initial_clauses: int = 0) -> None:
+        n = max(0, int(initial_clauses))
+        nbytes = (n >> 3) + 1
+        buf = bytearray(nbytes)
+        if n >= 8:
+            full = (n + 1) >> 3
+            if full > 0:
+                buf[:full] = b"\xff" * full
+                buf[0] &= 0xFE
+            for cid in range(full << 3, n + 1):
+                if cid >= 1:
+                    buf[cid >> 3] |= 1 << (cid & 7)
+        else:
+            for cid in range(1, n + 1):
+                buf[cid >> 3] |= 1 << (cid & 7)
+        self._buf = buf
+
+    def add(self, cid: int) -> None:
+        idx = cid >> 3
+        if idx >= len(self._buf):
+            grow = max(idx + 1 - len(self._buf), len(self._buf), 4096)
+            self._buf.extend(b"\x00" * grow)
+        self._buf[idx] |= 1 << (cid & 7)
+
+    def test(self, cid: int) -> bool:
+        if cid <= 0:
+            return False
+        idx = cid >> 3
+        if idx >= len(self._buf):
+            return False
+        return (self._buf[idx] & (1 << (cid & 7))) != 0
+
+    def clear(self, cid: int) -> bool:
+        if cid <= 0:
+            return False
+        idx = cid >> 3
+        if idx >= len(self._buf):
+            return False
+        mask = 1 << (cid & 7)
+        if (self._buf[idx] & mask) == 0:
+            return False
+        self._buf[idx] &= ~mask
+        return True
+
+
+def _parse_strict_orbit_int(tok: str) -> Optional[int]:
+    if not tok or tok[0] == "+":
+        return None
+    start = 1 if tok[0] == "-" else 0
+    if start == len(tok):
+        return None
+    all_zero = True
+    for ch in tok[start:]:
+        if not ("0" <= ch <= "9"):
+            return None
+        if ch != "0":
+            all_zero = False
+    if start == 1 and all_zero:
+        return None
+    return int(tok, 10)
+
+
 def _read_regular_file_bytes_nofollow(
     path: Path,
     *,
@@ -168,6 +261,150 @@ def _read_regular_file_bytes_nofollow(
         return b"".join(chunks), None
     except OSError:
         return None, f"{label}_READ_FAILED"
+    finally:
+        os.close(fd)
+
+
+def _inspect_regular_file_stream_nofollow(
+    path: Path,
+    *,
+    path_label: str,
+    content_label: str,
+    max_disk_bytes: int = MAX_ORBIT_STREAM_ARTIFACT_BYTES,
+    max_out_bytes: int = MAX_ORBIT_STREAM_ARTIFACT_BYTES,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """O(1)-RAM single-FD O_NOFOLLOW hash + single-member .gz/.xz streaming verifier."""
+    if max_disk_bytes < 1 or max_out_bytes < 1:
+        return None, f"{path_label}_INVALID_MAX_BYTES"
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+            return None, f"{path_label}_MISSING"
+        if exc.errno == getattr(errno, "ELOOP", 40):
+            return None, f"{path_label}_SYMLINK_FORBIDDEN"
+        return None, f"{path_label}_OPEN_FAILED"
+
+    lower_name = path.name.lower()
+    is_gz = lower_name.endswith(".gz")
+    is_xz = lower_name.endswith(".xz")
+    compressed = bool(is_gz or is_xz)
+    disk_h = hashlib.sha256()
+    content_h = hashlib.sha256()
+    head_buf = bytearray()
+    raw_head = bytearray()
+    total_disk = 0
+    total_out = 0
+    z_decomp = zlib.decompressobj(16 + zlib.MAX_WBITS) if is_gz else None
+    xz_decomp = lzma.LZMADecompressor(format=lzma.FORMAT_XZ) if is_xz else None
+    saw_member_eof = False
+
+    def _consume_out(piece: bytes) -> Optional[str]:
+        nonlocal total_out
+        if not piece:
+            return None
+        total_out += len(piece)
+        if total_out > max_out_bytes:
+            return f"{content_label}_DECOMPRESSED_TOO_LARGE"
+        content_h.update(piece)
+        if len(head_buf) < 64:
+            need = 64 - len(head_buf)
+            head_buf.extend(piece[:need])
+        return None
+
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, f"{path_label}_NOT_REGULAR_FILE"
+        if st.st_size > max_disk_bytes:
+            return None, f"{path_label}_TOO_LARGE"
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total_disk += len(chunk)
+            if total_disk > max_disk_bytes:
+                return None, f"{path_label}_TOO_LARGE"
+            disk_h.update(chunk)
+            if len(raw_head) < 16:
+                raw_head.extend(chunk[: 16 - len(raw_head)])
+
+            if not compressed:
+                err_o = _consume_out(chunk)
+                if err_o is not None:
+                    return None, err_o
+            elif is_gz and z_decomp is not None:
+                if saw_member_eof:
+                    return None, f"TRAILING_GZIP_GARBAGE_{content_label}"
+                try:
+                    rem_budget = max_out_bytes - total_out + 1
+                    piece = z_decomp.decompress(chunk, rem_budget)
+                    err_o = _consume_out(piece)
+                    if err_o is not None:
+                        return None, err_o
+                    while z_decomp.unconsumed_tail:
+                        rem_budget = max_out_bytes - total_out + 1
+                        piece2 = z_decomp.decompress(z_decomp.unconsumed_tail, rem_budget)
+                        err_o = _consume_out(piece2)
+                        if err_o is not None:
+                            return None, err_o
+                    if z_decomp.eof:
+                        if z_decomp.unused_data:
+                            return None, f"TRAILING_GZIP_GARBAGE_{content_label}"
+                        saw_member_eof = True
+                except zlib.error:
+                    return None, f"CORRUPT_GZIP_{content_label}"
+            elif is_xz and xz_decomp is not None:
+                if saw_member_eof or xz_decomp.eof:
+                    return None, f"TRAILING_XZ_GARBAGE_{content_label}"
+                try:
+                    rem_budget = max_out_bytes - total_out + 1
+                    piece = xz_decomp.decompress(chunk, max_length=rem_budget)
+                    err_o = _consume_out(piece)
+                    if err_o is not None:
+                        return None, err_o
+                    while not xz_decomp.needs_input and not xz_decomp.eof:
+                        rem_budget = max_out_bytes - total_out + 1
+                        piece2 = xz_decomp.decompress(b"", max_length=rem_budget)
+                        err_o = _consume_out(piece2)
+                        if err_o is not None:
+                            return None, err_o
+                    if xz_decomp.eof:
+                        if xz_decomp.unused_data:
+                            return None, f"TRAILING_XZ_GARBAGE_{content_label}"
+                        saw_member_eof = True
+                except lzma.LZMAError:
+                    return None, f"CORRUPT_XZ_{content_label}"
+
+        if is_gz and z_decomp is not None:
+            if total_disk < 10 or bytes(raw_head[:2]) != b"\x1f\x8b" or not z_decomp.eof:
+                return None, f"CORRUPT_GZIP_{content_label}"
+            try:
+                tail = z_decomp.flush()
+            except zlib.error:
+                return None, f"CORRUPT_GZIP_{content_label}"
+            err_o = _consume_out(tail)
+            if err_o is not None:
+                return None, err_o
+            if z_decomp.unused_data:
+                return None, f"TRAILING_GZIP_GARBAGE_{content_label}"
+        elif is_xz and xz_decomp is not None:
+            if total_disk < 12 or bytes(raw_head[:6]) != b"\xfd7zXZ\x00" or not xz_decomp.eof:
+                return None, f"CORRUPT_XZ_{content_label}"
+            if xz_decomp.unused_data:
+                return None, f"TRAILING_XZ_GARBAGE_{content_label}"
+
+        return {
+            "disk_sha256": disk_h.hexdigest(),
+            "content_sha256": content_h.hexdigest(),
+            "compressed": compressed,
+            "disk_bytes": total_disk,
+            "content_bytes": total_out,
+            "head_bytes": bytes(head_buf),
+        }, None
+    except OSError:
+        return None, f"{path_label}_READ_FAILED"
     finally:
         os.close(fd)
 
@@ -279,7 +516,7 @@ def _is_probable_binary_lrat(data: bytes, path: Optional[Path]) -> bool:
             if base_name.endswith(ext):
                 base_name = base_name[: -len(ext)]
                 break
-        if base_name.endswith(".blrat"):
+        if base_name.endswith((".blrat", ".lsr", ".lprb")):
             return True
     return len(data) >= 2 and data[0] in (0x61, 0x64) and (0x00 in data)
 
@@ -328,13 +565,16 @@ def _decode_leb128_u64_canonical(buf: bytes, pos: int) -> Tuple[Optional[int], i
 
 
 def _decode_binary_lrat_bytes_to_ascii(raw: bytes, initial_last_id: int) -> Tuple[Optional[str], Optional[str]]:
-    """Fail-closed canonical LEB128 Binary-LRAT decoder (M03..M10)."""
+    """Fail-closed canonical LEB128 Binary-LRAT decoder with compact bitsets and MAX_ORBIT_LRAT_CLAUSE_ID cap."""
     if len(raw) == 0:
         return None, "BINARY_LRAT_EMPTY"
+    if initial_last_id < 0 or initial_last_id > MAX_ORBIT_LRAT_CLAUSE_ID:
+        return None, f"CNF_HEADER_LIMIT_EXCEEDED:{initial_last_id}>{MAX_ORBIT_LRAT_CLAUSE_ID}"
     pos = 0
     n = len(raw)
     last_id = max(0, initial_last_id)
-    defined_ids: Set[int] = set(range(1, initial_last_id + 1))
+    defined_bits = _OrbitClauseBitset(last_id)
+    active_bits = _OrbitClauseBitset(last_id)
     saw_empty_clause = False
     lines: List[str] = []
 
@@ -354,10 +594,10 @@ def _decode_binary_lrat_bytes_to_ascii(raw: bytes, initial_last_id: int) -> Tupl
             cid = u_id >> 1
             if cid <= 0:
                 return None, "BINARY_LRAT_ZERO_ID"
+            if cid > MAX_ORBIT_LRAT_CLAUSE_ID:
+                return None, f"LRAT_STEP_ID_OVERFLOW:step={cid}"
             if cid <= last_id:
                 return None, f"BINARY_LRAT_NONMONOTONE_STEP_ID:{cid}<={last_id}"
-            last_id = cid
-            defined_ids.add(cid)
 
             lits: List[str] = []
             while True:
@@ -372,6 +612,8 @@ def _decode_binary_lrat_bytes_to_ascii(raw: bytes, initial_last_id: int) -> Tupl
                 mag = u >> 1
                 if mag == 0:
                     return None, "BINARY_LRAT_ZERO_LIT"
+                if mag > MAX_ORBIT_LRAT_CLAUSE_ID:
+                    return None, f"BINARY_LRAT_LITERAL_OVERFLOW:{mag}"
                 lit = -mag if (u & 1) else mag
                 lits.append(str(lit))
 
@@ -388,9 +630,15 @@ def _decode_binary_lrat_bytes_to_ascii(raw: bytes, initial_last_id: int) -> Tupl
                 mag = u >> 1
                 if mag == 0:
                     return None, "BINARY_LRAT_ZERO_HINT"
+                if mag > MAX_ORBIT_LRAT_CLAUSE_ID or not active_bits.test(mag):
+                    h_val = -mag if (u & 1) else mag
+                    return None, f"LRAT_USE_AFTER_DELETE_OR_UNKNOWN_CLAUSE:step={cid},hint={h_val}"
                 hint = -mag if (u & 1) else mag
                 hints.append(str(hint))
 
+            last_id = cid
+            defined_bits.add(cid)
+            active_bits.add(cid)
             lit_part = (" ".join(lits) + " 0") if lits else "0"
             hint_part = (" ".join(hints) + " 0") if hints else "0"
             lines.append(f"{cid} {lit_part} {hint_part}")
@@ -412,8 +660,9 @@ def _decode_binary_lrat_bytes_to_ascii(raw: bytes, initial_last_id: int) -> Tupl
                 did = u >> 1
                 if did <= 0:
                     return None, "BINARY_LRAT_ZERO_DELETE_ID"
-                if did not in defined_ids:
+                if did > MAX_ORBIT_LRAT_CLAUSE_ID or not defined_bits.test(did):
                     return None, f"LRAT_DELETE_UNDEFINED_CLAUSE_ID:{did}"
+                active_bits.clear(did)
                 del_ids.append(str(did))
             if del_ids:
                 anchor = last_id if last_id >= 1 else 1
@@ -421,48 +670,120 @@ def _decode_binary_lrat_bytes_to_ascii(raw: bytes, initial_last_id: int) -> Tupl
         else:
             return None, f"BINARY_LRAT_INVALID_RECORD_TAG:0x{tag:02x}"
 
+    if not saw_empty_clause:
+        return None, "LRAT_NO_EMPTY_CLAUSE_DERIVED"
     return chr(10).join(lines) + chr(10), None
 
 
-def _encode_ascii_lrat_to_binary_bytes(ascii_text: str) -> bytes:
+def _encode_ascii_lrat_to_binary_bytes(
+    ascii_text: str,
+    *,
+    id_shift: int = 0,
+    num_clauses: int = 0,
+    omit_deletions: bool = False,
+) -> bytes:
+    """Strict fail-closed ASCII-to-Binary LRAT encoder rejecting trailing garbage and missing terminators."""
+    if chr(13) in ascii_text.replace(chr(13) + chr(10), chr(10)):
+        raise ValueError("ASCII_LRAT_BARE_CR_FORBIDDEN")
     out = bytearray()
-    for line in ascii_text.splitlines():
-        toks = line.strip().split()
-        if not toks or toks[0] == "c":
+    saw_empty = False
+    for line_no, raw_line in enumerate(ascii_text.splitlines(), start=1):
+        stripped = raw_line.strip(" " + chr(9))
+        if not stripped or stripped.startswith("c"):
             continue
+        for ch in stripped:
+            o = ord(ch)
+            if o > 127 or (ch.isspace() and ch not in (" ", chr(9))):
+                raise ValueError(f"ASCII_LRAT_NON_ASCII_TOKEN:line={line_no}")
+        toks = stripped.split()
         if toks[0] == "d" or (len(toks) >= 2 and toks[1] == "d"):
-            start_i = 1 if toks[0] == "d" else 2
-            out.append(0x64)
-            for t in toks[start_i:]:
-                v = int(t)
+            if toks[0] != "d":
+                anchor_id = _parse_strict_orbit_int(toks[0])
+                if anchor_id is None or anchor_id <= 0 or anchor_id > MAX_ORBIT_LRAT_CLAUSE_ID:
+                    raise ValueError(f"ASCII_LRAT_INVALID_DELETE_PREFIX:line={line_no}")
+                start_i = 2
+            else:
+                start_i = 1
+            saw_zero = False
+            rec_del = bytearray([0x64])
+            for idx in range(start_i, len(toks)):
+                v = _parse_strict_orbit_int(toks[idx])
+                if v is None:
+                    raise ValueError(f"ASCII_LRAT_NON_INT_DELETE:line={line_no}")
                 if v == 0:
-                    out.append(0)
+                    if idx != len(toks) - 1:
+                        raise ValueError(f"ASCII_LRAT_TRAILING_TOKENS_AFTER_DELETE_ZERO:line={line_no}")
+                    rec_del.append(0)
+                    saw_zero = True
                     break
-                out.extend(_encode_leb128_u64(2 * v))
+                if v < 0 or v > MAX_ORBIT_LRAT_CLAUSE_ID:
+                    raise ValueError(f"ASCII_LRAT_INVALID_DELETE_ID:line={line_no}")
+                v_out = (v + id_shift) if (id_shift > 0 and v > num_clauses) else v
+                if v_out > MAX_ORBIT_LRAT_CLAUSE_ID:
+                    raise ValueError(f"ASCII_LRAT_SHIFTED_DELETE_ID_OVERFLOW:line={line_no}")
+                rec_del.extend(_encode_leb128_u64(2 * v_out))
+            if not saw_zero:
+                raise ValueError(f"ASCII_LRAT_MISSING_DELETE_ZERO_TERMINATOR:line={line_no}")
+            if not omit_deletions:
+                out.extend(rec_del)
         else:
+            if saw_empty:
+                raise ValueError(f"ASCII_LRAT_TRAILING_STEP_AFTER_EMPTY_CLAUSE:line={line_no}")
+            sid = _parse_strict_orbit_int(toks[0])
+            if sid is None or sid <= 0 or sid > MAX_ORBIT_LRAT_CLAUSE_ID:
+                raise ValueError(f"ASCII_LRAT_INVALID_STEP_ID:line={line_no}")
+            sid_out = sid + id_shift
+            if sid_out > MAX_ORBIT_LRAT_CLAUSE_ID:
+                raise ValueError(f"ASCII_LRAT_SHIFTED_STEP_ID_OVERFLOW:line={line_no}")
             out.append(0x61)
-            out.extend(_encode_leb128_u64(2 * int(toks[0])))
+            out.extend(_encode_leb128_u64(2 * sid_out))
             idx = 1
+            lit_count = 0
+            saw_lit_zero = False
             while idx < len(toks):
-                v = int(toks[idx])
+                v = _parse_strict_orbit_int(toks[idx])
+                if v is None:
+                    raise ValueError(f"ASCII_LRAT_NON_INT_LITERAL:line={line_no}")
                 idx += 1
                 if v == 0:
                     out.append(0)
+                    saw_lit_zero = True
                     break
+                if abs(v) > MAX_ORBIT_LRAT_CLAUSE_ID:
+                    raise ValueError(f"ASCII_LRAT_LITERAL_OVERFLOW:line={line_no}")
+                lit_count += 1
                 u = (2 * v) if v > 0 else (2 * (-v) + 1)
                 out.extend(_encode_leb128_u64(u))
+            if not saw_lit_zero:
+                raise ValueError(f"ASCII_LRAT_MISSING_LITERAL_ZERO_TERMINATOR:line={line_no}")
+            saw_hint_zero = False
             while idx < len(toks):
-                v = int(toks[idx])
+                v = _parse_strict_orbit_int(toks[idx])
+                if v is None:
+                    raise ValueError(f"ASCII_LRAT_NON_INT_HINT:line={line_no}")
                 idx += 1
                 if v == 0:
+                    if idx != len(toks):
+                        raise ValueError(f"ASCII_LRAT_TRAILING_TOKENS_AFTER_TERMINATOR:line={line_no}")
                     out.append(0)
+                    saw_hint_zero = True
                     break
-                u = (2 * v) if v > 0 else (2 * (-v) + 1)
+                mag = abs(v)
+                if mag > MAX_ORBIT_LRAT_CLAUSE_ID:
+                    raise ValueError(f"ASCII_LRAT_HINT_OVERFLOW:line={line_no}")
+                mag_out = (mag + id_shift) if (id_shift > 0 and mag > num_clauses) else mag
+                if mag_out > MAX_ORBIT_LRAT_CLAUSE_ID:
+                    raise ValueError(f"ASCII_LRAT_SHIFTED_HINT_OVERFLOW:line={line_no}")
+                u = (2 * mag_out) if v > 0 else (2 * mag_out + 1)
                 out.extend(_encode_leb128_u64(u))
+            if not saw_hint_zero:
+                raise ValueError(f"ASCII_LRAT_MISSING_ZERO_TERMINATOR:line={line_no}")
+            if lit_count == 0:
+                saw_empty = True
     return bytes(out)
 
 
-def _extract_dimacs_num_clauses(cnf_text: str) -> int:
+def _extract_dimacs_header(cnf_text: str) -> Tuple[int, int, Optional[str]]:
     for ln in cnf_text.splitlines():
         s = ln.strip()
         if not s or s.startswith("c"):
@@ -470,13 +791,226 @@ def _extract_dimacs_num_clauses(cnf_text: str) -> int:
         if s.startswith("p"):
             parts = s.split()
             if len(parts) == 4 and parts[1] == "cnf":
-                try:
-                    return max(0, int(parts[3]))
-                except ValueError:
-                    return 0
-        break
-    return 0
+                nv = _parse_strict_orbit_int(parts[2])
+                nc = _parse_strict_orbit_int(parts[3])
+                if nv is None or nc is None or nv < 0 or nc < 0:
+                    return 0, 0, "CNF_MALFORMED_HEADER"
+                if nv > MAX_ORBIT_LRAT_CLAUSE_ID or nc > MAX_ORBIT_LRAT_CLAUSE_ID:
+                    return 0, 0, f"CNF_HEADER_LIMIT_EXCEEDED:{max(nv, nc)}>{MAX_ORBIT_LRAT_CLAUSE_ID}"
+                return nv, nc, None
+            return 0, 0, "CNF_MALFORMED_HEADER"
+        return 0, 0, "CNF_CLAUSE_BEFORE_HEADER"
+    return 0, 0, "CNF_MISSING_HEADER"
 
+
+def _extract_dimacs_num_clauses(cnf_text: str) -> int:
+    _, nc, err = _extract_dimacs_header(cnf_text)
+    if err is not None:
+        raise ValueError(err)
+    return nc
+
+
+def _write_orbit_pure_rup_guarded_cnf(
+    src_cnf_p: Path,
+    dst_cnf_p: Path,
+    num_vars: int,
+    num_clauses: int,
+) -> Optional[str]:
+    if num_vars > MAX_ORBIT_PURE_RUP_GUARD_VARS:
+        return f"PURE_RUP_GUARD_VAR_LIMIT_EXCEEDED:{num_vars}>{MAX_ORBIT_PURE_RUP_GUARD_VARS}"
+    shifted_clauses = num_clauses + (2 * max(0, num_vars))
+    if shifted_clauses > MAX_ORBIT_LRAT_CLAUSE_ID:
+        return f"PURE_RUP_GUARD_CLAUSE_LIMIT_EXCEEDED:{shifted_clauses}>{MAX_ORBIT_LRAT_CLAUSE_ID}"
+    if num_vars <= 0:
+        shutil.copyfile(src_cnf_p, dst_cnf_p)
+        return None
+    guard_var = num_vars + 1
+    replaced_header = False
+    saw_bytes = False
+    last_byte = 10
+    with src_cnf_p.open("rb") as fin, dst_cnf_p.open("wb") as fout:
+        while True:
+            line = fin.readline()
+            if not line:
+                break
+            if not replaced_header:
+                stripped = line.lstrip(b" \t")
+                if stripped.startswith(b"p"):
+                    fout.write(f"p cnf {guard_var} {shifted_clauses}\n".encode("ascii"))
+                    saw_bytes = True
+                    last_byte = 10
+                    replaced_header = True
+                    continue
+            fout.write(line)
+            saw_bytes = True
+            last_byte = line[-1]
+        if saw_bytes and last_byte != 10:
+            fout.write(b"\n")
+        buf = bytearray()
+        for v in range(1, num_vars + 1):
+            buf.extend(f"-{v} {guard_var} 0\n{v} {guard_var} 0\n".encode("ascii"))
+            if len(buf) >= 262144:
+                fout.write(buf)
+                buf.clear()
+        if buf:
+            fout.write(buf)
+    return None
+
+
+def _kill_orbit_process_group(proc: subprocess.Popen[Any]) -> None:
+    try:
+        pgid = os.getpgid(proc.pid)
+    except (ProcessLookupError, OSError):
+        pgid = None
+    if pgid is not None:
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except (ProcessLookupError, OSError):
+            pass
+    try:
+        proc.wait(timeout=0.15)
+        return
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+    if pgid is not None:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, OSError):
+            pass
+    else:
+        try:
+            proc.kill()
+        except (ProcessLookupError, OSError):
+            pass
+    try:
+        proc.wait(timeout=2.0)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+    if pgid is not None:
+        reap_deadline = time.monotonic() + 0.35
+        while time.monotonic() < reap_deadline:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except (ProcessLookupError, OSError):
+                break
+            time.sleep(0.01)
+
+
+def _run_bounded_orbit_verifier(
+    argv: List[str],
+    *,
+    timeout_s: float,
+    input_bytes: Optional[bytes] = None,
+    max_stdio_bytes: int = MAX_ORBIT_VERIFIER_STDIO_BYTES,
+) -> Dict[str, Any]:
+    """Run external verifier in its own process group with bounded 64 KiB stdio and early-pipe-close detection."""
+    if not _is_valid_positive_timeout(timeout_s):
+        return {"status": "INVALID_TIMEOUT", "rc": -1, "stdout": "", "stderr": ""}
+    deadline = time.monotonic() + max(0.05, float(timeout_s))
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        return {"status": "EXEC_FAILED", "rc": -1, "stdout": "", "stderr": str(exc)}
+
+    out_box: Dict[str, Any] = {"text": "", "overflow": False}
+    err_box: Dict[str, Any] = {"text": "", "overflow": False}
+    write_box: Dict[str, Any] = {"pipe_closed_early": False}
+    stop_evt = threading.Event()
+
+    def _drain(stream: Optional[Any], box: Dict[str, Any]) -> None:
+        if stream is None:
+            return
+        buf = bytearray()
+        total = 0
+        try:
+            while True:
+                chunk = stream.read(4096)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_stdio_bytes:
+                    box["overflow"] = True
+                    stop_evt.set()
+                    break
+                buf.extend(chunk)
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+        box["text"] = bytes(buf).decode("utf-8", errors="replace")
+
+    def _feed_stdin() -> None:
+        sink = proc.stdin
+        if sink is None or input_bytes is None:
+            return
+        mv = memoryview(input_bytes)
+        pos = 0
+        n = len(input_bytes)
+        try:
+            while pos < n and not stop_evt.is_set():
+                end = min(pos + 65536, n)
+                sink.write(mv[pos:end])
+                pos = end
+            sink.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            if pos < n and not stop_evt.is_set():
+                write_box["pipe_closed_early"] = True
+        finally:
+            try:
+                sink.close()
+            except (BrokenPipeError, OSError, ValueError):
+                if pos < n and not stop_evt.is_set():
+                    write_box["pipe_closed_early"] = True
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_box), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_box), daemon=True)
+    t_out.start()
+    t_err.start()
+    t_in: Optional[threading.Thread] = None
+    if input_bytes is not None:
+        t_in = threading.Thread(target=_feed_stdin, daemon=True)
+        t_in.start()
+
+    timed_out = False
+    while True:
+        if stop_evt.is_set():
+            _kill_orbit_process_group(proc)
+            break
+        if proc.poll() is not None:
+            break
+        rem = deadline - time.monotonic()
+        if rem <= 0.0:
+            timed_out = True
+            stop_evt.set()
+            _kill_orbit_process_group(proc)
+            break
+        try:
+            proc.wait(timeout=min(0.05, rem))
+            break
+        except subprocess.TimeoutExpired:
+            continue
+
+    if t_in is not None:
+        t_in.join(timeout=2.0)
+    t_out.join(timeout=2.0)
+    t_err.join(timeout=2.0)
+
+    if out_box["overflow"] or err_box["overflow"]:
+        return {"status": "STDIO_OVERFLOW", "rc": proc.returncode or -1, "stdout": out_box["text"], "stderr": err_box["text"]}
+    if timed_out:
+        return {"status": "TIMEOUT", "rc": -1, "stdout": out_box["text"], "stderr": err_box["text"]}
+    if write_box["pipe_closed_early"]:
+        return {"status": "PIPE_CLOSED_EARLY", "rc": proc.returncode or 0, "stdout": out_box["text"], "stderr": err_box["text"]}
+    return {"status": "OK", "rc": int(proc.returncode or 0), "stdout": out_box["text"], "stderr": err_box["text"]}
 
 def validate_receipt_schema(receipt: Any) -> List[str]:
     """Stdlib validator matching `orbit_exhaustion_receipt.schema.json`."""
@@ -656,6 +1190,8 @@ def verify_drat_lrat_completeness_certificate(
     }
     if not isinstance(cert, Mapping):
         return "REJECTED", "CERT_NOT_MAPPING", meta
+    if not _is_valid_positive_timeout(drat_trim_timeout_s):
+        return "REJECTED", "INVALID_TIMEOUT_SECONDS", meta
 
     unknown_keys = sorted(set(cert.keys()) - ALLOWED_CERT_KEYS)
     if unknown_keys:
@@ -782,6 +1318,195 @@ def verify_drat_lrat_completeness_certificate(
     if policy_requested and proof_path is None and proof_text is None:
         return "REJECTED", "PROOF_REQUIRED_FOR_LRAT_POLICY", meta
 
+    dual_track_fn = (
+        _try_load_dual_track_stream_verifier()
+        if (fmt == "lrat" and verifier_cmd in ("builtin-lrat", "cake_lpr", "cake_lsr"))
+        else None
+    )
+
+    labeled_masks: Optional[List[int]] = None
+    bundle = cnf_bundle
+    if bundle is None and expand_orbits_fn is not None and build_missing_orbit_cnf_fn is not None:
+        labeled_masks = expand_orbits_fn(sorted(seen_reps))
+        bundle = build_missing_orbit_cnf_fn(labeled_masks)
+
+    # Fast O(1)-RAM unified dual-track path when proofgate.lrat_dual_track is available
+    if dual_track_fn is not None:
+        max_prf_out = MAX_ORBIT_ARTIFACT_BYTES if verifier_cmd == "builtin-lrat" else MAX_ORBIT_STREAM_ARTIFACT_BYTES
+        prf_disk_sha_pin: Optional[str] = None
+        if proof_path is not None:
+            prf_info, prf_err = _inspect_regular_file_stream_nofollow(
+                proof_path,
+                path_label="PROOF_PATH",
+                content_label="PROOF",
+                max_disk_bytes=MAX_ORBIT_STREAM_ARTIFACT_BYTES,
+                max_out_bytes=max_prf_out,
+            )
+            if prf_err is not None or prf_info is None:
+                return "REJECTED", prf_err or "PROOF_PATH_MISSING", meta
+            if prf_info["disk_sha256"] != proof_sha:
+                return "REJECTED", f"PROOF_SHA256_MISMATCH:expected={proof_sha},got={prf_info['disk_sha256']}", meta
+            meta["proof_compressed"] = prf_info["compressed"]
+            meta["proof_content_sha256"] = prf_info["content_sha256"]
+            prf_disk_sha_pin = prf_info["disk_sha256"]
+        elif proof_text is not None:
+            actual_proof_sha = sha256_text(proof_text)
+            if actual_proof_sha != proof_sha:
+                return "REJECTED", f"PROOF_SHA256_MISMATCH:expected={proof_sha},got={actual_proof_sha}", meta
+
+        cnf_disk_sha_pin: Optional[str] = None
+        if bundle is not None:
+            if not is_sha256_hex(bundle.get("cnf_sha256")):
+                return "REJECTED", "MISSING_ORBIT_CNF_BINDING_REQUIRED", meta
+            if bundle["cnf_sha256"] != cnf_sha:
+                return "REJECTED", f"CNF_NOT_BOUND_TO_MISSING_ORBIT_CNF:expected={bundle['cnf_sha256']},got={cnf_sha}", meta
+            if cnf_path is not None:
+                cnf_info, cnf_err = _inspect_regular_file_stream_nofollow(
+                    cnf_path,
+                    path_label="CNF_PATH",
+                    content_label="CNF",
+                    max_disk_bytes=MAX_ORBIT_STREAM_ARTIFACT_BYTES,
+                    max_out_bytes=MAX_ORBIT_STREAM_ARTIFACT_BYTES,
+                )
+                if cnf_err is not None or cnf_info is None:
+                    return "REJECTED", cnf_err or "CNF_PATH_MISSING", meta
+                eff_sha = cnf_info["content_sha256"] if cnf_info["compressed"] else cnf_info["disk_sha256"]
+                if eff_sha != bundle["cnf_sha256"]:
+                    return (
+                        "REJECTED",
+                        f"CNF_PATH_MISMATCH_WITH_MISSING_ORBIT_CNF:expected={bundle['cnf_sha256']},got={eff_sha}",
+                        meta,
+                    )
+                meta["cnf_compressed"] = cnf_info["compressed"]
+                meta["cnf_on_disk_sha256"] = cnf_info["disk_sha256"]
+                meta["cnf_content_sha256"] = cnf_info["content_sha256"]
+                cnf_disk_sha_pin = cnf_info["disk_sha256"]
+        elif coverage_mode == "exhaustive":
+            return "REJECTED", "MISSING_ORBIT_CNF_BINDING_REQUIRED", meta
+        elif cnf_path is not None:
+            cnf_info, cnf_err = _inspect_regular_file_stream_nofollow(
+                cnf_path,
+                path_label="CNF_PATH",
+                content_label="CNF",
+                max_disk_bytes=MAX_ORBIT_STREAM_ARTIFACT_BYTES,
+                max_out_bytes=MAX_ORBIT_STREAM_ARTIFACT_BYTES,
+            )
+            if cnf_err is not None or cnf_info is None:
+                return "REJECTED", cnf_err or "CNF_PATH_MISSING", meta
+            matched_cnf = (cnf_sha == cnf_info["disk_sha256"]) or (
+                cnf_info["compressed"] and cnf_sha == cnf_info["content_sha256"]
+            )
+            if not matched_cnf:
+                return "REJECTED", f"CNF_SHA256_MISMATCH:expected={cnf_info['disk_sha256']},got={cnf_sha}", meta
+            meta["cnf_compressed"] = cnf_info["compressed"]
+            meta["cnf_on_disk_sha256"] = cnf_info["disk_sha256"]
+            meta["cnf_content_sha256"] = cnf_info["content_sha256"]
+            cnf_disk_sha_pin = cnf_info["disk_sha256"]
+        else:
+            return "UNVERIFIABLE", "CNF_UNAVAILABLE_FOR_HASH_BINDING", meta
+
+        if challenge_witness_mask is not None and bundle is not None and eval_cnf_on_mask_fn is not None:
+            eval_res = eval_cnf_on_mask_fn(challenge_witness_mask, bundle)
+            if eval_res.get("satisfies_all_clauses"):
+                return (
+                    "REJECTED",
+                    f"MISSING_ORBIT_CNF_SAT_BY_WITNESS:clauses_sat={eval_res['total_clauses_checked']}/"
+                    f"{eval_res['total_clauses_checked']}",
+                    meta,
+                )
+
+        if proof_path is None and proof_text is None:
+            if verifier_cmd == "builtin-lrat":
+                return "UNVERIFIABLE", "PROOF_REQUIRED_FOR_BUILTIN_LRAT", meta
+            return "UNVERIFIABLE", "PROOF_ARTIFACT_NOT_PROVIDED", meta
+
+        resolved_bin: Optional[str] = None
+        if verifier_cmd in ("cake_lpr", "cake_lsr"):
+            resolved_bin = find_binary(str(verifier_cmd))
+            if resolved_bin is None and not policy_requested:
+                return "UNVERIFIABLE", f"VERIFIER_BINARY_UNAVAILABLE:{verifier_cmd}", meta
+
+        with tempfile.TemporaryDirectory(prefix="proofgate_orbit_dt_") as tmpdir:
+            tmp = Path(tmpdir)
+            os.chmod(tmp, 0o700)
+            if cnf_path is not None:
+                cnf_for_dt = cnf_path
+                c_pin = cnf_disk_sha_pin
+            elif bundle is not None:
+                cnf_for_dt = tmp / "verified_orbit.cnf"
+                written_cnf_sha = write_cnf_bundle(cnf_for_dt, bundle)
+                if written_cnf_sha != cnf_sha:
+                    return "REJECTED", "WRITTEN_CNF_SHA256_MISMATCH", meta
+                c_pin = written_cnf_sha
+            else:
+                return "UNVERIFIABLE", "CNF_UNAVAILABLE_FOR_VERIFIER", meta
+
+            if proof_path is not None:
+                prf_for_dt = proof_path
+                p_pin = prf_disk_sha_pin
+            else:
+                prf_for_dt = tmp / "inline_proof.lrat"
+                raw_inline = (proof_text or "").encode("utf-8")
+                prf_for_dt.write_bytes(raw_inline)
+                p_pin = hashlib.sha256(raw_inline).hexdigest()
+
+            target_backend = "python" if (verifier_cmd == "builtin-lrat" or resolved_bin is None) else str(verifier_cmd)
+            t_dt0 = time.time()
+            dt_res = dual_track_fn(
+                cnf_for_dt,
+                prf_for_dt,
+                backend=target_backend,
+                cnf_sha256_pin=c_pin,
+                proof_sha256_pin=p_pin,
+                cake_lpr_bin=(resolved_bin if verifier_cmd == "cake_lpr" else None),
+                cake_lsr_bin=(resolved_bin if verifier_cmd == "cake_lsr" else None),
+                require_pure_rup=require_pure_rup,
+                expected_add_steps=expected_add_steps,
+                timeout_s=float(drat_trim_timeout_s),
+                python_max_bytes=MAX_ORBIT_ARTIFACT_BYTES,
+            )
+            dt_elapsed = round(time.time() - t_dt0, 3)
+
+        meta["proof_wire_format"] = str(dt_res.get("proof_format") or "ascii")
+        meta["lrat_add_steps"] = int(dt_res.get("add_steps", 0) or 0)
+        meta["lrat_delete_steps"] = int(dt_res.get("delete_steps", 0) or 0)
+        meta["lrat_rat_steps"] = int(dt_res.get("rat_steps", 0) or 0)
+        meta["pure_rup_verified"] = bool(dt_res.get("pure_rup_verified", False))
+        if target_backend == "python":
+            meta["builtin_lrat"] = True
+        else:
+            meta["subprocess_called"] = True
+            meta["verifier_cmd"] = verifier_cmd
+            meta["verifier_bin"] = resolved_bin
+            meta["verifier_rc"] = dt_res.get("raw_backend_rc")
+            meta["verifier_elapsed_s"] = dt_elapsed
+
+        if not dt_res.get("verified"):
+            rsn = str(dt_res.get("reason") or f"LRAT_VERIFIER_REJECTED:{verifier_cmd}")
+            if rsn.startswith("BACKEND_TIMEOUT"):
+                return "UNVERIFIABLE", f"VERIFIER_TIMEOUT:{verifier_cmd}:{drat_trim_timeout_s}s", meta
+            return "REJECTED", rsn, meta
+
+        if verifier_cmd in ("cake_lpr", "cake_lsr") and resolved_bin is None:
+            return "UNVERIFIABLE", f"VERIFIER_BINARY_UNAVAILABLE:{verifier_cmd}", meta
+
+        meta["verifier_cmd"] = verifier_cmd
+        meta["live_proof_verified"] = True
+        if meta["upstream_verified"]:
+            meta["verification_level"] = "UPSTREAM_AND_POLICY_VERIFIED"
+        if verifier_cmd == "builtin-lrat":
+            return (
+                "VERIFIED",
+                f"lrat:builtin-lrat_verified:add_steps={meta['lrat_add_steps']}:cnf={cnf_sha[:12]}:proof={proof_sha[:12]}",
+                meta,
+            )
+        return (
+            "VERIFIED",
+            f"lrat:{verifier_cmd}_live_verified:rc=0:cnf={cnf_sha[:12]}:proof={proof_sha[:12]}",
+            meta,
+        )
+
+    # Hardened standalone path (DRAT verifiers, lrat-check, or standalone pre-#219 execution)
     proof_payload_bytes: Optional[bytes] = None
     if proof_path is not None:
         proof_disk_raw, prf_err = _read_regular_file_bytes_nofollow(proof_path, label="PROOF_PATH")
@@ -802,12 +1527,6 @@ def verify_drat_lrat_completeness_certificate(
         if actual_proof_sha != proof_sha:
             return "REJECTED", f"PROOF_SHA256_MISMATCH:expected={proof_sha},got={actual_proof_sha}", meta
         proof_payload_bytes = proof_text.encode("utf-8")
-
-    labeled_masks: Optional[List[int]] = None
-    bundle = cnf_bundle
-    if bundle is None and expand_orbits_fn is not None and build_missing_orbit_cnf_fn is not None:
-        labeled_masks = expand_orbits_fn(sorted(seen_reps))
-        bundle = build_missing_orbit_cnf_fn(labeled_masks)
 
     cnf_payload_bytes: Optional[bytes] = None
     if bundle is not None:
@@ -876,6 +1595,8 @@ def verify_drat_lrat_completeness_certificate(
     decoded_cnf_str: Optional[str] = None
     decoded_lrat_str: Optional[str] = None
     is_binary_lrat = False
+    parsed_nv = 0
+    parsed_nc = 0
 
     if proof_payload_bytes is not None:
         try:
@@ -891,47 +1612,51 @@ def verify_drat_lrat_completeness_certificate(
         except UnicodeDecodeError:
             return "REJECTED", "UNREADABLE_OR_INVALID_UTF8_PROOF_INPUT", meta
 
-        if fmt == "lrat" and _is_probable_binary_lrat(proof_payload_bytes, proof_path):
-            is_binary_lrat = True
-            meta["proof_wire_format"] = "binary"
-            init_nc = _extract_dimacs_num_clauses(decoded_cnf_str)
-            decoded_lrat_str, bin_err = _decode_binary_lrat_bytes_to_ascii(proof_payload_bytes, init_nc)
-            if bin_err is not None or decoded_lrat_str is None:
-                return "REJECTED", bin_err or "BINARY_LRAT_DECODE_ERROR", meta
-        else:
-            meta["proof_wire_format"] = "ascii"
-            try:
-                decoded_lrat_str = proof_payload_bytes.decode("utf-8")
-            except UnicodeDecodeError:
-                return "REJECTED", "UNREADABLE_OR_INVALID_UTF8_PROOF_INPUT", meta
+        parsed_nv, parsed_nc, hdr_err = _extract_dimacs_header(decoded_cnf_str)
+        if hdr_err is not None:
+            return "REJECTED", hdr_err, meta
 
-    if fmt == "lrat" and (verifier_cmd == "builtin-lrat" or policy_requested):
-        if decoded_cnf_str is not None and decoded_lrat_str is not None:
-            from .lrat_checker import verify_lrat_text
+        if fmt == "lrat":
+            if _is_probable_binary_lrat(proof_payload_bytes, proof_path):
+                is_binary_lrat = True
+                meta["proof_wire_format"] = "binary"
+                decoded_lrat_str, bin_err = _decode_binary_lrat_bytes_to_ascii(proof_payload_bytes, parsed_nc)
+                if bin_err is not None or decoded_lrat_str is None:
+                    return "REJECTED", bin_err or "BINARY_LRAT_DECODE_ERROR", meta
+            else:
+                meta["proof_wire_format"] = "ascii"
+                try:
+                    decoded_lrat_str = proof_payload_bytes.decode("utf-8")
+                except UnicodeDecodeError:
+                    return "REJECTED", "UNREADABLE_OR_INVALID_UTF8_PROOF_INPUT", meta
 
-            lrat_res = verify_lrat_text(
-                decoded_cnf_str,
-                decoded_lrat_str,
-                require_pure_rup=require_pure_rup,
-                expected_add_steps=expected_add_steps,
+    # Always run strict Python LRAT framing/proof check on standalone fmt=="lrat" (blocks garbage & policy bypass)
+    if fmt == "lrat" and decoded_cnf_str is not None and decoded_lrat_str is not None:
+        from .lrat_checker import verify_lrat_text
+
+        lrat_res = verify_lrat_text(
+            decoded_cnf_str,
+            decoded_lrat_str,
+            require_pure_rup=require_pure_rup,
+            expected_add_steps=expected_add_steps,
+        )
+        meta["builtin_lrat"] = True
+        meta["lrat_add_steps"] = lrat_res.get("add_steps", 0)
+        meta["lrat_delete_steps"] = lrat_res.get("delete_steps", 0)
+        meta["lrat_rat_steps"] = lrat_res.get("rat_steps", 0)
+        meta["pure_rup_verified"] = bool(lrat_res.get("pure_rup_verified", False))
+        if not lrat_res.get("verified"):
+            return "REJECTED", str(lrat_res.get("reason", "BUILTIN_LRAT_REJECTED")), meta
+        if verifier_cmd == "builtin-lrat":
+            meta["verifier_cmd"] = "builtin-lrat"
+            meta["live_proof_verified"] = True
+            if meta["upstream_verified"]:
+                meta["verification_level"] = "UPSTREAM_AND_POLICY_VERIFIED"
+            return (
+                "VERIFIED",
+                f"lrat:builtin-lrat_verified:add_steps={meta['lrat_add_steps']}:cnf={cnf_sha[:12]}:proof={proof_sha[:12]}",
+                meta,
             )
-            meta["builtin_lrat"] = True
-            meta["lrat_add_steps"] = lrat_res.get("add_steps", 0)
-            meta["lrat_delete_steps"] = lrat_res.get("delete_steps", 0)
-            meta["lrat_rat_steps"] = lrat_res.get("rat_steps", 0)
-            meta["pure_rup_verified"] = bool(lrat_res.get("pure_rup_verified", False))
-            if not lrat_res.get("verified"):
-                return "REJECTED", str(lrat_res.get("reason", "BUILTIN_LRAT_REJECTED")), meta
-            if verifier_cmd == "builtin-lrat":
-                meta["verifier_cmd"] = "builtin-lrat"
-                meta["live_proof_verified"] = True
-                if meta["upstream_verified"]:
-                    meta["verification_level"] = "UPSTREAM_AND_POLICY_VERIFIED"
-                return (
-                    "VERIFIED",
-                    f"lrat:builtin-lrat_verified:add_steps={meta['lrat_add_steps']}:cnf={cnf_sha[:12]}:proof={proof_sha[:12]}",
-                    meta,
-                )
 
     bin_name = "drat-trim" if verifier_cmd in ALLOWED_DRAT_VERIFIERS else str(verifier_cmd)
     verifier_bin = find_binary(bin_name)
@@ -941,6 +1666,7 @@ def verify_drat_lrat_completeness_certificate(
     if verifier_bin is not None and proof_payload_bytes is not None:
         with tempfile.TemporaryDirectory(prefix="proofgate_verify_") as tmpdir:
             tmp = Path(tmpdir)
+            os.chmod(tmp, 0o700)
             cnf_file = tmp / "verified_orbit.cnf"
             if cnf_payload_bytes is not None:
                 cnf_file.write_bytes(cnf_payload_bytes)
@@ -951,6 +1677,16 @@ def verify_drat_lrat_completeness_certificate(
             else:
                 return "UNVERIFIABLE", "CNF_UNAVAILABLE_FOR_VERIFIER", meta
 
+            cake_id_shift = 0
+            run_cnf_file = cnf_file
+            if fmt == "lrat" and require_pure_rup and verifier_cmd in ("cake_lpr", "cake_lsr"):
+                guarded_cnf = tmp / "verified_orbit_pure_rup.cnf"
+                g_err = _write_orbit_pure_rup_guarded_cnf(cnf_file, guarded_cnf, parsed_nv, parsed_nc)
+                if g_err is not None:
+                    return "REJECTED", g_err, meta
+                run_cnf_file = guarded_cnf
+                cake_id_shift = (2 * parsed_nv) if parsed_nv > 0 else 0
+
             emit_lrat = verifier_cmd == "drat-trim -L"
             lrat_out = tmp / "verified_core.lrat"
             meta["subprocess_called"] = True
@@ -959,59 +1695,71 @@ def verify_drat_lrat_completeness_certificate(
             t_dt = time.time()
 
             if verifier_cmd == "cake_lsr":
-                if is_binary_lrat:
+                if is_binary_lrat and cake_id_shift == 0:
                     blrat_stdin = proof_payload_bytes
                 else:
                     try:
-                        blrat_stdin = _encode_ascii_lrat_to_binary_bytes(decoded_lrat_str or "")
-                    except ValueError:
-                        return "REJECTED", "ASCII_TO_BINARY_LRAT_ENCODE_FAILED", meta
-                try:
-                    proc_b = subprocess.run(
-                        [verifier_bin, "--", str(cnf_file)],
-                        input=blrat_stdin,
-                        capture_output=True,
-                        timeout=drat_trim_timeout_s,
-                        check=False,
-                    )
-                except subprocess.TimeoutExpired:
-                    return "UNVERIFIABLE", f"VERIFIER_TIMEOUT:{verifier_cmd}:{drat_trim_timeout_s}s", meta
-                except OSError:
-                    return "REJECTED", f"VERIFIER_EXEC_FAILED:{verifier_cmd}", meta
-                stdout_txt = (proc_b.stdout or b"").decode("utf-8", errors="replace")
-                stderr_txt = (proc_b.stderr or b"").decode("utf-8", errors="replace")
-                proc_rc = proc_b.returncode
+                        blrat_stdin = _encode_ascii_lrat_to_binary_bytes(
+                            decoded_lrat_str or "",
+                            id_shift=cake_id_shift,
+                            num_clauses=parsed_nc,
+                            omit_deletions=bool(require_pure_rup),
+                        )
+                    except ValueError as exc:
+                        return "REJECTED", f"ASCII_TO_BINARY_LRAT_ENCODE_FAILED:{exc}", meta
+                v_run = _run_bounded_orbit_verifier(
+                    [verifier_bin, "--", str(run_cnf_file)],
+                    timeout_s=float(drat_trim_timeout_s),
+                    input_bytes=blrat_stdin,
+                )
             else:
                 if verifier_cmd == "lrat-check" and is_binary_lrat and decoded_lrat_str is not None:
                     p_file = tmp / "verified_proof.lrat"
                     p_file.write_text(decoded_lrat_str, encoding="ascii")
+                elif verifier_cmd == "cake_lpr" and cake_id_shift > 0 and decoded_lrat_str is not None:
+                    p_file = tmp / "verified_proof.blrat"
+                    try:
+                        p_file.write_bytes(
+                            _encode_ascii_lrat_to_binary_bytes(
+                                decoded_lrat_str,
+                                id_shift=cake_id_shift,
+                                num_clauses=parsed_nc,
+                                omit_deletions=True,
+                            )
+                        )
+                    except ValueError as exc:
+                        return "REJECTED", f"ASCII_TO_BINARY_LRAT_ENCODE_FAILED:{exc}", meta
                 else:
                     ext_sfx = "blrat" if is_binary_lrat else str(fmt)
                     p_file = tmp / f"verified_proof.{ext_sfx}"
                     p_file.write_bytes(proof_payload_bytes)
-                argv = [verifier_bin, str(cnf_file), str(p_file)]
+                argv = [verifier_bin, str(run_cnf_file), str(p_file)]
                 if emit_lrat:
                     argv.extend(["-L", str(lrat_out)])
-                try:
-                    proc = subprocess.run(
-                        argv,
-                        stdin=subprocess.DEVNULL,
-                        capture_output=True,
-                        text=True,
-                        timeout=drat_trim_timeout_s,
-                        check=False,
-                    )
-                except subprocess.TimeoutExpired:
-                    return "UNVERIFIABLE", f"VERIFIER_TIMEOUT:{verifier_cmd}:{drat_trim_timeout_s}s", meta
-                except OSError:
-                    return "REJECTED", f"VERIFIER_EXEC_FAILED:{verifier_cmd}", meta
-                stdout_txt = proc.stdout or ""
-                stderr_txt = proc.stderr or ""
-                proc_rc = proc.returncode
+                v_run = _run_bounded_orbit_verifier(
+                    argv,
+                    timeout_s=float(drat_trim_timeout_s),
+                    input_bytes=None,
+                )
 
             dt_elapsed = round(time.time() - t_dt, 3)
-            meta["verifier_rc"] = proc_rc
             meta["verifier_elapsed_s"] = dt_elapsed
+            st_kind = v_run["status"]
+            if st_kind == "TIMEOUT":
+                return "UNVERIFIABLE", f"VERIFIER_TIMEOUT:{verifier_cmd}:{drat_trim_timeout_s}s", meta
+            if st_kind == "EXEC_FAILED":
+                return "REJECTED", f"VERIFIER_EXEC_FAILED:{verifier_cmd}", meta
+            if st_kind == "STDIO_OVERFLOW":
+                return "REJECTED", f"VERIFIER_STDIO_OVERFLOW:{verifier_cmd}", meta
+            if st_kind == "PIPE_CLOSED_EARLY":
+                return "REJECTED", f"VERIFIER_PIPE_CLOSED_EARLY:{verifier_cmd}", meta
+            if st_kind == "INVALID_TIMEOUT":
+                return "REJECTED", "INVALID_TIMEOUT_SECONDS", meta
+
+            stdout_txt = v_run["stdout"]
+            stderr_txt = v_run["stderr"]
+            proc_rc = v_run["rc"]
+            meta["verifier_rc"] = proc_rc
             if fmt == "drat":
                 meta["drat_trim_bin"] = verifier_bin
                 meta["drat_trim_rc"] = proc_rc

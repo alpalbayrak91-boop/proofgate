@@ -391,6 +391,7 @@ class TestPep562LazyInitAndHygiene(unittest.TestCase):
             "proofgate/orbit_exhaustion_gate.py",
             "proofgate/schemas/orbit_exhaustion_receipt.v2.2.schema.json",
             "tests/test_first_user_goose_orbit_lazy_init.py",
+            "tests/test_cross_surface_parity.py",
         )
         forbidden_host = "/" + "home" + "/" + "alp"
         for rel in touched:
