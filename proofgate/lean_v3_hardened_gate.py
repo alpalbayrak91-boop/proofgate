@@ -134,7 +134,7 @@ _METAPROG_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
         "METAPROG_MACRO_ELAB_DECL",
         re.compile(
             r"(?m)^\s*(?:(?:local|scoped|private|protected|noncomputable|meta)\s+|open\s+[^\n]+?\s+in\s+|set_option\s+[^\n]+?\s+in\s+)*"
-            r"(?:macro_rules|macro|elab_rules|elab|syntax|run_cmd|initialize|builtin_initialize)\b"
+            r"(?:macro_rules|macro|elab_rules|elab|command_elab|term_elab|by_elab|declare_syntax_cat|syntax|run_cmd|initialize|builtin_initialize|infix[lr]?|prefix|postfix|notation|(?:builtin_)?d?simproc|binder_predicate|unif_hint)\b"
         ),
     ),
     (
@@ -913,7 +913,7 @@ def check_lean_source_v3(
         source_sha256=hashlib.sha256(src.encode("utf-8")).hexdigest(),
         lean_cli_flags=resolved_cli_flags,
         kernel_checked=False,
-        evidence_level="STATIC_ONLY",
+        evidence_level="STATIC_ONLY" if verdict == "ACCEPT" else "STATIC_REJECTED",
     )
 
 

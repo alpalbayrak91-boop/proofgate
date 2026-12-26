@@ -545,7 +545,44 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
         with_strings.append(ws_text)
         code_only.append(code_text)
 
+    def _scan_ws_and_comments(start_idx: int) -> Tuple[int, List[str]]:
+        nonlocal unterminated
+        k = start_idx
+        mid_ws: List[str] = []
+        while k < n:
+            if src[k].isspace():
+                mid_ws.append(src[k])
+                k += 1
+            elif src[k] == "-" and k + 1 < n and src[k + 1] == "-":
+                while k < n and src[k] != "\n":
+                    mid_ws.append(" ")
+                    k += 1
+            elif src[k] == "/" and k + 1 < n and src[k + 1] == "-":
+                cbd = 1
+                mid_ws.append("  ")
+                k += 2
+                while k < n and cbd > 0:
+                    if src[k] == "/" and k + 1 < n and src[k + 1] == "-":
+                        cbd += 1
+                        mid_ws.append("  ")
+                        k += 2
+                    elif src[k] == "-" and k + 1 < n and src[k + 1] == "/":
+                        cbd -= 1
+                        mid_ws.append("  ")
+                        k += 2
+                    else:
+                        mid_ws.append("\n" if src[k] == "\n" else " ")
+                        k += 1
+                if cbd > 0:
+                    unterminated += 1
+            else:
+                break
+        return k, mid_ws
+
+    just_closed_char = False
     while i < n:
+        prev_just_closed_char = just_closed_char
+        just_closed_char = False
         ch = src[i]
         nxt = src[i + 1] if (i + 1) < n else ""
 
@@ -569,10 +606,6 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
             if ch == "\\" and i + 1 < n:
                 esc_c = "\n" if src[i + 1] == "\n" else " "
                 _emit_both(src[i : i + 2], " " + esc_c)
-                i += 2
-                continue
-            if ch == "{" and nxt == "{":
-                _emit_both("{{", "  ")
                 i += 2
                 continue
             if ch == "{":
@@ -604,7 +637,7 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
 
         if ch == "\u00ab":
             j = i + 1
-            while j < n and src[j] != "\u00bb" and src[j] != "\n":
+            while j < n and src[j] != "\u00bb" and src[j] != "\u00ab":
                 j += 1
             if j < n and src[j] == "\u00bb":
                 seg = src[i : j + 1]
@@ -618,50 +651,41 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
             continue
 
         prev_ch = src[i - 1] if i > 0 else " "
-        if (ch.isalpha() or ch == "_") and not (prev_ch.isalnum() or prev_ch in "_'."):
+        if (ch.isalpha() or ch == "_") and not (prev_ch.isalnum() or prev_ch in "_'.\u00bb"):
             k_id = i
             while k_id < n and (src[k_id].isalnum() or src[k_id] in "_'"):
                 k_id += 1
             ident_tok = src[i:k_id]
+            if k_id + 1 < n and src[k_id] == "!" and src[k_id + 1] == '"':
+                prefix = src[i : k_id + 2]
+                _emit_both(prefix, " " * len(prefix))
+                frames.append([True, 0])
+                i = k_id + 2
+                continue
             if k_id < n and src[k_id] == "!" and ident_tok in ("s", "m", "f"):
-                k = k_id + 1
-                mid_ws: List[str] = []
-                while k < n:
-                    if src[k].isspace():
-                        mid_ws.append(src[k])
-                        k += 1
-                    elif src[k] == "-" and k + 1 < n and src[k + 1] == "-":
-                        while k < n and src[k] != "\n":
-                            mid_ws.append(" ")
-                            k += 1
-                    elif src[k] == "/" and k + 1 < n and src[k + 1] == "-":
-                        cbd = 1
-                        mid_ws.append("  ")
-                        k += 2
-                        while k < n and cbd > 0:
-                            if src[k] == "/" and k + 1 < n and src[k + 1] == "-":
-                                cbd += 1
-                                mid_ws.append("  ")
-                                k += 2
-                            elif src[k] == "-" and k + 1 < n and src[k + 1] == "/":
-                                cbd -= 1
-                                mid_ws.append("  ")
-                                k += 2
-                            else:
-                                mid_ws.append("\n" if src[k] == "\n" else " ")
-                                k += 1
-                        if cbd > 0:
-                            unterminated += 1
-                    else:
-                        break
+                k, mid_ws = _scan_ws_and_comments(k_id + 1)
                 if k < n and src[k] == '"':
                     prefix = src[i : k_id + 1] + "".join(mid_ws) + '"'
                     _emit_both(prefix, "".join("\n" if x == "\n" else " " for x in prefix))
                     frames.append([True, 0])
                     i = k + 1
                     continue
+            if ident_tok in ("dbg_trace", "throwError", "throwErrorAt"):
+                k, mid_ws = _scan_ws_and_comments(k_id)
+                if k < n and src[k] == '"':
+                    ws_join = "".join(mid_ws)
+                    _emit_both(ident_tok + ws_join + '"', ident_tok + ws_join + " ")
+                    frames.append([True, 0])
+                    i = k + 1
+                    continue
 
-        if ch == "r" and nxt in ("#", '"') and not (prev_ch.isalnum() or prev_ch in "_'."):
+        if ch == "!" and nxt == '"' and not (prev_ch.isalnum() or prev_ch in "_'.\u00bb"):
+            _emit_both('!"', "  ")
+            frames.append([True, 0])
+            i += 2
+            continue
+
+        if ch == "r" and nxt in ("#", '"') and not (prev_ch.isalnum() or prev_ch in "_'.!\u00bb"):
             j = i + 1
             hashes = 0
             while j < n and src[j] == "#":
@@ -682,16 +706,22 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
                 i = ep + len(closing)
                 continue
 
-        if ch == "'" and not (prev_ch.isalnum() or prev_ch in "_)'"):
-            m_ch = re.match(
-                r"^'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{[0-9a-fA-F]{1,6}\}|.)|[^'\\\n])'",
-                src[i:],
-            )
-            if m_ch:
-                lit = m_ch.group(0)
-                _emit_both(lit, "'" + (" " * (len(lit) - 2)) + "'")
-                i += len(lit)
-                continue
+        if ch == "'":
+            p_back = i - 1
+            while p_back >= 0 and src[p_back] == "'":
+                p_back -= 1
+            is_ident_prime = p_back >= 0 and (src[p_back].isalnum() or src[p_back] in "_)\u00bb")
+            if not prev_just_closed_char and not is_ident_prime:
+                m_ch = re.match(
+                    r"^'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{[0-9a-fA-F]{1,6}\}|.)|[^'\\\n])'",
+                    src[i:],
+                )
+                if m_ch:
+                    lit = m_ch.group(0)
+                    _emit_both(lit, "'" + (" " * (len(lit) - 2)) + "'")
+                    i += len(lit)
+                    just_closed_char = True
+                    continue
 
         if ch == '"':
             j = i + 1
@@ -2917,7 +2947,21 @@ _METAPROG_LEAN_ATTR_HEADS = frozenset({
     "builtin_macro",
     "init",
     "builtin_init",
+    "simproc",
+    "dsimproc",
+    "builtin_simproc",
+    "builtin_dsimproc",
 })
+_ZAEH_SYNTAX_UNIF_RE = re.compile(
+    r"(?m)(?:^\s*(?:@\[[^\]]*\]\s*)*(?:(?:local|scoped|private|protected|noncomputable|meta)\s+|"
+    r"open\s+[^\n]+?\s+in\s+|set_option\s+[^\n]+?\s+in\s+)*"
+    r"(?:infix[lr]?|prefix|postfix|notation|(?:builtin_)?d?simproc|binder_predicate|unif_hint)\b|"
+    r"(?<![A-Za-z0-9_.'])(?:local|scoped)\s+"
+    r"(?:infix[lr]?|prefix|postfix|notation|macro_rules|macro|syntax|elab_rules|elab|"
+    r"(?:builtin_)?d?simproc|binder_predicate|unif_hint)\b|"
+    r"(?<![A-Za-z0-9_.'])(?:unif_hint|binder_predicate|(?:builtin_)?d?simproc)\b)"
+)
+_GUARD_MSGS_DROP_RE = re.compile(r"#guard_msgs\s*\([^)]*\bdrop\b")
 _ATTR_SCOPE_PREFIX_RE = re.compile(r"^(?:(?:local|scoped|global)\s+)+")
 _ATTR_HEAD_IDENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_'.]*)")
 _STANDALONE_ATTR_CMD_RE = re.compile(r"(?<![.\w'])attribute\s*\[")
@@ -3085,7 +3129,7 @@ def check_lean_source(
             f"Unterminated comment/string ({lex['unterminated']}) or invisible Unicode {lex['invisible_unicode']}",
         )
 
-    m_interp = re.search(r'(?:s!|m!|f!|dbg_trace|throwError|throwErrorAt)\s*"[^"]*\{[^"\n]*\bsorry\b', with_strings)
+    m_interp = re.search(r"""(?:[A-Za-z_][A-Za-z0-9_']*!|!|dbg_trace|throwError|throwErrorAt)\s*"[^"]*\{[^"\n]*\bsorry\b""", with_strings)
     if m_interp:
         _add_span("REJECT_LEXER_INTERP_SORRY_EVASION", 'Interpolated s!"..." string contains sorry evasion', m_interp.start(), m_interp.end())
 
@@ -3131,7 +3175,7 @@ def check_lean_source(
         _add_span("REJECT_SKIP_KERNEL_TC", "Dangerous debug kernel bypass option detected", m_skip.start(), m_skip.end())
 
     m_opt_override = re.search(
-        r"\bset_option\s+(?:weak\s*\.\s*)?(?:warningAsError\s+\(?\s*false\s*\)?|maxHeartbeats\s+0|linter\.[A-Za-z0-9_.]+\s+\(?\s*false\s*\)?)",
+        r"\bset_option\s+(?:weak\s*\.\s*)?(?:(?:[A-Za-z_][A-Za-z0-9_']*\.)*(?:warningAsError|warn\.sorry)\s+\(?\s*false\s*\)?|maxHeartbeats\s+0|linter\.[A-Za-z0-9_.]+\s+\(?\s*false\s*\)?)",
         code_only,
     )
     if m_opt_override:
@@ -3215,9 +3259,107 @@ def check_lean_source(
                 )
                 break
 
+    unwrapped_for_prescan = _unwrap_guillemets(code_only)
+    try:
+        from .static_prescan_gate import (
+            _COMPILED_PRESCAN_RULES as _PRESCAN_COMPILED,
+            _find_extra_priority_high_offsets as _prescan_extra_prio_offsets,
+            static_prescan_lean_source as _run_static_prescan,
+        )
+    except ImportError:
+        try:
+            from proofgate.static_prescan_gate import (
+                _COMPILED_PRESCAN_RULES as _PRESCAN_COMPILED,
+                _find_extra_priority_high_offsets as _prescan_extra_prio_offsets,
+                static_prescan_lean_source as _run_static_prescan,
+            )
+        except ImportError:
+            import importlib.util as _ilu
+            import pathlib as _pl
+            _sp_file = _pl.Path(__file__).resolve().with_name("static_prescan_gate.py")
+            if _sp_file.is_file():
+                _sp_spec = _ilu.spec_from_file_location("_pg_standalone_static_prescan", _sp_file)
+                assert _sp_spec is not None and _sp_spec.loader is not None
+                _sp_mod = _ilu.module_from_spec(_sp_spec)
+                _sp_spec.loader.exec_module(_sp_mod)
+                _PRESCAN_COMPILED = _sp_mod._COMPILED_PRESCAN_RULES
+                _prescan_extra_prio_offsets = _sp_mod._find_extra_priority_high_offsets
+                _run_static_prescan = _sp_mod.static_prescan_lean_source
+            else:
+                _PRESCAN_COMPILED = ()
+                _prescan_extra_prio_offsets = lambda _s: []  # noqa: E731
+                _run_static_prescan = lambda _s, **_kw: {"triggered_rules": []}  # noqa: E731
+    try:
+        prescan_rep = _run_static_prescan(src, mode="reject", pure_math_mode=False)
+    except RecursionError:
+        _add_span(
+            "REJECT_UNTERMINATED_LEXER",
+            "Excessive nested string-interpolation depth exceeded pre-scan limit.",
+        )
+        prescan_rep = {"triggered_rules": []}
+    m_zaeh = _ZAEH_SYNTAX_UNIF_RE.search(unwrapped_for_prescan)
+    if m_zaeh:
+        _add_span(
+            "REJECT_ZAEH_SYNTAX_OVERRIDE",
+            f"ZAEH notation, fixity, simproc, binder_predicate, or unif_hint override detected: {m_zaeh.group(0).strip()}",
+            m_zaeh.start(),
+            m_zaeh.end(),
+        )
+    elif "LOCAL_SYNTAX_OVERRIDE" in prescan_rep["triggered_rules"]:
+        _add_span(
+            "REJECT_ZAEH_SYNTAX_OVERRIDE",
+            "Local/scoped syntax, notation, or macro override detected by static pre-scan (ZAEH).",
+        )
+
+    prio_hit_span: Optional[Tuple[int, int]] = None
+    for attr_head, attr_s, attr_e in attr_entries:
+        if attr_head == "default_instance":
+            prio_hit_span = (attr_s, attr_e)
+            break
+    if prio_hit_span is None:
+        for p_rid, _p_surf, p_re, _p_desc in _PRESCAN_COMPILED:
+            if p_rid == "PRIORITY_HIGH_OVERRIDE":
+                m_prio = p_re.search(unwrapped_for_prescan)
+                if m_prio:
+                    prio_hit_span = (m_prio.start(), m_prio.end())
+                break
+    if prio_hit_span is None:
+        extra_offs = _prescan_extra_prio_offsets(unwrapped_for_prescan)
+        if extra_offs:
+            prio_hit_span = (extra_offs[0], extra_offs[0] + 1)
+    if prio_hit_span is not None or "PRIORITY_HIGH_OVERRIDE" in prescan_rep["triggered_rules"]:
+        ps, pe = prio_hit_span if prio_hit_span is not None else (0, 0)
+        _add_span(
+            "REJECT_PRIORITY_HIGH_OVERRIDE",
+            "High-priority instance (>1000 / macro prio) or @[default_instance] typeclass override detected.",
+            ps,
+            pe,
+        )
+
+    m_gmd = _GUARD_MSGS_DROP_RE.search(unwrapped_for_prescan)
+    if m_gmd or "GUARD_MSGS_DROP" in prescan_rep["triggered_rules"]:
+        _add_span(
+            "REJECT_GUARD_MSGS_DROP",
+            "#guard_msgs (drop ...) suppresses compiler diagnostic messages.",
+            m_gmd.start() if m_gmd else 0,
+            m_gmd.end() if m_gmd else 0,
+        )
+
+    if check_v134_setoption:
+        if ("WAE_FALSE_OVERRIDE" in prescan_rep["triggered_rules"] or "WARN_SORRY_FALSE" in prescan_rep["triggered_rules"]) and "REJECT_OPTION_OVERRIDE_BYPASS" not in violations:
+            _add_span(
+                "REJECT_OPTION_OVERRIDE_BYPASS",
+                "In-file set_option warningAsError/warn.sorry false override detected by static pre-scan.",
+            )
+        if ("PROOF_AS_SORRY" in prescan_rep["triggered_rules"] or "DEBUG_SKIP_KERNEL_TC" in prescan_rep["triggered_rules"]) and "REJECT_SKIP_KERNEL_TC" not in violations:
+            _add_span(
+                "REJECT_SKIP_KERNEL_TC",
+                "debug.skipKernelTC / proofAsSorry / byAsSorry kernel bypass detected by static pre-scan.",
+            )
+
     if strict:
         m_meta_exp = re.search(
-            r"(?<![.\w'])(?:elab|elab_rules|macro|macro_rules|syntax|addAndCompile|modifyEnv|setEnv|addConstAsync)(?![\w'])",
+            r"(?<![.\w'])(?:elab|elab_rules|command_elab|term_elab|by_elab|declare_syntax_cat|builtin_initialize|initialize|macro|macro_rules|syntax|addAndCompile|modifyEnv|setEnv|addConstAsync)(?![\w'])",
             code_only,
         )
         if m_meta_exp:
@@ -3431,6 +3573,8 @@ def check_lean_source(
             vacuous_theorems=vacuous_theorems,
             findings=findings,
             lean_cli_flags=resolved_cli_flags,
+            kernel_checked=False,
+            evidence_level="STATIC_REJECTED",
         )
     return LeanGateResult(
         verdict="ACCEPT",

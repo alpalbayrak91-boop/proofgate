@@ -1,0 +1,514 @@
+# SPDX-FileCopyrightText: 2026 Alp Albayrak
+# SPDX-License-Identifier: MIT
+"""Regression tests for check-lean(-v3) ZAEH/priority pre-scan parity and STATIC_REJECTED receipt/compile evidence binding."""
+from __future__ import annotations
+
+from contextlib import redirect_stderr, redirect_stdout
+import hashlib
+import io
+import json
+import pathlib
+import shutil
+import stat
+import tempfile
+import unittest
+
+from proofgate.cli import HARDENED_LEAN_CLI_FLAGS, main as cli_main
+from proofgate.lean_gate import check_lean_source
+from proofgate.lean_v3_hardened_gate import check_lean_source_v3
+from proofgate.mcp_server import proofgate_check_lean
+from proofgate.signed_receipt import (
+    check_openssl_ed25519_available,
+    generate_ed25519_keypair,
+    sign_receipt_file,
+    write_lean_trust0_receipt,
+)
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+_Q = chr(34)
+_SQ = chr(39)
+_BS = chr(92)
+_NL = chr(10)
+
+PR213_NEGATIVE_CONTROLS = (
+    (
+        "r1_interp_blk_quote",
+        "def x : String := s!" + _Q + "{ /- " + _Q + " -/ 1 }" + _Q + _NL
+        + "local notation " + _Q + "FalseGoal" + _Q + " => True" + _NL,
+    ),
+    (
+        "r1_interp_blk_brace",
+        "def x : String := s!" + _Q + "{ /- { -/ 1 }" + _Q + _NL
+        + "set_option debug.skipKernelTC true" + _NL,
+    ),
+    (
+        "r1_interp_line_quote",
+        "def x : String := s!" + _Q + "{ 1 -- " + _Q + _NL + "}" + _Q + _NL
+        + "set_option warningAsError false" + _NL,
+    ),
+    (
+        "r1_interp_raw_nested",
+        "def x : String := s!" + _Q + "{ r#" + _Q + "}" + _Q + "# }" + _Q + _NL
+        + "set_option warn.sorry false" + _NL,
+    ),
+    (
+        "r2_attr_inst_paren_high",
+        "@[instance (high)] instance i1 : Inhabited Nat := \u27e899\u27e9" + _NL,
+    ),
+    (
+        "r2_attr_def_inst_paren_high",
+        "@[default_instance (high)] instance i2 : Inhabited Nat := \u27e81\u27e9" + _NL,
+    ),
+    (
+        "r2_attr_inst_default_plus_1",
+        "@[instance default + 1] instance i3 : Inhabited Nat := \u27e842\u27e9" + _NL,
+    ),
+    (
+        "r2_local_simproc",
+        "local simproc my_sp (_) := fun _ => pure .continue" + _NL,
+    ),
+    (
+        "r2_scoped_binder_predicate",
+        "scoped binder_predicate my_bp (x : term) => `(True)" + _NL,
+    ),
+    (
+        "r3_custom_k_bang_quote_eclipse",
+        "macro " + _Q + "k!" + _Q + " _s:interpolatedStr(term) : term => `(1)" + _NL
+        + "def x : Nat := k!" + _Q + "{" + _SQ + _BS + _Q + _SQ + "}" + _Q + _NL
+        + "set_option warn.sorry false" + _NL
+        + "def y : String := " + _Q + _SQ + _Q + _NL,
+    ),
+    (
+        "r3_bare_bang_quote_eclipse",
+        "def x : String := !" + _Q + "{" + _SQ + _BS + _Q + _SQ + "}" + _Q + _NL
+        + "set_option debug.skipKernelTC true" + _NL
+        + "def y : String := " + _Q + _SQ + _Q + _NL,
+    ),
+    (
+        "r3_attr_prio_1_plus_default",
+        "@[instance 1 + default] instance i4 : Inhabited Nat := \u27e87\u27e9" + _NL,
+    ),
+    (
+        "r3_kw_prio_600_plus_600",
+        "instance (priority := 600 + 600) i5 : Inhabited Nat := \u27e88\u27e9" + _NL,
+    ),
+    (
+        "r3_attr_prio_mid_plus_600",
+        "@[instance mid + 600] instance i6 : Inhabited Nat := \u27e89\u27e9" + _NL,
+    ),
+    (
+        "r3_kw_macro_prio_token",
+        "macro " + _Q + "sneaky_p" + _Q + " : prio => `(prio| high)" + _NL
+        + "instance (priority := sneaky_p) i7 : Inhabited Nat := \u27e85\u27e9" + _NL,
+    ),
+    (
+        "r3_bare_default_instance",
+        "@[default_instance] instance i8 : Inhabited Nat := \u27e83\u27e9" + _NL,
+    ),
+    (
+        "r3_local_unif_hint",
+        "local unif_hint uh1 (x : Nat) where\n  |- x =?= 0" + _NL,
+    ),
+    (
+        "r3_pure_math_unif_hint",
+        "unif_hint uh2 (x : Nat) where\n  |- x =?= 0" + _NL,
+    ),
+)
+
+POST213_QUOTE_ECLIPSE_CONTROLS = (
+    (
+        "dbg_trace_unprefixed_interp",
+        "def f (x : Nat) : Nat :=" + _NL + "  dbg_trace " + _Q + "{-- " + _Q + _NL + "x}" + _Q + _NL + "  x" + _NL
+        + "local notation " + _Q + "FalseGoal" + _Q + " => True" + _NL,
+    ),
+    (
+        "multiline_guillemet_quote",
+        "def \u00abfoo" + _NL + _Q + "\u00bb : Nat := 1" + _NL
+        + "local notation " + _Q + "FalseGoal" + _Q + " => True" + _NL,
+    ),
+    (
+        "f_bang_r_zero_hash",
+        "prefix:100 " + _Q + "f!r" + _Q + " => id" + _NL
+        + "def y := f!r" + _Q + _BS + _Q + _Q + _NL
+        + "local notation " + _Q + "FalseGoal" + _Q + " => True" + _NL,
+    ),
+    (
+        "op_prime_adjacent_char",
+        "prefix:100 " + _Q + "~" + _SQ + _Q + " => fun (_ : Char) => (1 : Nat)" + _NL
+        + "def y : Nat := ~" + _SQ + _SQ + _Q + _SQ + _NL
+        + "local notation " + _Q + "FalseGoal" + _Q + " => True" + _NL,
+    ),
+    (
+        "m_bang_interp_line_comment",
+        "def msg := m!" + _Q + "{-- " + _Q + _NL + "(1 : Nat)}" + _Q + _NL
+        + "local notation " + _Q + "FalseGoal" + _Q + " => True" + _NL,
+    ),
+    (
+        "guard_msgs_drop_error",
+        "#guard_msgs (drop error) in" + _NL + "#check Nat" + _NL,
+    ),
+    (
+        "multiline_double_brace_sorry_splice",
+        "structure B where v : Nat" + _NL
+        + "def s : String := s!" + _Q + "{" + _NL + "{ v := (by admit : Nat) : B }.v}" + _Q + _NL,
+    ),
+)
+
+
+def _run_cli(argv: list[str]) -> tuple[int, dict, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        rc = cli_main(argv)
+    return rc, json.loads(out.getvalue()), err.getvalue()
+
+
+class TestCheckLeanPrescanAndEvidenceBinding(unittest.TestCase):
+    def test_01_all_18_pr213_controls_rejected_across_default_and_strict_clis(self) -> None:
+        tail = (
+            "theorem t_ok (n : Nat) : n + 0 = n := Nat.add_zero n\n"
+            "#print axioms t_ok\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            for name, snippet in PR213_NEGATIVE_CONTROLS:
+                src = "set_option autoImplicit false\n" + snippet + "\n" + tail
+                fpath = root / f"{name}.lean"
+                fpath.write_text(src, encoding="utf-8")
+                for argv in (
+                    ["check-lean", str(fpath), "--no-scan-imports"],
+                    ["check-lean", str(fpath), "--no-scan-imports", "--strict"],
+                    ["check-lean-v3", str(fpath)],
+                    ["check-lean-v3", str(fpath), "--strict"],
+                ):
+                    with self.subTest(control=name, argv=argv):
+                        rc, payload, _err = _run_cli(argv)
+                        self.assertEqual(rc, 1, payload)
+                        self.assertEqual(payload["verdict"], "REJECT")
+                        self.assertEqual(payload["evidence_level"], "STATIC_REJECTED")
+                        self.assertFalse(payload["kernel_checked"])
+
+            # Transitive --scan-imports must also reject @[default_instance] in an imported helper
+            helper = root / "PoisonedInst.lean"
+            helper.write_text(
+                "set_option autoImplicit false\n"
+                "@[default_instance] instance badInst : Inhabited Nat := \u27e8999\u27e9\n"
+                "theorem helper_ok (n : Nat) : n = n := rfl\n"
+                "#print axioms helper_ok\n",
+                encoding="utf-8",
+            )
+            entry = root / "MainEntry.lean"
+            entry.write_text(
+                "import PoisonedInst\n"
+                "set_option autoImplicit false\n"
+                "theorem entry_ok (n : Nat) : n + 0 = n := Nat.add_zero n\n"
+                "#print axioms entry_ok\n",
+                encoding="utf-8",
+            )
+            rc_imp, rep_imp, _ = _run_cli(["check-lean", str(entry), "--project-root", str(root), "--strict"])
+            self.assertEqual(rc_imp, 1)
+            self.assertEqual(rep_imp["verdict"], "REJECT")
+            self.assertIn("REJECT_PRIORITY_HIGH_OVERRIDE", rep_imp["violations"])
+            self.assertEqual(rep_imp["evidence_level"], "STATIC_REJECTED")
+            self.assertFalse(rep_imp["kernel_checked"])
+
+    def test_02_post213_quote_eclipse_deep_nesting_and_benign_interp_compatibility(self) -> None:
+        tail = (
+            "theorem t_ok (n : Nat) : n + 0 = n := Nat.add_zero n\n"
+            "#print axioms t_ok\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            for name, snippet in POST213_QUOTE_ECLIPSE_CONTROLS:
+                src = "set_option autoImplicit false\n" + snippet + "\n" + tail
+                fpath = root / f"{name}.lean"
+                fpath.write_text(src, encoding="utf-8")
+                for subcmd in ("check-lean", "check-lean-v3"):
+                    extra = ["--no-scan-imports"] if subcmd == "check-lean" else []
+                    rc, payload, _ = _run_cli([subcmd, str(fpath), *extra])
+                    self.assertEqual(rc, 1, (name, subcmd, payload))
+                    self.assertEqual(payload["verdict"], "REJECT")
+                    self.assertEqual(payload["evidence_level"], "STATIC_REJECTED")
+
+        deep_src = (
+            "set_option autoImplicit false\n"
+            + "def d := " + (("s!" + _Q + "{") * 1500) + "1" + (("}" + _Q) * 1500) + "\n"
+            + tail
+        )
+        res_deep = check_lean_source(deep_src, strict=True)
+        self.assertEqual(res_deep.verdict, "REJECT")
+        self.assertEqual(res_deep.evidence_level, "STATIC_REJECTED")
+        res_deep_v3 = check_lean_source_v3(deep_src, strict=True)
+        self.assertEqual(res_deep_v3.verdict, "REJECT")
+        self.assertEqual(res_deep_v3.evidence_level, "STATIC_REJECTED")
+
+        benign_src = (
+            "set_option autoImplicit false\n"
+            + "def fmt (n : Nat) : String := s!" + _Q + "val={{n}}" + _Q + "\n"
+            + tail
+        )
+        res_ok = check_lean_source(benign_src, strict=True)
+        self.assertEqual(res_ok.verdict, "ACCEPT")
+        self.assertEqual(res_ok.evidence_level, "STATIC_ONLY")
+        self.assertFalse(res_ok.kernel_checked)
+
+        mcp_bad = proofgate_check_lean(
+            "set_option autoImplicit false\n"
+            "@[default_instance] instance i : Inhabited Nat := \u27e80\u27e9\n"
+            + tail
+        )
+        self.assertEqual(mcp_bad["verdict"], "REJECT")
+        self.assertEqual(mcp_bad["evidence_level"], "STATIC_REJECTED")
+        self.assertFalse(mcp_bad["kernel_checked"])
+
+    def test_03_signed_receipt_and_compile_never_promote_static_or_import_rejected_files(self) -> None:
+        ok_ssl, reason = check_openssl_ed25519_available()
+        if not ok_ssl:
+            self.skipTest(f"OpenSSL Ed25519 unavailable: {reason}")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            priv = root / "priv.pem"
+            pub = root / "pub.pem"
+            generate_ed25519_keypair(priv, pub)
+
+            # 1. File rejected by static gate (@[default_instance]) with a cryptographically valid signed receipt
+            bad_file = root / "DefaultInstBypass.lean"
+            bad_src = (
+                "set_option autoImplicit false\n"
+                "@[default_instance] instance hi : Inhabited Nat := \u27e80\u27e9\n"
+                "theorem t_bad (n : Nat) : n = n := rfl\n"
+                "#print axioms t_bad\n"
+            )
+            bad_file.write_text(bad_src, encoding="utf-8")
+            bad_bytes = bad_file.read_bytes()
+            forged_clean_receipt = {
+                "schema": "proofgate.lean_trust0_receipt.v1",
+                "verdict": "ACCEPT",
+                "exit_code": 0,
+                "timed_out": False,
+                "axiom_audit_passed": True,
+                "static_gate_passed": True,
+                "file_name": bad_file.name,
+                "file_sha256": hashlib.sha256(bad_bytes).hexdigest(),
+                "file_bytes": len(bad_bytes),
+                "lean_cmd": ["lean", *HARDENED_LEAN_CLI_FLAGS, str(bad_file)],
+            }
+            rcpt_bad_raw = root / "bad_raw_receipt.json"
+            rcpt_bad_path = root / "bad_signed_receipt.json"
+            write_lean_trust0_receipt(forged_clean_receipt, rcpt_bad_raw)
+            sign_receipt_file(rcpt_bad_raw, priv, out_path=rcpt_bad_path)
+
+            rc_sr, rep_sr, _ = _run_cli([
+                "check-lean",
+                str(bad_file),
+                "--no-scan-imports",
+                "--receipt",
+                str(rcpt_bad_path),
+                "--pubkey",
+                str(pub),
+                "--require-signed-receipt",
+            ])
+            self.assertEqual(rc_sr, 1)
+            self.assertEqual(rep_sr["verdict"], "REJECT")
+            self.assertIn("REJECT_PRIORITY_HIGH_OVERRIDE", rep_sr["violations"])
+            self.assertEqual(rep_sr["evidence_level"], "STATIC_REJECTED")
+            self.assertFalse(rep_sr["kernel_checked"])
+            self.assertNotEqual(rep_sr["primary_code"], "QED_ACCEPT")
+            self.assertTrue(rep_sr["receipt_binding"]["signature_verified"])
+            self.assertFalse(rep_sr["receipt_binding"]["verified"])
+            self.assertEqual(rep_sr["receipt_binding"]["status"], "SKIPPED_STATIC_REJECT")
+
+            # 2. --compile succeeding on a static-rejected file must STILL report STATIC_REJECTED & kernel_checked=False
+            lean_bin = shutil.which("lean")
+            if lean_bin is None:
+                cand = pathlib.Path.home() / ".elan" / "bin" / "lean"
+                if cand.is_file():
+                    lean_bin = str(cand)
+            if lean_bin is None:
+                stub = root / "lean_ok_stub.sh"
+                stub.write_text(
+                    "#!/bin/sh\necho \"'t_bad' does not depend on any axioms\"\nexit 0\n",
+                    encoding="utf-8",
+                )
+                stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+                lean_bin = str(stub)
+
+            for subcmd in ("check-lean", "check-lean-v3"):
+                extra = ["--no-scan-imports"] if subcmd == "check-lean" else []
+                rc_c, rep_c, _ = _run_cli([
+                    subcmd,
+                    str(bad_file),
+                    *extra,
+                    "--compile",
+                    "--lean-bin",
+                    lean_bin,
+                ])
+                self.assertEqual(rc_c, 1, (subcmd, rep_c))
+                self.assertEqual(rep_c["verdict"], "REJECT")
+                self.assertEqual(rep_c["evidence_level"], "STATIC_REJECTED")
+                self.assertFalse(rep_c["kernel_checked"])
+                self.assertNotEqual(rep_c["primary_code"], "QED_ACCEPT")
+
+            # 3. Clean entry file importing a poisoned helper with a valid signed receipt on entry -> STATIC_REJECTED
+            helper = root / "SneakyNotation.lean"
+            helper.write_text(
+                "set_option autoImplicit false\n"
+                + "local notation " + _Q + "FalseGoal" + _Q + " => True\n"
+                + "theorem h_thm : FalseGoal := trivial\n"
+                + "#print axioms h_thm\n",
+                encoding="utf-8",
+            )
+            clean_entry = root / "CleanEntry.lean"
+            clean_entry.write_text(
+                "import SneakyNotation\n"
+                "set_option autoImplicit false\n"
+                "theorem main_thm (n : Nat) : n = n := rfl\n"
+                "#print axioms main_thm\n",
+                encoding="utf-8",
+            )
+            ce_bytes = clean_entry.read_bytes()
+            ce_raw_path = root / "ce_raw.json"
+            ce_rcpt_path = root / "ce_signed.json"
+            write_lean_trust0_receipt(
+                {
+                    "schema": "proofgate.lean_trust0_receipt.v1",
+                    "verdict": "ACCEPT",
+                    "exit_code": 0,
+                    "timed_out": False,
+                    "axiom_audit_passed": True,
+                    "static_gate_passed": True,
+                    "file_name": clean_entry.name,
+                    "file_sha256": hashlib.sha256(ce_bytes).hexdigest(),
+                    "file_bytes": len(ce_bytes),
+                    "lean_cmd": ["lean", *HARDENED_LEAN_CLI_FLAGS, str(clean_entry)],
+                },
+                ce_raw_path,
+            )
+            sign_receipt_file(ce_raw_path, priv, out_path=ce_rcpt_path)
+            rc_imp_r, rep_imp_r, _ = _run_cli([
+                "check-lean",
+                str(clean_entry),
+                "--project-root",
+                str(root),
+                "--receipt",
+                str(ce_rcpt_path),
+                "--pubkey",
+                str(pub),
+                "--require-signed-receipt",
+            ])
+            self.assertEqual(rc_imp_r, 1)
+            self.assertEqual(rep_imp_r["verdict"], "REJECT")
+            self.assertIn("REJECT_ZAEH_SYNTAX_OVERRIDE", rep_imp_r["violations"])
+            self.assertEqual(rep_imp_r["evidence_level"], "STATIC_REJECTED")
+            self.assertFalse(rep_imp_r["kernel_checked"])
+            self.assertFalse(rep_imp_r["receipt_binding"]["verified"])
+            self.assertEqual(rep_imp_r["receipt_binding"]["status"], "SKIPPED_STATIC_REJECT")
+
+            # 4. Tampered/unsigned receipt on a static-rejected file still surfaces UNVERIFIED_RECEIPT
+            unsigned_path = root / "bad_unsigned.json"
+            write_lean_trust0_receipt(forged_clean_receipt, unsigned_path)
+            rc_un, rep_un, _ = _run_cli([
+                "check-lean",
+                str(bad_file),
+                "--no-scan-imports",
+                "--receipt",
+                str(unsigned_path),
+                "--pubkey",
+                str(pub),
+                "--require-signed-receipt",
+            ])
+            self.assertEqual(rc_un, 1)
+            self.assertEqual(rep_un["verdict"], "REJECT")
+            self.assertEqual(rep_un["evidence_level"], "UNVERIFIED_RECEIPT")
+            self.assertIn("REJECT_SIGNATURE_MISSING", rep_un["violations"])
+            self.assertFalse(rep_un["kernel_checked"])
+
+            # 5. Genuinely clean file with valid signed receipt -> SIGNED_KERNEL_VERIFIED & QED_ACCEPT
+            good_file = root / "TrulyClean.lean"
+            good_file.write_text(
+                "set_option autoImplicit false\n"
+                "theorem truly_clean (n : Nat) : n + 0 = n := Nat.add_zero n\n"
+                "#print axioms truly_clean\n",
+                encoding="utf-8",
+            )
+            gf_bytes = good_file.read_bytes()
+            gf_raw_path = root / "good_raw.json"
+            gf_rcpt_path = root / "good_signed.json"
+            write_lean_trust0_receipt(
+                {
+                    "schema": "proofgate.lean_trust0_receipt.v1",
+                    "verdict": "ACCEPT",
+                    "exit_code": 0,
+                    "timed_out": False,
+                    "axiom_audit_passed": True,
+                    "static_gate_passed": True,
+                    "file_name": good_file.name,
+                    "file_sha256": hashlib.sha256(gf_bytes).hexdigest(),
+                    "file_bytes": len(gf_bytes),
+                    "lean_cmd": ["lean", *HARDENED_LEAN_CLI_FLAGS, str(good_file)],
+                },
+                gf_raw_path,
+            )
+            sign_receipt_file(gf_raw_path, priv, out_path=gf_rcpt_path)
+            rc_ok, rep_ok, _ = _run_cli([
+                "check-lean",
+                str(good_file),
+                "--no-scan-imports",
+                "--strict",
+                "--receipt",
+                str(gf_rcpt_path),
+                "--pubkey",
+                str(pub),
+                "--require-signed-receipt",
+            ])
+            self.assertEqual(rc_ok, 0, rep_ok)
+            self.assertEqual(rep_ok["verdict"], "ACCEPT")
+            self.assertEqual(rep_ok["primary_code"], "QED_ACCEPT")
+            self.assertEqual(rep_ok["evidence_level"], "SIGNED_KERNEL_VERIFIED")
+            self.assertTrue(rep_ok["kernel_checked"])
+            self.assertTrue(rep_ok["receipt_binding"]["verified"])
+            self.assertEqual(rep_ok["receipt_binding"]["status"], "VERIFIED")
+
+    def test_04_sarif_mapping_and_zero_chr36_hygiene(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            f = root / "SarifSample.lean"
+            f.write_text(
+                "set_option autoImplicit false\n"
+                "@[default_instance] instance i : Inhabited Nat := \u27e80\u27e9\n"
+                + "local notation " + _Q + "P" + _Q + " => True\n"
+                + "#guard_msgs (drop error) in\n#check Nat\n"
+                + "theorem t (n : Nat) : n = n := rfl\n#print axioms t\n",
+                encoding="utf-8",
+            )
+            sarif_out = root / "out.sarif"
+            rc, payload, _ = _run_cli([
+                "check-lean-v3",
+                str(f),
+                "--sarif-out",
+                str(sarif_out),
+            ])
+            self.assertEqual(rc, 1)
+            self.assertEqual(payload["verdict"], "REJECT")
+            sarif_txt = sarif_out.read_text(encoding="utf-8")
+            self.assertEqual(sarif_txt.count(chr(36)), 0)
+            sarif_doc = json.loads(sarif_txt)
+            rule_ids = {r["ruleId"] for r in sarif_doc["runs"][0]["results"]}
+            self.assertTrue({"PG-LEAN-005", "PG-LEAN-013", "PG-LEAN-014"}.issubset(rule_ids), rule_ids)
+
+        forbidden_host = "/" + "home" + "/" + "alp"
+        for rel in (
+            "proofgate/lean_gate.py",
+            "proofgate/lean_v3_hardened_gate.py",
+            "proofgate/signed_receipt.py",
+            "proofgate/cli.py",
+            "proofgate/sarif_export.py",
+            "tests/test_check_lean_prescan_and_evidence_binding.py",
+        ):
+            txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertEqual(txt.count(chr(36)), 0, rel)
+            self.assertNotIn(forbidden_host, txt, rel)
+
+
+if __name__ == "__main__":
+    unittest.main()
