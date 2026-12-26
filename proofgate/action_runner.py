@@ -95,6 +95,10 @@ ALLOWED_ACTION_MODES = frozenset({
     "packhallu",
     "check-expr-dag-meta",
     "expr-dag-meta-audit",
+    "check-lrat",
+    "lrat",
+    "check-orbit",
+    "orbit",
 })
 
 ALLOWED_ACTION_FORMATS = frozenset({"json", "sarif", "junit", "promptfoo"})
@@ -163,7 +167,31 @@ SARIF_OUT_MODES = frozenset({
     "packhallu",
     "check-expr-dag-meta",
     "expr-dag-meta-audit",
+    "check-lrat",
+    "lrat",
 })
+
+_SHA256_LOWER_HEX_RE = re.compile(r"^[0-9a-f]{64}\Z")
+_ALLOWED_LRAT_ACTION_FORMATS = frozenset({"json", "sarif"})
+_ALLOWED_ORBIT_ACTION_MODES = frozenset({"validate-schema", "verify"})
+
+
+def _validate_action_path(raw: str, env_name: str) -> Optional[Tuple[str, str]]:
+    if not raw:
+        return None
+    if raw.startswith("-"):
+        return ("REJECT_ACTION_OPTION_INJECTION", f"{env_name} must not start with '-': {raw!r}")
+    if chr(0) in raw or ".." in pathlib.PurePosixPath(raw.replace(chr(92), "/")).parts:
+        return ("REJECT_ACTION_PATH_TRAVERSAL", f"{env_name} must not contain path traversal or NUL: {raw!r}")
+    return None
+
+
+def _validate_sha256_pin(raw: str, env_name: str) -> Optional[Tuple[str, str]]:
+    if not raw:
+        return None
+    if not _SHA256_LOWER_HEX_RE.match(raw):
+        return ("REJECT_INVALID_SHA256_PIN", f"{env_name} must be 64 lowercase hex characters: {raw!r}")
+    return None
 
 
 def _hydrate_composite_with_inputs_from_workflow() -> Dict[str, str]:
@@ -469,6 +497,147 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
             st_args.extend(["--sarif-out", sarif_out])
         return _invoke_cli_safe(st_args)
 
+
+    if mode in ("check-lrat", "lrat"):
+        if fmt not in _ALLOWED_LRAT_ACTION_FORMATS:
+            return _reject_json(
+                "REJECT_UNSUPPORTED_ACTION_FORMAT",
+                f"INPUT_FORMAT={fmt!r} is not supported for {mode} (expected json or sarif)",
+            )
+        require_pure_rup, rpr_err = _parse_strict_bool(_get_in("INPUT_REQUIRE_PURE_RUP"), default=False)
+        if require_pure_rup is None:
+            return _reject_json("REJECT_INVALID_BOOLEAN_FLAG", rpr_err or "Invalid INPUT_REQUIRE_PURE_RUP")
+        raw_exp_steps = (_get_in("INPUT_EXPECTED_ADD_STEPS") or "").strip()
+        exp_steps_val: Optional[int] = None
+        if raw_exp_steps:
+            try:
+                exp_steps_val = int(raw_exp_steps)
+            except ValueError:
+                return _reject_json("REJECT_INVALID_INT_FLAG", f"Invalid INPUT_EXPECTED_ADD_STEPS: {raw_exp_steps!r}")
+            if exp_steps_val < 1:
+                return _reject_json("REJECT_INVALID_INT_FLAG", f"INPUT_EXPECTED_ADD_STEPS must be >= 1: {exp_steps_val}")
+        raw_max_bytes = (_get_in("INPUT_MAX_BYTES") or "").strip()
+        max_bytes_val: Optional[int] = None
+        if raw_max_bytes:
+            try:
+                max_bytes_val = int(raw_max_bytes)
+            except ValueError:
+                return _reject_json("REJECT_INVALID_INT_FLAG", f"Invalid INPUT_MAX_BYTES: {raw_max_bytes!r}")
+            if max_bytes_val < 1:
+                return _reject_json("REJECT_INVALID_INT_FLAG", f"INPUT_MAX_BYTES must be >= 1: {max_bytes_val}")
+        cnf_sha256 = (_get_in("INPUT_CNF_SHA256") or "").strip()
+        err = _validate_sha256_pin(cnf_sha256, "INPUT_CNF_SHA256")
+        if err is not None:
+            return _reject_json(err[0], err[1])
+        proof_sha256 = (_get_in("INPUT_PROOF_SHA256") or "").strip()
+        err = _validate_sha256_pin(proof_sha256, "INPUT_PROOF_SHA256")
+        if err is not None:
+            return _reject_json(err[0], err[1])
+        if target == "--self-test":
+            lrat_st_args: List[str] = ["check-lrat", "--self-test", "--format", fmt]
+            if sarif_out:
+                lrat_st_args.extend(["--sarif-out", sarif_out])
+            return _invoke_cli_safe(lrat_st_args, sarif_out=sarif_out)
+        if not target:
+            return _reject_json("REJECT_MISSING_TARGET", "INPUT_TARGET (--cnf) is required for check-lrat")
+        err = _validate_action_path(target, "INPUT_TARGET")
+        if err is not None:
+            return _reject_json(err[0], err[1])
+        proof_path = (_get_in("INPUT_PROOF_PATH") or "").strip()
+        if not proof_path:
+            return _reject_json("REJECT_MISSING_PROOF_PATH", "INPUT_PROOF_PATH (--proof) is required for check-lrat")
+        err = _validate_action_path(proof_path, "INPUT_PROOF_PATH")
+        if err is not None:
+            return _reject_json(err[0], err[1])
+        lrat_args: List[str] = ["check-lrat", "--cnf", target, "--proof", proof_path]
+        if require_pure_rup:
+            lrat_args.append("--require-pure-rup")
+        if exp_steps_val is not None:
+            lrat_args.extend(["--expected-add-steps", str(exp_steps_val)])
+        if cnf_sha256:
+            lrat_args.extend(["--cnf-sha256", cnf_sha256])
+        if proof_sha256:
+            lrat_args.extend(["--proof-sha256", proof_sha256])
+        if max_bytes_val is not None:
+            lrat_args.extend(["--max-bytes", str(max_bytes_val)])
+        if sarif_out:
+            lrat_args.extend(["--sarif-out", sarif_out])
+        lrat_args.extend(["--format", fmt])
+        return _invoke_cli_safe(lrat_args, sarif_out=sarif_out)
+
+    if mode in ("check-orbit", "orbit"):
+        if target == "--self-test":
+            return _invoke_cli_safe(["check-orbit", "--self-test"], sarif_out="")
+        if not target:
+            return _reject_json("REJECT_MISSING_TARGET", "INPUT_TARGET (--receipt) is required for check-orbit")
+        err = _validate_action_path(target, "INPUT_TARGET")
+        if err is not None:
+            return _reject_json(err[0], err[1])
+        raw_orbit_mode = (_get_in("INPUT_ORBIT_MODE") or "").strip().lower()
+        if raw_orbit_mode and raw_orbit_mode not in _ALLOWED_ORBIT_ACTION_MODES:
+            return _reject_json(
+                "REJECT_INVALID_ORBIT_MODE",
+                f"Invalid INPUT_ORBIT_MODE: {raw_orbit_mode!r} (expected validate-schema or verify)",
+            )
+        adapter_path = (_get_in("INPUT_ADAPTER_PATH") or "").strip()
+        err = _validate_action_path(adapter_path, "INPUT_ADAPTER_PATH")
+        if err is not None:
+            return _reject_json(err[0], err[1])
+        resolved_orbit_mode = raw_orbit_mode or ("verify" if adapter_path else "validate-schema")
+        if resolved_orbit_mode == "validate-schema":
+            return _invoke_cli_safe(["check-orbit", "--validate-schema", "--receipt", target], sarif_out="")
+        if not adapter_path:
+            return _reject_json(
+                "REJECT_MISSING_ADAPTER_PATH",
+                "INPUT_ADAPTER_PATH (--adapter) is required for check-orbit verify mode",
+            )
+        cnf_path = (_get_in("INPUT_CNF_PATH") or "").strip()
+        err = _validate_action_path(cnf_path, "INPUT_CNF_PATH")
+        if err is not None:
+            return _reject_json(err[0], err[1])
+        proof_path = (_get_in("INPUT_PROOF_PATH") or "").strip()
+        err = _validate_action_path(proof_path, "INPUT_PROOF_PATH")
+        if err is not None:
+            return _reject_json(err[0], err[1])
+        upstream_artifact = (_get_in("INPUT_UPSTREAM_ARTIFACT") or "").strip()
+        err = _validate_action_path(upstream_artifact, "INPUT_UPSTREAM_ARTIFACT")
+        if err is not None:
+            return _reject_json(err[0], err[1])
+        upstream_pin = (_get_in("INPUT_UPSTREAM_PIN") or "").strip()
+        err = _validate_sha256_pin(upstream_pin, "INPUT_UPSTREAM_PIN")
+        if err is not None:
+            return _reject_json(err[0], err[1])
+        replay_from_adapter, rfa_err = _parse_strict_bool(_get_in("INPUT_REPLAY_FROM_ADAPTER"), default=False)
+        if replay_from_adapter is None:
+            return _reject_json("REJECT_INVALID_BOOLEAN_FLAG", rfa_err or "Invalid INPUT_REPLAY_FROM_ADAPTER")
+        require_pure_rup, rpr_err = _parse_strict_bool(_get_in("INPUT_REQUIRE_PURE_RUP"), default=False)
+        if require_pure_rup is None:
+            return _reject_json("REJECT_INVALID_BOOLEAN_FLAG", rpr_err or "Invalid INPUT_REQUIRE_PURE_RUP")
+        raw_exp_steps = (_get_in("INPUT_EXPECTED_ADD_STEPS") or "").strip()
+        exp_steps_val: Optional[int] = None
+        if raw_exp_steps:
+            try:
+                exp_steps_val = int(raw_exp_steps)
+            except ValueError:
+                return _reject_json("REJECT_INVALID_INT_FLAG", f"Invalid INPUT_EXPECTED_ADD_STEPS: {raw_exp_steps!r}")
+            if exp_steps_val < 1:
+                return _reject_json("REJECT_INVALID_INT_FLAG", f"INPUT_EXPECTED_ADD_STEPS must be >= 1: {exp_steps_val}")
+        orbit_args: List[str] = ["check-orbit", "--verify", "--receipt", target, "--adapter", adapter_path]
+        if cnf_path:
+            orbit_args.extend(["--cnf", cnf_path])
+        if proof_path:
+            orbit_args.extend(["--proof", proof_path])
+        if replay_from_adapter:
+            orbit_args.append("--replay-from-adapter")
+        if upstream_pin:
+            orbit_args.extend(["--upstream-pin", upstream_pin])
+        if upstream_artifact:
+            orbit_args.extend(["--upstream-artifact", upstream_artifact])
+        if require_pure_rup:
+            orbit_args.append("--require-pure-rup")
+        if exp_steps_val is not None:
+            orbit_args.extend(["--expected-add-steps", str(exp_steps_val)])
+        return _invoke_cli_safe(orbit_args, sarif_out="")
 
     if not target:
         return _reject_json("REJECT_MISSING_TARGET", "INPUT_TARGET is required")

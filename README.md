@@ -207,6 +207,31 @@ proofgate check-orbit --validate-schema --receipt examples/orbit_exhaustion_e643
 proofgate check-orbit --verify --receipt examples/orbit_exhaustion_e643/e643_c0_a00_ref05_receipt.json --adapter examples/orbit_exhaustion_e643/e643_c0_a00_adapter.py --replay-from-adapter
 ```
 
+**GitHub Actions CI (Zero-Binary LRAT + SARIF v2.1.0 & Orbit Receipt Gate):**
+
+```yaml
+- uses: alpalbayrak91-boop/proofgate@v2.14.4
+  with:
+    mode: check-lrat
+    target: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+    proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+    require_pure_rup: "true"
+    expected_add_steps: "9"
+    sarif_out: proofgate-lrat.sarif
+
+- uses: alpalbayrak91-boop/proofgate@v2.14.4
+  with:
+    mode: check-orbit
+    orbit_mode: verify
+    target: examples/builtin_lrat_quickstart/c4_orbit_builtin_lrat_receipt.json
+    adapter_path: examples/builtin_lrat_quickstart/c4_orbit_adapter.py
+    cnf_path: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+    proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+    require_pure_rup: "true"
+    expected_add_steps: "9"
+    upstream_artifact: examples/builtin_lrat_quickstart/c4_upstream_anchor.json
+```
+
 > **Trust Boundary:** A verified DRAT/LRAT `completeness_certificate` proves only that the bound DIMACS CNF (`cnf_sha256`) is UNSAT; it does not prove semantic encoding faithfulness. `qed_accept_allowed` remains `false` until independent semantic encoding verification is completed.
 
 ---
