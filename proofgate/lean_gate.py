@@ -659,14 +659,26 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
             while k_id < n and (src[k_id].isalnum() or src[k_id] in "_'"):
                 k_id += 1
             ident_tok = src[i:k_id]
-            if k_id < n and src[k_id] == "!":
-                k, mid_ws = _scan_ws_and_comments(k_id + 1)
-                if k < n and src[k] == '"':
-                    prefix = src[i : k_id + 1] + "".join(mid_ws) + '"'
-                    _emit_both(prefix, "".join("\n" if x == "\n" else " " for x in prefix))
+            if (
+                k_id < n
+                and src[k_id] == "!"
+                and ident_tok not in ("panic", "assert", "debug_assert", "unreachable")
+            ):
+                allow_spaced_bang = ident_tok in ("s", "m", "f", "println") or ("interpolatedStr" in src[:i])
+                if k_id + 1 < n and src[k_id + 1] == '"':
+                    prefix = src[i : k_id + 2]
+                    _emit_both(prefix, " " * len(prefix))
                     frames.append([True, 0])
-                    i = k + 1
+                    i = k_id + 2
                     continue
+                if allow_spaced_bang:
+                    k, mid_ws = _scan_ws_and_comments(k_id + 1)
+                    if k < n and src[k] == '"':
+                        prefix = src[i : k_id + 1] + "".join(mid_ws) + '"'
+                        _emit_both(prefix, "".join("\n" if x == "\n" else " " for x in prefix))
+                        frames.append([True, 0])
+                        i = k + 1
+                        continue
             if ident_tok in ("dbg_trace", "throwError", "throwErrorAt"):
                 k, mid_ws = _scan_ws_and_comments(k_id)
                 if k < n and src[k] == '"':

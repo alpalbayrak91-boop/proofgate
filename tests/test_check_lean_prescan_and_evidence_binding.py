@@ -630,6 +630,15 @@ class TestCheckLeanPrescanAndEvidenceBinding(unittest.TestCase):
             self.assertEqual(sp_e3["verdict"], "REJECT", sp_e3)
             self.assertIn("PRIORITY_HIGH_OVERRIDE", sp_e3["triggered_rules"])
 
+            # Plain-term bang macros (panic!/assert! with or without space) must NOT open interpolated brace mode
+            for idx_pm, b_line in enumerate(("def x_p : Nat := panic!" + _Q + "{" + _Q + "\n", "def x_p : Nat := panic! " + _Q + "{" + _Q + "\n")):
+                pm_f = root / f"PlainBang_{idx_pm}.lean"
+                pm_f.write_text("set_option autoImplicit false\n" + b_line + "@[default_instance] instance hi_p : Inhabited Nat := \u27e85\u27e9\n" + "def y_p : String := " + _Q + "}" + _Q + "\n" + "theorem t_p (n : Nat) : n = n := rfl\n#print axioms t_p\n", encoding="utf-8")
+                self.assertEqual(static_prescan_lean_source(pm_f.read_text(encoding="utf-8"))["verdict"], "REJECT")
+                rc_pm, rep_pm, _ = _run_cli(["check-lean", str(pm_f), "--no-scan-imports"])
+                self.assertEqual(rc_pm, 1)
+                self.assertEqual(rep_pm["verdict"], "REJECT")
+
             # Benign control: spaced s! "val={{n}}" still accepted by check-lean / check-lean-v3
             benign = root / "BenignSpacedInterp.lean"
             benign.write_text(

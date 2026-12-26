@@ -585,8 +585,13 @@ def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
             while k < n and (source[k].isalnum() or source[k] in "_'"):
                 k += 1
             ident_tok = source[i:k]
-            if k < n and source[k] == "!":
-                q_idx = _scan_ws_and_comments_prescan(source, k + 1)
+            if (
+                k < n
+                and source[k] == "!"
+                and ident_tok not in ("panic", "assert", "debug_assert", "unreachable")
+            ):
+                allow_spaced_bang = ident_tok in ("s", "m", "f", "println") or ("interpolatedStr" in source[:i])
+                q_idx = _scan_ws_and_comments_prescan(source, k + 1) if allow_spaced_bang else (k + 1)
                 if q_idx < n and source[q_idx] == '"':
                     end_interp = _consume_interpolated_quote(source, q_idx)
                     keep_interp.append(source[i : k + 1])
