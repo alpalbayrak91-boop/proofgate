@@ -929,8 +929,6 @@ def to_lrat_sarif_210(
 
     safe_cnf = _sanitize_kural3(cnf_uri)
     safe_proof = _sanitize_kural3(proof_uri)
-    norm_cnf = normalize_sarif_artifact_uri_v2(safe_cnf)
-    norm_proof = normalize_sarif_artifact_uri_v2(safe_proof)
 
     selected_backend = result.get("selected_backend")
     requested_backend = result.get("requested_backend")
@@ -954,18 +952,18 @@ def to_lrat_sarif_210(
         reason = _sanitize_kural3(str(result.get("reason") or "LRAT_REJECTED"))
         failure_target = _classify_lrat_failure_target(reason)
         if failure_target == "cnf":
-            primary_uri = norm_cnf
-            related_uri = norm_proof
+            primary_raw = safe_cnf
+            related_raw = safe_proof
             related_msg = "Candidate LRAT proof input"
             msg_text = f"DIMACS CNF input validation rejected ({reason})."
         elif failure_target == "backend":
-            primary_uri = norm_cnf
-            related_uri = norm_proof
+            primary_raw = safe_cnf
+            related_raw = safe_proof
             related_msg = "Candidate LRAT proof input"
             msg_text = f"LRAT backend policy/execution rejected ({reason})."
         else:
-            primary_uri = norm_proof
-            related_uri = norm_cnf
+            primary_raw = safe_proof
+            related_raw = safe_cnf
             related_msg = "Bound DIMACS CNF input"
             msg_text = f"LRAT proof verification rejected ({reason})."
         results.append({
@@ -977,7 +975,7 @@ def to_lrat_sarif_210(
             "locations": [
                 {
                     "physicalLocation": {
-                        "artifactLocation": {"uri": primary_uri},
+                        "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(primary_raw)},
                     }
                 }
             ],
@@ -986,19 +984,19 @@ def to_lrat_sarif_210(
                     "id": 1,
                     "message": {"text": related_msg},
                     "physicalLocation": {
-                        "artifactLocation": {"uri": related_uri},
+                        "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(related_raw)},
                     },
                 }
             ],
         })
 
     artifacts: List[Dict[str, Any]] = []
-    for uri, role, raw_sha in (
-        (norm_cnf, "cnf", result.get("cnf_sha256")),
-        (norm_proof, "proof", result.get("proof_sha256")),
+    for raw_uri, role, raw_sha in (
+        (safe_cnf, "cnf", result.get("cnf_sha256")),
+        (safe_proof, "proof", result.get("proof_sha256")),
     ):
         artifact_entry: Dict[str, Any] = {
-            "location": {"uri": uri},
+            "location": {"uri": normalize_sarif_artifact_uri_v2(raw_uri)},
             "properties": {"role": role},
         }
         if _is_lower_hex64(raw_sha):
