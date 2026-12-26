@@ -3129,8 +3129,7 @@ def check_lean_source(
             f"Unterminated comment/string ({lex['unterminated']}) or invisible Unicode {lex['invisible_unicode']}",
         )
 
-    m_interp = re.search(r"""(?:[A-Za-z_][A-Za-z0-9_']*!|!|dbg_trace|throwError|throwErrorAt)\s*"[^"]*\{[^"
-]*sorry""", with_strings)
+    m_interp = re.search(r"""(?:[A-Za-z_][A-Za-z0-9_']*!|!|dbg_trace|throwError|throwErrorAt)\s*"[^"]*\{[^"\n]*\bsorry\b""", with_strings)
     if m_interp:
         _add_span("REJECT_LEXER_INTERP_SORRY_EVASION", 'Interpolated s!"..." string contains sorry evasion', m_interp.start(), m_interp.end())
 
