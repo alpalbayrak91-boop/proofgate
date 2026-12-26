@@ -208,7 +208,7 @@ class TestActionRunnerLratAndOrbit(unittest.TestCase):
                 "jobs:\n"
                 "  verify:\n"
                 "    steps:\n"
-                "      - uses: alpalbayrak91-boop/proofgate@v2.14.4\n"
+                "      - uses: alpalbayrak91-boop/proofgate@v2.14.5\n"
                 "        with:\n"
                 "          mode: check-lrat\n"
                 f"          target: {LRAT_EXAMPLES / 'c4_missing_orbit.cnf'}\n"
