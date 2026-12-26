@@ -20,7 +20,7 @@ E643_EXAMPLES = REPO_ROOT / "examples" / "orbit_exhaustion_e643"
 
 
 def _run_action_env(env_overrides: dict[str, str]) -> tuple[int, str]:
-    base_env = {k: v for k, v in os.environ.items() if not k.startswith("INPUT_") and k not in ("GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_WORKSPACE", "GITHUB_WORKFLOW_REF")}
+    base_env = {k: v for k, v in os.environ.items() if not k.startswith("INPUT_") and k not in ("GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_WORKSPACE", "GITHUB_WORKFLOW_REF", "GITHUB_ACTION_PATH", "PROOFGATE_COMPOSITE_STEP_INDEX")}
     base_env.update(env_overrides)
     buf = io.StringIO()
     with mock.patch.dict(os.environ, base_env, clear=True):
@@ -448,6 +448,7 @@ class TestActionRunnerLratAndOrbit(unittest.TestCase):
                 "GITHUB_WORKFLOW_REF": "alpalbayrak91-boop/proofgate/.github/workflows/mixed_env_with.yml@refs/heads/main",
                 "GITHUB_JOB": "mixed-job",
                 "GITHUB_ENV": str(gh_env_path),
+                "GITHUB_ACTION_PATH": td,
                 "INPUT_MODE": "check-lrat",
                 "INPUT_TARGET": str(cnf),
                 "INPUT_PROOF_PATH": str(lrat),

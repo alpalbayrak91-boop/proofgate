@@ -329,6 +329,8 @@ def _advance_composite_step_index(next_index: int) -> None:
 
 
 def _advance_composite_step_index_from_env() -> None:
+    if not os.environ.get("GITHUB_ACTION_PATH", "").strip():
+        return
     raw = os.environ.get("PROOFGATE_COMPOSITE_STEP_INDEX", "").strip()
     cur = 0
     if raw:
