@@ -88,7 +88,7 @@ class TestMetaAuditorStaticPrescanPrecompileGate(unittest.TestCase):
         self.assertIs(proofgate.static_prescan_lean_source, static_prescan_lean_source)
         self.assertIs(proofgate.run_meta_auditor_precompile_gate, run_meta_auditor_precompile_gate)
         rule_ids = [r[0] for r in STATIC_PRESCAN_RULES]
-        self.assertEqual(len(rule_ids), 9)
+        self.assertEqual(len(rule_ids), 10)
         for expected_id, _ in RULE_TRIGGER_CASES:
             self.assertIn(expected_id, rule_ids)
 
