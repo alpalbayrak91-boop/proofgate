@@ -235,16 +235,29 @@ def label_check_lean_evidence(payload: Dict[str, Any]) -> bool:
     The static gate cannot tell a proved theorem from a false one (`n + 0 = n + 1 := by rfl` passes it), so without a
     successful compile or a verified kernel receipt the result must not carry the `QED_ACCEPT` code.
     """
+    if payload.get("verdict") != "ACCEPT":
+        payload["kernel_checked"] = False
+        cur_ev = payload.get("evidence_level")
+        if cur_ev == "UNVERIFIED_RECEIPT":
+            return False
+        comp_audit = payload.get("compiler_audit") or {}
+        if (
+            comp_audit.get("verdict") == "REJECT"
+            and not comp_audit.get("halted_precompile")
+            and payload.get("primary_code") == comp_audit.get("primary_code")
+        ):
+            payload["evidence_level"] = "COMPILE_REJECTED"
+        else:
+            payload["evidence_level"] = "STATIC_REJECTED"
+        return False
+
     compiled = (payload.get("compiler_audit") or {}).get("verdict") == "ACCEPT"
     receipt_bound = bool((payload.get("receipt_binding") or {}).get("verified"))
     payload["kernel_checked"] = compiled or receipt_bound
     if payload["kernel_checked"]:
-        if payload.get("verdict") == "ACCEPT":
-            payload["primary_code"] = "QED_ACCEPT"
-        if not payload.get("evidence_level") or payload.get("evidence_level") == "STATIC_ONLY":
+        payload["primary_code"] = "QED_ACCEPT"
+        if not payload.get("evidence_level") or payload.get("evidence_level") in ("STATIC_ONLY", "STATIC_REJECTED"):
             payload["evidence_level"] = "COMPILED"
-        return False
-    if payload.get("verdict") != "ACCEPT":
         return False
     payload["evidence_level"] = "STATIC_ONLY"
     payload["primary_code"] = STATIC_ACCEPT_CODE

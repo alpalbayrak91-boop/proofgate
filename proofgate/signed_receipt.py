@@ -731,6 +731,7 @@ def apply_check_lean_evidence_binding(
     if not need_receipt:
         return out_payload
 
+    static_accepted = out_payload.get("verdict") == "ACCEPT"
     binding_meta: Dict[str, Any] = {
         "receipt_path": str(receipt_path) if receipt_path is not None else None,
         "require_receipt": bool(require_receipt or need_signed),
@@ -872,9 +873,16 @@ def apply_check_lean_evidence_binding(
             )
             return out_payload
 
-    binding_meta["verified"] = True
     binding_meta["file_sha256"] = actual_sha256
     binding_meta["file_bytes"] = actual_bytes
+    if not static_accepted or out_payload.get("verdict") != "ACCEPT":
+        binding_meta["verified"] = False
+        binding_meta["status"] = "SKIPPED_STATIC_REJECT"
+        out_payload["evidence_level"] = "STATIC_REJECTED"
+        return out_payload
+
+    binding_meta["verified"] = True
+    binding_meta["status"] = "VERIFIED"
     out_payload["evidence_level"] = "SIGNED_KERNEL_VERIFIED" if need_signed else "KERNEL_RECEIPT_VERIFIED"
     return out_payload
 
