@@ -44,6 +44,7 @@ def audit_repo_ci_lean_files(
     lean_timeout_s: float = DEFAULT_LEAN_TIMEOUT_S,
     lake_cache_present: bool = False,
     max_workers: Optional[int] = None,
+    allow_deferred_external: bool = False,
 ) -> list[Dict[str, Any]]:
     """Replay Lean 4 modules with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 2))."""
     if not lean_files:
@@ -61,6 +62,7 @@ def audit_repo_ci_lean_files(
                 verify_kernel=verify_kernel,
                 lean_timeout_s=lean_timeout_s,
                 lake_cache_present=lake_cache_present,
+                allow_deferred_external=allow_deferred_external,
             )
             for lf in lean_files
         ]
