@@ -1190,6 +1190,28 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_lean_v3.add_argument("--g30-junk-guards", action="store_true")
     p_lean_v3.add_argument("--g30-polarity-junk", action="store_true")
     p_lean_v3.add_argument("--allow-metaprog", action="store_true")
+    p_lean_v3.add_argument(
+        "--scan-imports",
+        dest="scan_imports",
+        action="store_true",
+        default=True,
+        help="Walk local transitive Lean 4 imports under --project-root (default: enabled)",
+    )
+    p_lean_v3.add_argument(
+        "--no-scan-imports",
+        dest="scan_imports",
+        action="store_false",
+        help="Disable default transitive local Lean 4 import scanning on check-lean-v3",
+    )
+    p_lean_v3.add_argument(
+        "--project-root",
+        type=pathlib.Path,
+        default=None,
+        help="Workspace root directory for check-lean-v3 --scan-imports",
+    )
+    p_lean_v3.add_argument("--max-import-depth", type=int, default=16)
+    p_lean_v3.add_argument("--max-import-files", type=int, default=256)
+    p_lean_v3.add_argument("--require-all-imports-resolved", action="store_true")
     p_lean_v3.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path")
     p_lean_v3.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
@@ -2254,6 +2276,44 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                         res_v3_dict["primary_code"] = comp_code_v3
                     res_v3_dict["gate_bps"] = min(int(res_v3_dict.get("gate_bps", -27200)), -27200)
                     res_v3_dict["findings"] = [*res_v3_dict["findings"], *comp_rep_v3["findings"]]
+
+        if (
+            args.path is not None
+            and not args.self_test
+            and not args.adversarial_demo
+            and bool(getattr(args, "scan_imports", True))
+        ):
+            from .lean_import_scanner import scan_lean_transitive_imports
+
+            imp_rep_v3 = scan_lean_transitive_imports(
+                args.path,
+                entry_source=v3_src,
+                project_root=getattr(args, "project_root", None),
+                max_depth=int(getattr(args, "max_import_depth", 16)),
+                max_files=int(getattr(args, "max_import_files", 256)),
+                require_all_imports_resolved=bool(getattr(args, "require_all_imports_resolved", False)),
+                check_kwargs={
+                    "require_auto_implicit_false": args.auto_implicit_false,
+                    "check_vacuity": not args.no_vacuity,
+                    "check_g30_junk_guards": bool(getattr(args, "g30_junk_guards", False)),
+                    "check_g30_polarity_junk": bool(getattr(args, "g30_polarity_junk", False)),
+                    "check_v134_setoption": not args.no_v134_setoption,
+                    "v134_allow_strictening": v3_allow_strictening,
+                    "lean_cli_flags": active_v3_cli_flags,
+                    "auto_implicit_enforced_by_cli": not args.auto_implicit_false,
+                    "strict": args.strict,
+                },
+            )
+            imp_rep_v3.pop("source_by_uri", None)
+            res_v3_dict["import_scan"] = imp_rep_v3
+            if imp_rep_v3.get("verdict") != "ACCEPT":
+                res_v3_dict["verdict"] = "REJECT"
+                imp_v3_viols = [str(v) for v in (imp_rep_v3.get("violations") or [])]
+                res_v3_dict["violations"] = sorted(set([*(res_v3_dict.get("violations") or []), *imp_v3_viols]))
+                if res_v3.verdict == "ACCEPT" and imp_rep_v3.get("primary_code"):
+                    res_v3_dict["primary_code"] = str(imp_rep_v3["primary_code"])
+                res_v3_dict["gate_bps"] = min(int(res_v3_dict.get("gate_bps", -27200)), -27200)
+                res_v3_dict["findings"] = [*(res_v3_dict.get("findings") or []), *(imp_rep_v3.get("findings") or [])]
 
         if label_check_lean_evidence(res_v3_dict):
             prefix = "::warning title=ProofGate ran static checks only::" if os.environ.get("GITHUB_ACTIONS") == "true" else ""
