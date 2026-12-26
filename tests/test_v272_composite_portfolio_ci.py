@@ -316,6 +316,233 @@ class TestProofGateV272CompositePortfolioCi(unittest.TestCase):
             self.assertTrue(rep["passed"], rep)
             self.assertTrue(rep["kernel_certified"], rep)
 
+    def test_15_fail_closed_sham_external_import_without_lake_cache(self) -> None:
+        from proofgate.portfolio_repo_ci_gate import _resolve_lean_binaries
+
+        with tempfile.TemporaryDirectory(prefix="pg_v272_sham_ext_") as td:
+            root = pathlib.Path(td)
+            sham_ok = root / "ShamBatteriesTrivial.lean"
+            sham_ok.write_text(
+                "import Batteries\ntheorem sham_trivial : 1 = 1 := rfl\n",
+                encoding="utf-8",
+            )
+            rep_ok = classify_and_audit_lean_module(
+                sham_ok,
+                "formal/ShamBatteriesTrivial.lean",
+                verify_kernel=True,
+                lake_cache_present=False,
+            )
+            self.assertEqual(rep_ok["tier"], "mathlib_external")
+            self.assertFalse(rep_ok["passed"], rep_ok)
+            self.assertFalse(rep_ok["kernel_ran"], rep_ok)
+            self.assertFalse(rep_ok["leanchecker_ran"], rep_ok)
+            self.assertFalse(rep_ok["kernel_certified"], rep_ok)
+            self.assertEqual(rep_ok["findings"][0]["rule_id"], "PG-REPO-LEAN-KERNEL")
+            self.assertIn("Lake cache", rep_ok["findings"][0]["message"])
+
+            sham_false = root / "ShamBatteriesFalse.lean"
+            sham_false.write_text(
+                "import Batteries\ntheorem sham_false : 1 = 2 := rfl\n",
+                encoding="utf-8",
+            )
+            repo_rep = audit_portfolio_repository_ci(root, verify_lean_kernel=True)
+            self.assertEqual(repo_rep["verdict"], "REJECT", repo_rep)
+            self.assertEqual(repo_rep["primary_code"], "PG-REPO-LEAN-KERNEL")
+            self.assertEqual(repo_rep["passed_lean_files"], 0)
+            self.assertEqual(repo_rep["lean_kernel_verified"], 0)
+
+            deferred_rep = classify_and_audit_lean_module(
+                sham_ok,
+                "formal/ShamBatteriesTrivial.lean",
+                verify_kernel=True,
+                lake_cache_present=False,
+                allow_deferred_external=True,
+            )
+            self.assertTrue(deferred_rep["passed"], deferred_rep)
+            self.assertFalse(deferred_rep["kernel_certified"], deferred_rep)
+
+            (root / "lakefile.toml").write_text('name = "spoof"\n', encoding="utf-8")
+            (root / ".lake" / "build").mkdir(parents=True, exist_ok=True)
+            lean_bin, _lc_bin = _resolve_lean_binaries()
+            if lean_bin is not None:
+                spoof_rep = audit_portfolio_repository_ci(root, verify_lean_kernel=True)
+                self.assertEqual(spoof_rep["verdict"], "REJECT", spoof_rep)
+                self.assertEqual(spoof_rep["lean_kernel_verified"], 0)
+                self.assertIn("PG-REPO-LEAN-KERNEL", spoof_rep["violations"])
+
+    def test_16_fail_closed_when_lean_present_but_leanchecker_missing_or_olean_missing(self) -> None:
+        import subprocess as sp
+        from proofgate import portfolio_repo_ci_gate as prcg
+
+        stage_dir = pathlib.Path.home() / ".cache" / "pg_v272_lc_test"
+        stage_dir.mkdir(parents=True, exist_ok=True)
+
+        with tempfile.TemporaryDirectory(dir=str(stage_dir)) as td:
+            p_mod = pathlib.Path(td) / "PureValid.lean"
+            p_mod.write_text("theorem pure_valid : 2 + 2 = 4 := rfl\n", encoding="utf-8")
+
+            def _fake_lean_write_olean(cmd, *args, **kwargs):  # type: ignore[no-untyped-def]
+                if "-o" in cmd:
+                    out_idx = cmd.index("-o") + 1
+                    pathlib.Path(cmd[out_idx]).write_bytes(b"FAKE_OLEAN")
+                return sp.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(prcg, "_resolve_lean_binaries", return_value=("/usr/bin/lean", None)),
+                mock.patch.object(prcg.subprocess, "run", side_effect=_fake_lean_write_olean),
+            ):
+                rep_no_lc = classify_and_audit_lean_module(
+                    p_mod, "formal/PureValid.lean", verify_kernel=True
+                )
+            self.assertTrue(rep_no_lc["kernel_ran"])
+            self.assertFalse(rep_no_lc["leanchecker_ran"])
+            self.assertFalse(rep_no_lc["kernel_certified"], rep_no_lc)
+            self.assertFalse(rep_no_lc["passed"], rep_no_lc)
+            self.assertEqual(rep_no_lc["findings"][0]["rule_id"], "PG-REPO-LEAN-KERNEL")
+            self.assertIn("leanchecker", rep_no_lc["findings"][0]["message"])
+
+            def _fake_lean_no_olean(cmd, *args, **kwargs):  # type: ignore[no-untyped-def]
+                return sp.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(
+                    prcg,
+                    "_resolve_lean_binaries",
+                    return_value=("/usr/bin/lean", "/usr/bin/leanchecker"),
+                ),
+                mock.patch.object(prcg.subprocess, "run", side_effect=_fake_lean_no_olean),
+            ):
+                rep_no_olean = classify_and_audit_lean_module(
+                    p_mod, "formal/PureValid.lean", verify_kernel=True
+                )
+            self.assertTrue(rep_no_olean["kernel_ran"])
+            self.assertFalse(rep_no_olean["leanchecker_ran"])
+            self.assertFalse(rep_no_olean["kernel_certified"], rep_no_olean)
+            self.assertFalse(rep_no_olean["passed"], rep_no_olean)
+            self.assertEqual(rep_no_olean["findings"][0]["rule_id"], "PG-REPO-LEAN-KERNEL")
+
+        real_lean, _real_lc = prcg._resolve_lean_binaries()
+        if real_lean is not None:
+            with tempfile.TemporaryDirectory(dir=str(stage_dir)) as td_live:
+                live_root = pathlib.Path(td_live)
+                only_lean_bin = live_root / "only_lean_bin"
+                only_lean_bin.mkdir()
+                (only_lean_bin / "lean").symlink_to(real_lean)
+                mod_p = live_root / "repo" / "LiveNoLc.lean"
+                mod_p.parent.mkdir()
+                mod_p.write_text("theorem live_no_lc : 3 + 4 = 7 := rfl\n", encoding="utf-8")
+
+                with mock.patch.dict(os.environ, {"PATH": str(only_lean_bin)}, clear=False):
+                    res_lean, res_lc = prcg._resolve_lean_binaries()
+                    self.assertEqual(res_lean, str(only_lean_bin / "lean"))
+                    self.assertIsNone(res_lc)
+                    live_rep = audit_portfolio_repository_ci(
+                        mod_p.parent, verify_lean_kernel=True
+                    )
+                self.assertEqual(live_rep["verdict"], "REJECT", live_rep)
+                self.assertEqual(live_rep["lean_kernel_verified"], 0)
+                self.assertEqual(live_rep["passed_lean_files"], 0)
+                self.assertIn("PG-REPO-LEAN-KERNEL", live_rep["violations"])
+
+    def test_17_cached_external_import_positive_and_negative_kernel_leanchecker_control(self) -> None:
+        import subprocess as sp
+        from proofgate.portfolio_repo_ci_gate import _resolve_lean_binaries
+
+        lean_bin, lc_bin = _resolve_lean_binaries()
+        if lean_bin is None or lc_bin is None:
+            self.skipTest("Lean 4 and leanchecker binaries required for live cached external control")
+
+        stage_dir = pathlib.Path.home() / ".cache" / "pg_v272_cached_ext"
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=str(stage_dir)) as td:
+            proj = pathlib.Path(td)
+            (proj / "lakefile.toml").write_text('name = "cached_ext_demo"\n', encoding="utf-8")
+            (proj / ".lake" / "build" / "lib" / "lean").mkdir(parents=True)
+            pkg_lib = (
+                proj / ".lake" / "packages" / "batteries" / ".lake" / "build" / "lib" / "lean"
+            )
+            (pkg_lib / "Batteries").mkdir(parents=True)
+
+            dep_src = proj / ".lake" / "packages" / "batteries" / "Batteries" / "Logic.lean"
+            dep_src.parent.mkdir(parents=True)
+            dep_src.write_text(
+                "namespace Batteries.Logic\n"
+                "def doubleNat (n : Nat) : Nat := n + n\n"
+                "theorem doubleNat_eq_two_mul (n : Nat) : doubleNat n = 2 * n := by unfold doubleNat; omega\n"
+                "end Batteries.Logic\n",
+                encoding="utf-8",
+            )
+            dep_olean = pkg_lib / "Batteries" / "Logic.olean"
+            build_dep = sp.run(
+                [
+                    lean_bin,
+                    "--trust=0",
+                    "-DwarningAsError=true",
+                    "-o",
+                    str(dep_olean),
+                    str(dep_src),
+                ],
+                cwd=str(dep_src.parent.parent),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(build_dep.returncode, 0, (build_dep.stdout or "") + (build_dep.stderr or ""))
+            self.assertTrue(dep_olean.is_file())
+
+            formal_dir = proj / "formal"
+            formal_dir.mkdir()
+            client_ok = formal_dir / "UseCachedBatteries.lean"
+            client_ok.write_text(
+                "import Batteries.Logic\n"
+                "theorem client_double_eq (k : Nat) : Batteries.Logic.doubleNat k = 2 * k :=\n"
+                "  Batteries.Logic.doubleNat_eq_two_mul k\n",
+                encoding="utf-8",
+            )
+
+            clean_env = {k: v for k, v in os.environ.items() if k != "LEAN_PATH"}
+            with mock.patch.dict(os.environ, clean_env, clear=True):
+                mod_rep = classify_and_audit_lean_module(
+                    client_ok,
+                    "formal/UseCachedBatteries.lean",
+                    verify_kernel=True,
+                    lake_cache_present=True,
+                )
+                self.assertEqual(mod_rep["tier"], "mathlib_external")
+                self.assertTrue(mod_rep["passed"], mod_rep)
+                self.assertTrue(mod_rep["kernel_ran"], mod_rep)
+                self.assertTrue(mod_rep["leanchecker_ran"], mod_rep)
+                self.assertTrue(mod_rep["kernel_certified"], mod_rep)
+                self.assertEqual(mod_rep["findings"], [])
+
+                repo_ok = audit_portfolio_repository_ci(proj, verify_lean_kernel=True)
+                self.assertEqual(repo_ok["verdict"], "ACCEPT", repo_ok)
+                self.assertEqual(repo_ok["checked_lean_files"], 1)
+                self.assertEqual(repo_ok["passed_lean_files"], 1)
+                self.assertEqual(repo_ok["lean_kernel_verified"], 1)
+                self.assertEqual(repo_ok["lean_mathlib_deferred_files"], 0)
+
+                single_ok = audit_portfolio_repository_ci(client_ok, verify_lean_kernel=True)
+                self.assertEqual(single_ok["verdict"], "ACCEPT", single_ok)
+                self.assertEqual(single_ok["lean_kernel_verified"], 1)
+
+                client_bad = formal_dir / "BrokenCachedBatteries.lean"
+                client_bad.write_text(
+                    "import Batteries.Logic\n"
+                    "theorem client_broken (k : Nat) : Batteries.Logic.doubleNat k = 3 * k := by omega\n",
+                    encoding="utf-8",
+                )
+                bad_mod_rep = classify_and_audit_lean_module(
+                    client_bad,
+                    "formal/BrokenCachedBatteries.lean",
+                    verify_kernel=True,
+                    lake_cache_present=True,
+                )
+                self.assertFalse(bad_mod_rep["passed"], bad_mod_rep)
+                self.assertTrue(bad_mod_rep["kernel_ran"], bad_mod_rep)
+                self.assertFalse(bad_mod_rep["kernel_certified"], bad_mod_rep)
+                self.assertEqual(bad_mod_rep["findings"][0]["rule_id"], "PG-REPO-LEAN-KERNEL")
+
 
 if __name__ == "__main__":
     unittest.main()

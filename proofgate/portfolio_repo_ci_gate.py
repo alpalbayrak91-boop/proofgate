@@ -559,12 +559,68 @@ def strip_lean_comments_and_strings(src: str) -> str:
 def _resolve_lean_binaries() -> Tuple[Optional[str], Optional[str]]:
     lean_bin = shutil.which("lean")
     lc_bin = shutil.which("leanchecker")
+    if lean_bin:
+        if not lc_bin:
+            sibling_lc = pathlib.Path(lean_bin).parent / "leanchecker"
+            if sibling_lc.is_file() and os.access(sibling_lc, os.X_OK):
+                lc_bin = str(sibling_lc)
+        return lean_bin, lc_bin
     elan_dir = pathlib.Path.home() / ".elan" / "bin"
-    if not lean_bin and (elan_dir / "lean").is_file():
+    if (elan_dir / "lean").is_file():
         lean_bin = str(elan_dir / "lean")
-    if not lc_bin and (elan_dir / "leanchecker").is_file():
-        lc_bin = str(elan_dir / "leanchecker")
+        if not lc_bin and (elan_dir / "leanchecker").is_file():
+            lc_bin = str(elan_dir / "leanchecker")
     return lean_bin, lc_bin
+
+
+def _has_compiled_lake_cache(target_path: pathlib.Path, stop_dir: Optional[pathlib.Path] = None) -> bool:
+    """Return True when an ancestor Lake project has lakefile.{lean,toml} and .lake/build."""
+    resolved = target_path.resolve()
+    start = resolved if resolved.is_dir() else resolved.parent
+    stop_resolved = stop_dir.resolve() if stop_dir is not None else None
+    for anc in (start, *start.parents):
+        if (anc / ".lake" / "build").is_dir() and (
+            (anc / "lakefile.lean").is_file() or (anc / "lakefile.toml").is_file()
+        ):
+            return True
+        if stop_resolved is not None and anc == stop_resolved:
+            break
+    return False
+
+
+def _discover_lake_lean_paths(lean_path: pathlib.Path) -> List[str]:
+    """Discover compiled Lake .olean library directories for cached external-import replay."""
+    resolved = lean_path.resolve()
+    start = resolved if resolved.is_dir() else resolved.parent
+    candidates: List[pathlib.Path] = []
+    for anc in (start, *start.parents):
+        lake_dir = anc / ".lake"
+        if not (lake_dir / "build").is_dir():
+            continue
+        candidates.append(lake_dir / "build" / "lib" / "lean")
+        candidates.append(lake_dir / "build" / "lib")
+        pkgs_dir = lake_dir / "packages"
+        if pkgs_dir.is_dir():
+            try:
+                pkg_entries = sorted(pkgs_dir.iterdir(), key=lambda p: p.name)
+            except OSError:
+                pkg_entries = []
+            for pkg in pkg_entries:
+                if pkg.is_dir():
+                    candidates.append(pkg / ".lake" / "build" / "lib" / "lean")
+                    candidates.append(pkg / ".lake" / "build" / "lib")
+                    candidates.append(pkg / "build" / "lib" / "lean")
+                    candidates.append(pkg / "build" / "lib")
+        break
+    seen: Set[str] = set()
+    out: List[str] = []
+    for cand in candidates:
+        if cand.is_dir():
+            s = str(cand)
+            if s not in seen:
+                seen.add(s)
+                out.append(s)
+    return out
 
 
 def classify_and_audit_lean_module(
@@ -574,6 +630,7 @@ def classify_and_audit_lean_module(
     verify_kernel: bool = False,
     lean_timeout_s: float = DEFAULT_LEAN_TIMEOUT_S,
     lake_cache_present: bool = False,
+    allow_deferred_external: bool = False,
 ) -> Dict[str, Any]:
     """Partition Lean 4 module into pure_init vs mathlib_external and run static + kernel replay."""
     uri = _normalize_rel_uri(rel_path)
@@ -584,14 +641,26 @@ def classify_and_audit_lean_module(
     imports: List[str] = []
     for line in stripped.splitlines():
         s = line.strip()
-        if s.startswith("import "):
-            for tok in s[len("import ") :].split():
+        m_imp = re.match(r"^(?:public\s+)?import\s+(.+)\Z", s)
+        if m_imp:
+            for tok in m_imp.group(1).split():
                 imports.append(tok.strip())
 
-    external_prefixes = ("Mathlib", "FormalConjectures", "Batteries", "Aesop", "Qq", "ProofWidgets")
-    is_mathlib = any(
-        imp == pfx or imp.startswith(pfx + ".") for imp in imports for pfx in external_prefixes
+    external_prefixes = (
+        "Mathlib",
+        "FormalConjectures",
+        "FormalConjecturesForMathlib",
+        "Batteries",
+        "Aesop",
+        "Qq",
+        "ProofWidgets",
     )
+    ext_imports = [
+        imp
+        for imp in imports
+        if any(imp == pfx or imp.startswith(pfx + ".") for pfx in external_prefixes)
+    ]
+    is_mathlib = len(ext_imports) > 0
     tier = "mathlib_external" if is_mathlib else "pure_init"
 
     sorry_hits = len(re.findall(r"\b(?:sorry|admit)\b", stripped))
@@ -635,6 +704,25 @@ def classify_and_audit_lean_module(
     kernel_ran = False
     leanchecker_ran = False
 
+    if (
+        verify_kernel
+        and len(findings) == 0
+        and tier == "mathlib_external"
+        and not lake_cache_present
+        and not allow_deferred_external
+    ):
+        findings.append(
+            {
+                "rule_id": "PG-REPO-LEAN-KERNEL",
+                "uri": uri,
+                "line": 1,
+                "message": _sanitize_chr36(
+                    f"External Lean import(s) {ext_imports[:3]} in {uri} require a compiled "
+                    f"Lake cache (.lake/build) for --trust=0 and leanchecker verification"
+                ),
+            }
+        )
+
     should_run_kernel = verify_kernel and len(findings) == 0 and (
         tier == "pure_init" or lake_cache_present
     )
@@ -651,6 +739,12 @@ def classify_and_audit_lean_module(
             )
         else:
             kernel_ran = True
+            lake_paths = _discover_lake_lean_paths(lean_path) if lake_cache_present else []
+            base_env = dict(os.environ)
+            existing_lp = base_env.get("LEAN_PATH", "")
+            lp_parts = [*lake_paths, *([existing_lp] if existing_lp else [])]
+            if lp_parts:
+                base_env["LEAN_PATH"] = os.pathsep.join(lp_parts)
             mod_stem = re.sub(r"[^A-Za-z0-9_]", "_", lean_path.stem) or "LeanModule"
             if mod_stem[0].isdigit():
                 mod_stem = f"PgMod_{mod_stem}"
@@ -662,19 +756,16 @@ def classify_and_audit_lean_module(
                 tmp_base = None
             with tempfile.TemporaryDirectory(prefix="pg_v272_olean_", dir=tmp_base) as tmp_olean:
                 olean_file = pathlib.Path(tmp_olean) / f"{mod_stem}.olean"
-                if tier == "pure_init" or lean_path.stem != mod_stem or not str(lean_path.resolve()).startswith(str(pathlib.Path.home().resolve())):
-                    staged_lean = pathlib.Path(tmp_olean) / f"{mod_stem}.lean"
-                    shutil.copyfile(lean_path, staged_lean)
-                    lean_cwd: Optional[str] = str(tmp_olean)
-                else:
-                    staged_lean = lean_path
-                    lean_cwd = None
+                staged_lean = pathlib.Path(tmp_olean) / f"{mod_stem}.lean"
+                shutil.copyfile(lean_path, staged_lean)
+                lean_cwd: Optional[str] = str(tmp_olean)
                 try:
                     proc = subprocess.run(
                         [lean_bin, "--trust=0", "-DwarningAsError=true", "-o", str(olean_file), str(staged_lean)],
                         cwd=lean_cwd,
                         capture_output=True,
                         text=True,
+                        env=base_env,
                         timeout=lean_timeout_s,
                         check=False,
                     )
@@ -701,11 +792,29 @@ def classify_and_audit_lean_module(
                                 "message": f"Lean --trust=0 -DwarningAsError=true failed on {uri}: {snippet}",
                             }
                         )
-                    elif lc_bin is not None and olean_file.is_file():
+                    elif lc_bin is None:
+                        findings.append(
+                            {
+                                "rule_id": "PG-REPO-LEAN-KERNEL",
+                                "uri": uri,
+                                "line": 1,
+                                "message": f"C++ leanchecker binary unavailable on host runner for kernel replay of {uri}",
+                            }
+                        )
+                    elif not olean_file.is_file():
+                        findings.append(
+                            {
+                                "rule_id": "PG-REPO-LEAN-KERNEL",
+                                "uri": uri,
+                                "line": 1,
+                                "message": f"Lean --trust=0 produced no .olean artifact for leanchecker replay of {uri}",
+                            }
+                        )
+                    else:
                         leanchecker_ran = True
-                        env = dict(os.environ)
-                        existing_lp = env.get("LEAN_PATH", "")
-                        env["LEAN_PATH"] = f"{tmp_olean}:{existing_lp}" if existing_lp else tmp_olean
+                        env = dict(base_env)
+                        cur_lp = env.get("LEAN_PATH", "")
+                        env["LEAN_PATH"] = f"{tmp_olean}{os.pathsep}{cur_lp}" if cur_lp else str(tmp_olean)
                         try:
                             lc_proc = subprocess.run(
                                 [lc_bin, mod_stem],
@@ -739,8 +848,6 @@ def classify_and_audit_lean_module(
                                     "message": f"leanchecker timed out on {uri}",
                                 }
                             )
-                    else:
-                        kernel_certified = True
 
     return {
         "uri": uri,
@@ -1049,6 +1156,7 @@ def audit_portfolio_repository_ci(
     enforce_repo_zero_chr36: bool = False,
     allow_network_imports: bool = False,
     min_vendi_vs1: float = 1.0,
+    allow_deferred_external: bool = False,
 ) -> Dict[str, Any]:
     """Run the 6-ring ProofGate v2.7.2 Portfolio Repository CI Audit on a directory or single file."""
     from proofgate.v271_ci_sarif_action_hook import audit_unittest_discover_parity
@@ -1152,9 +1260,9 @@ def audit_portfolio_repository_ci(
 
     lean_files = [f for f in all_files if f.suffix == ".lean"]
     lean_sources: List[Tuple[str, str]] = []
-    lake_cache_present = (
-        (base_dir / ".lake" / "build").is_dir()
-        and ((base_dir / "lakefile.lean").is_file() or (base_dir / "lakefile.toml").is_file())
+    root_lake_cache = _has_compiled_lake_cache(
+        base_dir,
+        stop_dir=base_dir if target_path.is_dir() else None,
     )
     for lf in lean_files:
         rel = str(lf.relative_to(base_dir))
@@ -1174,7 +1282,11 @@ def audit_portfolio_repository_ci(
                     str(lf.relative_to(base_dir)),
                     verify_kernel=verify_lean_kernel,
                     lean_timeout_s=lean_timeout_s,
-                    lake_cache_present=lake_cache_present,
+                    lake_cache_present=root_lake_cache or _has_compiled_lake_cache(
+                        lf,
+                        stop_dir=base_dir if target_path.is_dir() else None,
+                    ),
+                    allow_deferred_external=allow_deferred_external,
                 )
                 for lf in lean_files
             ]
@@ -1187,7 +1299,9 @@ def audit_portfolio_repository_ci(
     lean_passed = sum(1 for r in lean_reports if r["passed"])
     lean_kernel_verified = sum(1 for r in lean_reports if r["kernel_certified"])
     lean_pure_init = sum(1 for r in lean_reports if r["tier"] == "pure_init")
-    lean_mathlib = sum(1 for r in lean_reports if r["tier"] == "mathlib_external")
+    lean_mathlib = sum(
+        1 for r in lean_reports if r["tier"] == "mathlib_external" and not r["kernel_ran"]
+    )
 
     disc_ok = True
     unittest_cases = 0
