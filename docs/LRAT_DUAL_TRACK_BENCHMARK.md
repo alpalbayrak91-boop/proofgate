@@ -14,8 +14,10 @@
 3. **Streaming ASCII-to-BLRAT Transcoder & Format-Confusion Defense** (`ascii_to_blrat_stream`, `convert_ascii_to_blrat_file`, `validate_ascii_lrat_framing`):
    - `--convert-blrat-out <out.blrat[.gz|.xz]>` transcodes ASCII `.lrat(.gz/.xz)` into canonical Binary-LRAT in O(1) RAM after full DIMACS CNF (`T11`, `T12`) and proof policy validation.
    - Prevents `proof_format="ascii"` format-confusion bypasses against `cake_lpr` (`ASCII_LRAT_FORMAT_MISMATCH_BINARY_CONTENT`) and enforces `--require-pure-rup` (`T14`) and `--forbid-extension-vars` (`M15`) before spawning any external binary.
-4. **Strict CakeML Verdict & Binary-Pin Boundary** (`verify_lrat_with_cake_backend`):
-   - Supports `--backend auto|python|cake_lpr|cake_lsr` (streaming verified Binary-LRAT directly into `cake_lsr -- <verified_cnf>` over `stdin`), optional `--cake-sha256 <64hex>` pre-spawn binary pinning (`M16`), and `--cml-heap-mib`.
+4. **Strict CakeML Verdict, Equisatisfiable Pure-RUP Guard & Archive/Process Isolation** (`verify_lrat_with_cake_backend`, `_run_cake_process_bounded`, `_write_pure_rup_guarded_cnf`):
+   - Supports `--backend auto|python|cake_lpr|cake_lsr` (streaming verified Binary-LRAT directly into `cake_lsr --CML_HEAP_SIZE=<mib> -- <verified_cnf>` over `stdin`), optional `--cake-sha256 <64hex>` pre-spawn binary pinning (`M16`), process-group timeout cleanup (`start_new_session=True`), and bounded `stdout`/`stderr` drains.
+   - Enforces exact `--require-pure-rup` parity on the CakeML track via an O(1)-RAM equisatisfiable guard-clause transformation (`p cnf V+1 M+2V` with `(-v V+1 0)` / `(v V+1 0)` and `+2V` shifted proof IDs after pre-gate active-hint validation), closing vacuous-RAT bypasses (`pure_rup_verified` is reported `true` on CakeML runs only when `--require-pure-rup` is enforced).
+   - Enforces strict single-member `.gz`/`.xz` decompression with zero trailing bytes, decompressed `--max-bytes` bomb caps, `MAX_LRAT_CLAUSE_ID` bitset bounds, active-hint validation (rejecting self-hints and post-conflict deleted/unknown hints), and atomic `mkstemp` `--convert-blrat-out` writes that never unlink pre-existing user files on pin mismatches.
    - Neutralizes CakeML `returncode == 0` CI fail-open behavior on invalid proofs by accepting **only** `returncode == 0`, empty `stderr`, and exact `s VERIFIED UNSAT` `stdout` (`exit_code=2` otherwise), while maintaining `qed_accept_allowed=False`.
 
 ## CLI Usage
@@ -66,10 +68,3 @@ python3 -B -O -W error -m unittest tests.test_lrat_dual_track_contract tests.tes
 # Strict live HOL4/CakeML contract (requires cake_lpr and cake_lsr on PATH; 0 skipped)
 PROOFGATE_REQUIRE_LIVE_CAKE=1 python3 -B -O -W error -m unittest tests.test_lrat_dual_track_contract -v
 ```
-
-## Blind-Spot Hardening (B1..B4)
-
-- **B1 (`cake_lsr` / `cake_lpr` Process Group & Early-Pipe Abort)**: Backends execute inside a dedicated session/process group (`start_new_session=True` + `os.killpg` cleanup), forward `--CML_HEAP_SIZE=<MiB>` when supported by `basis_ffi.c` or non-default, cap stdout/stderr buffering at 64 KiB (`BACKEND_STDOUT_OVERFLOW`), abort streaming immediately on `BrokenPipeError`/timeout without `prf_stream.close()` thread races, and reject spoofed early `rc=0` exits that close `stdin` before EOF (`BACKEND_PIPE_CLOSED_EARLY`).
-- **B2 (`--convert-blrat-out` Pre-Commit Pin & Target Preservation)**: `--cnf-sha256`, `--proof-sha256`, and `--expected-add-steps` are verified prior to `os.replace` over unpredictable `O_EXCL | O_NOFOLLOW` temporary files, preserving any pre-existing target file byte-for-byte on failure and rejecting directory, symlink, or input-aliasing output paths.
-- **B3 (Strict Single-Member `.gz`/`.xz` & Decompressed Byte Budget)**: Incremental `zlib.decompressobj` and `lzma.LZMADecompressor` enforce canonical single-member compressed streams (rejecting trailing garbage, trailing NUL padding, and multi-member concatenation) while enforcing `--max-bytes` on decompressed stream output.
-- **B4 (SARIF v2.1.0 Artifact & Driver Provenance)**: `to_lrat_sarif_210` classifies `failure_target` (`cnf`, `proof`, `backend`), binds primary `locations[0]` and per-artifact `hashes` without cross-attributing CNF failures to `proof_uri`, and emits backend-accurate `tool.driver.name`.

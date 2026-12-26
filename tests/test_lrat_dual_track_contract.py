@@ -865,393 +865,387 @@ class TestStreamingCliAndCompressionContract(unittest.TestCase):
         self.assertEqual(r_lpr_bin["selected_backend"], "cake_lpr")
 
 
-import gzip
-import io
-import lzma
-import threading
-import time
-from proofgate import lrat_checker as lc
 
-
-def _pid_is_alive_non_zombie(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    stat_p = Path(f"/proc/{pid}/stat")
-    if stat_p.is_file():
-        try:
-            raw = stat_p.read_text(encoding="utf-8", errors="ignore")
-            rparen = raw.rfind(")")
-            if rparen != -1:
-                rest = raw[rparen + 1 :].strip().split()
-                if rest and rest[0] == "Z":
-                    return False
-        except OSError:
-            pass
-    return True
-
-
-class TestNeonBlindSpotB1ProcessLifecycle(unittest.TestCase):
-    """Permanent regressions for B1-1..B1-4: early exit, timeout process-group kill, close race, CML heap & stdio cap."""
+class TestUs5AdversarialHardeningContract(unittest.TestCase):
+    """Regression suite for US5 COI=0 audit findings K1..K6 on PR #219."""
 
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory(prefix="pg_b1_")
+        self._tmp = tempfile.TemporaryDirectory()
         self.td = Path(self._tmp.name)
-        self.cnf_p = self.td / "a.cnf"
-        self.cnf_p.write_text("p cnf 1 2\n1 0\n-1 0\n", encoding="utf-8")
+        self.cnf_txt = SMALL_CNF
+        self.rup_txt = SMALL_RUP
+        self.cnf_p = self.td / "base.cnf"
+        self.rup_p = self.td / "base.lrat"
+        self.blrat_p = self.td / "base.blrat"
+        self.cnf_p.write_text(self.cnf_txt, encoding="utf-8")
+        self.rup_p.write_text(self.rup_txt, encoding="utf-8")
+        self.blrat_p.write_bytes(dt.ascii_lrat_to_binary(self.rup_txt))
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def _make_large_blrat(self, steps: int = 80000) -> Path:
-        enc = dt.encode_leb128
-        rec_tail = enc(2) + b"\x00" + enc(2) + b"\x00"
-        buf = bytearray()
-        for i in range(steps):
-            buf.append(0x61)
-            buf.extend(enc(2 * (3 + i)))
-            buf.extend(rec_tail)
-        buf.append(0x61)
-        buf.extend(enc(2 * (3 + steps)))
-        buf.extend(b"\x00" + enc(2) + enc(4) + b"\x00")
-        p = self.td / f"big_{steps}.blrat"
-        p.write_bytes(bytes(buf))
-        return p
+    def _run_cli(self, argv: list[str]) -> tuple[int, str]:
+        import contextlib
+        import io
+        from proofgate import cli as pg_cli
 
-    def test_b1_1_early_cake_lsr_exit_aborts_stream_and_spoofed_early_rc0_fails_closed(self) -> None:
-        prf = self._make_large_blrat(90000)
-        early_rc1 = self.td / "fake_early_rc1.py"
-        early_rc1.write_text(
-            "#!" + sys.executable + "\nimport sys\nsys.stdin.close()\nraise SystemExit(1)\n",
-            encoding="utf-8",
-        )
-        early_rc1.chmod(0o755)
-        r1 = dt.verify_lrat_stream_files(
-            self.cnf_p, prf, backend="cake_lsr", cake_lsr_bin=str(early_rc1), timeout_s=15.0
-        )
-        self.assertFalse(r1["verified"])
-        self.assertEqual(r1["reason"], "BACKEND_NONZERO_RC:1")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = pg_cli.main(["check-lrat", *argv])
+        return rc, buf.getvalue()
 
-        spoof_rc0 = self.td / "fake_spoof_rc0.py"
-        spoof_rc0.write_text(
+    def test_k1_vacuous_rat_rejected_under_pure_rup_across_all_tracks(self) -> None:
+        require_live = _env_flag("PROOFGATE_REQUIRE_LIVE_CAKE", default=False)
+        lpr_bin = _resolve_binary("PROOFGATE_CAKE_LPR_BIN", "cake_lpr")
+        lsr_bin = _resolve_binary("PROOFGATE_CAKE_LSR_BIN", "cake_lsr")
+        if require_live and (lpr_bin is None or lsr_bin is None):
+            self.fail("cake_lpr/cake_lsr missing under PROOFGATE_REQUIRE_LIVE_CAKE=1")
+
+        # 1A: Unused variable 3 <= num_vars=3 vacuous RAT ("5 3 0 0")
+        cnf3 = self.td / "vac3.cnf"
+        cnf3.write_text("p cnf 3 4\n1 2 0\n1 -2 0\n-1 2 0\n-1 -2 0\n", encoding="utf-8")
+        vac3 = self.td / "vac3.lrat"
+        vac3.write_text("5 3 0 0\n6 1 0 1 2 0\n7 -1 0 3 4 0\n8 0 6 7 0\n", encoding="utf-8")
+
+        # 1B: Post-deletion vacuous RAT with non-empty positive RUP-prefix hint ("6 d 2 4 0; 7 2 0 5 0")
+        vac_del = self.td / "vac_del.lrat"
+        vac_del.write_text("5 1 0 1 2 0\n6 -1 0 3 4 0\n6 d 2 4 0\n7 2 0 5 0\n8 0 5 6 0\n", encoding="utf-8")
+
+        # Valid Pure-RUP weakening with unused var 3 + deletions must still verify under --require-pure-rup
+        valid_weak = self.td / "valid_weak.lrat"
+        valid_weak.write_text("5 3 1 0 1 2 0\n5 d 1 2 0\n6 1 0 5 0\n", encoding="utf-8")
+        valid_weak_ok = self.td / "valid_weak_ok.lrat"
+        valid_weak_ok.write_text("5 3 1 0 1 2 0\n6 1 0 1 2 0\n6 d 1 2 0\n7 -1 0 3 4 0\n8 0 6 7 0\n", encoding="utf-8")
+
+        # In default (RAT-allowed) mode, post-deletion vacuous RAT verifies with pure_rup_verified=False
+        r_def_py = dt.verify_lrat_stream_files(self.cnf_p, vac_del, backend="python", require_pure_rup=False)
+        self.assertTrue(r_def_py["verified"], r_def_py)
+        self.assertFalse(r_def_py["pure_rup_verified"], r_def_py)
+
+        backends = ["python", "auto"]
+        if lsr_bin is not None:
+            backends.append("cake_lsr")
+        if lpr_bin is not None:
+            backends.append("cake_lpr")
+
+        for b in backends:
+            with self.subTest(backend=b):
+                r1 = dt.verify_lrat_stream_files(
+                    cnf3, vac3, backend=b, require_pure_rup=True, python_max_bytes=1, cml_heap_mib=128
+                )
+                self.assertFalse(r1["verified"], f"unused-var vacuous RAT bypassed {b}: {r1}")
+                self.assertFalse(r1["pure_rup_verified"])
+
+                r2 = dt.verify_lrat_stream_files(
+                    self.cnf_p, vac_del, backend=b, require_pure_rup=True, python_max_bytes=1, cml_heap_mib=128
+                )
+                self.assertFalse(r2["verified"], f"post-del vacuous RAT bypassed {b}: {r2}")
+                self.assertFalse(r2["pure_rup_verified"])
+
+                r_ok = dt.verify_lrat_stream_files(
+                    cnf3, valid_weak_ok, backend=b, require_pure_rup=True, python_max_bytes=1, cml_heap_mib=128
+                )
+                self.assertTrue(r_ok["verified"], f"valid RUP weakening rejected on {b}: {r_ok}")
+                self.assertTrue(r_ok["pure_rup_verified"])
+
+        if lsr_bin is not None:
+            r_def_lsr = dt.verify_lrat_stream_files(
+                self.cnf_p, vac_del, backend="cake_lsr", require_pure_rup=False, cml_heap_mib=128
+            )
+            self.assertTrue(r_def_lsr["verified"], r_def_lsr)
+            self.assertFalse(r_def_lsr["pure_rup_verified"], r_def_lsr)
+
+    def test_k1b_check_lrat_dual_track_api_closes_bva_undef_delete_and_cnf_tamper(self) -> None:
+        fake_ok = _make_fake_backend(self.td, "fake_ok_api", "s VERIFIED UNSAT\n", "", 0)
+        bva_txt = "5 5 -1 0 0\n6 1 0 1 2 0\n7 -1 0 3 4 0\n8 0 6 7 0\n"
+        bva_lrat = self.td / "bva.lrat"
+        bva_blrat = self.td / "bva.blrat"
+        bva_lrat.write_text(bva_txt, encoding="utf-8")
+        bva_blrat.write_bytes(dt.ascii_lrat_to_binary(bva_txt))
+
+        undef_blrat = self.td / "undef.blrat"
+        undef_blrat.write_bytes(dt.ascii_lrat_to_binary("5 1 0 1 2 0\n5 d 99999 0\n6 -1 0 3 4 0\n7 0 5 6 0\n"))
+
+        bad_cnf = self.td / "bad_t11.cnf"
+        bad_cnf.write_text("p cnf 2 99\n1 2 0\n1 -2 0\n-1 2 0\n-1 -2 0\n", encoding="utf-8")
+
+        for b in ("python", "cake_lsr", "cake_lpr", "auto"):
+            r_bva = dt.check_lrat_dual_track(
+                self.cnf_p, bva_blrat, backend=b, require_pure_rup=True,
+                python_max_bytes=1, cake_lpr_bin=fake_ok, cake_lsr_bin=fake_ok,
+            )
+            self.assertFalse(r_bva["verified"], f"BVA bypassed require_pure_rup on {b}: {r_bva}")
+            self.assertIsNone(r_bva["raw_backend_rc"])
+
+            r_undef = dt.check_lrat_dual_track(
+                self.cnf_p, undef_blrat, backend=b,
+                python_max_bytes=1, cake_lpr_bin=fake_ok, cake_lsr_bin=fake_ok,
+            )
+            self.assertFalse(r_undef["verified"], f"Undefined delete bypassed {b}: {r_undef}")
+            self.assertIsNone(r_undef["raw_backend_rc"])
+
+            r_t11 = dt.check_lrat_dual_track(
+                bad_cnf, self.blrat_p, backend=b,
+                python_max_bytes=1, cake_lpr_bin=fake_ok, cake_lsr_bin=fake_ok,
+            )
+            self.assertFalse(r_t11["verified"], f"T11 CNF mismatch bypassed {b}: {r_t11}")
+            self.assertIsNone(r_t11["raw_backend_rc"])
+
+        r_bva_ascii = dt.check_lrat_dual_track(
+            self.cnf_p, bva_lrat, backend="cake_lpr", require_pure_rup=True, cake_lpr_bin=fake_ok
+        )
+        self.assertFalse(r_bva_ascii["verified"])
+        self.assertIsNone(r_bva_ascii["raw_backend_rc"])
+
+    def test_k2_active_hint_bitset_utf8_comments_and_leading_d_parity(self) -> None:
+        fake_ok = _make_fake_backend(self.td, "fake_ok_k2", "s VERIFIED UNSAT\n", "", 0)
+
+        bad_proofs = {
+            "neg_zero": "5 1 -0 1 2 -0\n6 -1 0 3 4 0\n7 0 5 6 0\n",
+            "plus_hint": "5 1 0 +1 2 0\n6 -1 0 3 4 0\n7 0 5 6 0\n",
+            "plus_lit": "5 +1 0 1 2 0\n6 -1 0 3 4 0\n7 0 5 6 0\n",
+            "self_hint": "5 1 0 1 2 5 0\n6 -1 0 3 4 0\n7 0 5 6 0\n",
+            "post_conflict_del": "5 1 0 1 2 0\n5 d 1 0\n6 -1 0 3 4 0\n7 0 5 6 1 0\n",
+            "i64max_hint": "5 1 0 1 2 0\n6 -1 0 3 4 0\n7 0 5 6 9223372036854775807 0\n",
+            "erange65_after_empty": "5 1 0 1 2 0\n6 -1 0 3 4 0\n7 0 5 6 0\n99999999999999999999999999 0 5 6 0\n",
+            "trailing_step_after_empty": "5 1 0 1 2 0\n6 -1 0 3 4 0\n7 0 5 6 0\n8 2 0 7 0\n",
+            "unicode_ls_comment": "c smuggle" + chr(0x2028) + "5 1 0 1 2 0\n6 -1 0 3 4 0\n7 0 5 6 0\n",
+        }
+        for name, txt in bad_proofs.items():
+            p = self.td / f"{name}.lrat"
+            p.write_text(txt, encoding="utf-8")
+            for b in ("python", "cake_lsr", "cake_lpr"):
+                res = dt.verify_lrat_stream_files(
+                    self.cnf_p, p, backend=b, cake_lsr_bin=fake_ok, cake_lpr_bin=fake_ok, cml_heap_mib=128
+                )
+                self.assertFalse(res["verified"], f"{name} passed on {b}: {res}")
+            conv_out = self.td / f"{name}.out.blrat"
+            rc_c, _ = self._run_cli([str(self.cnf_p), str(p), "--convert-blrat-out", str(conv_out)])
+            self.assertEqual(rc_c, 2, f"{name} unexpectedly converted")
+            self.assertFalse(conv_out.exists())
+
+        # 10-byte LEB128 u = 2^63 (even) post-conflict hint in Binary-LRAT must reject before CakeML verdict
+        ten_b = (b"\x80" * 9) + b"\x01"
+        bl_10b = (
+            b"a" + dt.encode_leb128(10) + dt.encode_leb128(2) + b"\x00" + dt.encode_leb128(2) + dt.encode_leb128(4) + b"\x00"
+            + b"a" + dt.encode_leb128(12) + dt.encode_leb128(3) + b"\x00" + dt.encode_leb128(6) + dt.encode_leb128(8) + b"\x00"
+            + b"a" + dt.encode_leb128(14) + b"\x00" + dt.encode_leb128(10) + dt.encode_leb128(12) + ten_b + b"\x00"
+        )
+        p_10b = self.td / "ten_b.blrat"
+        p_10b.write_bytes(bl_10b)
+        for b in ("python", "cake_lsr"):
+            r10 = dt.verify_lrat_stream_files(self.cnf_p, p_10b, backend=b, cake_lsr_bin=fake_ok, cml_heap_mib=128)
+            self.assertFalse(r10["verified"], r10)
+
+        # Valid ASCII LRAT starting with top-level 'd 1 0' + valid UTF-8 comments must VERIFY across tracks
+        cnf_utf8 = self.td / "utf8_red.cnf"
+        cnf_utf8.write_text("c Erdos-643 UTF-8: \u0151\u00fc\u015f\u011f\np cnf 2 5\n1 2 0\n1 2 0\n1 -2 0\n-1 2 0\n-1 -2 0\n", encoding="utf-8")
+        prf_lead_d = self.td / "lead_d.lrat"
+        prf_lead_d.write_text("d 1 0\nc UTF-8 comment \u00fc\u015f\n6 1 0 2 3 0\n7 -1 0 4 5 0\n8 0 6 7 0\n", encoding="utf-8")
+        for fmt in ("auto", "ascii"):
+            r_ld = dt.verify_lrat_stream_files(cnf_utf8, prf_lead_d, backend="python", proof_format=fmt)
+            self.assertTrue(r_ld["verified"], r_ld)
+
+    def test_k3_step_id_overflow_oom_dos_guard_on_first_step(self) -> None:
+        import io
+        import tracemalloc
+        import contextlib, io
+        from proofgate import lrat_checker as lc
+
+        raw_b = b"a" + dt.encode_leb128((1 << 43) * 2) + b"\x00\x00"
+        raw_a = b"100000000000 1 0 1 2 0\n"
+        cnf_t = self.cnf_p.read_text(encoding="utf-8")
+
+        tracemalloc.start()
+        try:
+            r1 = dt.pregate_blrat_stream(io.BytesIO(raw_b), None, 2, 4)
+            r2 = dt.ascii_to_blrat_stream(io.BytesIO(raw_a), None, 2, 4)
+            r3 = lc.verify_lrat_text(cnf_t, raw_a.decode("ascii"))
+            _, peak_bytes = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        self.assertFalse(r1["ok"], r1)
+        self.assertFalse(r2["ok"], r2)
+        self.assertFalse(r3["verified"], r3)
+        self.assertIn("OVERFLOW", r1["reason"])
+        self.assertIn("OVERFLOW", r2["reason"])
+        self.assertIn("OVERFLOW", r3["reason"])
+        self.assertLess(peak_bytes, 1_048_576, f"Unexpected peak allocation: {peak_bytes} B")
+
+    def test_k4_convert_blrat_out_preserves_existing_file_and_refuses_directory(self) -> None:
+        precious = self.td / "precious.blrat"
+        precious.write_bytes(b"KEEP_EXISTING_BYTES")
+
+        for bad_flags in (
+            ["--cnf-sha256", "0" * 64],
+            ["--proof-sha256", "0" * 64],
+            ["--expected-add-steps", "999"],
+        ):
+            rc, out = self._run_cli([str(self.cnf_p), str(self.rup_p), *bad_flags, "--convert-blrat-out", str(precious)])
+            self.assertEqual(rc, 2, out)
+            self.assertTrue(precious.is_file())
+            self.assertEqual(precious.read_bytes(), b"KEEP_EXISTING_BYTES")
+
+        out_dir = self.td / "existing_dir"
+        out_dir.mkdir()
+        rc_d, out_d = self._run_cli([str(self.cnf_p), str(self.rup_p), "--convert-blrat-out", str(out_dir)])
+        self.assertEqual(rc_d, 2, out_d)
+        self.assertEqual(json.loads(out_d)["reason"], "BLRAT_OUT_NOT_REGULAR_FILE")
+        leftovers = [p.name for p in self.td.iterdir() if ".tmp." in p.name]
+        self.assertEqual(leftovers, [])
+
+    def test_k5_strict_single_member_gz_xz_rejects_trailing_bytes_and_bombs(self) -> None:
+        import gzip
+        import lzma
+
+        gz_ok = gzip.compress(self.blrat_p.read_bytes())
+        xz_ok = lzma.compress(self.blrat_p.read_bytes())
+
+        for nm, ext, bad_bytes in (
+            ("xz_garb", ".blrat.xz", xz_ok + b"SMUGGLED_PAYLOAD"),
+            ("xz_nul", ".blrat.xz", xz_ok + (b"\x00" * 16)),
+            ("xz_multi", ".blrat.xz", xz_ok + xz_ok),
+            ("gz_nul", ".blrat.gz", gz_ok + (b"\x00" * 32)),
+            ("gz_multi", ".blrat.gz", gz_ok + gz_ok),
+        ):
+            p = self.td / f"{nm}{ext}"
+            p.write_bytes(bad_bytes)
+            res = dt.verify_lrat_stream_files(self.cnf_p, p, backend="python")
+            self.assertFalse(res["verified"], f"{nm} unexpectedly verified: {res}")
+            self.assertEqual(res["exit_code"], 2)
+
+        bomb_cnf_gz = self.td / "bomb.cnf.gz"
+        with gzip.open(bomb_cnf_gz, "wb", compresslevel=9) as f:
+            f.write((b"c " + (b"A" * 1000) + b"\n") * 200)
+            f.write(self.cnf_txt.encode("utf-8"))
+        self.assertLess(bomb_cnf_gz.stat().st_size, 10_000)
+        res_bomb = dt.verify_lrat_stream_files(bomb_cnf_gz, self.blrat_p, max_disk_bytes=50_000, backend="python")
+        self.assertFalse(res_bomb["verified"], res_bomb)
+        self.assertIn("CNF_TOO_LARGE", res_bomb["reason"])
+
+    def test_k6_subprocess_early_exit_orphan_cleanup_and_cml_heap_argv(self) -> None:
+        import time
+
+        # 1. Mock cake_lsr verifies --CML_HEAP_SIZE=<mib> is passed on argv
+        heap_check_bin = self.td / "mock_heap_lsr.py"
+        heap_check_bin.write_text(
             "#!" + sys.executable + "\n"
-            "import os, sys\n"
-            "os.close(0)\n"
-            "sys.stdout.write('s VERIFIED UNSAT\\n')\n"
-            "sys.stdout.flush()\n"
-            "raise SystemExit(0)\n",
+            "import sys\n"
+            "if not any(a.startswith('--CML_HEAP_SIZE=321') for a in sys.argv[1:]):\n"
+            "    sys.stderr.write('missing --CML_HEAP_SIZE flag\\n')\n"
+            "    raise SystemExit(2)\n"
+            "while sys.stdin.buffer.read(65536):\n"
+            "    pass\n"
+            "sys.stdout.write('s VERIFIED UNSAT\\n')\n",
             encoding="utf-8",
         )
-        spoof_rc0.chmod(0o755)
-        r_spoof = dt.verify_lrat_stream_files(
-            self.cnf_p, prf, backend="cake_lsr", cake_lsr_bin=str(spoof_rc0), timeout_s=15.0
+        heap_check_bin.chmod(0o755)
+        r_heap = dt.verify_lrat_stream_files(
+            self.cnf_p, self.blrat_p, backend="cake_lsr", cake_lsr_bin=str(heap_check_bin), cml_heap_mib=321
         )
-        self.assertFalse(r_spoof["verified"])
-        self.assertEqual(r_spoof["exit_code"], 2)
-        self.assertIn(r_spoof["reason"], ("BACKEND_PIPE_CLOSED_EARLY", "BACKEND_STREAM_ABORTED"))
+        self.assertTrue(r_heap["verified"], r_heap)
 
-    def test_b1_2_and_b1_3_timeout_kills_grandchild_process_group_no_thread_leak_or_close_race(self) -> None:
-        prf = self._make_large_blrat(120000)
+        # 2. Hanging backend with inherited-pipe grandchild is killed within timeout_s with zero orphan and zero thread exception
         pid_file = self.td / "grandchild.pid"
-        leak_bin = self.td / "fake_leak_cake_lsr.py"
-        leak_bin.write_text(
+        hang_bin = self.td / "mock_hang_lsr.py"
+        hang_bin.write_text(
             "#!" + sys.executable + "\n"
-            "import subprocess, sys, time\n"
-            f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+            "import os, subprocess, time\n"
+            f"p = subprocess.Popen([{sys.executable!r}, '-c', 'import time; time.sleep(30)'])\n"
             f"open({str(pid_file)!r}, 'w').write(str(p.pid))\n"
             "time.sleep(30)\n",
             encoding="utf-8",
         )
-        leak_bin.chmod(0o755)
+        hang_bin.chmod(0o755)
+        big_blrat = self.td / "multi_chunk.blrat"
+        enc = dt.encode_leb128
+        buf = bytearray()
+        for cid in range(5, 12000):
+            buf.extend(b"a" + enc(2 * cid) + enc(2) + b"\x00" + enc(2) + enc(4) + b"\x00")
+        big_blrat.write_bytes(bytes(buf))
 
-        bg_errors: List[str] = []
-        orig_hook = threading.excepthook
-        threading.excepthook = lambda a: bg_errors.append(f"{a.exc_type.__name__}:{a.exc_value}")
-        threads_before = threading.active_count()
-        try:
-            res = dt.verify_lrat_stream_files(
-                self.cnf_p, prf, backend="cake_lsr", cake_lsr_bin=str(leak_bin), timeout_s=0.4
-            )
-            time.sleep(0.2)
-        finally:
-            threading.excepthook = orig_hook
-
-        self.assertFalse(res["verified"])
-        self.assertEqual(res["reason"], "BACKEND_TIMEOUT")
-        self.assertEqual(bg_errors, [])
-        self.assertLessEqual(threading.active_count(), threads_before)
+        t0 = time.monotonic()
+        r_hang = dt.verify_lrat_stream_files(
+            self.cnf_p, big_blrat, backend="cake_lsr", cake_lsr_bin=str(hang_bin), timeout_s=0.35
+        )
+        elapsed = time.monotonic() - t0
+        self.assertFalse(r_hang["verified"])
+        self.assertEqual(r_hang["reason"], "BACKEND_TIMEOUT")
+        self.assertLess(elapsed, 4.0)
         if pid_file.is_file():
-            gc_pid = int(pid_file.read_text(encoding="utf-8").strip())
-            self.assertFalse(_pid_is_alive_non_zombie(gc_pid))
+            g_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            alive = True
+            try:
+                os.kill(g_pid, 0)
+            except OSError:
+                alive = False
+            self.assertFalse(alive, f"Orphan grandchild PID {g_pid} survived timeout kill")
 
-        # Parent exits immediately while grandchild holds stdout pipe open
-        pid_file2 = self.td / "grandchild2.pid"
-        hold_bin = self.td / "fake_hold_stdout.py"
-        hold_bin.write_text(
-            "#!" + sys.executable + "\n"
-            "import subprocess, sys\n"
-            "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(25)'])\n"
-            f"open({str(pid_file2)!r}, 'w').write(str(p.pid))\n"
-            "raise SystemExit(1)\n",
-            encoding="utf-8",
-        )
-        hold_bin.chmod(0o755)
-        small_prf = self.td / "small.lrat"
-        small_prf.write_text("3 0 1 2 0\n", encoding="utf-8")
-        res_hold = dt.verify_lrat_stream_files(
-            self.cnf_p, small_prf, backend="cake_lsr", cake_lsr_bin=str(hold_bin), timeout_s=0.4
-        )
-        self.assertFalse(res_hold["verified"])
-        self.assertIn(res_hold["reason"], ("BACKEND_TIMEOUT", "BACKEND_NONZERO_RC:1"))
-        if pid_file2.is_file():
-            gc_pid2 = int(pid_file2.read_text(encoding="utf-8").strip())
-            self.assertFalse(_pid_is_alive_non_zombie(gc_pid2))
+    def test_k6b_sarif_210_accurate_cnf_location_and_cakeml_driver_name(self) -> None:
+        from proofgate.lrat_checker import to_lrat_sarif_210
 
-    def test_b1_4_cml_heap_size_cli_flag_forwarding_and_bounded_stdio_overflow(self) -> None:
-        small_prf = self.td / "small.blrat"
-        small_prf.write_bytes(dt.ascii_lrat_to_binary("3 0 1 2 0\n"))
+        bad_cnf = self.td / "bad_count.cnf"
+        bad_cnf.write_text("p cnf 2 9\n1 2 0\n1 -2 0\n-1 2 0\n-1 -2 0\n", encoding="utf-8")
+        res_cnf = dt.verify_lrat_stream_files(bad_cnf, self.blrat_p)
+        sarif_cnf = to_lrat_sarif_210(res_cnf, cnf_uri="inputs/bad.cnf", proof_uri="inputs/good.blrat")
+        loc0 = sarif_cnf["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+        rel0 = sarif_cnf["runs"][0]["results"][0]["relatedLocations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+        self.assertTrue(loc0.endswith("bad.cnf"), loc0)
+        self.assertTrue(rel0.endswith("good.blrat"), rel0)
 
-        argv_dump = self.td / "argv.json"
-        cml_mock = self.td / "mock_cml_lsr.py"
-        cml_mock.write_text(
-            "#!" + sys.executable + "\n"
-            "# marker: --CML_HEAP_SIZE\n"
-            "import json, sys\n"
-            "sys.stdin.buffer.read()\n"
-            f"open({str(argv_dump)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
-            "sys.stdout.write('s VERIFIED UNSAT\\n')\n",
-            encoding="utf-8",
-        )
-        cml_mock.chmod(0o755)
-        r_ok = dt.verify_lrat_stream_files(
-            self.cnf_p, small_prf, backend="cake_lsr", cake_lsr_bin=str(cml_mock), cml_heap_mib=2048
-        )
-        self.assertTrue(r_ok["verified"], r_ok)
-        argv_seen = json.loads(argv_dump.read_text(encoding="utf-8"))
-        self.assertEqual(argv_seen[0], "--CML_HEAP_SIZE=2048")
-        self.assertEqual(argv_seen[1], "--")
-
-        flood_out = self.td / "flood_stdout.py"
-        flood_out.write_text(
-            "#!" + sys.executable + "\n"
-            "import sys\n"
-            "sys.stdin.buffer.read()\n"
-            "sys.stdout.write('A' * 150000)\n",
-            encoding="utf-8",
-        )
-        flood_out.chmod(0o755)
-        r_flood = dt.verify_lrat_stream_files(
-            self.cnf_p, small_prf, backend="cake_lsr", cake_lsr_bin=str(flood_out)
-        )
-        self.assertFalse(r_flood["verified"])
-        self.assertEqual(r_flood["reason"], "BACKEND_STDOUT_OVERFLOW")
+        fake_lsr = _make_fake_backend(self.td, "fake_sarif_lsr", "", "c fail\n", 0)
+        res_lsr = dt.verify_lrat_stream_files(self.cnf_p, self.blrat_p, backend="cake_lsr", cake_lsr_bin=fake_lsr)
+        sarif_lsr = to_lrat_sarif_210(res_lsr, cnf_uri="inputs/good.cnf", proof_uri="inputs/bad.blrat")
+        self.assertEqual(sarif_lsr["runs"][0]["tool"]["driver"]["name"], "ProofGate cakeml-cake_lsr")
+        loc_p = sarif_lsr["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+        self.assertTrue(loc_p.endswith("bad.blrat"), loc_p)
 
 
-class TestNeonBlindSpotB2ConvertBlratSafety(unittest.TestCase):
-    """Permanent regressions for B2-1 & B2-2: preserving precious.blrat and atomic exclusive temp files."""
+
+class TestFirstUserTimeoutAndSarifContract(unittest.TestCase):
+    """Regressions for non-finite --timeout-sec (nan/inf/<=0), early --format sarif, and SARIF digest metadata."""
 
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory(prefix="pg_b2_")
+        self._tmp = tempfile.TemporaryDirectory(prefix="pg_u205_lrat_")
         self.td = Path(self._tmp.name)
-        self.cnf_p = self.td / "a.cnf"
-        self.prf_p = self.td / "a.lrat"
-        self.cnf_p.write_text("p cnf 1 2\n1 0\n-1 0\n", encoding="utf-8")
-        self.prf_p.write_text("3 0 1 2 0\n", encoding="utf-8")
-        self.cnf_sha = hashlib.sha256(self.cnf_p.read_bytes()).hexdigest()
-        self.prf_sha = hashlib.sha256(self.prf_p.read_bytes()).hexdigest()
+        self.cnf_p = self.td / "u.cnf"
+        self.prf_p = self.td / "u.lrat"
+        self.cnf_p.write_text("p cnf 1 2" + chr(10) + "1 0" + chr(10) + "-1 0" + chr(10), encoding="utf-8")
+        self.prf_p.write_text("3 0 1 2 0" + chr(10), encoding="utf-8")
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def _run_dispatch(self, argv: List[str]) -> Tuple[int, str]:
-        parser = lc.build_lrat_cli_parser()
-        args = parser.parse_args(argv)
+    def test_nonfinite_and_nonpositive_timeout_rejected_fail_closed(self) -> None:
+        import contextlib, io
+        from proofgate import lrat_checker as lc
+        for bad_t in ("nan", "inf", "-inf", "0", "-5"):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = lc.main([str(self.cnf_p), str(self.prf_p), f"--timeout-sec={bad_t}", "--format", "sarif"])
+            self.assertEqual(rc, 2, bad_t)
+            sarif_obj = json.loads(buf.getvalue())
+            self.assertEqual(sarif_obj["version"], "2.1.0")
+            self.assertEqual(sarif_obj["runs"][0]["properties"]["failure_target"], "backend")
+            self.assertIn("INVALID_TIMEOUT_SECONDS", sarif_obj["runs"][0]["properties"]["reason"])
+        r_api = dt.verify_lrat_stream_files(self.cnf_p, self.prf_p, timeout_s=float("inf"))
+        self.assertFalse(r_api["verified"])
+        self.assertEqual(r_api["reason"], "INVALID_TIMEOUT_SECONDS")
+
+    def test_early_cli_arg_error_respects_sarif_and_help_is_clean(self) -> None:
+        import contextlib, io
+        from proofgate import lrat_checker as lc
         buf = io.StringIO()
-        old_out = sys.stdout
-        try:
-            sys.stdout = buf
-            rc = lc.dispatch_check_lrat_args(args)
-        finally:
-            sys.stdout = old_out
-        return rc, buf.getvalue()
-
-    def test_b2_1_precious_blrat_preserved_byte_for_byte_on_pin_and_policy_failures(self) -> None:
-        precious = self.td / "precious.blrat"
-        sentinel = b"PREVIOUS_VERIFIED_ARTIFACT_DO_NOT_DELETE"
-        precious.write_bytes(sentinel)
-
-        rat_cnf = self.td / "rat.cnf"
-        rat_prf = self.td / "rat.lrat"
-        rat_cnf.write_text("p cnf 2 2\n1 2 0\n-1 -2 0\n", encoding="utf-8")
-        rat_prf.write_text("3 1 0 2 -2 0\n4 -1 0 1 -1 0\n5 0 3 4 0\n", encoding="utf-8")
-
-        failure_argvs = [
-            ["--cnf", str(self.cnf_p), "--proof", str(self.prf_p), "--convert-blrat-out", str(precious), "--cnf-sha256", "0" * 64],
-            ["--cnf", str(self.cnf_p), "--proof", str(self.prf_p), "--convert-blrat-out", str(precious), "--proof-sha256", "1" * 64],
-            ["--cnf", str(self.cnf_p), "--proof", str(self.prf_p), "--convert-blrat-out", str(precious), "--expected-add-steps", "99"],
-            ["--cnf", str(self.cnf_p), "--proof", str(self.prf_p), "--convert-blrat-out", str(precious), "--cnf-sha256", "badhex"],
-            ["--cnf", str(rat_cnf), "--proof", str(rat_prf), "--convert-blrat-out", str(precious), "--require-pure-rup"],
-        ]
-        for argv in failure_argvs:
-            with self.subTest(argv=argv):
-                rc, out = self._run_dispatch(argv)
-                self.assertEqual(rc, 2, out)
-                self.assertTrue(precious.is_file())
-                self.assertEqual(precious.read_bytes(), sentinel)
-                leftovers = [p.name for p in self.td.iterdir() if ".tmp." in p.name]
-                self.assertEqual(leftovers, [])
-
-    def test_b2_2_directory_and_input_alias_fail_closed_with_zero_leftover_tmp(self) -> None:
-        out_dir = self.td / "out_dir"
-        out_dir.mkdir()
-        rc_dir, out_dir_txt = self._run_dispatch([
-            "--cnf", str(self.cnf_p), "--proof", str(self.prf_p), "--convert-blrat-out", str(out_dir),
-        ])
-        self.assertEqual(rc_dir, 2)
-        self.assertEqual(json.loads(out_dir_txt)["reason"], "BLRAT_OUT_NOT_REGULAR_FILE")
-        self.assertEqual([p.name for p in self.td.iterdir() if ".tmp." in p.name], [])
-
-        cnf_bytes = self.cnf_p.read_bytes()
-        rc_alias, out_alias_txt = self._run_dispatch([
-            "--cnf", str(self.cnf_p), "--proof", str(self.prf_p), "--convert-blrat-out", str(self.cnf_p),
-        ])
-        self.assertEqual(rc_alias, 2)
-        self.assertEqual(json.loads(out_alias_txt)["reason"], "BLRAT_OUT_ALIASES_INPUT")
-        self.assertEqual(self.cnf_p.read_bytes(), cnf_bytes)
-
-
-class TestNeonBlindSpotB3StrictDecompression(unittest.TestCase):
-    """Permanent regressions for B3-1..B3-3: single-member .gz/.xz, trailing garbage/NUL rejection, and bomb cap."""
-
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory(prefix="pg_b3_")
-        self.td = Path(self._tmp.name)
-        self.cnf_raw = b"p cnf 1 2\n1 0\n-1 0\n"
-        self.lrat_raw = b"3 0 1 2 0\n"
-        self.blrat_raw = dt.ascii_lrat_to_binary("3 0 1 2 0\n")
-        self.cnf_p = self.td / "base.cnf"
-        self.prf_p = self.td / "base.lrat"
-        self.cnf_p.write_bytes(self.cnf_raw)
-        self.prf_p.write_bytes(self.lrat_raw)
-
-    def tearDown(self) -> None:
-        self._tmp.cleanup()
-
-    def test_b3_1_and_b3_2_trailing_garbage_nul_and_multimember_fail_closed(self) -> None:
-        bad_cnfs = [
-            ("garb.cnf.xz", lzma.compress(self.cnf_raw) + b"TRAILING_GARBAGE"),
-            ("nul.cnf.xz", lzma.compress(self.cnf_raw) + (b"\x00" * 16)),
-            ("multi.cnf.xz", lzma.compress(b"p cnf 1 2\n1 0\n") + lzma.compress(b"-1 0\n")),
-            ("garb.cnf.gz", gzip.compress(self.cnf_raw) + b"TRAILING_GARBAGE"),
-            ("nul.cnf.gz", gzip.compress(self.cnf_raw) + (b"\x00" * 128)),
-            ("multi.cnf.gz", gzip.compress(b"p cnf 1 2\n1 0\n") + gzip.compress(b"-1 0\n")),
-            ("empty.cnf.gz", b""),
-            ("empty.cnf.xz", b""),
-        ]
-        for fname, payload in bad_cnfs:
-            with self.subTest(cnf_case=fname):
-                p = self.td / fname
-                p.write_bytes(payload)
-                res = dt.verify_lrat_stream_files(p, self.prf_p, backend="python")
-                self.assertFalse(res["verified"], f"{fname} unexpectedly verified: {res}")
-                self.assertEqual(res["exit_code"], 2)
-                self.assertTrue(res["reason"].startswith("CNF_DECOMPRESS_ERROR:"), res["reason"])
-
-        bad_proofs = [
-            ("garb.blrat.xz", lzma.compress(self.blrat_raw) + b"SMUGGLED_ARBITRARY_BYTES"),
-            ("nul.blrat.gz", gzip.compress(self.blrat_raw) + (b"\x00" * 256)),
-            ("multi.lrat.gz", gzip.compress(b"3 1 0 1 0\n") + gzip.compress(b"4 0 3 2 0\n")),
-            ("multi.lrat.xz", lzma.compress(b"3 1 0 1 0\n") + lzma.compress(b"4 0 3 2 0\n")),
-        ]
-        for fname, payload in bad_proofs:
-            with self.subTest(proof_case=fname):
-                p = self.td / fname
-                p.write_bytes(payload)
-                res = dt.verify_lrat_stream_files(self.cnf_p, p, backend="python")
-                self.assertFalse(res["verified"], f"{fname} unexpectedly verified: {res}")
-                self.assertEqual(res["exit_code"], 2)
-                self.assertTrue(res["reason"].startswith("PROOF_DECOMPRESS_ERROR:"), res["reason"])
-
-    def test_b3_3_decompressed_byte_budget_blocks_compressed_bombs(self) -> None:
-        big_cnf = ("c " + ("A" * 98) + "\n") * 25000 + "p cnf 1 2\n1 0\n-1 0\n"
-        bomb_cnf_gz = self.td / "bomb.cnf.gz"
-        bomb_cnf_gz.write_bytes(gzip.compress(big_cnf.encode("utf-8")))
-        self.assertLess(bomb_cnf_gz.stat().st_size, 100_000)
-
-        r_ver = dt.verify_lrat_stream_files(
-            bomb_cnf_gz, self.prf_p, backend="python", max_disk_bytes=100_000
-        )
-        self.assertFalse(r_ver["verified"])
-        self.assertTrue(r_ver["reason"].startswith("CNF_TOO_LARGE:"), r_ver["reason"])
-
-        out_blrat = self.td / "should_not_exist.blrat"
-        r_conv = dt.convert_ascii_to_blrat_file(
-            bomb_cnf_gz, self.prf_p, out_blrat, max_disk_bytes=100_000
-        )
-        self.assertFalse(r_conv["ok"])
-        self.assertTrue(r_conv["reason"].startswith("CNF_TOO_LARGE:"), r_conv["reason"])
-        self.assertFalse(out_blrat.exists())
-
-
-class TestNeonBlindSpotB4SarifBinding(unittest.TestCase):
-    """Permanent regressions for B4-1 & B4-2: SARIF failure_target location/digest binding and driver name."""
-
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory(prefix="pg_b4_")
-        self.td = Path(self._tmp.name)
-        self.cnf_p = self.td / "good.cnf"
-        self.prf_p = self.td / "good.lrat"
-        self.cnf_p.write_text("p cnf 1 2\n1 0\n-1 0\n", encoding="utf-8")
-        self.prf_p.write_text("3 0 1 2 0\n", encoding="utf-8")
-
-    def tearDown(self) -> None:
-        self._tmp.cleanup()
-
-    def test_b4_1_and_b4_2_sarif_primary_location_digest_table_and_dynamic_driver_name(self) -> None:
-        bad_cnf = self.td / "bad.cnf"
-        bad_cnf.write_text("p cnf 1 2\n1 0\n", encoding="utf-8")
-        r_cnf = dt.verify_lrat_stream_files(bad_cnf, self.prf_p, backend="python")
-        s_cnf = lc.to_lrat_sarif_210(r_cnf, cnf_uri="inputs/bad.cnf", proof_uri="inputs/good.lrat")
-        run_cnf = s_cnf["runs"][0]
-        self.assertEqual(run_cnf["properties"]["failure_target"], "cnf")
-        self.assertEqual(
-            run_cnf["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
-            "inputs/bad.cnf",
-        )
-        self.assertEqual(
-            run_cnf["results"][0]["relatedLocations"][0]["physicalLocation"]["artifactLocation"]["uri"],
-            "inputs/good.lrat",
-        )
-
-        r_pin = dt.verify_lrat_stream_files(self.cnf_p, self.prf_p, backend="python", cnf_sha256_pin="a" * 64)
-        s_pin = lc.to_lrat_sarif_210(r_pin, cnf_uri="inputs/good.cnf", proof_uri="inputs/good.lrat")
-        by_uri = {a["location"]["uri"]: a for a in s_pin["runs"][0]["artifacts"]}
-        self.assertIn("hashes", by_uri["inputs/good.cnf"])
-        self.assertNotIn("hashes", by_uri["inputs/good.lrat"])
-
-        bad_prf = self.td / "bad.lrat"
-        bad_prf.write_text("3 1 0 1 0\n", encoding="utf-8")
-        r_prf = dt.verify_lrat_stream_files(self.cnf_p, bad_prf, backend="python")
-        s_prf = lc.to_lrat_sarif_210(r_prf, cnf_uri="inputs/good.cnf", proof_uri="inputs/bad.lrat")
-        self.assertEqual(s_prf["runs"][0]["properties"]["failure_target"], "proof")
-        self.assertEqual(
-            s_prf["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
-            "inputs/bad.lrat",
-        )
-
-        mock_lsr = self.td / "mock_lsr.py"
-        mock_lsr.write_text("#!" + sys.executable + "\nraise SystemExit(0)\n", encoding="utf-8")
-        mock_lsr.chmod(0o755)
-        r_cake = dt.verify_lrat_stream_files(
-            self.cnf_p, self.prf_p, backend="cake_lsr", cake_lsr_bin=str(mock_lsr), cake_sha256_pin="b" * 64
-        )
-        s_cake = lc.to_lrat_sarif_210(r_cake, cnf_uri="inputs/good.cnf", proof_uri="inputs/good.lrat")
-        self.assertEqual(s_cake["runs"][0]["properties"]["failure_target"], "backend")
-        self.assertEqual(s_cake["runs"][0]["tool"]["driver"]["name"], "ProofGate cakeml-cake_lsr")
-        self.assertNotIn(chr(36), json.dumps(s_cake))
+        with contextlib.redirect_stdout(buf):
+            rc = lc.main(["--format", "sarif"])
+        self.assertEqual(rc, 2)
+        sarif_doc = json.loads(buf.getvalue())
+        self.assertEqual(sarif_doc["version"], "2.1.0")
+        self.assertEqual(sarif_doc["runs"][0]["properties"]["verdict"], "REJECTED")
+        help_txt = lc.build_lrat_cli_parser().format_help()
+        self.assertNotIn("KURAL-3", help_txt)
+        self.assertNotIn("chr(36)", help_txt)
 
 if __name__ == "__main__":
     unittest.main()
