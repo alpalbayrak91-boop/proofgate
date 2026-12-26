@@ -2,6 +2,13 @@
 
 All notable changes to ProofGate are documented in this file.
 
+## [2.14.5] - 2026-12-26
+
+### Added & Fixed
+- **Post-merge `PG-G30-JUNK-DIVZERO` scope/polarity isolation & `--trust=0` receipt target binding (PR #210):** Hardened scoped local guard tracking (`_g30_local_guard_kinds`, binder shadowing, `Int.toNat` strict positivity) against implication-polarity and rebinding leaks; blocked non-kernel, early-exit, `--stdin`, spaced `-D`, and post-`--` CLI flags in `audit_lean_cli_flags` and `_validate_trust0_lean_cmd`; bound kernel receipts to resolved target paths/CWD (`expected_lean_path`, `cmd_cwd`), `static_gate_passed`, and verified `#print axioms` compiler output across `check-lean` and `check-lean-v3`.
+- **Static prescan guillemet/interpolated-bang lexer, `prio` evaluator & `.olean` protocol hardening (PR #200, PR #211, PR #213):** Closed guillemet (`«...»`), Char-literal quote, and custom/bare bang (`s!`, `m!`, `k!`, `!`) interpolated-string comment/raw-string lexer eclipses; added Lean 4 `prio` arithmetic & `default_instance` evaluation plus `unif_hint`, `binder_predicate`, `simproc`, and `debug.skipKernelTC` prescan rules; hardened `strict_olean_policy` against >4300-digit count DoS, non-LF/tab/NBSP protocol framing, and empty module frames (`require_audited_modules=True`).
+- **Orbit exhaustion & zero-binary `check-lrat` CLI/SARIF hardening (PR #204, PR #207, PR #208, PR #212):** Added `proofgate check-lrat` zero-binary stdlib LRAT verifier with hardened SARIF v2.1.0 artifact URIs (`normalize_sarif_artifact_uri_v2`) and C4 quickstart, rejected undefined/unallocated deletion clause IDs (`LRAT_DELETE_UNDEFINED_CLAUSE_ID`), enforced fail-closed orbit/LRAT completeness & schema policies (`ATK-27A..D`, 320-cell policy matrix), and added the Pure-Init Lean 4 `OrbitExhaustionSoundness.lean` proof (`E643` sidecar).
+
 ## [2.14.4] - 2026-12-25
 
 ### Added & Fixed
