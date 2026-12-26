@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0.0",
+  "upstream_repo": "https://github.com/tanyongkiam/cake_lpr",
+  "upstream_commit": "2f20b1486c7c22d9e78417c6e956004b3f0bf1f2",
+  "archive_url": "https://codeload.github.com/tanyongkiam/cake_lpr/tar.gz/2f20b1486c7c22d9e78417c6e956004b3f0bf1f2",
+  "archive_sha256": "09296e122025e8cb481a5c22513f1369579684b2326b824a514967376bf6990a",
+  "source_sha256": {
+    "Makefile": "31907b2abd989eda15892ce6a749eb395cf96c56844da2f6358ca41431e8741f",
+    "basis_ffi.c": "bd498883fdc0577d734a771fe8197c5ff571f2abdd769b8dc95d46818db5cbbc",
+    "cake_lsr.S": "b68b72cb7fae08e2ed9fff2bf8800e5c5f80f661699ea61e0ac65a4aaaa603f2",
+    "cake_lpr.S": "d20ceae0d8fe973a03a1ba8db623b2594161721ab9091305ae60cd581dcc78f7",
+    "cake_lsr_arm8.S": "bb6c229f7d0204455c9a485bfac4f214edd12cdfa7e1ce9c21283236f7e5d8f9",
+    "cake_lpr_arm8.S": "50b63e18facbf1e6a814ab4bd5c9c9175d59ba3eb271286ffaabff5499c4852b"
+  },
+  "rss_budgets": {
+    "min_decompressed_blrat_bytes": 67108865,
+    "max_python_rss_delta_mib": 32.0,
+    "max_python_peak_rss_mib": 192.0,
+    "max_cake_lsr_peak_rss_mib": 1024.0
+  }
+}
