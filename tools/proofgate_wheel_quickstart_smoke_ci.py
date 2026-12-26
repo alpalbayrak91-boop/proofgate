@@ -81,23 +81,52 @@ def extract_readme_quickstart_blocks(readme_text: str) -> dict[str, list[list[st
     return parsed
 
 
-def build_release_dist_trio(repo_root: Path, dist_dir: Path) -> dict[str, Any]:
-    """Build wheel, sdist, and SHA256SUMS.txt into dist_dir using setuptools.build_meta."""
-    import setuptools.build_meta as bm
+def _subprocess_build_wheel(src_dir: Path, out_dir: Path) -> str:
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import json, setuptools.build_meta as bm, sys; print(json.dumps(bm.build_wheel(sys.argv[1])))",
+            str(out_dir),
+        ],
+        cwd=str(src_dir),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    _require(res.returncode == 0, f"Subprocess build_wheel failed: rc={res.returncode} err={res.stderr}")
+    lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+    return str(json.loads(lines[-1]))
 
+
+def _subprocess_build_sdist(src_dir: Path, out_dir: Path) -> str:
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import json, setuptools.build_meta as bm, sys; print(json.dumps(bm.build_sdist(sys.argv[1])))",
+            str(out_dir),
+        ],
+        cwd=str(src_dir),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    _require(res.returncode == 0, f"Subprocess build_sdist failed: rc={res.returncode} err={res.stderr}")
+    lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+    return str(json.loads(lines[-1]))
+
+
+def build_release_dist_trio(repo_root: Path, dist_dir: Path) -> dict[str, Any]:
+    """Build wheel, sdist, and SHA256SUMS.txt into dist_dir in isolated subprocesses."""
     root = repo_root.resolve()
     dist_dir.mkdir(parents=True, exist_ok=True)
     for stale in dist_dir.glob("proofgate-*"):
         if stale.is_file():
             stale.unlink()
 
-    cwd_before = Path.cwd()
-    try:
-        os.chdir(root)
-        wheel_name = bm.build_wheel(str(dist_dir))
-        sdist_name = bm.build_sdist(str(dist_dir))
-    finally:
-        os.chdir(cwd_before)
+    wheel_name = _subprocess_build_wheel(root, dist_dir)
+    sdist_name = _subprocess_build_sdist(root, dist_dir)
 
     wheel_path = dist_dir / wheel_name
     sdist_path = dist_dir / sdist_name
@@ -303,12 +332,8 @@ def _build_wheel_from_sdist_archive(sdist_path: Path, out_dir: Path) -> Path:
     _require(len(subdirs) == 1, f"Expected 1 sdist root with pyproject.toml, found {[d.name for d in subdirs]}")
     wheel_out = out_dir / "sdist_wheel"
     wheel_out.mkdir(parents=True, exist_ok=True)
-    cwd_before = Path.cwd()
-    try:
-        os.chdir(subdirs[0])
-        built_name = bm.build_wheel(str(wheel_out))
-    finally:
-        os.chdir(cwd_before)
+    _ = bm
+    built_name = _subprocess_build_wheel(subdirs[0], wheel_out)
     built_path = wheel_out / built_name
     _require(built_path.is_file(), f"Failed building wheel from unpacked sdist: {built_path}")
     return built_path

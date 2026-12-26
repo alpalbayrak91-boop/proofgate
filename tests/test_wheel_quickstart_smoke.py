@@ -51,17 +51,10 @@ class TestWheelQuickstartSmokeContract(unittest.TestCase):
             self.skipTest("setuptools.build_meta is not installed in this Python runtime")
         mod = _load_smoke_module()
         import tempfile
-        import setuptools.build_meta as bm
-        import os
 
         with tempfile.TemporaryDirectory(prefix="pg_ut_whl_") as td:
             dist_dir = Path(td)
-            cwd_before = Path.cwd()
-            try:
-                os.chdir(REPO_ROOT)
-                wheel_name = bm.build_wheel(str(dist_dir))
-            finally:
-                os.chdir(cwd_before)
+            wheel_name = mod._subprocess_build_wheel(REPO_ROOT, dist_dir)
             sub = mod._install_and_verify_artifact(
                 dist_dir / wheel_name,
                 is_sdist=False,
