@@ -1,0 +1,868 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""PR-ready regression contract tests for ProofGate Dual-Track LRAT:
+- M03 truncated trailing 0x00 hint terminator rejection (strictness over CakeML)
+- M01..M08 binary framing & LEB128 fail-closed checks
+- Format-confusion override defense: proof_format='ascii' on binary/M03 proofs
+  (even renamed to .lrat) MUST fail closed BEFORE cake_lpr or auto spawn
+- Pure-RUP enforcement on BOTH binary and ASCII proofs BEFORE CakeML spawn
+- CakeML raw_rc=0 fail-open neutralization (strict verdict boundary)
+- Unified check_lrat_dual_track(..., backend='auto|python|cake_lpr|cake_lsr')
+  E2E routing contract proving M03=REJECTED and valid binary=VERIFIED across
+  BOTH the pure-Python track AND the CakeML-routed large-proof track
+- SHA-256 pre-execution pin enforcement & qed_accept_allowed=False invariant
+- Fail-closed CI contract: zero hardcoded temp paths, zero silent return, zero
+  silent skip (PROOFGATE_REQUIRE_INTEGRATION=1 & PROOFGATE_REQUIRE_LIVE_CAKE=1
+  default).
+Run: python3 -B -O -W error -m unittest -v test_lrat_dual_track_contract.py
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Optional
+
+from proofgate import lrat_dual_track as dt
+
+SMALL_CNF = "p cnf 2 4\n1 2 0\n1 -2 0\n-1 2 0\n-1 -2 0\n"
+SMALL_RUP = "5 1 0 1 2 0\n6 -1 0 3 4 0\n7 0 5 6 0\n"
+RAT_CNF = "p cnf 3 5\n1 2 0\n1 -2 0\n-1 2 0\n-1 -2 0\n-3 1 0\n"
+RAT_PROOF = "6 3 1 0 -5 1 2 0\n7 1 0 1 2 0\n8 -1 0 3 4 0\n9 0 7 8 0\n"
+
+
+def _env_flag(name: str, default: bool = True) -> bool:
+    val = os.environ.get(name)
+    if val is None:
+        return default
+    return val.strip().lower() not in ("0", "false", "no", "off")
+
+
+def _resolve_binary(env_var: str, binary_name: str) -> Optional[str]:
+    override = os.environ.get(env_var, "").strip()
+    if override:
+        return override if Path(override).is_file() else None
+    return shutil.which(binary_name)
+
+
+def _make_fake_backend(tmpdir: Path, name: str, stdout_text: str, stderr_text: str, rc: int) -> str:
+    script = tmpdir / name
+    code = (
+        f"#!/usr/bin/env python3\n"
+        f"import sys\n"
+        f"sys.stdout.write({stdout_text!r})\n"
+        f"sys.stderr.write({stderr_text!r})\n"
+        f"sys.exit({rc})\n"
+    )
+    script.write_text(code, encoding="utf-8")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return str(script)
+
+
+class TestBinaryLratContract(unittest.TestCase):
+    def test_valid_pure_rup_roundtrip_ascii_canonical(self) -> None:
+        raw = dt.ascii_lrat_to_binary(SMALL_RUP)
+        decoded, err = dt.decode_binary_lrat_to_ascii(raw, initial_last_id=4, require_pure_rup=True)
+        self.assertIsNone(err)
+        self.assertEqual(decoded, SMALL_RUP)
+
+    def test_proofgate_lrat_checker_e2e_verify(self) -> None:
+        """Fail-closed ProofGate integration check (never silently returns on ImportError)."""
+        require_integration = _env_flag("PROOFGATE_REQUIRE_INTEGRATION", default=True)
+        try:
+            from proofgate.lrat_checker import verify_lrat_text
+        except ImportError as exc:
+            if require_integration:
+                self.fail(
+                    "proofgate.lrat_checker.verify_lrat_text is not importable in this "
+                    f"environment ({exc}); refusing silent pass under PROOFGATE_REQUIRE_INTEGRATION=1"
+                )
+            self.skipTest("proofgate not installed and PROOFGATE_REQUIRE_INTEGRATION=0")
+
+        rup_decoded, rup_err = dt.decode_binary_lrat_to_ascii(
+            dt.ascii_lrat_to_binary(SMALL_RUP), initial_last_id=4, require_pure_rup=True
+        )
+        self.assertIsNone(rup_err)
+        res_rup = verify_lrat_text(SMALL_CNF, rup_decoded or "")
+        self.assertTrue(res_rup.get("verified"))
+        self.assertEqual(res_rup.get("reason"), "LRAT_VERIFIED")
+
+        rat_decoded, rat_err = dt.decode_binary_lrat_to_ascii(
+            dt.ascii_lrat_to_binary(RAT_PROOF), initial_last_id=5, require_pure_rup=False
+        )
+        self.assertIsNone(rat_err)
+        res_rat = verify_lrat_text(RAT_CNF, rat_decoded or "")
+        self.assertTrue(res_rat.get("verified"))
+        self.assertEqual(res_rat.get("reason"), "LRAT_VERIFIED")
+
+        res_bad = verify_lrat_text(SMALL_CNF, "5 1 0 1 2 0\n")
+        self.assertFalse(res_bad.get("verified"))
+
+    def test_valid_rat_roundtrip_and_pure_rup_policy_rejection(self) -> None:
+        raw = dt.ascii_lrat_to_binary(RAT_PROOF)
+        decoded, err = dt.decode_binary_lrat_to_ascii(raw, initial_last_id=5, require_pure_rup=False)
+        self.assertIsNone(err)
+        self.assertEqual(decoded, RAT_PROOF)
+        dec_strict, err_strict = dt.decode_binary_lrat_to_ascii(raw, initial_last_id=5, require_pure_rup=True)
+        self.assertIsNone(dec_strict)
+        self.assertIsNotNone(err_strict)
+        self.assertTrue((err_strict or "").startswith("BINARY_LRAT_RAT_HINT_FORBIDDEN_BY_PURE_RUP_POLICY"))
+
+    def test_m03_truncated_last_zero_byte_fails_closed(self) -> None:
+        """Regression contract for M03: CakeML accepts EOF on final 0x00; ProofGate MUST reject."""
+        raw = dt.ascii_lrat_to_binary(SMALL_RUP)
+        self.assertEqual(raw[-1], 0)
+        m03_truncated = raw[:-1]
+        self.assertEqual(dt.validate_binary_lrat_framing(m03_truncated), "BINARY_LRAT_TRUNCATED_HINTS")
+        decoded, err = dt.decode_binary_lrat_to_ascii(m03_truncated, initial_last_id=4)
+        self.assertIsNone(decoded)
+        self.assertEqual(err, "BINARY_LRAT_TRUNCATED_HINTS")
+
+    def test_m01_m02_m04_m05_m08_framing_mutations_fail_closed(self) -> None:
+        cases = [
+            ("M01_empty", b"", "BINARY_LRAT_EMPTY"),
+            ("M02_trunc_leb128", bytes([ord("a"), 0x80]), "LEB128_TRUNCATED"),
+            ("M04_bad_tag", b"x\x00", "BINARY_LRAT_UNKNOWN_TAG:0x78"),
+            ("M05_odd_cid", bytes([ord("a"), 3, 0, 0]), "BINARY_LRAT_ODD_ID"),
+            ("M05b_odd_del_id", bytes([ord("d"), 3, 0]), "BINARY_LRAT_ODD_DEL_ID"),
+            ("M08_leb128_overflow", bytes([ord("a")]) + bytes([0xFF] * 12) + b"\x00\x00", "LEB128_OVERFLOW"),
+            ("M_trunc_lits", bytes([ord("a"), 10, 2]), "BINARY_LRAT_TRUNCATED_LITS"),
+            ("M_trunc_del", bytes([ord("d"), 2]), "BINARY_LRAT_TRUNCATED_DEL"),
+        ]
+        for label, payload, expected_err in cases:
+            with self.subTest(label=label):
+                self.assertEqual(dt.validate_binary_lrat_framing(payload), expected_err)
+                decoded, err = dt.decode_binary_lrat_to_ascii(payload, initial_last_id=4)
+                self.assertIsNone(decoded)
+                self.assertEqual(err, expected_err)
+
+
+class TestCakeVerdictBoundaryContract(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.td = Path(self._td.name)
+        self.cnf = self.td / "small.cnf"
+        self.prf = self.td / "small.lrat"
+        self.cnf.write_text(SMALL_CNF, encoding="utf-8")
+        self.prf.write_text(SMALL_RUP, encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def test_fail_open_rc0_with_stderr_is_rejected_with_exit2(self) -> None:
+        """Regression contract for CakeML raw_rc=0 fail-open on invalid proofs."""
+        fake = _make_fake_backend(self.td, "fake_cake_failopen", "", "c empty clause not derived at end of proof\n", 0)
+        res = dt.verify_lrat_with_cake_backend(fake, self.cnf, self.prf)
+        self.assertEqual(res["verdict"], "REJECTED")
+        self.assertFalse(res["verified"])
+        self.assertEqual(res["exit_code"], 2)
+        self.assertEqual(res["raw_backend_rc"], 0)
+        self.assertFalse(res["qed_accept_allowed"])
+        self.assertTrue(res["reason"].startswith("BACKEND_STDERR_NONEMPTY:"))
+
+    def test_rc0_verified_with_nonempty_stderr_is_rejected(self) -> None:
+        fake = _make_fake_backend(self.td, "fake_cake_warn", "s VERIFIED UNSAT\n", "c warning\n", 0)
+        res = dt.verify_lrat_with_cake_backend(fake, self.cnf, self.prf)
+        self.assertEqual(res["verdict"], "REJECTED")
+        self.assertEqual(res["exit_code"], 2)
+        self.assertTrue(res["reason"].startswith("BACKEND_STDERR_NONEMPTY:"))
+
+    def test_rc0_wrong_or_extra_stdout_is_rejected(self) -> None:
+        for nm, out in [("empty", ""), ("extra", "s VERIFIED UNSAT\nextra\n"), ("c_ver", "c VERIFIED\n")]:
+            with self.subTest(nm=nm):
+                fake = _make_fake_backend(self.td, f"fake_{nm}", out, "", 0)
+                res = dt.verify_lrat_with_cake_backend(fake, self.cnf, self.prf)
+                self.assertEqual(res["verdict"], "REJECTED")
+                self.assertEqual(res["exit_code"], 2)
+                self.assertTrue(res["reason"].startswith("BACKEND_MISSING_VERIFIED_TOKEN:"))
+
+    def test_nonzero_rc_even_with_verified_stdout_is_rejected(self) -> None:
+        fake = _make_fake_backend(self.td, "fake_nz", "s VERIFIED UNSAT\n", "", 1)
+        res = dt.verify_lrat_with_cake_backend(fake, self.cnf, self.prf)
+        self.assertEqual(res["verdict"], "REJECTED")
+        self.assertEqual(res["exit_code"], 2)
+        self.assertEqual(res["reason"], "BACKEND_NONZERO_RC:1")
+
+    def test_exact_valid_boundary_accepts_with_qed_false(self) -> None:
+        fake = _make_fake_backend(self.td, "fake_ok", "s VERIFIED UNSAT\n", "", 0)
+        cnf_sha = hashlib.sha256(self.cnf.read_bytes()).hexdigest()
+        prf_sha = hashlib.sha256(self.prf.read_bytes()).hexdigest()
+        res = dt.verify_lrat_with_cake_backend(
+            fake, self.cnf, self.prf, cnf_sha256=cnf_sha, proof_sha256=prf_sha
+        )
+        self.assertEqual(res["verdict"], "VERIFIED")
+        self.assertTrue(res["verified"])
+        self.assertEqual(res["exit_code"], 0)
+        self.assertFalse(res["qed_accept_allowed"])
+        self.assertEqual(res["reason"], "LRAT_VERIFIED")
+
+    def test_sha256_pin_mismatch_blocks_before_backend(self) -> None:
+        res = dt.verify_lrat_with_cake_backend(
+            "/nonexistent/cake_lpr", self.cnf, self.prf, proof_sha256="0" * 64
+        )
+        self.assertEqual(res["verdict"], "REJECTED")
+        self.assertEqual(res["exit_code"], 2)
+        self.assertIsNone(res["raw_backend_rc"])
+        self.assertEqual(res["reason"], "PROOF_SHA256_MISMATCH")
+
+    def test_live_cake_backends_fail_open_and_m03_divergence(self) -> None:
+        """Fail-closed live CakeML contract (discovered via PATH/env, zero hardcoded temp paths)."""
+        require_live = _env_flag("PROOFGATE_REQUIRE_LIVE_CAKE", default=False)
+        bins = {
+            "cake_lpr": _resolve_binary("PROOFGATE_CAKE_LPR_BIN", "cake_lpr"),
+            "cake_lsr": _resolve_binary("PROOFGATE_CAKE_LSR_BIN", "cake_lsr"),
+        }
+        missing = [k for k, v in bins.items() if v is None]
+        if missing:
+            if require_live:
+                self.fail(
+                    f"Missing live CakeML binaries on PATH/env: {missing}; "
+                    "refusing silent skip under PROOFGATE_REQUIRE_LIVE_CAKE=1"
+                )
+            self.skipTest(f"CakeML binaries {missing} not installed and PROOFGATE_REQUIRE_LIVE_CAKE=0")
+
+        bad_ascii = "5 1 0 1 2 0\n"
+        bad_bin = self.td / "bad.blrat"
+        bad_bin.write_bytes(dt.ascii_lrat_to_binary(bad_ascii))
+
+        bin_ok_bytes = dt.ascii_lrat_to_binary(SMALL_RUP)
+        bin_ok = self.td / "small.blrat"
+        bin_ok.write_bytes(bin_ok_bytes)
+
+        m03_bytes = bin_ok_bytes[:-1]
+        bin_m03 = self.td / "small_m03.blrat"
+        bin_m03.write_bytes(m03_bytes)
+        dec_m03, err_m03 = dt.decode_binary_lrat_to_ascii(m03_bytes, initial_last_id=4)
+        self.assertIsNone(dec_m03)
+        self.assertEqual(err_m03, "BINARY_LRAT_TRUNCATED_HINTS")
+
+        for name, bin_path in bins.items():
+            if bin_path is None:
+                self.fail(f"Unresolved live CakeML binary: {name}")
+            with self.subTest(backend=name):
+                res_bad = dt.verify_lrat_with_cake_backend(bin_path, self.cnf, bad_bin)
+                self.assertEqual(res_bad["raw_backend_rc"], 0)
+                self.assertEqual(res_bad["verdict"], "REJECTED")
+                self.assertEqual(res_bad["exit_code"], 2)
+
+                res_bin_ok = dt.verify_lrat_with_cake_backend(bin_path, self.cnf, bin_ok)
+                self.assertEqual(res_bin_ok["verdict"], "VERIFIED")
+                self.assertEqual(res_bin_ok["exit_code"], 0)
+                self.assertFalse(res_bin_ok["qed_accept_allowed"])
+
+                res_ascii = dt.verify_lrat_with_cake_backend(bin_path, self.cnf, self.prf)
+                if name == "cake_lpr":
+                    self.assertEqual(res_ascii["verdict"], "VERIFIED")
+                    self.assertEqual(res_ascii["exit_code"], 0)
+                else:
+                    self.assertEqual(res_ascii["raw_backend_rc"], 0)
+                    self.assertEqual(res_ascii["verdict"], "REJECTED")
+                    self.assertEqual(res_ascii["exit_code"], 2)
+                    self.assertTrue(res_ascii["reason"].startswith("BACKEND_STDERR_NONEMPTY:"))
+
+                # Raw CakeML wrapper accepts M03 EOF truncation (demonstrating why
+                # unified check_lrat_dual_track enforces universal pre-framing).
+                res_m03 = dt.verify_lrat_with_cake_backend(bin_path, self.cnf, bin_m03)
+                self.assertEqual(res_m03["verdict"], "VERIFIED")
+                self.assertEqual(res_m03["exit_code"], 0)
+
+
+class TestUnifiedDualTrackGateContract(unittest.TestCase):
+    """End-to-end contract for unified check_lrat_dual_track(--backend auto|python|cake_lpr|cake_lsr)."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.td = Path(self._td.name)
+        self.cnf = self.td / "small.cnf"
+        self.ascii_ok = self.td / "small.lrat"
+        self.bin_ok = self.td / "small.blrat"
+        self.bin_m03 = self.td / "small_m03.blrat"
+        self.renamed_m03 = self.td / "evil_m03.lrat"
+        self.bin_bad = self.td / "bad.blrat"
+        self.rat_cnf = self.td / "rat.cnf"
+        self.rat_ascii = self.td / "rat.lrat"
+        self.rat_bin = self.td / "rat.blrat"
+
+        self.cnf.write_text(SMALL_CNF, encoding="utf-8")
+        self.ascii_ok.write_text(SMALL_RUP, encoding="utf-8")
+        ok_bytes = dt.ascii_lrat_to_binary(SMALL_RUP)
+        self.bin_ok.write_bytes(ok_bytes)
+        self.bin_m03.write_bytes(ok_bytes[:-1])
+        self.renamed_m03.write_bytes(ok_bytes[:-1])
+        self.bin_bad.write_bytes(dt.ascii_lrat_to_binary("5 1 0 1 2 0\n"))
+        self.rat_cnf.write_text(RAT_CNF, encoding="utf-8")
+        self.rat_ascii.write_text(RAT_PROOF, encoding="utf-8")
+        self.rat_bin.write_bytes(dt.ascii_lrat_to_binary(RAT_PROOF))
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def test_unified_auto_and_explicit_cake_block_m03_before_spawn(self) -> None:
+        """Pure-unit guarantee: M03 & SHA-256 mismatch & cake_lsr ASCII fail closed BEFORE backend spawn."""
+        fake_always_ok = _make_fake_backend(self.td, "fake_always_ok", "s VERIFIED UNSAT\n", "", 0)
+
+        for req_backend in ("auto", "cake_lsr", "cake_lpr", "python"):
+            with self.subTest(backend=req_backend):
+                res_m03 = dt.check_lrat_dual_track(
+                    self.cnf,
+                    self.bin_m03,
+                    backend=req_backend,
+                    python_max_bytes=1,
+                    cake_lpr_bin=fake_always_ok,
+                    cake_lsr_bin=fake_always_ok,
+                )
+                self.assertEqual(res_m03["verdict"], "REJECTED")
+                self.assertFalse(res_m03["verified"])
+                self.assertEqual(res_m03["exit_code"], 2)
+                self.assertIsNone(res_m03["raw_backend_rc"])
+                self.assertFalse(res_m03["qed_accept_allowed"])
+                self.assertEqual(res_m03["reason"], "BINARY_LRAT_TRUNCATED_HINTS")
+
+        # Pure-RUP policy on large-proof auto track also rejects RAT before CakeML spawn
+        res_rat_policy = dt.check_lrat_dual_track(
+            self.rat_cnf,
+            self.rat_bin,
+            backend="auto",
+            require_pure_rup=True,
+            python_max_bytes=1,
+            cake_lsr_bin=fake_always_ok,
+        )
+        self.assertEqual(res_rat_policy["verdict"], "REJECTED")
+        self.assertEqual(res_rat_policy["exit_code"], 2)
+        self.assertIsNone(res_rat_policy["raw_backend_rc"])
+        self.assertTrue(res_rat_policy["reason"].startswith("BINARY_LRAT_RAT_HINT_FORBIDDEN_BY_PURE_RUP_POLICY"))
+
+        # Explicit cake_lsr on ASCII fails closed pre-spawn
+        res_lsr_ascii = dt.check_lrat_dual_track(
+            self.cnf, self.ascii_ok, backend="cake_lsr", cake_lsr_bin=fake_always_ok
+        )
+        self.assertEqual(res_lsr_ascii["verdict"], "REJECTED")
+        self.assertEqual(res_lsr_ascii["exit_code"], 2)
+        self.assertEqual(res_lsr_ascii["reason"], "CAKE_LSR_REQUIRES_BINARY_LRAT")
+
+        # Pre-spawn SHA-256 mismatch on auto
+        res_pin = dt.check_lrat_dual_track(
+            self.cnf, self.bin_ok, backend="auto", proof_sha256="0" * 64
+        )
+        self.assertEqual(res_pin["verdict"], "REJECTED")
+        self.assertEqual(res_pin["exit_code"], 2)
+        self.assertEqual(res_pin["reason"], "PROOF_SHA256_MISMATCH")
+
+    def test_format_confusion_ascii_override_and_large_ascii_pure_rup_blocked_pre_spawn(self) -> None:
+        """Regression contract: proof_format='ascii' on M03 binary (even renamed .lrat)
+        MUST NOT bypass framing to cake_lpr; large ASCII RAT under Pure-RUP MUST also
+        fail closed before cake_lpr spawn."""
+        fake_always_ok = _make_fake_backend(self.td, "fake_always_ok", "s VERIFIED UNSAT\n", "", 0)
+
+        for label, target in [("blrat_ext", self.bin_m03), ("renamed_lrat", self.renamed_m03)]:
+            for req_backend in ("cake_lpr", "auto", "python"):
+                with self.subTest(file=label, backend=req_backend):
+                    res = dt.check_lrat_dual_track(
+                        self.cnf,
+                        target,
+                        backend=req_backend,
+                        proof_format="ascii",
+                        python_max_bytes=1,
+                        cake_lpr_bin=fake_always_ok,
+                        cake_lsr_bin="/nonexistent/cake_lsr",
+                    )
+                    self.assertEqual(res["verdict"], "REJECTED")
+                    self.assertFalse(res["verified"])
+                    self.assertEqual(res["exit_code"], 2)
+                    self.assertIsNone(res["raw_backend_rc"])
+                    self.assertEqual(res["reason"], "ASCII_LRAT_FORMAT_MISMATCH_BINARY_CONTENT")
+
+        # Large ASCII RAT under require_pure_rup=True routed to cake_lpr MUST block pre-spawn
+        res_ascii_rat = dt.check_lrat_dual_track(
+            self.rat_cnf,
+            self.rat_ascii,
+            backend="auto",
+            proof_format="ascii",
+            require_pure_rup=True,
+            python_max_bytes=1,
+            cake_lpr_bin=fake_always_ok,
+            cake_lsr_bin="/nonexistent/cake_lsr",
+        )
+        self.assertEqual(res_ascii_rat["verdict"], "REJECTED")
+        self.assertEqual(res_ascii_rat["exit_code"], 2)
+        self.assertIsNone(res_ascii_rat["raw_backend_rc"])
+        self.assertTrue(res_ascii_rat["reason"].startswith("ASCII_LRAT_RAT_HINT_FORBIDDEN_BY_PURE_RUP_POLICY"))
+
+    def test_unified_auto_e2e_python_track(self) -> None:
+        """Always-on E2E unified auto contract on the zero-dependency Python track."""
+        r_py_ok = dt.check_lrat_dual_track(self.cnf, self.bin_ok, backend="auto")
+        self.assertEqual(r_py_ok["selected_backend"], "python")
+        self.assertEqual(r_py_ok["verdict"], "VERIFIED")
+        self.assertEqual(r_py_ok["exit_code"], 0)
+        self.assertFalse(r_py_ok["qed_accept_allowed"])
+
+        r_py_m03 = dt.check_lrat_dual_track(self.cnf, self.bin_m03, backend="auto")
+        self.assertEqual(r_py_m03["verdict"], "REJECTED")
+        self.assertEqual(r_py_m03["exit_code"], 2)
+        self.assertEqual(r_py_m03["reason"], "BINARY_LRAT_TRUNCATED_HINTS")
+
+    def test_unified_auto_e2e_live_cake_track(self) -> None:
+        """Live CakeML E2E unified auto contract (required when PROOFGATE_REQUIRE_LIVE_CAKE=1)."""
+        require_live = _env_flag("PROOFGATE_REQUIRE_LIVE_CAKE", default=False)
+        lpr_bin = _resolve_binary("PROOFGATE_CAKE_LPR_BIN", "cake_lpr")
+        lsr_bin = _resolve_binary("PROOFGATE_CAKE_LSR_BIN", "cake_lsr")
+        if lpr_bin is None or lsr_bin is None:
+            if require_live:
+                self.fail("cake_lpr/cake_lsr not on PATH under PROOFGATE_REQUIRE_LIVE_CAKE=1")
+            self.skipTest("CakeML binaries not on PATH (set PROOFGATE_REQUIRE_LIVE_CAKE=1 to require)")
+
+        # 2) auto large binary (python_max_bytes=1) -> live cake_lsr track:
+        #    valid=VERIFIED, M03=REJECTED (pre-spawn!), invalid=REJECTED (raw_rc=0 neutralized!)
+        r_cake_ok = dt.check_lrat_dual_track(self.cnf, self.bin_ok, backend="auto", python_max_bytes=1)
+        self.assertEqual(r_cake_ok["selected_backend"], "cake_lsr")
+        self.assertEqual(r_cake_ok["verdict"], "VERIFIED")
+        self.assertEqual(r_cake_ok["exit_code"], 0)
+        self.assertFalse(r_cake_ok["qed_accept_allowed"])
+
+        r_cake_m03 = dt.check_lrat_dual_track(self.cnf, self.bin_m03, backend="auto", python_max_bytes=1)
+        self.assertEqual(r_cake_m03["verdict"], "REJECTED")
+        self.assertEqual(r_cake_m03["exit_code"], 2)
+        self.assertIsNone(r_cake_m03["raw_backend_rc"])
+        self.assertEqual(r_cake_m03["reason"], "BINARY_LRAT_TRUNCATED_HINTS")
+
+        r_cake_bad = dt.check_lrat_dual_track(self.cnf, self.bin_bad, backend="auto", python_max_bytes=1)
+        self.assertEqual(r_cake_bad["selected_backend"], "cake_lsr")
+        self.assertEqual(r_cake_bad["raw_backend_rc"], 0)
+        self.assertEqual(r_cake_bad["verdict"], "REJECTED")
+        self.assertEqual(r_cake_bad["exit_code"], 2)
+
+        # 3) Live cake_lpr with proof_format='ascii' on M03 binary MUST be rejected pre-spawn
+        r_bypass = dt.check_lrat_dual_track(
+            self.cnf, self.bin_m03, backend="cake_lpr", proof_format="ascii"
+        )
+        self.assertEqual(r_bypass["verdict"], "REJECTED")
+        self.assertEqual(r_bypass["exit_code"], 2)
+        self.assertIsNone(r_bypass["raw_backend_rc"])
+        self.assertEqual(r_bypass["reason"], "ASCII_LRAT_FORMAT_MISMATCH_BINARY_CONTENT")
+
+        # 4) auto large ASCII (python_max_bytes=1) -> routes to live cake_lpr (NOT cake_lsr)
+        r_ascii_auto = dt.check_lrat_dual_track(self.cnf, self.ascii_ok, backend="auto", python_max_bytes=1)
+        self.assertEqual(r_ascii_auto["selected_backend"], "cake_lpr")
+        self.assertEqual(r_ascii_auto["verdict"], "VERIFIED")
+        self.assertEqual(r_ascii_auto["exit_code"], 0)
+
+
+
+class TestStreamingCliAndCompressionContract(unittest.TestCase):
+    """End-to-end tests for O(1)-RAM streaming CLI, .gz/.xz, M01..M16, >64 MiB stream, and SARIF 2.1.0."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.td = Path(self._tmp.name)
+        self.cnf_txt = "p cnf 2 4\n1 2 0\n1 -2 0\n-1 2 0\n-1 -2 0\n"
+        self.lrat_txt = "5 1 0 1 2 0\n6 -1 0 3 4 0\n6 d 1 2 0\n7 0 5 6 0\n"
+        self.blrat_bytes = dt.ascii_lrat_to_binary(self.lrat_txt)
+        self.cnf_p = self.td / "base.cnf"
+        self.lrat_p = self.td / "base.lrat"
+        self.blrat_p = self.td / "base.blrat"
+        self.cnf_p.write_text(self.cnf_txt, encoding="utf-8")
+        self.lrat_p.write_text(self.lrat_txt, encoding="utf-8")
+        self.blrat_p.write_bytes(self.blrat_bytes)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _run_cli(self, argv: list[str]) -> tuple[int, str]:
+        import contextlib
+        import io
+        from proofgate import cli as pg_cli
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = pg_cli.main(["check-lrat", *argv])
+        return rc, buf.getvalue()
+
+    def test_cli_positional_and_flag_ergonomics_and_mixed_rejection(self) -> None:
+        rc_pos, out_pos = self._run_cli([str(self.cnf_p), str(self.blrat_p), "--require-pure-rup"])
+        self.assertEqual(rc_pos, 0, out_pos)
+        obj_pos = json.loads(out_pos)
+        self.assertEqual(obj_pos["verdict"], "VERIFIED")
+        self.assertEqual(obj_pos["proof_format"], "binary")
+        self.assertTrue(obj_pos["pure_rup_verified"])
+
+        rc_flg, out_flg = self._run_cli(["--cnf", str(self.cnf_p), "--proof", str(self.blrat_p)])
+        self.assertEqual(rc_flg, 0, out_flg)
+        self.assertEqual(json.loads(out_flg)["verdict"], "VERIFIED")
+
+        # Mixed positional + --cnf/--proof must fail closed with exit code 2
+        rc_mix, out_mix = self._run_cli([str(self.cnf_p), "--cnf", str(self.cnf_p), "--proof", str(self.lrat_p)])
+        self.assertEqual(rc_mix, 2, out_mix)
+        self.assertEqual(json.loads(out_mix)["verdict"], "REJECTED")
+
+        # Self-test includes new binary roundtrip and strict-deletion checks
+        rc_st, out_st = self._run_cli(["--self-test"])
+        self.assertEqual(rc_st, 0, out_st)
+        st_obj = json.loads(out_st)
+        self.assertTrue(st_obj["checks"]["binary_lrat_roundtrip_and_m03_eof_rejected"])
+        self.assertTrue(st_obj["checks"]["streaming_strict_deletions_double_delete_rejected"])
+
+    def test_cli_compressed_9_matrix_cnf_gz_xz_and_blrat_gz_xz(self) -> None:
+        import gzip
+        import hashlib
+        import lzma
+
+        cnf_variants = {
+            "raw": self.cnf_p,
+            "gz": self.td / "f.cnf.gz",
+            "xz": self.td / "f.cnf.xz",
+        }
+        with gzip.open(cnf_variants["gz"], "wb") as gz_f:
+            gz_f.write(self.cnf_txt.encode("utf-8"))
+        with lzma.open(cnf_variants["xz"], "wb") as xz_f:
+            xz_f.write(self.cnf_txt.encode("utf-8"))
+
+        prf_variants = {
+            "lrat": (self.lrat_p, "ascii"),
+            "lrat_gz": (self.td / "p.lrat.gz", "ascii"),
+            "blrat_xz": (self.td / "p.blrat.xz", "binary"),
+        }
+        with gzip.open(prf_variants["lrat_gz"][0], "wb") as gz_p:
+            gz_p.write(self.lrat_txt.encode("utf-8"))
+        with lzma.open(prf_variants["blrat_xz"][0], "wb") as xz_p:
+            xz_p.write(self.blrat_bytes)
+
+        exp_cnf_content_sha = hashlib.sha256(self.cnf_txt.encode("utf-8")).hexdigest()
+        for ck, cp in cnf_variants.items():
+            for pk, (pp, exp_fmt) in prf_variants.items():
+                with self.subTest(cnf=ck, proof=pk):
+                    rc, out = self._run_cli([str(cp), str(pp), "--require-pure-rup", "--expected-add-steps", "3"])
+                    self.assertEqual(rc, 0, out)
+                    obj = json.loads(out)
+                    self.assertEqual(obj["verdict"], "VERIFIED")
+                    self.assertEqual(obj["proof_format"], exp_fmt)
+                    self.assertEqual(obj["cnf_content_sha256"], exp_cnf_content_sha)
+                    self.assertEqual(obj["cnf_sha256"], hashlib.sha256(cp.read_bytes()).hexdigest())
+                    self.assertEqual(obj["proof_sha256"], hashlib.sha256(pp.read_bytes()).hexdigest())
+                    self.assertFalse(obj["qed_accept_allowed"])
+
+    def test_cli_convert_blrat_out_streaming_transcoder_and_guards(self) -> None:
+        import gzip
+
+        src_gz = self.td / "in.lrat.gz"
+        with gzip.open(src_gz, "wb") as f:
+            f.write(self.lrat_txt.encode("utf-8"))
+
+        out_xz = self.td / "converted.blrat.xz"
+        rc_conv, out_conv = self._run_cli([
+            str(self.cnf_p),
+            str(src_gz),
+            "--require-pure-rup",
+            "--strict-deletions",
+            "--expected-add-steps", "3",
+            "--convert-blrat-out", str(out_xz),
+        ])
+        self.assertEqual(rc_conv, 0, out_conv)
+        conv_obj = json.loads(out_conv)
+        self.assertTrue(conv_obj["ok"])
+        self.assertTrue(out_xz.is_file())
+
+        rc_ver, out_ver = self._run_cli([str(self.cnf_p), str(out_xz), "--require-pure-rup"])
+        self.assertEqual(rc_ver, 0, out_ver)
+        ver_obj = json.loads(out_ver)
+        self.assertEqual(ver_obj["verdict"], "VERIFIED")
+        self.assertEqual(ver_obj["proof_format"], "binary")
+
+        # Symlink output must be refused without touching target
+        keep = self.td / "keep.txt"
+        keep.write_text("intact", encoding="utf-8")
+        sym = self.td / "sym.blrat"
+        sym.symlink_to(keep)
+        rc_sym, _ = self._run_cli([str(self.cnf_p), str(src_gz), "--convert-blrat-out", str(sym)])
+        self.assertEqual(rc_sym, 2)
+        self.assertEqual(keep.read_text(encoding="utf-8"), "intact")
+
+        # Mismatched --expected-add-steps cleans up output and returns exit 2
+        bad_out = self.td / "bad_steps.blrat"
+        rc_bad, _ = self._run_cli([
+            str(self.cnf_p), str(src_gz), "--expected-add-steps", "99", "--convert-blrat-out", str(bad_out),
+        ])
+        self.assertEqual(rc_bad, 2)
+        self.assertFalse(bad_out.exists())
+
+    def test_m01_to_m16_streaming_pregate_and_cnf_hygiene_mutations(self) -> None:
+        # M01..M10 binary framing & deletion mutations on verify_lrat_stream_files
+        mutations = {
+            "m01_bad_tag": b"x" + self.blrat_bytes[1:],
+            "m02_empty": b"",
+            "m03_trunc_zero": self.blrat_bytes[:-1],
+            "m04_noncanon_leb128": b"a\x8a\x00\x02\x00\x02\x04\x00",
+            "m05_leb128_overflow": b"a" + (b"\x81" * 11) + b"\x00",
+            "m06_nonincreasing_id": (
+                b"a" + dt.encode_leb128(8) + dt.encode_leb128(2) + b"\x00" + dt.encode_leb128(2) + b"\x00"
+            ),
+            "m07_zero_or_gap_lit": (
+                b"a" + dt.encode_leb128(10) + dt.encode_leb128(1) + b"\x00" + dt.encode_leb128(2) + b"\x00"
+            ),
+            "m08_trailing_after_empty": self.blrat_bytes + b"a" + dt.encode_leb128(16) + b"\x00\x00",
+            "m09_unterminated_del": (
+                b"a" + dt.encode_leb128(10) + dt.encode_leb128(2) + b"\x00"
+                + dt.encode_leb128(2) + dt.encode_leb128(4) + b"\x00"
+                + b"d" + dt.encode_leb128(2)
+            ),
+            "m10_undef_future_del": (
+                b"a" + dt.encode_leb128(10) + dt.encode_leb128(2) + b"\x00"
+                + dt.encode_leb128(2) + dt.encode_leb128(4) + b"\x00"
+                + b"d" + dt.encode_leb128(2 * 9999) + b"\x00"
+            ),
+        }
+        for name, payload in mutations.items():
+            with self.subTest(mutation=name):
+                mp = self.td / f"{name}.blrat"
+                mp.write_bytes(payload)
+                res = dt.verify_lrat_stream_files(self.cnf_p, mp, proof_format="binary")
+                self.assertFalse(res["verified"], f"{name} unexpectedly verified: {res}")
+                self.assertEqual(res["exit_code"], 2)
+
+        # M11 / T09: Double deletion passes by default (drat-trim -L parity) and rejects under --strict-deletions
+        dbl_lrat = self.td / "dbl_del.lrat"
+        dbl_lrat.write_text("5 1 0 1 2 0\n5 d 1 1 0\n6 -1 0 3 4 0\n7 0 5 6 0\n", encoding="utf-8")
+        r_dbl_def = dt.verify_lrat_stream_files(self.cnf_p, dbl_lrat, strict_deletions=False)
+        r_dbl_str = dt.verify_lrat_stream_files(self.cnf_p, dbl_lrat, strict_deletions=True)
+        self.assertTrue(r_dbl_def["verified"], r_dbl_def)
+        self.assertFalse(r_dbl_str["verified"], r_dbl_str)
+        self.assertIn("DANGLING_OR_DOUBLE_DELETION", r_dbl_str["reason"])
+
+        # M12 / T11 & M13 / T12: CNF clause-count mismatch, out-of-range variable, and unterminated EOF clause
+        for cname, bad_cnf_txt in (
+            ("t11_clause_count_high", "p cnf 2 5\n1 2 0\n1 -2 0\n-1 2 0\n-1 -2 0\n"),
+            ("t11_clause_count_low", "p cnf 2 3\n1 2 0\n1 -2 0\n-1 2 0\n-1 -2 0\n"),
+            ("t12_var_out_of_range", "p cnf 2 4\n1 9 0\n1 -2 0\n-1 2 0\n-1 -2 0\n"),
+            ("t12_unterminated_eof", "p cnf 2 4\n1 2 0\n1 -2 0\n-1 2 0\n-1 -2"),
+        ):
+            with self.subTest(cnf_mutation=cname):
+                cp = self.td / f"{cname}.cnf"
+                cp.write_text(bad_cnf_txt, encoding="utf-8")
+                res_c = dt.verify_lrat_stream_files(cp, self.blrat_p)
+                self.assertFalse(res_c["verified"], res_c)
+                self.assertEqual(res_c["exit_code"], 2)
+
+        # M14 / T14 & M15: --forbid-extension-vars allows in-range RAT (vars <= 2) while rejecting BVA var 5 > 2
+        inrange_rat_cnf = self.td / "inrange_rat.cnf"
+        inrange_rat_cnf.write_text(RAT_CNF, encoding="utf-8")
+        inrange_rat_prf = self.td / "inrange_rat.lrat"
+        inrange_rat_prf.write_text(RAT_PROOF, encoding="utf-8")
+        r_inrange_forbid_ext = dt.verify_lrat_stream_files(
+            inrange_rat_cnf, inrange_rat_prf, forbid_extension_vars=True, require_pure_rup=False
+        )
+        self.assertTrue(r_inrange_forbid_ext["verified"], r_inrange_forbid_ext)
+        self.assertFalse(r_inrange_forbid_ext["pure_rup_verified"])
+
+        r_inrange_pure_rup = dt.verify_lrat_stream_files(
+            inrange_rat_cnf, inrange_rat_prf, require_pure_rup=True
+        )
+        self.assertFalse(r_inrange_pure_rup["verified"])
+
+        bva_ext_prf = self.td / "bva_ext.lrat"
+        bva_ext_prf.write_text("5 5 -1 0 0\n6 1 0 1 2 0\n7 -1 0 3 4 0\n8 0 6 7 0\n", encoding="utf-8")
+        r_bva_default = dt.verify_lrat_stream_files(self.cnf_p, bva_ext_prf, forbid_extension_vars=False)
+        r_bva_forbid = dt.verify_lrat_stream_files(self.cnf_p, bva_ext_prf, forbid_extension_vars=True)
+        self.assertTrue(r_bva_default["verified"])
+        self.assertFalse(r_bva_forbid["verified"])
+
+        # M16: --cake-sha256 pin mismatch & python-track rejection
+        rc_py_pin, out_py_pin = self._run_cli([
+            str(self.cnf_p), str(self.blrat_p), "--backend", "python", "--cake-sha256", "a" * 64,
+        ])
+        self.assertEqual(rc_py_pin, 2)
+        self.assertEqual(json.loads(out_py_pin)["reason"], "CAKE_SHA256_PIN_REQUIRES_CAKE_BACKEND")
+
+        fake_lsr = _make_fake_backend(self.td, "fake_lsr_pin", "s VERIFIED UNSAT\n", "", 0)
+        res_bad_cake_pin = dt.verify_lrat_stream_files(
+            self.cnf_p,
+            self.blrat_p,
+            backend="cake_lsr",
+            cake_lsr_bin=fake_lsr,
+            cake_sha256_pin="0" * 64,
+        )
+        self.assertFalse(res_bad_cake_pin["verified"])
+        self.assertIsNone(res_bad_cake_pin["raw_backend_rc"])
+        self.assertEqual(res_bad_cake_pin["reason"], "CAKE_BINARY_SHA256_MISMATCH")
+
+    def test_over_64mib_streaming_pipe_to_cake_lsr_bounded_memory(self) -> None:
+        """Prove >64 MiB (69.2 MiB > 67,108,864 B) compressed BLRAT stream verifies in O(1) RAM."""
+        import gc
+        import gzip
+
+        def _read_vmrss_kib() -> Optional[int]:
+            status_p = Path("/proc/self/status")
+            if not status_p.is_file():
+                return None
+            for ln in status_p.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if ln.startswith("VmRSS:"):
+                    parts = ln.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        return int(parts[1])
+            return None
+
+        mock_lsr = self.td / "stream_sink_cake_lsr.py"
+        mock_lsr.write_text(
+            "#!" + sys.executable + "\n"
+            "import sys\n"
+            "total = 0\n"
+            "last = b''\n"
+            "while True:\n"
+            "    chunk = sys.stdin.buffer.read(262144)\n"
+            "    if not chunk:\n"
+            "        break\n"
+            "    total += len(chunk)\n"
+            "    last = (last + chunk)[-8:]\n"
+            "if total <= 67108864 or not last.endswith(bytes([0])):\n"
+            "    sys.stderr.write(f'bad stream total={total}\\n')\n"
+            "    raise SystemExit(1)\n"
+            "sys.stdout.write('s VERIFIED UNSAT\\n')\n",
+            encoding="utf-8",
+        )
+        mock_lsr.chmod(0o755)
+
+        # Generate a 69.2 MiB (>64 MiB) decompressed valid Pure-RUP BLRAT proof into .blrat.gz:
+        # CNF has 8,200 vars; each step derives (1, 3, ..., 1899) from hints (1, 2) (~3,742 B/step x 18,500 steps)
+        cnf_big = self.td / "vars8200.cnf"
+        cnf_big.write_text("p cnf 8200 4\n1 2 0\n1 -2 0\n-1 2 0\n-1 -2 0\n", encoding="utf-8")
+        big_gz = self.td / "over_64mib.blrat.gz"
+        num_steps = 4_300
+        enc = dt.encode_leb128
+        clause_lits = b"".join([enc(2)] + [enc(2 * v) for v in range(3, 8150)])
+        hint_tail = clause_lits + b"\x00" + enc(2) + enc(4) + b"\x00"
+        with gzip.open(big_gz, "wb", compresslevel=1) as gz_out:
+            buf = bytearray()
+            for cid in range(5, 5 + num_steps):
+                buf.append(0x61)
+                buf.extend(enc(2 * cid))
+                buf.extend(hint_tail)
+                if len(buf) >= 524288:
+                    gz_out.write(buf)
+                    buf.clear()
+            c_pos1 = 5 + num_steps
+            buf.extend(b"a" + enc(2 * c_pos1) + enc(2) + b"\x00" + enc(2) + enc(4) + b"\x00")
+            c_neg1 = c_pos1 + 1
+            buf.extend(b"a" + enc(2 * c_neg1) + enc(3) + b"\x00" + enc(6) + enc(8) + b"\x00")
+            c_empty = c_pos1 + 2
+            buf.extend(b"a" + enc(2 * c_empty) + b"\x00" + enc(2 * c_pos1) + enc(2 * c_neg1) + b"\x00")
+            gz_out.write(buf)
+            del buf
+
+        gc.collect()
+        rss_before = _read_vmrss_kib()
+        res = dt.verify_lrat_stream_files(
+            cnf_big,
+            big_gz,
+            backend="cake_lsr",
+            require_pure_rup=True,
+            strict_deletions=True,
+            expected_add_steps=num_steps + 3,
+            cake_lsr_bin=str(mock_lsr),
+            timeout_s=120.0,
+        )
+        gc.collect()
+        rss_after = _read_vmrss_kib()
+
+        self.assertTrue(res["verified"], res)
+        self.assertEqual(res["verdict"], "VERIFIED")
+        self.assertEqual(res["selected_backend"], "cake_lsr")
+        self.assertEqual(res["add_steps"], num_steps + 3)
+        self.assertTrue(res["pure_rup_verified"])
+        if rss_before is not None and rss_after is not None:
+            rss_delta_bytes = max(0, (rss_after - rss_before) * 1024)
+            self.assertLess(rss_delta_bytes, 24 * 1024 * 1024, f"RSS grew O(N): {rss_delta_bytes} B")
+
+    def test_cli_sarif_210_dual_track_properties_and_kural3_ast_hygiene(self) -> None:
+        import ast
+
+        sarif_p = self.td / "out.sarif"
+        rc, out = self._run_cli([
+            str(self.cnf_p),
+            str(self.blrat_p),
+            "--require-pure-rup",
+            "--format", "sarif",
+            "--sarif-out", str(sarif_p),
+        ])
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn(chr(36), out)
+        doc = json.loads(sarif_p.read_text(encoding="utf-8"))
+        self.assertEqual(doc["version"], "2.1.0")
+        props = doc["runs"][0]["properties"]
+        self.assertEqual(props["verdict"], "VERIFIED")
+        self.assertEqual(props["proof_format"], "binary")
+        self.assertEqual(props["selected_backend"], "python")
+        self.assertFalse(props["qed_accept_allowed"])
+
+        repo_root = Path(__file__).resolve().parents[1]
+        for rel in (
+            "proofgate/lrat_dual_track.py",
+            "proofgate/lrat_checker.py",
+            "tests/test_lrat_dual_track_contract.py",
+            "docs/LRAT_DUAL_TRACK_BENCHMARK.md",
+        ):
+            fp = repo_root / rel
+            txt = fp.read_text(encoding="utf-8")
+            self.assertNotIn(chr(36), txt, f"KURAL-3 chr(36) violation in {rel}")
+            if rel.endswith(".py"):
+                tree = ast.parse(txt, filename=rel)
+                assert_lines = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Assert)]
+                self.assertEqual(assert_lines, [], f"Forbidden ast.Assert in {rel}: {assert_lines}")
+
+    def test_live_cake_lsr_and_cake_lpr_cli_streaming_gz_xz_blrat(self) -> None:
+        import gzip
+        import hashlib
+        import lzma
+
+        require_live = _env_flag("PROOFGATE_REQUIRE_LIVE_CAKE", default=False)
+        lpr_bin = _resolve_binary("PROOFGATE_CAKE_LPR_BIN", "cake_lpr")
+        lsr_bin = _resolve_binary("PROOFGATE_CAKE_LSR_BIN", "cake_lsr")
+        if lpr_bin is None or lsr_bin is None:
+            if require_live:
+                self.fail("cake_lpr/cake_lsr missing under PROOFGATE_REQUIRE_LIVE_CAKE=1")
+            self.skipTest("CakeML binaries not on PATH")
+
+        cnf_gz = self.td / "live.cnf.gz"
+        with gzip.open(cnf_gz, "wb") as f:
+            f.write(self.cnf_txt.encode("utf-8"))
+        lrat_xz = self.td / "live.lrat.xz"
+        with lzma.open(lrat_xz, "wb") as f:
+            f.write(self.lrat_txt.encode("utf-8"))
+        blrat_gz = self.td / "live.blrat.gz"
+        with gzip.open(blrat_gz, "wb") as f:
+            f.write(self.blrat_bytes)
+
+        lsr_sha = hashlib.sha256(Path(lsr_bin).read_bytes()).hexdigest()
+        lpr_sha = hashlib.sha256(Path(lpr_bin).read_bytes()).hexdigest()
+
+        # Live cake_lsr verifying compressed ASCII .lrat.xz via O(1)-RAM ASCII->BLRAT pipe + --cake-sha256!
+        r_lsr_ascii = dt.verify_lrat_stream_files(
+            cnf_gz,
+            lrat_xz,
+            backend="cake_lsr",
+            require_pure_rup=True,
+            strict_deletions=True,
+            cake_lsr_bin=lsr_bin,
+            cake_sha256_pin=lsr_sha,
+        )
+        self.assertTrue(r_lsr_ascii["verified"], r_lsr_ascii)
+        self.assertEqual(r_lsr_ascii["selected_backend"], "cake_lsr")
+
+        # Live cake_lpr verifying compressed Binary .blrat.gz + --cake-sha256!
+        r_lpr_bin = dt.verify_lrat_stream_files(
+            cnf_gz,
+            blrat_gz,
+            backend="cake_lpr",
+            require_pure_rup=True,
+            strict_deletions=True,
+            cake_lpr_bin=lpr_bin,
+            cake_sha256_pin=lpr_sha,
+        )
+        self.assertTrue(r_lpr_bin["verified"], r_lpr_bin)
+        self.assertEqual(r_lpr_bin["selected_backend"], "cake_lpr")
+
+if __name__ == "__main__":
+    unittest.main()

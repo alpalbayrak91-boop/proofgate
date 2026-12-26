@@ -936,6 +936,25 @@ def to_lrat_sarif_210(
                 }
             ],
         })
+    props: Dict[str, Any] = {
+        "verdict": str(result.get("verdict", "REJECTED")),
+        "reason": _sanitize_kural3(str(result.get("reason", ""))),
+        "cnf_sha256": result.get("cnf_sha256"),
+        "proof_sha256": result.get("proof_sha256"),
+        "pure_rup_verified": bool(result.get("pure_rup_verified", False)),
+        "qed_accept_allowed": False,
+    }
+    for opt_key in (
+        "requested_backend",
+        "selected_backend",
+        "proof_format",
+        "cnf_content_sha256",
+        "proof_content_sha256",
+        "backend_sha256",
+    ):
+        if opt_key in result and result.get(opt_key) is not None:
+            val = result.get(opt_key)
+            props[opt_key] = _sanitize_kural3(val) if isinstance(val, str) else val
     return {
         "version": "2.1.0",
         "runs": [
@@ -956,14 +975,7 @@ def to_lrat_sarif_210(
                     }
                 },
                 "results": results,
-                "properties": {
-                    "verdict": str(result.get("verdict", "REJECTED")),
-                    "reason": _sanitize_kural3(str(result.get("reason", ""))),
-                    "cnf_sha256": result.get("cnf_sha256"),
-                    "proof_sha256": result.get("proof_sha256"),
-                    "pure_rup_verified": bool(result.get("pure_rup_verified", False)),
-                    "qed_accept_allowed": False,
-                },
+                "properties": props,
             }
         ],
     }
@@ -974,6 +986,12 @@ def format_lrat_text_summary(result: Mapping[str, Any]) -> str:
         f"verdict: {result.get('verdict')}",
         f"reason: {_sanitize_kural3(str(result.get('reason')))}",
         f"verifier: {result.get('verifier')}",
+    ]
+    if result.get("selected_backend") is not None or result.get("proof_format") is not None:
+        lines.append(
+            f"track: backend={result.get('selected_backend')} format={result.get('proof_format')}"
+        )
+    lines.extend([
         f"cnf_sha256: {result.get('cnf_sha256')}",
         f"proof_sha256: {result.get('proof_sha256')}",
         f"formula: vars={result.get('num_vars')} clauses={result.get('num_clauses')}",
@@ -983,12 +1001,20 @@ def format_lrat_text_summary(result: Mapping[str, Any]) -> str:
         ),
         "qed_accept_allowed: false",
         f"trust_boundary: {LRAT_TRUST_BOUNDARY_NOTE}",
-    ]
+    ])
     return "\n".join(lines)
 
 
 def run_lrat_self_test() -> Dict[str, Any]:
-    """Zero-setup built-in self-test covering Pure-RUP, RAT/BVA, and tamper rejections."""
+    """Zero-setup built-in self-test covering Pure-RUP, RAT/BVA, Binary-LRAT, and tamper rejections."""
+    import io as _io
+    from .lrat_dual_track import (
+        ascii_lrat_to_binary,
+        ascii_to_blrat_stream,
+        decode_binary_lrat_to_ascii,
+        pregate_blrat_stream,
+    )
+
     cnf_unsat = (
         "p cnf 2 4\n"
         "1 2 0\n"
@@ -1043,6 +1069,20 @@ def run_lrat_self_test() -> Dict[str, Any]:
     r_gap_del = verify_lrat_text(cnf_unsat, "100 1 0 1 2 0\n100 d 50 0\n101 -1 0 3 4 0\n102 0 100 101 0\n")
     r_idem_del = verify_lrat_text(cnf_unsat, "5 1 0 1 2 0\n5 d 1 1 0\n6 -1 0 3 4 0\n7 0 5 6 0\n")
 
+    # Binary-LRAT LEB128 roundtrip + M03 truncated final 0x00 rejection + strict-deletion bitset
+    blrat_rup = ascii_lrat_to_binary(lrat_rup)
+    dec_txt, dec_err = decode_binary_lrat_to_ascii(blrat_rup, initial_last_id=4, require_pure_rup=True)
+    _, m03_err = decode_binary_lrat_to_ascii(blrat_rup[:-1], initial_last_id=4, require_pure_rup=False)
+    pre_ok = pregate_blrat_stream(_io.BytesIO(blrat_rup), None, 2, 4, require_pure_rup=True, strict_deletions=True)
+    pre_m03 = pregate_blrat_stream(_io.BytesIO(blrat_rup[:-1]), None, 2, 4)
+    pre_dbl_del = ascii_to_blrat_stream(
+        _io.BytesIO(b"5 1 0 1 2 0\n5 d 1 1 0\n6 -1 0 3 4 0\n7 0 5 6 0\n"),
+        None,
+        2,
+        4,
+        strict_deletions=True,
+    )
+
     checks = {
         "pure_rup_verified": bool(r_rup["verified"] and r_rup["pure_rup_verified"] and r_rup["add_steps"] == 3),
         "rat_bva_accepted_by_default_and_blocked_by_pure_rup": bool(
@@ -1072,6 +1112,17 @@ def run_lrat_self_test() -> Dict[str, Any]:
             and "LRAT_DELETE_UNDEFINED_CLAUSE_ID" in str(r_gap_del["reason"])
             and r_idem_del["verified"]
         ),
+        "binary_lrat_roundtrip_and_m03_eof_rejected": bool(
+            dec_err is None
+            and dec_txt is not None
+            and m03_err is not None
+            and pre_ok.get("ok") is True
+            and pre_m03.get("ok") is False
+        ),
+        "streaming_strict_deletions_double_delete_rejected": bool(
+            pre_dbl_del.get("ok") is False
+            and "DANGLING_OR_DOUBLE_DELETION" in str(pre_dbl_del.get("reason"))
+        ),
     }
     all_pass = all(checks.values())
     return {
@@ -1086,26 +1137,64 @@ def run_lrat_self_test() -> Dict[str, Any]:
 
 def register_check_lrat_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
+        "cnf_pos",
+        nargs="?",
+        type=Path,
+        default=None,
+        metavar="CNF",
+        help="Optional positional DIMACS CNF(.gz/.xz) path (alternative to --cnf)",
+    )
+    parser.add_argument(
+        "proof_pos",
+        nargs="?",
+        type=Path,
+        default=None,
+        metavar="PROOF",
+        help="Optional positional LRAT/BLRAT(.gz/.xz) path (alternative to --proof)",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
-        help="Run built-in zero-setup Pure-RUP, RAT/BVA, and tamper-rejection self-test",
+        help="Run built-in zero-setup Pure-RUP, RAT/BVA, Binary-LRAT, and tamper-rejection self-test",
     )
     parser.add_argument(
         "--cnf",
         type=Path,
         default=None,
-        help="Path to DIMACS CNF file (O_NOFOLLOW, regular file, strict UTF-8)",
+        help="Path to DIMACS CNF(.gz/.xz) file (O_NOFOLLOW, regular file, strict DIMACS hygiene)",
     )
     parser.add_argument(
         "--proof",
         type=Path,
         default=None,
-        help="Path to LRAT proof certificate file (O_NOFOLLOW, regular file, strict UTF-8)",
+        help="Path to ASCII LRAT or Binary-LRAT (.lrat/.blrat, optional .gz/.xz) file (O_NOFOLLOW, regular file)",
+    )
+    parser.add_argument(
+        "--backend",
+        choices=("auto", "python", "cake_lpr", "cake_lsr"),
+        default="auto",
+        help="Verification backend: auto (default), python (zero-binary stdlib), cake_lpr, or cake_lsr (O(1)-RAM stream)",
+    )
+    parser.add_argument(
+        "--proof-format",
+        choices=("auto", "ascii", "binary", "blrat"),
+        default="auto",
+        help="LRAT proof wire format: auto (default, with format-confusion defense), ascii, or binary/blrat",
     )
     parser.add_argument(
         "--require-pure-rup",
         action="store_true",
         help="Trusted policy: reject any negative/RAT hint or BVA extension variable outside 1..num_vars",
+    )
+    parser.add_argument(
+        "--forbid-extension-vars",
+        action="store_true",
+        help="Trusted policy: reject any literal outside 1..num_vars while allowing non-extension RAT steps",
+    )
+    parser.add_argument(
+        "--strict-deletions",
+        action="store_true",
+        help="Trusted policy: reject double deletion of already-deleted clause IDs in addition to undefined IDs",
     )
     parser.add_argument(
         "--expected-add-steps",
@@ -1117,19 +1206,49 @@ def register_check_lrat_arguments(parser: argparse.ArgumentParser) -> None:
         "--cnf-sha256",
         type=str,
         default=None,
-        help="Optional 64-lowercase-hex SHA-256 pin that --cnf must match before verification",
+        help="Optional 64-lowercase-hex SHA-256 pin that on-disk CNF must match before verification",
     )
     parser.add_argument(
         "--proof-sha256",
         type=str,
         default=None,
-        help="Optional 64-lowercase-hex SHA-256 pin that --proof must match before verification",
+        help="Optional 64-lowercase-hex SHA-256 pin that on-disk proof must match before verification",
+    )
+    parser.add_argument(
+        "--cake-sha256",
+        type=str,
+        default=None,
+        help="Optional 64-lowercase-hex SHA-256 pin that the CakeML backend binary must match before spawn",
     )
     parser.add_argument(
         "--max-bytes",
         type=int,
-        default=DEFAULT_MAX_LRAT_FILE_BYTES,
-        help="Maximum allowed file size in bytes for --cnf and --proof (default: 67108864)",
+        default=None,
+        help="Optional hard maximum on-disk byte size for CNF and proof (default: 64 MiB Python, 16 GiB CakeML stream)",
+    )
+    parser.add_argument(
+        "--python-max-bytes",
+        type=int,
+        default=524288,
+        help="Decompressed proof byte threshold above which --backend auto prefers streaming CakeML (default: 524288)",
+    )
+    parser.add_argument(
+        "--cml-heap-mib",
+        type=int,
+        default=4096,
+        help="CakeML runtime heap size in MiB via CML_HEAP_SIZE (default: 4096)",
+    )
+    parser.add_argument(
+        "--timeout-sec",
+        type=float,
+        default=300.0,
+        help="Timeout in seconds for external CakeML backend execution (default: 300.0)",
+    )
+    parser.add_argument(
+        "--convert-blrat-out",
+        type=Path,
+        default=None,
+        help="O(1)-RAM streaming converter: transcode ASCII LRAT(.gz/.xz) to canonical Binary-LRAT(.gz/.xz) at this path",
     )
     parser.add_argument(
         "--format",
@@ -1145,43 +1264,72 @@ def register_check_lrat_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def dispatch_check_lrat_args(args: argparse.Namespace) -> int:
-    has_files = args.cnf is not None or args.proof is not None
-    if bool(args.self_test) and has_files:
-        print(
-            json.dumps(
-                {
-                    "verdict": "REJECTED",
-                    "verified": False,
-                    "error": "--self-test cannot be combined with --cnf or --proof",
-                    "qed_accept_allowed": False,
-                    "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
-                },
-                indent=2,
-                ensure_ascii=True,
-            )
+def _emit_cli_arg_error(message: str) -> int:
+    print(
+        json.dumps(
+            {
+                "verdict": "REJECTED",
+                "verified": False,
+                "reason": _sanitize_kural3(message),
+                "error": _sanitize_kural3(message),
+                "qed_accept_allowed": False,
+                "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
+            },
+            indent=2,
+            ensure_ascii=True,
         )
-        return 2
+    )
+    return 2
+
+
+def dispatch_check_lrat_args(args: argparse.Namespace) -> int:
+    from .lrat_dual_track import convert_ascii_to_blrat_file, verify_lrat_stream_files
+
+    cnf_pos = getattr(args, "cnf_pos", None)
+    proof_pos = getattr(args, "proof_pos", None)
+    has_pos = cnf_pos is not None or proof_pos is not None
+    has_flag_files = args.cnf is not None or args.proof is not None
+
+    if has_pos and has_flag_files:
+        return _emit_cli_arg_error("Specify CNF and proof either positionally or via --cnf/--proof, not both")
+
+    cnf_path = cnf_pos if has_pos else args.cnf
+    proof_path = proof_pos if has_pos else args.proof
+    has_files = cnf_path is not None or proof_path is not None
+
+    if bool(args.self_test) and has_files:
+        return _emit_cli_arg_error("--self-test cannot be combined with --cnf or --proof")
+
+    backend = str(getattr(args, "backend", "auto") or "auto")
+    proof_format = str(getattr(args, "proof_format", "auto") or "auto")
+    forbid_ext = bool(getattr(args, "forbid_extension_vars", False))
+    strict_del = bool(getattr(args, "strict_deletions", False))
+    cake_sha256 = getattr(args, "cake_sha256", None)
+    convert_out = getattr(args, "convert_blrat_out", None)
+    python_max_bytes = int(getattr(args, "python_max_bytes", 524288))
+    cml_heap_mib = int(getattr(args, "cml_heap_mib", 4096))
+    timeout_sec = float(getattr(args, "timeout_sec", 300.0))
 
     if bool(args.self_test):
-        if any(
-            x is not None
-            for x in (args.expected_add_steps, args.cnf_sha256, args.proof_sha256, args.sarif_out)
-        ) or bool(args.require_pure_rup):
-            print(
-                json.dumps(
-                    {
-                        "verdict": "REJECTED",
-                        "verified": False,
-                        "error": "--self-test cannot be combined with policy pins or --sarif-out",
-                        "qed_accept_allowed": False,
-                        "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
-                    },
-                    indent=2,
-                    ensure_ascii=True,
+        if (
+            any(
+                x is not None
+                for x in (
+                    args.expected_add_steps,
+                    args.cnf_sha256,
+                    args.proof_sha256,
+                    cake_sha256,
+                    convert_out,
+                    args.sarif_out,
                 )
             )
-            return 2
+            or bool(args.require_pure_rup)
+            or forbid_ext
+            or strict_del
+            or backend != "auto"
+            or proof_format != "auto"
+        ):
+            return _emit_cli_arg_error("--self-test cannot be combined with policy pins, backend flags, or --sarif-out")
         st = run_lrat_self_test()
         if args.format == "text":
             print(f"verdict: {st['verdict']}\nall_pass: {st['all_pass']}")
@@ -1189,38 +1337,72 @@ def dispatch_check_lrat_args(args: argparse.Namespace) -> int:
             print(json.dumps(st, indent=2, ensure_ascii=True))
         return 0 if st["all_pass"] else 2
 
-    if args.cnf is None or args.proof is None:
-        print(
-            json.dumps(
-                {
-                    "verdict": "REJECTED",
-                    "verified": False,
-                    "error": "Specify either --self-test or both --cnf <path> and --proof <path>",
-                    "qed_accept_allowed": False,
-                    "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
-                },
-                indent=2,
-                ensure_ascii=True,
-            )
-        )
-        return 2
+    if cnf_path is None or proof_path is None:
+        return _emit_cli_arg_error("Specify either --self-test or both CNF and proof paths (--cnf/--proof or positional)")
 
-    result = verify_lrat_files(
-        args.cnf,
-        args.proof,
+    if convert_out is not None:
+        if backend != "auto" or cake_sha256 is not None or args.sarif_out is not None or args.format == "sarif":
+            return _emit_cli_arg_error("--convert-blrat-out cannot be combined with --backend, --cake-sha256, or SARIF")
+        conv_res = convert_ascii_to_blrat_file(
+            cnf_path,
+            proof_path,
+            convert_out,
+            require_pure_rup=bool(args.require_pure_rup),
+            forbid_extension_vars=forbid_ext,
+            strict_deletions=strict_del,
+            max_disk_bytes=args.max_bytes,
+        )
+        if conv_res.get("ok"):
+            if args.cnf_sha256 is not None and conv_res.get("cnf_sha256") != args.cnf_sha256:
+                try:
+                    Path(convert_out).unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return _emit_cli_arg_error("CNF_SHA256_PIN_MISMATCH")
+            if args.proof_sha256 is not None and conv_res.get("proof_sha256") != args.proof_sha256:
+                try:
+                    Path(convert_out).unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return _emit_cli_arg_error("PROOF_SHA256_PIN_MISMATCH")
+            if args.expected_add_steps is not None and conv_res.get("add_steps") != args.expected_add_steps:
+                try:
+                    Path(convert_out).unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return _emit_cli_arg_error(
+                    f"LRAT_ADD_STEPS_MISMATCH:expected={args.expected_add_steps},got={conv_res.get('add_steps')}"
+                )
+        if args.format == "text":
+            print(f"verdict: {conv_res.get('verdict')}\nreason: {conv_res.get('reason')}")
+        else:
+            print(json.dumps(conv_res, indent=2, ensure_ascii=True))
+        return int(conv_res.get("exit_code", 0 if conv_res.get("ok") else 2))
+
+    result = verify_lrat_stream_files(
+        cnf_path,
+        proof_path,
+        backend=backend,
+        proof_format=proof_format,
         require_pure_rup=bool(args.require_pure_rup),
+        forbid_extension_vars=forbid_ext,
+        strict_deletions=strict_del,
         expected_add_steps=args.expected_add_steps,
         cnf_sha256_pin=args.cnf_sha256,
         proof_sha256_pin=args.proof_sha256,
-        max_bytes=int(args.max_bytes),
+        cake_sha256_pin=cake_sha256,
+        max_disk_bytes=args.max_bytes,
+        python_max_bytes=python_max_bytes,
+        cml_heap_mib=cml_heap_mib,
+        timeout_s=timeout_sec,
     )
 
     sarif_doc: Optional[Dict[str, Any]] = None
     if args.format == "sarif" or args.sarif_out is not None:
         sarif_doc = to_lrat_sarif_210(
             result,
-            cnf_uri=str(args.cnf),
-            proof_uri=str(args.proof),
+            cnf_uri=str(cnf_path),
+            proof_uri=str(proof_path),
         )
 
     if args.sarif_out is not None and sarif_doc is not None:
@@ -1252,8 +1434,8 @@ def build_lrat_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python3 -m proofgate.lrat_checker",
         description=(
-            "Zero-dependency stdlib LRAT (RUP/RAT/DEL) UNSAT certificate verifier "
-            "with fail-closed file & policy guards."
+            "Dual-track stdlib + CakeML streaming LRAT/BLRAT(.gz/.xz) UNSAT certificate verifier "
+            "with fail-closed file, format-confusion, and policy guards."
         ),
     )
     register_check_lrat_arguments(parser)
