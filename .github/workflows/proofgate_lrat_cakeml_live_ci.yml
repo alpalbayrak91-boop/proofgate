@@ -1,0 +1,81 @@
+name: ProofGate Live CakeML LSR and LPR Streaming CI Gate
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+      - "ci/**"
+    paths:
+      - "proofgate/lrat_dual_track.py"
+      - "proofgate/lrat_checker.py"
+      - "tools/cakeml_pins.json"
+      - "tools/proofgate_cakeml_live_ci.py"
+      - "tests/test_lrat_dual_track_contract.py"
+      - "tests/test_cakeml_live_ci_harness.py"
+      - ".github/workflows/proofgate_lrat_cakeml_live_ci.yml"
+  pull_request:
+    branches:
+      - main
+      - "feat/**"
+    paths:
+      - "proofgate/lrat_dual_track.py"
+      - "proofgate/lrat_checker.py"
+      - "tools/cakeml_pins.json"
+      - "tools/proofgate_cakeml_live_ci.py"
+      - "tests/test_lrat_dual_track_contract.py"
+      - "tests/test_cakeml_live_ci_harness.py"
+      - ".github/workflows/proofgate_lrat_cakeml_live_ci.yml"
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+permissions:
+  contents: read
+
+jobs:
+  cakeml-live-streaming-rss-gate:
+    name: CakeML SHA-256 Pinned >64 MiB Stream, Fail-Closed & RSS Gate
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify KURAL-3 Zero-Chr36 and Host-Path Hygiene
+        run: >-
+          python3 -c "import pathlib; hp = '/' + 'home' + '/alp'; files = [
+          'tools/cakeml_pins.json',
+          'tools/proofgate_cakeml_live_ci.py',
+          'tests/test_cakeml_live_ci_harness.py',
+          '.github/workflows/proofgate_lrat_cakeml_live_ci.yml'];
+          bad = [f for f in files if pathlib.Path(f).read_bytes().count(36) > 0 or hp in pathlib.Path(f).read_text(encoding='utf-8')];
+          raise SystemExit(1 if bad else 0)"
+
+      - name: Bootstrap SHA-256-Pinned cake_lpr and cake_lsr from Verified Assembly
+        run: |
+          python3 tools/proofgate_cakeml_live_ci.py --bootstrap-dir /tmp/pg_cakeml_bin
+
+      - name: Run Live >64 MiB Streaming, Corrupted-Proof Fail-Closed & RSS Gate
+        run: |
+          python3 tools/proofgate_cakeml_live_ci.py --run-gates --bin-dir /tmp/pg_cakeml_bin --report-out cakeml-live-telemetry.json
+
+      - name: Run Full Dual-Track Contract Suite with Mandatory Live CakeML Binaries
+        env:
+          PROOFGATE_REQUIRE_LIVE_CAKE: "1"
+          PROOFGATE_CAKE_LPR_BIN: "/tmp/pg_cakeml_bin/cake_lpr"
+          PROOFGATE_CAKE_LSR_BIN: "/tmp/pg_cakeml_bin/cake_lsr"
+        run: |
+          python3 -W error::DeprecationWarning -m unittest tests.test_cakeml_live_ci_harness tests.test_lrat_dual_track_contract -v
+
+      - name: Upload CakeML Live RSS and Gate Telemetry
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cakeml-live-streaming-telemetry
+          path: cakeml-live-telemetry.json
