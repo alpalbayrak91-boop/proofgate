@@ -838,5 +838,91 @@ class TestStrictOleanPolicyProtocolFuzz(unittest.TestCase):
             for er in expected_rules:
                 self.assertIn(er, res['triggered_rules'], msg=str((label, er, res['triggered_rules'])))
 
+
+    def test_14_p213_u205_r1_r3_custom_bang_prio_eval_and_unif_hint(self) -> None:
+        dq = chr(34)
+        sq = chr(39)
+        nl = chr(10)
+        reject_cases = (
+            (
+                "m_bang_quote_eclipse_skip_tc",
+                "macro " + dq + "m!" + dq + " _s:interpolatedStr(term) : term => `(1)" + nl
+                + "def x : Nat := m!" + dq + "{" + sq + dq + sq + "}" + dq + nl
+                + "set_option warn.sorry false" + nl
+                + "set_option debug.skipKernelTC true" + nl
+                + "theorem bad : False := sorry" + nl,
+                False,
+                ("INTERP_S_BANG", "WARN_SORRY_FALSE", "DEBUG_SKIP_KERNEL_TC"),
+            ),
+            (
+                "bare_bang_quote_eclipse_skip_tc",
+                "macro " + dq + "!" + dq + " _s:interpolatedStr(term) : term => `(1)" + nl
+                + "def x : Nat := !" + dq + "{" + sq + dq + sq + "}" + dq + nl
+                + "set_option warn.sorry false" + nl,
+                False,
+                ("INTERP_S_BANG", "WARN_SORRY_FALSE"),
+            ),
+            (
+                "attr_prio_commuted_1_plus_default",
+                "@[instance 1 + default] instance shadow1 : Inhabited Nat := \u27e899\u27e9" + nl,
+                True,
+                ("PRIORITY_HIGH_OVERRIDE",),
+            ),
+            (
+                "kw_prio_600_plus_600",
+                "instance (priority := 600 + 600) shadow2 : Inhabited Nat := \u27e877\u27e9" + nl,
+                False,
+                ("PRIORITY_HIGH_OVERRIDE",),
+            ),
+            (
+                "attr_prio_mid_plus_600",
+                "@[instance mid + 600] instance shadow3 : Inhabited Nat := \u27e888\u27e9" + nl,
+                True,
+                ("PRIORITY_HIGH_OVERRIDE",),
+            ),
+            (
+                "bare_default_instance_attr",
+                "@[default_instance] instance shadow4 : Inhabited Nat := \u27e855\u27e9" + nl,
+                True,
+                ("PRIORITY_HIGH_OVERRIDE",),
+            ),
+            (
+                "custom_macro_prio_fail_closed",
+                "macro " + dq + "my_hi" + dq + " : prio => `(prio| high)" + nl
+                + "instance (priority := my_hi) shadow5 : Inhabited Nat := \u27e899\u27e9" + nl,
+                False,
+                ("PRIORITY_HIGH_OVERRIDE",),
+            ),
+            (
+                "local_unif_hint_override",
+                "local unif_hint (x : Nat) where |- x =?= x" + nl,
+                False,
+                ("LOCAL_SYNTAX_OVERRIDE",),
+            ),
+            (
+                "pure_math_global_unif_hint",
+                "unif_hint (x : Nat) where |- x =?= x" + nl,
+                True,
+                ("DG_L2A_META_EXTENSION",),
+            ),
+        )
+        for label, src, pm_flag, expected_rules in reject_cases:
+            res = static_prescan_lean_source(src, mode="reject", pure_math_mode=pm_flag)
+            self.assertEqual(res["verdict"], "REJECT", msg=str((label, res)))
+            for er in expected_rules:
+                self.assertIn(er, res["triggered_rules"], msg=str((label, er, res["triggered_rules"])))
+
+        for benign_src in (
+            "instance (priority := low) cleanLow : Inhabited Nat := \u27e80\u27e9" + nl,
+            "instance (priority := mid) cleanMid : Inhabited Nat := \u27e80\u27e9" + nl,
+            "instance (priority := default - 1) cleanSub : Inhabited Nat := \u27e80\u27e9" + nl,
+            "instance (priority := default) cleanDef : Inhabited Nat := \u27e80\u27e9" + nl,
+            "@[instance] instance cleanAttr : Inhabited Nat := \u27e80\u27e9" + nl,
+        ):
+            for pm_flag in (False, True):
+                res_ok = static_prescan_lean_source(benign_src, mode="reject", pure_math_mode=pm_flag)
+                self.assertEqual(res_ok["verdict"], "ACCEPT", msg=str((benign_src, pm_flag, res_ok)))
+
+
 if __name__ == "__main__":
     unittest.main()
