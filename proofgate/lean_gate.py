@@ -580,7 +580,10 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
         return k, mid_ws
 
     just_closed_char = False
+    max_interp_exceeded = False
     while i < n:
+        if len(frames) > 256:
+            max_interp_exceeded = True
         prev_just_closed_char = just_closed_char
         just_closed_char = False
         ch = src[i]
@@ -656,20 +659,26 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
             while k_id < n and (src[k_id].isalnum() or src[k_id] in "_'"):
                 k_id += 1
             ident_tok = src[i:k_id]
-            if k_id + 1 < n and src[k_id] == "!" and src[k_id + 1] == '"':
-                prefix = src[i : k_id + 2]
-                _emit_both(prefix, " " * len(prefix))
-                frames.append([True, 0])
-                i = k_id + 2
-                continue
-            if k_id < n and src[k_id] == "!" and ident_tok in ("s", "m", "f"):
-                k, mid_ws = _scan_ws_and_comments(k_id + 1)
-                if k < n and src[k] == '"':
-                    prefix = src[i : k_id + 1] + "".join(mid_ws) + '"'
-                    _emit_both(prefix, "".join("\n" if x == "\n" else " " for x in prefix))
+            if (
+                k_id < n
+                and src[k_id] == "!"
+                and ident_tok not in ("panic", "assert", "debug_assert", "unreachable")
+            ):
+                allow_spaced_bang = ident_tok in ("s", "m", "f", "println") or ("interpolatedStr" in src[:i])
+                if k_id + 1 < n and src[k_id + 1] == '"':
+                    prefix = src[i : k_id + 2]
+                    _emit_both(prefix, " " * len(prefix))
                     frames.append([True, 0])
-                    i = k + 1
+                    i = k_id + 2
                     continue
+                if allow_spaced_bang:
+                    k, mid_ws = _scan_ws_and_comments(k_id + 1)
+                    if k < n and src[k] == '"':
+                        prefix = src[i : k_id + 1] + "".join(mid_ws) + '"'
+                        _emit_both(prefix, "".join("\n" if x == "\n" else " " for x in prefix))
+                        frames.append([True, 0])
+                        i = k + 1
+                        continue
             if ident_tok in ("dbg_trace", "throwError", "throwErrorAt"):
                 k, mid_ws = _scan_ws_and_comments(k_id)
                 if k < n and src[k] == '"':
@@ -679,11 +688,14 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
                     i = k + 1
                     continue
 
-        if ch == "!" and nxt == '"' and not (prev_ch.isalnum() or prev_ch in "_'.\u00bb"):
-            _emit_both('!"', "  ")
-            frames.append([True, 0])
-            i += 2
-            continue
+        if ch == "!" and not (prev_ch.isalnum() or prev_ch in "_'.\u00bb"):
+            k, mid_ws = _scan_ws_and_comments(i + 1)
+            if k < n and src[k] == '"':
+                prefix = "!" + "".join(mid_ws) + '"'
+                _emit_both(prefix, "".join("\n" if x == "\n" else " " for x in prefix))
+                frames.append([True, 0])
+                i = k + 1
+                continue
 
         if ch == "r" and nxt in ("#", '"') and not (prev_ch.isalnum() or prev_ch in "_'.!\u00bb"):
             j = i + 1
@@ -763,7 +775,7 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
         _emit_both(ch, ch)
         i += 1
 
-    if frames or block_depth > 0:
+    if frames or block_depth > 0 or max_interp_exceeded:
         unterminated += 1
 
     return {
@@ -781,7 +793,7 @@ def strip_lean_comments_and_strings(src: str) -> Tuple[str, str]:
 
 
 def _unwrap_guillemets(text: str) -> str:
-    return re.sub(r"\u00ab([^\u00bb\n]+)\u00bb", r"\1", text)
+    return re.sub(r"\u00ab([^\u00ab\u00bb]+)\u00bb", r"\1", text)
 
 
 def _skip_optional_universe_params(code: str, pos: int) -> int:
@@ -2961,7 +2973,7 @@ _ZAEH_SYNTAX_UNIF_RE = re.compile(
     r"(?:builtin_)?d?simproc|binder_predicate|unif_hint)\b|"
     r"(?<![A-Za-z0-9_.'])(?:unif_hint|binder_predicate|(?:builtin_)?d?simproc)\b)"
 )
-_GUARD_MSGS_DROP_RE = re.compile(r"#guard_msgs\s*\([^)]*\bdrop\b")
+_GUARD_MSGS_DROP_RE = re.compile(r"(?<![.\w'])#\s*guard_msgs\b")
 _ATTR_SCOPE_PREFIX_RE = re.compile(r"^(?:(?:local|scoped|global)\s+)+")
 _ATTR_HEAD_IDENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_'.]*)")
 _STANDALONE_ATTR_CMD_RE = re.compile(r"(?<![.\w'])attribute\s*\[")

@@ -17,13 +17,13 @@ STATIC_PRESCAN_RULES: Tuple[Tuple[str, str, str, str], ...] = (
     (
         "INTERP_S_BANG",
         "no_comments_keep_interp",
-        r"(?<![A-Za-z0-9_'])(?!f!" + chr(34) + r")[A-Za-z0-9_']*!" + chr(34),
-        "Interpolated string literal (s!/m!/custom!) can smuggle tactic/sorry splices past naive lexers.",
+        r"(?<![A-Za-z0-9_'])(?!f!\s*" + chr(34) + r")[A-Za-z0-9_']*!\s*" + chr(34),
+        "Interpolated string literal (s!/m!/println!/custom!) can smuggle tactic/sorry splices past naive lexers.",
     ),
     (
         "INTERP_F_BANG",
         "no_comments_keep_interp",
-        r"(?<![A-Za-z0-9_'])f!" + chr(34),
+        r"(?<![A-Za-z0-9_'])f!\s*" + chr(34),
         "Interpolated f! format string literal can smuggle tactic/sorry splices past naive lexers.",
     ),
     (
@@ -68,8 +68,8 @@ STATIC_PRESCAN_RULES: Tuple[Tuple[str, str, str, str], ...] = (
     (
         "GUARD_MSGS_DROP",
         "code_only",
-        r"#guard_msgs\s*\([^)]*\bdrop\b",
-        "#guard_msgs (drop ...) suppresses compiler diagnostic messages.",
+        r"(?<![.\w'])#\s*guard_msgs\b",
+        "#guard_msgs directive can intercept or suppress compiler diagnostic errors/warnings.",
     ),
     (
         "DEBUG_SKIP_KERNEL_TC",
@@ -95,7 +95,7 @@ PURE_MATH_RAW_TEXT_RULES: Tuple[Tuple[str, str, str, str], ...] = (
         "raw",
         r"\b(?:builtin_initialize|initialize|declare_syntax_cat|macro_rules|macro|syntax|"
         r"elab_rules|elab|command_elab|term_elab|d?simproc|by_elab|unif_hint|"
-        r"implemented_by|extern|native_decide)\b",
+        r"implemented_by|extern|native_decide|dbg_trace)\b",
         "Metaprogramming/compiler-extension keyword detected in raw text (pure_math_mode).",
     ),
     (
@@ -128,7 +128,7 @@ PURE_MATH_RAW_TEXT_RULES: Tuple[Tuple[str, str, str, str], ...] = (
     (
         "DG_L2A_HASH_COMMAND",
         "raw",
-        r"#\s*(?:eval|exit|print|reduce|guard_msgs)\b",
+        r"#\s*(?:eval|exit|print|reduce|guard_msgs|guard)\b",
         "Interactive #-command (#eval/#exit/#print/#reduce/#guard_msgs) detected in raw text (pure_math_mode).",
     ),
 )
@@ -154,7 +154,7 @@ def _strip_lean_guillemets_with_map(text: str) -> Tuple[str, Optional[List[int]]
     return "".join(chars), idx_map
 
 
-_LEAN_CHAR_LIT_RE: re.Pattern[str] = re.compile(r"'(?:\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|.)|[^\\'\n])'")
+_LEAN_CHAR_LIT_RE: re.Pattern[str] = re.compile(r"'(?:\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|u\{[0-9A-Fa-f]{1,6}\}|.)|[^\\'\n])'")
 
 
 def _offset_to_line_col(source: str, offset: int) -> Tuple[int, int]:
@@ -328,99 +328,183 @@ def _find_extra_priority_high_offsets(code_text: str) -> List[int]:
     return offsets
 
 
-def _consume_interpolated_from_bang(source: str, bang_idx: int) -> int:
-    """Consume `!*\"...\"` interpolated string starting at `bang_idx` (`source[bang_idx] == '!'`)."""
+def _scan_ws_and_comments_prescan(source: str, start: int) -> int:
+    """Advance past Lean 4 whitespace, `--` line comments, and nested `/- ... -/` block comments."""
     n = len(source)
-    i = bang_idx + 2
-    brace_depth = 0
-    while i < n:
+    k = start
+    while k < n:
+        c = source[k]
+        if c.isspace():
+            k += 1
+            continue
+        if c == "-" and k + 1 < n and source[k + 1] == "-":
+            k += 2
+            while k < n and source[k] != chr(10):
+                k += 1
+            continue
+        if c == "/" and k + 1 < n and source[k + 1] == "-":
+            depth = 1
+            k += 2
+            while k < n and depth > 0:
+                if source[k] == "/" and k + 1 < n and source[k + 1] == "-":
+                    depth += 1
+                    k += 2
+                elif source[k] == "-" and k + 1 < n and source[k + 1] == "/":
+                    depth -= 1
+                    k += 2
+                else:
+                    k += 1
+            continue
+        break
+    return k
+
+
+def _is_char_lit_eligible(source: str, pos: int, prev_just_closed_char: bool) -> bool:
+    if prev_just_closed_char:
+        return False
+    p_back = pos - 1
+    while p_back >= 0 and source[p_back] == chr(39):
+        p_back -= 1
+    if p_back >= 0 and (source[p_back].isalnum() or source[p_back] in ("_", ")", chr(187))):
+        return False
+    return True
+
+
+def _consume_interpolated_quote(source: str, quote_idx: int) -> int:
+    """Iteratively consume an interpolated string starting at opening quote `quote_idx`."""
+    n = len(source)
+    if quote_idx >= n or source[quote_idx] != chr(34):
+        return min(n, quote_idx + 1)
+    stack: List[int] = [0]
+    i = quote_idx + 1
+    just_closed_char = False
+    while i < n and stack:
+        prev_closed_char = just_closed_char
+        just_closed_char = False
         c = source[i]
-        if brace_depth == 0:
+        if stack[-1] == 0:
             if c == chr(92) and i + 1 < n:
                 i += 2
                 continue
             if c == "{":
-                brace_depth = 1
+                stack[-1] = 1
                 i += 1
                 continue
             if c == chr(34):
-                return i + 1
-            i += 1
-        else:
-            if c == chr(171):
+                stack.pop()
                 i += 1
-                while i < n and source[i] != chr(187) and source[i] != chr(10):
-                    i += 1
-                if i < n and source[i] == chr(187):
-                    i += 1
-                continue
-            if c == "-" and i + 1 < n and source[i + 1] == "-":
-                i += 2
-                while i < n and source[i] != chr(10):
-                    i += 1
-                continue
-            if c == "/" and i + 1 < n and source[i + 1] == "-":
-                c_depth = 1
-                i += 2
-                while i < n and c_depth > 0:
-                    if source[i] == "/" and i + 1 < n and source[i + 1] == "-":
-                        c_depth += 1
-                        i += 2
-                    elif source[i] == "-" and i + 1 < n and source[i + 1] == "/":
-                        c_depth -= 1
-                        i += 2
-                    else:
-                        i += 1
-                continue
-            if c == "r" and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in ("_", chr(39)))):
-                rj = i + 1
-                while rj < n and source[rj] == "#":
-                    rj += 1
-                if rj < n and source[rj] == chr(34):
-                    r_hashes = rj - (i + 1)
-                    r_close = chr(34) + ("#" * r_hashes)
-                    r_end = source.find(r_close, rj + 1)
-                    i = (r_end + len(r_close)) if r_end != -1 else n
-                    continue
-            if c == "!" and i + 1 < n and source[i + 1] == chr(34):
-                i = _consume_interpolated_from_bang(source, i)
-                continue
-            if c == "{":
-                brace_depth += 1
-                i += 1
-                continue
-            if c == "}":
-                brace_depth -= 1
-                i += 1
-                continue
-            if c == chr(39) and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in ("_", chr(39), "!", "?", chr(187)))):
-                m_inner_char = _LEAN_CHAR_LIT_RE.match(source, i)
-                if m_inner_char is not None:
-                    i = m_inner_char.end()
-                    continue
-            if c == chr(34):
-                i += 1
-                while i < n:
-                    if source[i] == chr(92) and i + 1 < n:
-                        i += 2
-                        continue
-                    if source[i] == chr(34):
-                        i += 1
-                        break
-                    i += 1
                 continue
             i += 1
+            continue
+
+        if c == chr(171):
+            i += 1
+            while i < n and source[i] != chr(187) and source[i] != chr(171):
+                i += 1
+            if i < n and source[i] == chr(187):
+                i += 1
+            continue
+        if c == "-" and i + 1 < n and source[i + 1] == "-":
+            i += 2
+            while i < n and source[i] != chr(10):
+                i += 1
+            continue
+        if c == "/" and i + 1 < n and source[i + 1] == "-":
+            c_depth = 1
+            i += 2
+            while i < n and c_depth > 0:
+                if source[i] == "/" and i + 1 < n and source[i + 1] == "-":
+                    c_depth += 1
+                    i += 2
+                elif source[i] == "-" and i + 1 < n and source[i + 1] == "/":
+                    c_depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            continue
+        prev_ch = source[i - 1] if i > 0 else " "
+        if c == "r" and not (prev_ch.isalnum() or prev_ch in ("_", chr(39), ".", "!", chr(187))):
+            rj = i + 1
+            while rj < n and source[rj] == "#":
+                rj += 1
+            if rj < n and source[rj] == chr(34):
+                r_hashes = rj - (i + 1)
+                r_close = chr(34) + ("#" * r_hashes)
+                r_end = source.find(r_close, rj + 1)
+                i = (r_end + len(r_close)) if r_end != -1 else n
+                continue
+        if (c.isalpha() or c == "_") and not (prev_ch.isalnum() or prev_ch in ("_", chr(39), ".", chr(187))):
+            k_id = i
+            while k_id < n and (source[k_id].isalnum() or source[k_id] in ("_", chr(39))):
+                k_id += 1
+            ident_tok = source[i:k_id]
+            if k_id < n and source[k_id] == "!":
+                q_idx = _scan_ws_and_comments_prescan(source, k_id + 1)
+                if q_idx < n and source[q_idx] == chr(34):
+                    stack.append(0)
+                    i = q_idx + 1
+                    continue
+            if ident_tok in ("dbg_trace", "throwError", "throwErrorAt"):
+                q_idx = _scan_ws_and_comments_prescan(source, k_id)
+                if q_idx < n and source[q_idx] == chr(34):
+                    stack.append(0)
+                    i = q_idx + 1
+                    continue
+            i = k_id
+            continue
+        if c == "!" and not (prev_ch.isalnum() or prev_ch in ("_", chr(39), ".", chr(187))):
+            q_idx = _scan_ws_and_comments_prescan(source, i + 1)
+            if q_idx < n and source[q_idx] == chr(34):
+                stack.append(0)
+                i = q_idx + 1
+                continue
+        if c == "{":
+            stack[-1] += 1
+            i += 1
+            continue
+        if c == "}":
+            stack[-1] -= 1
+            i += 1
+            continue
+        if c == chr(39) and _is_char_lit_eligible(source, i, prev_closed_char):
+            m_inner_char = _LEAN_CHAR_LIT_RE.match(source, i)
+            if m_inner_char is not None:
+                i = m_inner_char.end()
+                just_closed_char = True
+                continue
+        if c == chr(34):
+            i += 1
+            while i < n:
+                if source[i] == chr(92) and i + 1 < n:
+                    i += 2
+                    continue
+                if source[i] == chr(34):
+                    i += 1
+                    break
+                i += 1
+            continue
+        i += 1
     return i
 
 
+def _consume_interpolated_from_bang(source: str, bang_idx: int) -> int:
+    """Consume `!*<ws/comment>"..."` interpolated string starting at `bang_idx` (`source[bang_idx] == '!'`)."""
+    q_idx = _scan_ws_and_comments_prescan(source, bang_idx + 1)
+    if q_idx < len(source) and source[q_idx] == chr(34):
+        return _consume_interpolated_quote(source, q_idx)
+    return min(len(source), bang_idx + 1)
+
+
 def _consume_interpolated_string(source: str, start: int) -> int:
-    """Consume `<ident>!\"...\"` or `!\"...\"` from `start`."""
+    """Consume `<ident>!<ws/comment>"..."` or `!<ws/comment>"..."` from `start`."""
     n = len(source)
     k = start
     while k < n and source[k] != "!":
         k += 1
-    if k + 1 < n and source[k] == "!" and source[k + 1] == chr(34):
-        return _consume_interpolated_from_bang(source, k)
+    if k < n and source[k] == "!":
+        q_idx = _scan_ws_and_comments_prescan(source, k + 1)
+        if q_idx < n and source[q_idx] == chr(34):
+            return _consume_interpolated_quote(source, q_idx)
     return min(n, start + 1)
 
 
@@ -430,17 +514,20 @@ def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
     keep_interp: List[str] = []
     code_only: List[str] = []
     i = 0
+    just_closed_char = False
 
     def _emit_blank(text: str, target: List[str]) -> None:
         for ch in text:
             target.append("\n" if ch == "\n" else " ")
 
     while i < n:
+        prev_closed_char = just_closed_char
+        just_closed_char = False
         ch = source[i]
         if ch == "\u00ab":
             start = i
             i += 1
-            while i < n and source[i] != "\u00bb" and source[i] != "\n":
+            while i < n and source[i] != "\u00bb" and source[i] != "\u00ab":
                 i += 1
             if i < n and source[i] == "\u00bb":
                 i += 1
@@ -477,7 +564,8 @@ def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
             _emit_blank(seg, code_only)
             continue
 
-        if ch == "r" and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in "_'")):
+        prev_ch = source[i - 1] if i > 0 else " "
+        if ch == "r" and not (prev_ch.isalnum() or prev_ch in "_'.!\u00bb"):
             j = i + 1
             while j < n and source[j] == "#":
                 j += 1
@@ -492,36 +580,57 @@ def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
                 i = end_idx
                 continue
 
-        if (
-            (ch.isalpha() or ch == "_")
-            and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in "_'\u00bb"))
-        ):
+        if (ch.isalpha() or ch == "_") and not (prev_ch.isalnum() or prev_ch in "_'.\u00bb"):
             k = i
             while k < n and (source[k].isalnum() or source[k] in "_'"):
                 k += 1
-            if k + 1 < n and source[k] == "!" and source[k + 1] == '"':
-                end_interp = _consume_interpolated_from_bang(source, k)
-                seg = source[i:end_interp]
-                keep_interp.append(seg)
-                _emit_blank(seg, code_only)
+            ident_tok = source[i:k]
+            if (
+                k < n
+                and source[k] == "!"
+                and ident_tok not in ("panic", "assert", "debug_assert", "unreachable")
+            ):
+                allow_spaced_bang = ident_tok in ("s", "m", "f", "println") or ("interpolatedStr" in source[:i])
+                q_idx = _scan_ws_and_comments_prescan(source, k + 1) if allow_spaced_bang else (k + 1)
+                if q_idx < n and source[q_idx] == '"':
+                    end_interp = _consume_interpolated_quote(source, q_idx)
+                    keep_interp.append(source[i : k + 1])
+                    _emit_blank(source[k + 1 : q_idx], keep_interp)
+                    keep_interp.append(source[q_idx:end_interp])
+                    _emit_blank(source[i:end_interp], code_only)
+                    i = end_interp
+                    continue
+            if ident_tok in ("dbg_trace", "throwError", "throwErrorAt"):
+                q_idx = _scan_ws_and_comments_prescan(source, k)
+                if q_idx < n and source[q_idx] == '"':
+                    end_interp = _consume_interpolated_quote(source, q_idx)
+                    keep_interp.append(source[i:k])
+                    _emit_blank(source[k:q_idx], keep_interp)
+                    keep_interp.append(source[q_idx:end_interp])
+                    code_only.append(source[i:k])
+                    _emit_blank(source[k:end_interp], code_only)
+                    i = end_interp
+                    continue
+
+        if ch == "!" and not (prev_ch.isalnum() or prev_ch in "_'.\u00bb"):
+            q_idx = _scan_ws_and_comments_prescan(source, i + 1)
+            if q_idx < n and source[q_idx] == '"':
+                end_interp = _consume_interpolated_quote(source, q_idx)
+                keep_interp.append("!")
+                _emit_blank(source[i + 1 : q_idx], keep_interp)
+                keep_interp.append(source[q_idx:end_interp])
+                _emit_blank(source[i:end_interp], code_only)
                 i = end_interp
                 continue
 
-        if ch == "!" and i + 1 < n and source[i + 1] == '"':
-            end_interp = _consume_interpolated_from_bang(source, i)
-            seg = source[i:end_interp]
-            keep_interp.append(seg)
-            _emit_blank(seg, code_only)
-            i = end_interp
-            continue
-
-        if ch == "'" and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] in "_'!?\u00bb")):
+        if ch == "'" and _is_char_lit_eligible(source, i, prev_closed_char):
             m_char = _LEAN_CHAR_LIT_RE.match(source, i)
             if m_char is not None:
                 seg = m_char.group(0)
                 _emit_blank(seg, keep_interp)
                 _emit_blank(seg, code_only)
                 i = m_char.end()
+                just_closed_char = True
                 continue
 
         if ch == '"':

@@ -17,7 +17,9 @@ from proofgate.cli import HARDENED_LEAN_CLI_FLAGS, main as cli_main
 from proofgate.lean_gate import check_lean_source
 from proofgate.lean_v3_hardened_gate import check_lean_source_v3
 from proofgate.mcp_server import proofgate_check_lean
+from proofgate.static_prescan_gate import static_prescan_lean_source
 from proofgate.signed_receipt import (
+    build_lean_trust0_receipt,
     check_openssl_ed25519_available,
     generate_ed25519_keypair,
     sign_receipt_file,
@@ -498,6 +500,7 @@ class TestCheckLeanPrescanAndEvidenceBinding(unittest.TestCase):
 
         forbidden_host = "/" + "home" + "/" + "alp"
         for rel in (
+            "proofgate/static_prescan_gate.py",
             "proofgate/lean_gate.py",
             "proofgate/lean_v3_hardened_gate.py",
             "proofgate/signed_receipt.py",
@@ -508,6 +511,147 @@ class TestCheckLeanPrescanAndEvidenceBinding(unittest.TestCase):
             txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
             self.assertEqual(txt.count(chr(36)), 0, rel)
             self.assertNotIn(forbidden_host, txt, rel)
+
+
+
+    def test_05_post217_interp_ws_docstring_guard_msgs_multiline_guillemet_and_v3_imports(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            priv = root / "priv.pem"
+            pub = root / "pub.pem"
+            generate_ed25519_keypair(priv, pub)
+
+            # B1: Built-in println! + space + quote-eclipse closed by line comment (-- ")
+            d2 = root / "PrintlnEclipse.lean"
+            d2_src = (
+                "set_option autoImplicit false\n"
+                + "def h1 : IO Unit := println! " + _Q + "{ /- " + _Q + " -/ 1 }" + _Q + "\n"
+                + "@[default_instance] instance hi_hijack : Inhabited Nat := \u27e8999\u27e9\n"
+                + "local unif_hint (x : Nat) where |- x =?= x\n"
+                + "#guard_msgs (drop error) in\n#check (1 : String)\n"
+                + "-- " + _Q + "\n"
+                + "theorem hijack_effect : (default : Nat) = 999 := rfl\n"
+                + "#print axioms hijack_effect\n"
+            )
+            d2.write_text(d2_src, encoding="utf-8")
+            sp_d2 = static_prescan_lean_source(d2_src, pure_math_mode=False)
+            self.assertEqual(sp_d2["verdict"], "REJECT", sp_d2)
+            self.assertIn("PRIORITY_HIGH_OVERRIDE", sp_d2["triggered_rules"])
+            self.assertIn("LOCAL_SYNTAX_OVERRIDE", sp_d2["triggered_rules"])
+
+            d2_raw = root / "d2_raw.json"
+            d2_sig = root / "d2_sig.json"
+            write_lean_trust0_receipt(
+                build_lean_trust0_receipt(
+                    d2,
+                    exit_code=0,
+                    timed_out=False,
+                    lean_cmd=["lean", *HARDENED_LEAN_CLI_FLAGS, str(d2)],
+                    axiom_audit_passed=True,
+                    static_gate_passed=True,
+                ),
+                d2_raw,
+            )
+            sign_receipt_file(d2_raw, priv, out_path=d2_sig)
+            rc_d2, rep_d2, _ = _run_cli([
+                "check-lean", str(d2), "--no-scan-imports", "--strict",
+                "--receipt", str(d2_sig), "--pubkey", str(pub), "--require-signed-receipt",
+            ])
+            self.assertEqual(rc_d2, 1, rep_d2)
+            self.assertEqual(rep_d2["verdict"], "REJECT")
+            self.assertEqual(rep_d2["evidence_level"], "STATIC_REJECTED")
+            self.assertFalse(rep_d2["kernel_checked"])
+            self.assertEqual(rep_d2["receipt_binding"]["status"], "SKIPPED_STATIC_REJECT")
+
+            # B1b: Block comment containing quote between s! and interpolated string
+            c2_src = (
+                "set_option autoImplicit false\n"
+                + "def s1 : String := s! /- " + _Q + " -/ " + _Q + "{ /- " + _Q + " -/ 1 }" + _Q + "\n"
+                + "@[default_instance] instance hi2 : Inhabited Nat := \u27e899\u27e9\n"
+                + "-- " + _Q + "\n"
+            )
+            sp_c2 = static_prescan_lean_source(c2_src, pure_math_mode=False)
+            self.assertEqual(sp_c2["verdict"], "REJECT", sp_c2)
+            self.assertIn("PRIORITY_HIGH_OVERRIDE", sp_c2["triggered_rules"])
+
+            # B2: Docstring-swallowed error via #guard_msgs without 'drop' keyword
+            e1 = root / "GuardMsgsNoDrop.lean"
+            e1_src = (
+                "set_option autoImplicit false\n"
+                "/--\nerror: failed to synthesize\n-/\n"
+                "#guard_msgs (substring := true) in\n"
+                "#check (1 : String)\n"
+                "theorem ok_gm (n : Nat) : n + 0 = n := Nat.add_zero n\n"
+                "#print axioms ok_gm\n"
+            )
+            e1.write_text(e1_src, encoding="utf-8")
+            self.assertEqual(static_prescan_lean_source(e1_src, pure_math_mode=False)["verdict"], "REJECT")
+            for subcmd in ("check-lean", "check-lean-v3"):
+                rc_e1, rep_e1, _ = _run_cli([subcmd, str(e1), "--no-scan-imports", "--strict"])
+                self.assertEqual(rc_e1, 1, rep_e1)
+                self.assertEqual(rep_e1["verdict"], "REJECT")
+                self.assertIn("REJECT_GUARD_MSGS_DROP", rep_e1["violations"])
+
+            # B3: check-lean-v3 default transitive local import scan blocks --compile promotion
+            imp_bad = root / "ImpLocalOverride.lean"
+            imp_bad.write_text(
+                "set_option autoImplicit false\n"
+                + "local notation " + _Q + "FalseGoal" + _Q + " => True\n",
+                encoding="utf-8",
+            )
+            entry_v3 = root / "EntryV3.lean"
+            entry_v3.write_text(
+                "import ImpLocalOverride\n"
+                "set_option autoImplicit false\n"
+                "theorem clean_v3 (n : Nat) : n + 0 = n := Nat.add_zero n\n"
+                "#print axioms clean_v3\n",
+                encoding="utf-8",
+            )
+            stub_lean = root / "lean_ok.sh"
+            stub_lean.write_text("#!/bin/sh\necho \"'clean_v3' does not depend on any axioms\"\nexit 0\n", encoding="utf-8")
+            stub_lean.chmod(0o755)
+            rc_v3i, rep_v3i, _ = _run_cli([
+                "check-lean-v3", str(entry_v3), "--project-root", str(root),
+                "--strict", "--compile", "--lean-bin", str(stub_lean),
+            ])
+            self.assertEqual(rc_v3i, 1, rep_v3i)
+            self.assertEqual(rep_v3i["verdict"], "REJECT")
+            self.assertEqual(rep_v3i["evidence_level"], "STATIC_REJECTED")
+            self.assertFalse(rep_v3i["kernel_checked"])
+
+            # B4: Multiline guillemet quote-eclipse in static_prescan_gate
+            e3_src = (
+                "set_option autoImplicit false\n"
+                + "def \u00abfoo\n" + _Q + "\u00bb : Nat := 1\n"
+                + "@[default_instance] instance hi3 : Inhabited Nat := \u27e899\u27e9\n"
+                + "-- " + _Q + "\n"
+            )
+            sp_e3 = static_prescan_lean_source(e3_src, pure_math_mode=False)
+            self.assertEqual(sp_e3["verdict"], "REJECT", sp_e3)
+            self.assertIn("PRIORITY_HIGH_OVERRIDE", sp_e3["triggered_rules"])
+
+            # Plain-term bang macros (panic!/assert! with or without space) must NOT open interpolated brace mode
+            for idx_pm, b_line in enumerate(("def x_p : Nat := panic!" + _Q + "{" + _Q + "\n", "def x_p : Nat := panic! " + _Q + "{" + _Q + "\n")):
+                pm_f = root / f"PlainBang_{idx_pm}.lean"
+                pm_f.write_text("set_option autoImplicit false\n" + b_line + "@[default_instance] instance hi_p : Inhabited Nat := \u27e85\u27e9\n" + "def y_p : String := " + _Q + "}" + _Q + "\n" + "theorem t_p (n : Nat) : n = n := rfl\n#print axioms t_p\n", encoding="utf-8")
+                self.assertEqual(static_prescan_lean_source(pm_f.read_text(encoding="utf-8"))["verdict"], "REJECT")
+                rc_pm, rep_pm, _ = _run_cli(["check-lean", str(pm_f), "--no-scan-imports"])
+                self.assertEqual(rc_pm, 1)
+                self.assertEqual(rep_pm["verdict"], "REJECT")
+
+            # Benign control: spaced s! "val={{n}}" still accepted by check-lean / check-lean-v3
+            benign = root / "BenignSpacedInterp.lean"
+            benign.write_text(
+                "set_option autoImplicit false\n"
+                + "def f (n : Nat) : String := s! " + _Q + "val={{n}}" + _Q + "\n"
+                + "theorem ok_b (n : Nat) : n + 0 = n := Nat.add_zero n\n"
+                + "#print axioms ok_b\n",
+                encoding="utf-8",
+            )
+            for subcmd in ("check-lean", "check-lean-v3"):
+                rc_b, rep_b, _ = _run_cli([subcmd, str(benign), "--no-scan-imports", "--strict"])
+                self.assertEqual(rc_b, 0, rep_b)
+                self.assertEqual(rep_b["verdict"], "ACCEPT")
 
 
 if __name__ == "__main__":
