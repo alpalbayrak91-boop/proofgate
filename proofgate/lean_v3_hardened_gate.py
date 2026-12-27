@@ -173,16 +173,22 @@ def _strip_guillemets_for_options(text: str) -> str:
 
 
 def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict[str, str], Dict[str, List[Tuple[str, str]]]]:
-    """D7+D8 closure: detect zero-constructor inductives and structure field types."""
+    """D7+D8 closure: detect zero-constructor inductives and structure field types (including multiline guillemets)."""
     empty_inductives: Dict[str, str] = {}
     struct_fields: Dict[str, List[Tuple[str, str]]] = {}
-    lines = code_only.splitlines()
+    raw_lines = code_only.splitlines(keepends=True)
+    lines = [rl.rstrip("\r\n") for rl in raw_lines]
+    line_starts: List[int] = []
+    acc = 0
+    for rl in raw_lines:
+        line_starts.append(acc)
+        acc += len(rl)
     bs = chr(92)
-    ind_re = re.compile(
-        f"^{bs}s*(?:(?:private|protected|public|noncomputable){bs}s+)*inductive{bs}s+(?P<name>{_IDENT_QUAL})(?![{bs}w'.\u00ab])"
+    ind_pos_re = re.compile(
+        f"[ \t]*(?:(?:private|protected|public|noncomputable)[ \t]+)*inductive[ \t]+(?P<name>{_IDENT_QUAL})(?![{bs}w'.\u00ab])"
     )
-    str_re = re.compile(
-        f"^{bs}s*(?:(?:private|protected|public|noncomputable){bs}s+)*structure{bs}s+(?P<name>{_IDENT_QUAL})(?![{bs}w'.\u00ab])"
+    str_pos_re = re.compile(
+        f"[ \t]*(?:(?:private|protected|public|noncomputable)[ \t]+)*structure[ \t]+(?P<name>{_IDENT_QUAL})(?![{bs}w'.\u00ab])"
     )
     top_cmd_re = re.compile(
         f"^(?:theorem|lemma|def|abbrev|inductive|structure|class|instance|axiom|opaque|section|namespace|end|variable|include|open|set_option|#print|#check|#eval|example|private|protected|public|noncomputable|@{bs}[){bs}b"
@@ -192,12 +198,13 @@ def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict
     i = 0
     n = len(lines)
     while i < n:
-        ln = lines[i]
-        m_ind = ind_re.match(ln)
+        m_ind = ind_pos_re.match(code_only, line_starts[i])
         if m_ind:
-            iname = _unwrap_guillemets(m_ind.group("name")).strip()
+            iname = _normalize_prop(_unwrap_guillemets(m_ind.group("name")))
             has_ctor = False
             j = i + 1
+            while j < n and line_starts[j] < m_ind.end():
+                j += 1
             while j < n:
                 nxt = lines[j]
                 stripped = nxt.strip()
@@ -215,11 +222,13 @@ def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict
             i = j
             continue
 
-        m_str = str_re.match(ln)
+        m_str = str_pos_re.match(code_only, line_starts[i])
         if m_str:
-            sname = _unwrap_guillemets(m_str.group("name")).strip()
+            sname = _normalize_prop(_unwrap_guillemets(m_str.group("name")))
             fields: List[Tuple[str, str]] = []
             j = i + 1
+            while j < n and line_starts[j] < m_str.end():
+                j += 1
             while j < n:
                 nxt = lines[j]
                 stripped = nxt.strip()
@@ -248,7 +257,7 @@ def _extract_uninhabited_aliases(code_only: str) -> Dict[str, str]:
     raw_aliases: Dict[str, str] = {}
     param_aliases: Set[str] = set()
     for m in _ALIAS_DECL_RE.finditer(code_only):
-        name = _unwrap_guillemets(m.group("name")).strip()
+        name = _normalize_prop(_unwrap_guillemets(m.group("name")))
         rhs = _normalize_prop(_unwrap_guillemets(m.group("rhs")))
         binders = (m.group("binders") or "").strip()
         if name and rhs:
@@ -302,7 +311,7 @@ def _substitute_aliases_in_sig(sig: str, uninhabited_aliases: Mapping[str, str])
     """Replace known uninhabited alias identifiers (including D13 parameterized applications) with `False`."""
     if not uninhabited_aliases:
         return sig
-    out = sig
+    out = re.sub(r"\u00ab([^\u00ab\u00bb]+)\u00bb", lambda m: _normalize_prop(m.group(1)), sig)
     for alias_name in sorted(uninhabited_aliases.keys(), key=len, reverse=True):
         val = uninhabited_aliases.get(alias_name, "")
         if val.startswith("param_alias("):
@@ -334,13 +343,13 @@ def _scan_multiline_declarations_and_scopes(
     # Track section/namespace stack with scoped variables
     # Each frame: {"kind": "ns"|"sec", "name": str, "vars": List[Tuple[str, str, Set[str]]]}
     scope_stack: List[Dict[str, Any]] = [{"kind": "root", "name": "", "vars": []}]
-    ns_re = re.compile(rf"^\s*namespace\s+({_IDENT_QUAL})\s*\Z")
-    sec_re = re.compile(rf"^\s*(?:(?:public|meta|noncomputable)\s+)?(?:section|mutual)(?:\s+({_IDENT_QUAL}))?\s*\Z")
-    end_re = re.compile(rf"^\s*end(?:\s+({_IDENT_QUAL}))?\s*\Z")
+    ns_pos_re = re.compile(rf"[ \t]*namespace[ \t]+({_IDENT_QUAL})[ \t]*(?=\r?\n|\Z)")
+    sec_pos_re = re.compile(rf"[ \t]*(?:(?:public|meta|noncomputable)[ \t]+)?(?:section|mutual)(?:[ \t]+({_IDENT_QUAL}))?[ \t]*(?=\r?\n|\Z)")
+    end_pos_re = re.compile(rf"[ \t]*end(?:[ \t]+({_IDENT_QUAL}))?[ \t]*(?=\r?\n|\Z)")
     var_re = re.compile(r"^\s*variable(?:\s+(.*))?\Z")
     var_cont_re = re.compile(r"^\s+[\(\{\[]")
     inc_re = re.compile(r"^\s*include\s+(.+)\Z")
-    pa_re = re.compile(rf"^\s*#print\s+axioms\s+({_IDENT_QUAL})")
+    pa_pos_re = re.compile(rf"[ \t]*#print[ \t]+axioms[ \t]+({_IDENT_QUAL})(?![\w'.\u00ab])")
 
     # Collect line-level scope snapshots for offset lookup
     line_active_vars: List[List[Tuple[str, str]]] = []
@@ -365,42 +374,51 @@ def _scan_multiline_declarations_and_scopes(
         return out_i
 
     in_var_block = False
-    for raw_ln in lines:
+    skip_until_offset = 0
+    for idx, raw_ln in enumerate(lines):
         ln = raw_ln.rstrip("\r\n")
-        m_ns = ns_re.match(ln)
-        if m_ns:
-            for seg in _unwrap_guillemets(m_ns.group(1)).split("."):
-                scope_stack.append({"kind": "ns", "name": seg, "vars": []})
+        if line_starts[idx] >= skip_until_offset:
+            m_ns = ns_pos_re.match(code_only, line_starts[idx])
+            if m_ns:
+                in_var_block = False
+                for seg in _unwrap_guillemets(m_ns.group(1)).split("."):
+                    scope_stack.append({"kind": "ns", "name": seg, "vars": []})
+                    included_stack.append(set())
+                skip_until_offset = max(skip_until_offset, m_ns.end())
+            elif (m_sec := sec_pos_re.match(code_only, line_starts[idx])) is not None:
+                in_var_block = False
+                sname = _unwrap_guillemets(m_sec.group(1)) if m_sec.group(1) else ""
+                scope_stack.append({"kind": "sec", "name": sname, "vars": []})
                 included_stack.append(set())
-        elif (m_sec := sec_re.match(ln)) is not None:
-            sname = _unwrap_guillemets(m_sec.group(1)) if m_sec.group(1) else ""
-            scope_stack.append({"kind": "sec", "name": sname, "vars": []})
-            included_stack.append(set())
-        elif (m_end := end_re.match(ln)) is not None:
-            ename = _unwrap_guillemets(m_end.group(1)) if m_end.group(1) else ""
-            pops = len(ename.split(".")) if ename else 1
-            for _ in range(pops):
-                if len(scope_stack) > 1:
-                    scope_stack.pop()
-                    included_stack.pop()
-        elif (m_var := var_re.match(ln)) is not None:
-            in_var_block = True
-            rest_v = (m_var.group(1) or "").strip()
-            if rest_v:
-                binders, _ = _extract_binder_groups(rest_v + " :")
+                skip_until_offset = max(skip_until_offset, m_sec.end())
+            elif (m_end := end_pos_re.match(code_only, line_starts[idx])) is not None:
+                in_var_block = False
+                ename = _unwrap_guillemets(m_end.group(1)) if m_end.group(1) else ""
+                pops = len(ename.split(".")) if ename else 1
+                for _ in range(pops):
+                    if len(scope_stack) > 1:
+                        scope_stack.pop()
+                        included_stack.pop()
+                skip_until_offset = max(skip_until_offset, m_end.end())
+            elif (m_var := var_re.match(ln)) is not None:
+                in_var_block = True
+                rest_v = (m_var.group(1) or "").strip()
+                if rest_v:
+                    binders, _ = _extract_binder_groups(rest_v + " :")
+                    scope_stack[-1]["vars"].extend(binders)
+            elif in_var_block and var_cont_re.match(ln):
+                binders, _ = _extract_binder_groups(ln.strip() + " :")
                 scope_stack[-1]["vars"].extend(binders)
-        elif in_var_block and var_cont_re.match(ln):
-            binders, _ = _extract_binder_groups(ln.strip() + " :")
-            scope_stack[-1]["vars"].extend(binders)
-        elif (m_inc := inc_re.match(ln)) is not None:
-            in_var_block = False
-            for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", m_inc.group(1)):
-                included_stack[-1].add(tok)
-        elif (m_pa := pa_re.match(ln)) is not None:
-            in_var_block = False
-            print_calls.append((_cur_ns(), _unwrap_guillemets(m_pa.group(1))))
-        elif ln.strip():
-            in_var_block = False
+            elif (m_inc := inc_re.match(ln)) is not None:
+                in_var_block = False
+                for tok in re.findall(_IDENT_SEG, m_inc.group(1)):
+                    included_stack[-1].add(_normalize_prop(_unwrap_guillemets(tok)))
+            elif (m_pa := pa_pos_re.match(code_only, line_starts[idx])) is not None:
+                in_var_block = False
+                print_calls.append((_cur_ns(), _unwrap_guillemets(m_pa.group(1))))
+                skip_until_offset = max(skip_until_offset, m_pa.end())
+            elif ln.strip():
+                in_var_block = False
 
         line_active_vars.append(_cur_vars())
         line_included_names.append(_cur_included())

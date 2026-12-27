@@ -521,8 +521,27 @@ class LeanGateResult:
         return d
 
 
-def _lex_lean_source_branch(src: str, *, allow_custom_bang: bool) -> Dict[str, Any]:
-    """Single-branch offset-preserving Lean 4 lexer."""
+_MAX_POWERSET_CUSTOM_BANGS = 4
+
+
+def _extract_preceding_guillemet_key(text: str, bang_idx: int) -> str:
+    if bang_idx <= 0 or text[bang_idx - 1] != "\u00bb":
+        return "!"
+    g_idx = text.rfind("\u00ab", 0, bang_idx - 1)
+    if g_idx == -1:
+        return "!"
+    inner = text[g_idx + 1 : bang_idx - 1]
+    if "\u00bb" in inner:
+        return "!"
+    return "guil:" + " ".join(inner.split())
+
+
+def _lex_lean_source_branch(
+    src: str,
+    *,
+    allowed_custom_bangs: Optional[frozenset[str]] = None,
+) -> Dict[str, Any]:
+    """Single-branch offset-preserving Lean 4 lexer parameterized by active custom bang set."""
     n = len(src)
     i = 0
     block_depth = 0
@@ -581,7 +600,14 @@ def _lex_lean_source_branch(src: str, *, allow_custom_bang: bool) -> Dict[str, A
 
     just_closed_char = False
     max_interp_exceeded = False
-    used_custom_bang = False
+    discovered_custom_bangs: List[str] = []
+    discovered_custom_bang_set: Set[str] = set()
+
+    def _record_custom_bang(name: str) -> None:
+        if name not in discovered_custom_bang_set:
+            discovered_custom_bang_set.add(name)
+            discovered_custom_bangs.append(name)
+
     while i < n:
         if len(frames) > 256:
             max_interp_exceeded = True
@@ -666,15 +692,15 @@ def _lex_lean_source_branch(src: str, *, allow_custom_bang: bool) -> Dict[str, A
                 and ident_tok not in ("panic", "assert", "debug_assert", "unreachable")
             ):
                 is_builtin_b = ident_tok in ("s", "m", "f", "println")
-                if is_builtin_b or allow_custom_bang:
-                    k, mid_ws = _scan_ws_and_comments(k_id + 1)
-                    if k < n and src[k] == '"':
-                        if not is_builtin_b:
-                            used_custom_bang = True
+                k_sp, mid_ws = _scan_ws_and_comments(k_id + 1)
+                if k_sp < n and src[k_sp] == '"':
+                    if not is_builtin_b:
+                        _record_custom_bang(ident_tok)
+                    if is_builtin_b or allowed_custom_bangs is None or (ident_tok in allowed_custom_bangs):
                         prefix = src[i : k_id + 1] + "".join(mid_ws) + '"'
                         _emit_both(prefix, "".join("\n" if x == "\n" else " " for x in prefix))
                         frames.append([True, 0])
-                        i = k + 1
+                        i = k_sp + 1
                         continue
             if ident_tok in ("dbg_trace", "throwError", "throwErrorAt"):
                 k, mid_ws = _scan_ws_and_comments(k_id)
@@ -685,15 +711,17 @@ def _lex_lean_source_branch(src: str, *, allow_custom_bang: bool) -> Dict[str, A
                     i = k + 1
                     continue
 
-        if allow_custom_bang and ch == "!" and not (prev_ch.isalnum() or prev_ch in "_'."):
+        if ch == "!" and (prev_ch == "\u00bb" or not (prev_ch.isalnum() or prev_ch in "_'.")):
             k, mid_ws = _scan_ws_and_comments(i + 1)
             if k < n and src[k] == '"':
-                used_custom_bang = True
-                prefix = "!" + "".join(mid_ws) + '"'
-                _emit_both(prefix, "".join("\n" if x == "\n" else " " for x in prefix))
-                frames.append([True, 0])
-                i = k + 1
-                continue
+                b_key = _extract_preceding_guillemet_key(src, i) if prev_ch == "\u00bb" else "!"
+                _record_custom_bang(b_key)
+                if allowed_custom_bangs is None or (b_key in allowed_custom_bangs):
+                    prefix = "!" + "".join(mid_ws) + '"'
+                    _emit_both(prefix, "".join("\n" if x == "\n" else " " for x in prefix))
+                    frames.append([True, 0])
+                    i = k + 1
+                    continue
 
         if ch == "r" and nxt in ("#", '"') and not (prev_ch.isalnum() or prev_ch in "_'.!\u00bb"):
             j = i + 1
@@ -773,41 +801,90 @@ def _lex_lean_source_branch(src: str, *, allow_custom_bang: bool) -> Dict[str, A
         _emit_both(ch, ch)
         i += 1
 
-    if frames or block_depth > 0 or max_interp_exceeded:
-        unterminated += 1
+    hard_unterm = unterminated + (1 if (block_depth > 0 or max_interp_exceeded) else 0)
+    soft_unterm = 1 if frames else 0
 
     return {
         "with_strings": "".join(with_strings),
         "code_only": "".join(code_only),
-        "unterminated": unterminated,
+        "unterminated": hard_unterm + soft_unterm,
+        "hard_unterminated": hard_unterm,
+        "soft_unterminated": soft_unterm,
         "max_interp_exceeded": max_interp_exceeded,
-        "used_custom_bang": used_custom_bang,
+        "custom_bang_names": discovered_custom_bangs,
         "invisible_unicode": sorted(set(invisible_unicode)),
     }
 
 
+def _join_masked_streams(streams: Sequence[str]) -> str:
+    if not streams:
+        return ""
+    if len(streams) == 1:
+        return streams[0]
+    acc = list(streams[0])
+    for st in streams[1:]:
+        for idx, ch in enumerate(st):
+            if acc[idx] == " " and ch != " ":
+                acc[idx] = ch
+    return "".join(acc)
+
+
 def lex_lean_source(src: str) -> Dict[str, Any]:
-    """Dual-Branch Galois Join/Meet Lean 4 lexer (sound across plain bang defs and custom/imported macros)."""
-    macro_res = _lex_lean_source_branch(src, allow_custom_bang=True)
-    if not macro_res["used_custom_bang"]:
+    """Fixed-Point Power-Set Galois Join/Meet Lean 4 lexer (sound for arbitrary heterogeneous envs)."""
+    plain_res = _lex_lean_source_branch(src, allowed_custom_bangs=frozenset())
+    discovered: List[str] = list(plain_res["custom_bang_names"])
+    discovered_set: Set[str] = set(discovered)
+    if not discovered:
         return {
-            "with_strings": macro_res["with_strings"],
-            "code_only": macro_res["code_only"],
-            "unterminated": macro_res["unterminated"],
-            "invisible_unicode": macro_res["invisible_unicode"],
+            "with_strings": plain_res["with_strings"],
+            "code_only": plain_res["code_only"],
+            "unterminated": plain_res["unterminated"],
+            "invisible_unicode": plain_res["invisible_unicode"],
+            "custom_bang_names": [],
+            "ambiguous_custom_bang_overflow": False,
         }
-    plain_res = _lex_lean_source_branch(src, allow_custom_bang=False)
-    joined_ws = "".join(cm if cm != " " else cp for cm, cp in zip(macro_res["with_strings"], plain_res["with_strings"]))
-    joined_co = "".join(cm if cm != " " else cp for cm, cp in zip(macro_res["code_only"], plain_res["code_only"]))
+
+    branch_cache: Dict[frozenset[str], Dict[str, Any]] = {frozenset(): plain_res}
+    overflow = len(discovered) > _MAX_POWERSET_CUSTOM_BANGS
+    if overflow:
+        all_res = _lex_lean_source_branch(src, allowed_custom_bangs=None)
+        branch_cache[frozenset(discovered)] = all_res
+    else:
+        changed = True
+        while changed and not overflow:
+            changed = False
+            names_snapshot = tuple(discovered)
+            m = len(names_snapshot)
+            for mask in range(1 << m):
+                subset = frozenset(names_snapshot[b] for b in range(m) if (mask & (1 << b)))
+                if subset in branch_cache:
+                    continue
+                bres = _lex_lean_source_branch(src, allowed_custom_bangs=subset)
+                branch_cache[subset] = bres
+                for nm in bres["custom_bang_names"]:
+                    if nm not in discovered_set:
+                        discovered_set.add(nm)
+                        discovered.append(nm)
+                        changed = True
+                if len(discovered) > _MAX_POWERSET_CUSTOM_BANGS:
+                    overflow = True
+                    break
+
+    branches = list(branch_cache.values())
+    joined_ws = _join_masked_streams([b["with_strings"] for b in branches])
+    joined_co = _join_masked_streams([b["code_only"] for b in branches])
     joined_unterm = (
-        (1 if (macro_res["max_interp_exceeded"] or plain_res["max_interp_exceeded"]) else 0)
-        + (1 if (macro_res["unterminated"] > 0 and plain_res["unterminated"] > 0) else 0)
+        (1 if any(bool(b.get("max_interp_exceeded")) for b in branches) else 0)
+        + (1 if all(int(b["unterminated"]) > 0 for b in branches) else 0)
     )
+    inv_uni = sorted(set().union(*(b["invisible_unicode"] for b in branches)))
     return {
         "with_strings": joined_ws,
         "code_only": joined_co,
         "unterminated": joined_unterm,
-        "invisible_unicode": macro_res["invisible_unicode"],
+        "invisible_unicode": inv_uni,
+        "custom_bang_names": sorted(discovered_set),
+        "ambiguous_custom_bang_overflow": overflow,
     }
 
 
@@ -2752,9 +2829,9 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
 
     ns_stack: List[Tuple[str, str, List[Tuple[str, str]]]] = []
     top_vars: List[Tuple[str, str]] = []
-    ns_re = re.compile(rf"^\s*namespace\s+({_IDENT_QUAL_RE})\s*\Z")
-    sec_re = re.compile(rf"^\s*(?:(?:public|meta|noncomputable)\s+)?(?:section|mutual)(?:\s+({_IDENT_QUAL_RE}))?\s*\Z")
-    end_re = re.compile(rf"^\s*end(?:\s+({_IDENT_QUAL_RE}))?\s*\Z")
+    ns_pos_re = re.compile(rf"[ \t]*namespace[ \t]+({_IDENT_QUAL_RE})[ \t]*(?=\r?\n|\Z)")
+    sec_pos_re = re.compile(rf"[ \t]*(?:(?:public|meta|noncomputable)[ \t]+)?(?:section|mutual)(?:[ \t]+({_IDENT_QUAL_RE}))?[ \t]*(?=\r?\n|\Z)")
+    end_pos_re = re.compile(rf"[ \t]*end(?:[ \t]+({_IDENT_QUAL_RE}))?[ \t]*(?=\r?\n|\Z)")
     var_re = re.compile(r"^\s*variable\s+(.+)\Z")
     pa_re = re.compile(rf"^\s*#print\s+axioms\s+({_IDENT_QUAL_RE})(?![\w'.\u00ab])")
     pa_pos_re = re.compile(rf"[ \t]*#print[ \t]+axioms[ \t]+({_IDENT_QUAL_RE})(?![\w'.\u00ab])")
@@ -2804,23 +2881,26 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
             continue
 
         if col_cursor == 0:
-            m_ns = ns_re.match(ln)
+            m_ns = ns_pos_re.match(code_only, line_starts[idx])
             if m_ns:
                 for seg in _unwrap_guillemets(m_ns.group(1)).split("."):
                     ns_stack.append(("ns", seg, []))
+                skip_until_offset = max(skip_until_offset, m_ns.end())
                 continue
-            m_sec = sec_re.match(ln)
+            m_sec = sec_pos_re.match(code_only, line_starts[idx])
             if m_sec:
                 sname = _unwrap_guillemets(m_sec.group(1)) if m_sec.group(1) else ""
                 ns_stack.append(("sec", sname, []))
+                skip_until_offset = max(skip_until_offset, m_sec.end())
                 continue
-            m_end = end_re.match(ln)
+            m_end = end_pos_re.match(code_only, line_starts[idx])
             if m_end:
                 ename = _unwrap_guillemets(m_end.group(1)) if m_end.group(1) else ""
                 pops = len(ename.split(".")) if ename else 1
                 for _ in range(pops):
                     if ns_stack:
                         ns_stack.pop()
+                skip_until_offset = max(skip_until_offset, m_end.end())
                 continue
             m_var = var_re.match(ln)
             if m_var and not open_in_re.match(ln):
@@ -3170,6 +3250,11 @@ def check_lean_source(
             "REJECT_UNTERMINATED_LEXER",
             f"Unterminated comment/string ({lex['unterminated']}) or invisible Unicode {lex['invisible_unicode']}",
         )
+    if lex.get("ambiguous_custom_bang_overflow"):
+        _add_span(
+            "REJECT_AMBIGUOUS_CUSTOM_BANG_MACRO_SPACE",
+            f"Too many distinct custom bang-quote prefixes ({len(lex.get('custom_bang_names') or ())}) for bounded power-set Galois lexing",
+        )
 
     m_interp = re.search(r"""(?:[A-Za-z_][A-Za-z0-9_']*!|!|dbg_trace|throwError|throwErrorAt)\s*"[^"]*\{[^"\n]*\bsorry\b""", with_strings)
     if m_interp:
@@ -3321,7 +3406,8 @@ def check_lean_source(
             _sp_file = _pl.Path(__file__).resolve().with_name("static_prescan_gate.py")
             if _sp_file.is_file():
                 _sp_spec = _ilu.spec_from_file_location("_pg_standalone_static_prescan", _sp_file)
-                assert _sp_spec is not None and _sp_spec.loader is not None
+                if _sp_spec is None or _sp_spec.loader is None:
+                    raise ImportError('Failed to load static_prescan_gate spec')
                 _sp_mod = _ilu.module_from_spec(_sp_spec)
                 _sp_spec.loader.exec_module(_sp_mod)
                 _PRESCAN_COMPILED = _sp_mod._COMPILED_PRESCAN_RULES
