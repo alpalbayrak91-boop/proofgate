@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 /-
   U202 Pure-Init Lean 4 Formal Soundness, Separation & Power-Set Galois Certificate (V2)
   6-Mode Quote-Eclipse Automaton with Escaped-Quote (`\"`) & Arbitrary Heterogeneous Macro Envs
