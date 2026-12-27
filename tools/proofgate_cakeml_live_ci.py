@@ -294,7 +294,7 @@ def _gate2_worker_entry(payload_json: str) -> Dict[str, Any]:
         expected_add_steps=int(cfg["expected_adds"]),
         cake_lsr_bin=str(cfg["lsr_bin"]),
         cake_sha256_pin=str(cfg["lsr_sha"]),
-        cml_heap_mib=512,
+        cml_heap_mib=800,
         timeout_s=180.0,
     )
     st_after = _read_proc_status_kib()
