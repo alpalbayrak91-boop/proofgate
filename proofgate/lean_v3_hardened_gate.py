@@ -103,7 +103,7 @@ except ImportError:
         lex_lean_source,
     )
 
-_IDENT_SEG = r"(?:\u00ab[^\u00bb\n]+\u00bb|[A-Za-z_][A-Za-z0-9_']*)"
+_IDENT_SEG = r"(?:\u00ab[^\u00ab\u00bb]+\u00bb|[A-Za-z_][A-Za-z0-9_']*)"
 _IDENT_QUAL = rf"{_IDENT_SEG}(?:\.{_IDENT_SEG})*"
 
 _MODIFIER_WORDS = (
@@ -118,7 +118,7 @@ _MODIFIER_WORDS = (
 )
 
 _MULTILINE_DECL_RE = re.compile(
-    rf"(?<![.\w'])(?P<kind>theorem|lemma)\s+(?P<name>{_IDENT_QUAL})\b",
+    rf"(?<![.\w'\u00bb])(?P<kind>theorem|lemma)\s+(?P<name>{_IDENT_QUAL})(?![\w'.\u00ab])",
     re.MULTILINE,
 )
 
@@ -179,10 +179,10 @@ def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict
     lines = code_only.splitlines()
     bs = chr(92)
     ind_re = re.compile(
-        f"^{bs}s*(?:(?:private|protected|public|noncomputable){bs}s+)*inductive{bs}s+(?P<name>{_IDENT_QUAL}){bs}b"
+        f"^{bs}s*(?:(?:private|protected|public|noncomputable){bs}s+)*inductive{bs}s+(?P<name>{_IDENT_QUAL})(?![{bs}w'.\u00ab])"
     )
     str_re = re.compile(
-        f"^{bs}s*(?:(?:private|protected|public|noncomputable){bs}s+)*structure{bs}s+(?P<name>{_IDENT_QUAL}){bs}b"
+        f"^{bs}s*(?:(?:private|protected|public|noncomputable){bs}s+)*structure{bs}s+(?P<name>{_IDENT_QUAL})(?![{bs}w'.\u00ab])"
     )
     top_cmd_re = re.compile(
         f"^(?:theorem|lemma|def|abbrev|inductive|structure|class|instance|axiom|opaque|section|namespace|end|variable|include|open|set_option|#print|#check|#eval|example|private|protected|public|noncomputable|@{bs}[){bs}b"

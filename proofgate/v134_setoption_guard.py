@@ -743,8 +743,15 @@ def verify_axiom_output(
     """Verify Lean `#print axioms` output contains zero sorryAx / trustCompiler warnings and covers expected_theorems."""
     res = dynamic_audit_lean_output(0, stdout, "", timed_out=False)
     findings = list(res.findings)
+    out_s = stdout or ""
     for thm in expected_theorems:
-        if thm and thm not in (stdout or ""):
+        if not thm:
+            continue
+        guil_thm = ".".join(
+            seg if re.match(r"^[A-Za-z_][A-Za-z0-9_']*\Z", seg) else f"\u00ab{seg}\u00bb"
+            for seg in thm.split(".")
+        )
+        if thm not in out_s and guil_thm not in out_s:
             findings.append(f"Missing #print axioms receipt for {thm}")
     return DynamicAuditResult(
         verdict="ALLOW" if not findings else "DENY",

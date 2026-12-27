@@ -20,7 +20,7 @@ import os
 import pathlib
 import re
 import stat
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from .lean_gate import check_lean_source
 
@@ -67,9 +67,12 @@ def strip_lean_comments_preserve_newlines(source: str) -> str:
     block_depth = 0
     in_line_comment = False
     in_string = False
-    in_char = False
+    just_closed_char = False
+    char_lit_re = re.compile(r"'(?:\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|u\{[0-9A-Fa-f]{1,6}\}|.)|[^\\'\n])'")
 
     while i < n:
+        prev_just_closed_char = just_closed_char
+        just_closed_char = False
         ch = source[i]
         nxt = source[i + 1] if i + 1 < n else ""
 
@@ -108,15 +111,14 @@ def strip_lean_comments_preserve_newlines(source: str) -> str:
             i += 1
             continue
 
-        if in_char:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(source[i + 1])
-                i += 2
-                continue
-            if ch == "'":
-                in_char = False
-            i += 1
+        if ch == "\u00ab":
+            j = i + 1
+            while j < n and source[j] != "\u00bb" and source[j] != "\u00ab":
+                j += 1
+            if j < n and source[j] == "\u00bb":
+                j += 1
+            out.append(source[i:j])
+            i = j
             continue
 
         if ch == "-" and nxt == "-":
@@ -138,10 +140,17 @@ def strip_lean_comments_preserve_newlines(source: str) -> str:
             continue
 
         if ch == "'":
-            in_char = True
-            out.append(ch)
-            i += 1
-            continue
+            p_back = i - 1
+            while p_back >= 0 and source[p_back] == "'":
+                p_back -= 1
+            is_ident_prime = p_back >= 0 and (source[p_back].isalnum() or source[p_back] in "_)\u00bb")
+            if not prev_just_closed_char and not is_ident_prime:
+                m_ch = char_lit_re.match(source, i)
+                if m_ch is not None:
+                    out.append(m_ch.group(0))
+                    i = m_ch.end()
+                    just_closed_char = True
+                    continue
 
         out.append(ch)
         i += 1
@@ -172,67 +181,86 @@ def _validate_module_name(raw_name: str) -> Tuple[Optional[Tuple[str, ...]], Opt
     return tuple(segments), None
 
 
+_HEADER_TOK_RE = re.compile(r"(?:\u00ab[^\u00ab\u00bb]*\u00bb|[^\s\u00ab\u00bb]+)+")
+_BODY_START_KEYWORDS: frozenset[str] = frozenset({
+    "theorem", "lemma", "def", "abbrev", "axiom", "opaque", "constant", "example",
+    "inductive", "structure", "class", "instance", "section", "namespace", "end",
+    "variable", "universe", "open", "set_option", "local", "scoped", "attribute",
+    "syntax", "macro", "macro_rules", "elab", "elab_rules", "notation", "prefix",
+    "infix", "infixl", "infixr", "postfix", "unif_hint", "binder_predicate",
+    "simproc", "dsimproc", "noncomputable", "unsafe", "partial", "protected",
+    "mutual", "deriving", "export", "include", "omit",
+})
+
+
 def extract_lean_imports(source: str) -> Tuple[List[Tuple[str, int]], List[Dict[str, Any]]]:
     """Extract `(module_name, line_no)` pairs from a Lean 4 file header.
 
-    Supports Lean 4.x and 4.22+/4.37 header syntax:
-    - Optional `module` and `prelude` header lines
-    - `[public|private] [meta] import [all] Mod1 [Mod2 ...]`
-    - Stops at the first non-header line (declaration, `open`, `namespace`, etc.)
+    Supports Lean 4.x and 4.22+/4.37 single-line and multiline header syntax:
+    - Optional `module` and `prelude` header tokens (same-line or multiline)
+    - `[public|private] [meta] import [all] Mod1 [Mod2 ...]` across line breaks
+    - Stops at the first non-header declaration (`theorem`, `open`, `namespace`, etc.)
     """
     stripped = strip_lean_comments_preserve_newlines(source)
     imports: List[Tuple[str, int]] = []
     malformed: List[Dict[str, Any]] = []
+    toks: List[Tuple[str, int]] = [
+        (m.group(0), stripped.count("\n", 0, m.start()) + 1)
+        for m in _HEADER_TOK_RE.finditer(stripped)
+    ]
+    p = 0
+    n_toks = len(toks)
+    while p < n_toks and toks[p][0] in _HEADER_SKIP_KEYWORDS:
+        p += 1
 
-    for line_no, raw_line in enumerate(stripped.splitlines(), start=1):
-        line = raw_line.strip()
-        if not line:
-            continue
-        tokens = line.split()
-        if not tokens:
-            continue
-
-        if len(tokens) == 1 and tokens[0] in _HEADER_SKIP_KEYWORDS:
-            continue
-
-        idx = 0
-        while idx < len(tokens) and tokens[idx] in _IMPORT_PREFIX_KEYWORDS:
-            idx += 1
-
-        if idx >= len(tokens) or tokens[idx] != "import":
+    while p < n_toks:
+        mod_p = p
+        while mod_p < n_toks and toks[mod_p][0] in _IMPORT_PREFIX_KEYWORDS:
+            mod_p += 1
+        if mod_p >= n_toks or toks[mod_p][0] != "import":
             break
-
-        idx += 1
-        if idx < len(tokens) and tokens[idx] == "all":
-            idx += 1
-
-        mod_tokens = tokens[idx:]
-        if not mod_tokens:
+        imp_ln = toks[mod_p][1]
+        p = mod_p + 1
+        if p < n_toks and toks[p][0] == "all":
+            p += 1
+        if p >= n_toks or toks[p][0] == "import" or toks[p][0] in _BODY_START_KEYWORDS or toks[p][0].startswith(("@[", "#")):
             malformed.append(
                 {
                     "code": "REJECT_IMPORT_PATH_TRAVERSAL",
-                    "message": f"Malformed empty import directive at line {line_no}",
-                    "line": line_no,
+                    "message": f"Malformed empty import directive at line {imp_ln}",
+                    "line": imp_ln,
                     "column": 1,
                     "level": "error",
                 }
             )
             continue
-
-        for tok in mod_tokens:
-            segs, err = _validate_module_name(tok)
+        first_tok, first_ln = toks[p]
+        mod_batch: List[Tuple[str, int]] = [(first_tok, imp_ln if first_ln == imp_ln else first_ln)]
+        p += 1
+        while (
+            p < n_toks
+            and toks[p][1] == first_ln
+            and toks[p][0] != "import"
+            and toks[p][0] not in _IMPORT_PREFIX_KEYWORDS
+            and toks[p][0] not in _BODY_START_KEYWORDS
+            and not toks[p][0].startswith(("@[", "#"))
+        ):
+            mod_batch.append(toks[p])
+            p += 1
+        for tok_val, tok_ln in mod_batch:
+            segs, err = _validate_module_name(tok_val)
             if err is not None or segs is None:
                 malformed.append(
                     {
                         "code": "REJECT_IMPORT_PATH_TRAVERSAL",
-                        "message": err or f"Invalid import module name {tok!r}",
-                        "line": line_no,
+                        "message": err or f"Invalid import module name {tok_val!r}",
+                        "line": tok_ln,
                         "column": 1,
                         "level": "error",
                     }
                 )
             else:
-                imports.append((".".join(segs), line_no))
+                imports.append((".".join(segs), tok_ln))
 
     return imports, malformed
 
@@ -421,6 +449,7 @@ def scan_lean_transitive_imports(
     max_file_bytes: int = DEFAULT_MAX_IMPORT_FILE_BYTES,
     require_all_imports_resolved: bool = False,
     check_kwargs: Optional[Mapping[str, Any]] = None,
+    checker_fn: Optional[Callable[..., Any]] = None,
 ) -> Dict[str, Any]:
     """Audit local transitive Lean 4 imports reachable from `entry_path`."""
     if isinstance(max_depth, bool) or not isinstance(max_depth, int) or max_depth < 1 or max_depth > MAX_ALLOWED_IMPORT_DEPTH:
@@ -659,7 +688,8 @@ def scan_lean_transitive_imports(
             scanned_files.append(mod_uri)
             source_by_uri[mod_uri] = mod_src
 
-            mod_res = check_lean_source(mod_src, **helper_kwargs)
+            active_checker = checker_fn if checker_fn is not None else check_lean_source
+            mod_res = active_checker(mod_src, **helper_kwargs)
             mod_dict = mod_res.to_dict()
             if mod_dict.get("verdict") != "ACCEPT":
                 for v in mod_dict.get("violations") or []:

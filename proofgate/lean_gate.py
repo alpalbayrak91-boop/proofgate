@@ -107,7 +107,7 @@ UNINHABITED_DOMAIN_FORMS: frozenset[str] = frozenset({
     "ULift (Fin 0)",
 })
 
-_IDENT_SEG_RE = r"(?:\u00ab[^\u00bb\n]+\u00bb|[A-Za-z_][A-Za-z0-9_']*)"
+_IDENT_SEG_RE = r"(?:\u00ab[^\u00ab\u00bb]+\u00bb|[A-Za-z_][A-Za-z0-9_']*)"
 _IDENT_QUAL_RE = rf"{_IDENT_SEG_RE}(?:\.{_IDENT_SEG_RE})*"
 _ATTR_PREFIX_RE = r"(?:@\[[^\]]*\]\s*)*"
 
@@ -521,8 +521,8 @@ class LeanGateResult:
         return d
 
 
-def lex_lean_source(src: str) -> Dict[str, Any]:
-    """Offset-preserving Lean 4 lexer handling nested /- -/, --, r#\"...\"# , and s!\"...{...}\"."""
+def _lex_lean_source_branch(src: str, *, allow_custom_bang: bool) -> Dict[str, Any]:
+    """Single-branch offset-preserving Lean 4 lexer."""
     n = len(src)
     i = 0
     block_depth = 0
@@ -581,6 +581,7 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
 
     just_closed_char = False
     max_interp_exceeded = False
+    used_custom_bang = False
     while i < n:
         if len(frames) > 256:
             max_interp_exceeded = True
@@ -664,16 +665,12 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
                 and src[k_id] == "!"
                 and ident_tok not in ("panic", "assert", "debug_assert", "unreachable")
             ):
-                allow_spaced_bang = ident_tok in ("s", "m", "f", "println") or ("interpolatedStr" in src[:i])
-                if k_id + 1 < n and src[k_id + 1] == '"':
-                    prefix = src[i : k_id + 2]
-                    _emit_both(prefix, " " * len(prefix))
-                    frames.append([True, 0])
-                    i = k_id + 2
-                    continue
-                if allow_spaced_bang:
+                is_builtin_b = ident_tok in ("s", "m", "f", "println")
+                if is_builtin_b or allow_custom_bang:
                     k, mid_ws = _scan_ws_and_comments(k_id + 1)
                     if k < n and src[k] == '"':
+                        if not is_builtin_b:
+                            used_custom_bang = True
                         prefix = src[i : k_id + 1] + "".join(mid_ws) + '"'
                         _emit_both(prefix, "".join("\n" if x == "\n" else " " for x in prefix))
                         frames.append([True, 0])
@@ -688,9 +685,10 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
                     i = k + 1
                     continue
 
-        if ch == "!" and not (prev_ch.isalnum() or prev_ch in "_'.\u00bb"):
+        if allow_custom_bang and ch == "!" and not (prev_ch.isalnum() or prev_ch in "_'."):
             k, mid_ws = _scan_ws_and_comments(i + 1)
             if k < n and src[k] == '"':
+                used_custom_bang = True
                 prefix = "!" + "".join(mid_ws) + '"'
                 _emit_both(prefix, "".join("\n" if x == "\n" else " " for x in prefix))
                 frames.append([True, 0])
@@ -782,7 +780,34 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
         "with_strings": "".join(with_strings),
         "code_only": "".join(code_only),
         "unterminated": unterminated,
+        "max_interp_exceeded": max_interp_exceeded,
+        "used_custom_bang": used_custom_bang,
         "invisible_unicode": sorted(set(invisible_unicode)),
+    }
+
+
+def lex_lean_source(src: str) -> Dict[str, Any]:
+    """Dual-Branch Galois Join/Meet Lean 4 lexer (sound across plain bang defs and custom/imported macros)."""
+    macro_res = _lex_lean_source_branch(src, allow_custom_bang=True)
+    if not macro_res["used_custom_bang"]:
+        return {
+            "with_strings": macro_res["with_strings"],
+            "code_only": macro_res["code_only"],
+            "unterminated": macro_res["unterminated"],
+            "invisible_unicode": macro_res["invisible_unicode"],
+        }
+    plain_res = _lex_lean_source_branch(src, allow_custom_bang=False)
+    joined_ws = "".join(cm if cm != " " else cp for cm, cp in zip(macro_res["with_strings"], plain_res["with_strings"]))
+    joined_co = "".join(cm if cm != " " else cp for cm, cp in zip(macro_res["code_only"], plain_res["code_only"]))
+    joined_unterm = (
+        (1 if (macro_res["max_interp_exceeded"] or plain_res["max_interp_exceeded"]) else 0)
+        + (1 if (macro_res["unterminated"] > 0 and plain_res["unterminated"] > 0) else 0)
+    )
+    return {
+        "with_strings": joined_ws,
+        "code_only": joined_co,
+        "unterminated": joined_unterm,
+        "invisible_unicode": macro_res["invisible_unicode"],
     }
 
 
@@ -2731,10 +2756,11 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
     sec_re = re.compile(rf"^\s*(?:(?:public|meta|noncomputable)\s+)?(?:section|mutual)(?:\s+({_IDENT_QUAL_RE}))?\s*\Z")
     end_re = re.compile(rf"^\s*end(?:\s+({_IDENT_QUAL_RE}))?\s*\Z")
     var_re = re.compile(r"^\s*variable\s+(.+)\Z")
-    pa_re = re.compile(rf"^\s*#print\s+axioms\s+({_IDENT_QUAL_RE})")
+    pa_re = re.compile(rf"^\s*#print\s+axioms\s+({_IDENT_QUAL_RE})(?![\w'.\u00ab])")
+    pa_pos_re = re.compile(rf"[ \t]*#print[ \t]+axioms[ \t]+({_IDENT_QUAL_RE})(?![\w'.\u00ab])")
     open_in_re = re.compile(r"^\s*(?:(?:open|set_option|variable|universe)\b[^:\n]*?\bin\s+)+")
     thm_re = re.compile(
-        rf"^\s*(?P<mods>(?:(?:private|protected|public|noncomputable|meta|scoped|local)\s+)*)(?P<kind>theorem|lemma)\s+(?P<name>{_IDENT_QUAL_RE})\b"
+        rf"[ \t]*(?P<mods>(?:(?:private|protected|public|noncomputable|meta|scoped|local)[ \t]+)*)(?P<kind>theorem|lemma)[ \t]+(?P<name>{_IDENT_QUAL_RE})(?![\w'.\u00ab])"
     )
 
     def _cur_ns() -> List[str]:
@@ -2753,8 +2779,11 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
     attr_depth = 0
     attr_open_line = 1
     attr_open_offset = 0
+    skip_until_offset = 0
 
     for idx, raw_ln in enumerate(lines):
+        if line_starts[idx] < skip_until_offset:
+            continue
         ln = raw_ln.rstrip("\r\n")
         col_cursor = 0
         n_ln = len(ln)
@@ -2801,9 +2830,10 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
                 else:
                     top_vars.extend(vb)
                 continue
-            m_pa = pa_re.match(ln)
+            m_pa = pa_pos_re.match(code_only, line_starts[idx])
             if m_pa:
                 print_calls.append((_cur_ns(), _unwrap_guillemets(m_pa.group(1))))
+                skip_until_offset = max(skip_until_offset, m_pa.end())
                 continue
 
         while col_cursor < n_ln:
@@ -2835,10 +2865,10 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
         if attr_depth > 0 or col_cursor >= n_ln:
             continue
 
-        rest_ln = ln[col_cursor:]
-        m_thm = thm_re.match(rest_ln)
+        m_thm = thm_re.match(code_only, line_starts[idx] + col_cursor)
         if m_thm:
-            name_end = line_starts[idx] + col_cursor + m_thm.end("name")
+            name_end = m_thm.end("name")
+            skip_until_offset = max(skip_until_offset, name_end)
             sig_start = _skip_optional_universe_params(code_only, name_end)
             sig_end, sig_delim = _find_top_level_sig_end(code_only, sig_start)
             sig = code_only[sig_start:sig_end] if sig_end != -1 else ""
@@ -2875,7 +2905,7 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
                 "tactic": tactic_tail,
                 "sig": sig,
                 "line": idx + 1,
-                "start_offset": line_starts[idx] + col_cursor + m_thm.start("kind"),
+                "start_offset": m_thm.start("kind"),
                 "end_offset": name_end,
                 "vacuity_reason": _detect_vacuous_hypotheses(sig, section_binders=(list(top_vars) + _cur_vars())) if sig else None,
                 "curried_refutation_class": classify_unsat_refutation_g30(sig, section_binders=(list(top_vars) + _cur_vars())) if sig else "CLEAN_SAT",
@@ -3242,7 +3272,7 @@ def check_lean_source(
 
     m_ax = re.search(
         r"(?<![.\w'])axiom(?![\w'])",
-        re.sub(r"\u00ab[^\u00bb\n]+\u00bb", "_GUIL_", code_only),
+        re.sub(r"\u00ab[^\u00ab\u00bb]+\u00bb", "_GUIL_", code_only),
     )
     if m_ax:
         _add_span("REJECT_NONSTANDARD_AXIOM", "Explicit custom axiom declaration detected", m_ax.start(), m_ax.end())

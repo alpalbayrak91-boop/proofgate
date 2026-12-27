@@ -370,14 +370,24 @@ def _is_char_lit_eligible(source: str, pos: int, prev_just_closed_char: bool) ->
     return True
 
 
-def _consume_interpolated_quote(source: str, quote_idx: int) -> int:
-    """Iteratively consume an interpolated string starting at opening quote `quote_idx`."""
+_BUILTIN_INTERP_PREFIXES: Tuple[str, ...] = ("s", "m", "f", "println")
+_PLAIN_TERM_BANG_MACROS: Tuple[str, ...] = ("panic", "assert", "debug_assert", "unreachable")
+
+
+def _consume_interpolated_quote_info(
+    source: str,
+    quote_idx: int,
+    *,
+    allow_custom_bang: bool = True,
+) -> Tuple[int, bool, bool]:
+    """Iteratively consume an interpolated string starting at `quote_idx`; return (end_idx, closed_ok, saw_top_brace)."""
     n = len(source)
     if quote_idx >= n or source[quote_idx] != chr(34):
-        return min(n, quote_idx + 1)
+        return min(n, quote_idx + 1), False, False
     stack: List[int] = [0]
     i = quote_idx + 1
     just_closed_char = False
+    saw_top_brace = False
     while i < n and stack:
         prev_closed_char = just_closed_char
         just_closed_char = False
@@ -387,6 +397,8 @@ def _consume_interpolated_quote(source: str, quote_idx: int) -> int:
                 i += 2
                 continue
             if c == "{":
+                if len(stack) == 1:
+                    saw_top_brace = True
                 stack[-1] = 1
                 i += 1
                 continue
@@ -438,23 +450,31 @@ def _consume_interpolated_quote(source: str, quote_idx: int) -> int:
             while k_id < n and (source[k_id].isalnum() or source[k_id] in ("_", chr(39))):
                 k_id += 1
             ident_tok = source[i:k_id]
-            if k_id < n and source[k_id] == "!":
-                q_idx = _scan_ws_and_comments_prescan(source, k_id + 1)
-                if q_idx < n and source[q_idx] == chr(34):
-                    stack.append(0)
-                    i = q_idx + 1
-                    continue
+            if k_id < n and source[k_id] == "!" and ident_tok not in _PLAIN_TERM_BANG_MACROS:
+                is_builtin_b = ident_tok in _BUILTIN_INTERP_PREFIXES
+                if is_builtin_b or allow_custom_bang:
+                    q_idx = _scan_ws_and_comments_prescan(source, k_id + 1)
+                    if q_idx < n and source[q_idx] == chr(34):
+                        if len(stack) > 256:
+                            return n, False, saw_top_brace
+                        stack.append(0)
+                        i = q_idx + 1
+                        continue
             if ident_tok in ("dbg_trace", "throwError", "throwErrorAt"):
                 q_idx = _scan_ws_and_comments_prescan(source, k_id)
                 if q_idx < n and source[q_idx] == chr(34):
+                    if len(stack) > 256:
+                        return n, False, saw_top_brace
                     stack.append(0)
                     i = q_idx + 1
                     continue
             i = k_id
             continue
-        if c == "!" and not (prev_ch.isalnum() or prev_ch in ("_", chr(39), ".", chr(187))):
+        if allow_custom_bang and c == "!" and not (prev_ch.isalnum() or prev_ch in ("_", chr(39), ".")):
             q_idx = _scan_ws_and_comments_prescan(source, i + 1)
             if q_idx < n and source[q_idx] == chr(34):
+                if len(stack) > 256:
+                    return n, False, saw_top_brace
                 stack.append(0)
                 i = q_idx + 1
                 continue
@@ -484,7 +504,17 @@ def _consume_interpolated_quote(source: str, quote_idx: int) -> int:
                 i += 1
             continue
         i += 1
-    return i
+    return i, (len(stack) == 0), saw_top_brace
+
+
+def _consume_interpolated_quote(
+    source: str,
+    quote_idx: int,
+    *,
+    allow_custom_bang: bool = True,
+) -> int:
+    """Iteratively consume an interpolated string starting at opening quote `quote_idx`."""
+    return _consume_interpolated_quote_info(source, quote_idx, allow_custom_bang=allow_custom_bang)[0]
 
 
 def _consume_interpolated_from_bang(source: str, bang_idx: int) -> int:
@@ -508,13 +538,15 @@ def _consume_interpolated_string(source: str, start: int) -> int:
     return min(n, start + 1)
 
 
-def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
-    """Return (no_comments_keep_interp, code_only) preserving exact character offsets."""
+def _strip_for_static_prescan_branch(source: str, *, allow_custom_bang: bool) -> Tuple[str, str, bool]:
+    """Return (no_comments_keep_interp, code_only, used_custom_bang) preserving exact character offsets."""
     n = len(source)
     keep_interp: List[str] = []
     code_only: List[str] = []
     i = 0
     just_closed_char = False
+    seen_interp_str_decl = False
+    used_custom_bang = False
 
     def _emit_blank(text: str, target: List[str]) -> None:
         for ch in text:
@@ -532,6 +564,8 @@ def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
             if i < n and source[i] == "\u00bb":
                 i += 1
             seg = source[start:i]
+            if seg.startswith("\u00ab") and seg.endswith("\u00bb") and seg[1:-1].strip() == "interpolatedStr":
+                seen_interp_str_decl = True
             keep_interp.append(seg)
             code_only.append(seg)
             continue
@@ -585,25 +619,41 @@ def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
             while k < n and (source[k].isalnum() or source[k] in "_'"):
                 k += 1
             ident_tok = source[i:k]
+            if ident_tok == "interpolatedStr":
+                seen_interp_str_decl = True
             if (
                 k < n
                 and source[k] == "!"
-                and ident_tok not in ("panic", "assert", "debug_assert", "unreachable")
+                and ident_tok not in _PLAIN_TERM_BANG_MACROS
             ):
-                allow_spaced_bang = ident_tok in ("s", "m", "f", "println") or ("interpolatedStr" in source[:i])
-                q_idx = _scan_ws_and_comments_prescan(source, k + 1) if allow_spaced_bang else (k + 1)
-                if q_idx < n and source[q_idx] == '"':
-                    end_interp = _consume_interpolated_quote(source, q_idx)
-                    keep_interp.append(source[i : k + 1])
-                    _emit_blank(source[k + 1 : q_idx], keep_interp)
-                    keep_interp.append(source[q_idx:end_interp])
-                    _emit_blank(source[i:end_interp], code_only)
-                    i = end_interp
-                    continue
+                is_builtin_b = ident_tok in _BUILTIN_INTERP_PREFIXES
+                if is_builtin_b or allow_custom_bang:
+                    q_idx = _scan_ws_and_comments_prescan(source, k + 1)
+                    if q_idx < n and source[q_idx] == '"':
+                        if not is_builtin_b:
+                            used_custom_bang = True
+                        end_interp, closed_ok, saw_top_brace = _consume_interpolated_quote_info(
+                            source,
+                            q_idx,
+                            allow_custom_bang=allow_custom_bang,
+                        )
+                        keep_interp.append(source[i : k + 1])
+                        _emit_blank(source[k + 1 : q_idx], keep_interp)
+                        if is_builtin_b or (q_idx == k + 1) or seen_interp_str_decl or (closed_ok and saw_top_brace):
+                            keep_interp.append(source[q_idx:end_interp])
+                        else:
+                            _emit_blank(source[q_idx:end_interp], keep_interp)
+                        _emit_blank(source[i:end_interp], code_only)
+                        i = end_interp
+                        continue
             if ident_tok in ("dbg_trace", "throwError", "throwErrorAt"):
                 q_idx = _scan_ws_and_comments_prescan(source, k)
                 if q_idx < n and source[q_idx] == '"':
-                    end_interp = _consume_interpolated_quote(source, q_idx)
+                    end_interp, _, _ = _consume_interpolated_quote_info(
+                        source,
+                        q_idx,
+                        allow_custom_bang=allow_custom_bang,
+                    )
                     keep_interp.append(source[i:k])
                     _emit_blank(source[k:q_idx], keep_interp)
                     keep_interp.append(source[q_idx:end_interp])
@@ -612,13 +662,21 @@ def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
                     i = end_interp
                     continue
 
-        if ch == "!" and not (prev_ch.isalnum() or prev_ch in "_'.\u00bb"):
+        if allow_custom_bang and ch == "!" and not (prev_ch.isalnum() or prev_ch in "_'."):
             q_idx = _scan_ws_and_comments_prescan(source, i + 1)
             if q_idx < n and source[q_idx] == '"':
-                end_interp = _consume_interpolated_quote(source, q_idx)
+                used_custom_bang = True
+                end_interp, closed_ok, saw_top_brace = _consume_interpolated_quote_info(
+                    source,
+                    q_idx,
+                    allow_custom_bang=allow_custom_bang,
+                )
                 keep_interp.append("!")
                 _emit_blank(source[i + 1 : q_idx], keep_interp)
-                keep_interp.append(source[q_idx:end_interp])
+                if prev_ch != "\u00bb" or (q_idx == i + 1) or seen_interp_str_decl or (closed_ok and saw_top_brace):
+                    keep_interp.append(source[q_idx:end_interp])
+                else:
+                    _emit_blank(source[q_idx:end_interp], keep_interp)
                 _emit_blank(source[i:end_interp], code_only)
                 i = end_interp
                 continue
@@ -653,7 +711,18 @@ def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
         code_only.append(ch)
         i += 1
 
-    return "".join(keep_interp), "".join(code_only)
+    return "".join(keep_interp), "".join(code_only), used_custom_bang
+
+
+def _strip_for_static_prescan(source: str) -> Tuple[str, str]:
+    """Dual-Branch Galois Join over custom-macro and plain-function bang interpretations."""
+    ki_macro, co_macro, used_custom = _strip_for_static_prescan_branch(source, allow_custom_bang=True)
+    if not used_custom:
+        return ki_macro, co_macro
+    ki_plain, co_plain, _ = _strip_for_static_prescan_branch(source, allow_custom_bang=False)
+    joined_ki = "".join(cm if cm != " " else cp for cm, cp in zip(ki_macro, ki_plain))
+    joined_co = "".join(cm if cm != " " else cp for cm, cp in zip(co_macro, co_plain))
+    return joined_ki, joined_co
 
 
 def static_prescan_lean_source(

@@ -114,10 +114,23 @@ class _LeanCliFlagAction(argparse.Action):
         setattr(namespace, self.dest, _CustomLeanCliFlags((*base, str(values))))
 
 
+def _guillemet_format_fqn(fqn: str) -> str:
+    return ".".join(
+        seg if re.match(r"^[A-Za-z_][A-Za-z0-9_']*\Z", seg) else f"\u00ab{seg}\u00bb"
+        for seg in fqn.split(".")
+    )
+
+
 def _has_verified_print_axioms_line(stdout_text: str, thm_fqn: str) -> bool:
     short_nm = thm_fqn.rsplit(".", 1)[-1]
-    cands = (thm_fqn, short_nm) if short_nm != thm_fqn else (thm_fqn,)
-    for cand in cands:
+    raw_cands = [thm_fqn, _guillemet_format_fqn(thm_fqn), f"\u00ab{thm_fqn}\u00bb"]
+    if short_nm != thm_fqn:
+        raw_cands.extend([short_nm, _guillemet_format_fqn(short_nm), f"\u00ab{short_nm}\u00bb"])
+    seen_c: Set[str] = set()
+    for cand in raw_cands:
+        if cand in seen_c:
+            continue
+        seen_c.add(cand)
         pat = rf"^'{re.escape(cand)}'\s+(?:depends on axioms:\s*\[[^\]]*\]|does not depend on any axioms\b)"
         if re.search(pat, stdout_text, flags=re.MULTILINE):
             return True
@@ -2230,11 +2243,60 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         else:
             res_v3_dict["hardened_lean_cmd"] = [str(v3_lean_bin or "lean"), *active_v3_cli_flags, v3_uri]
 
+        if (
+            args.path is not None
+            and not args.self_test
+            and not args.adversarial_demo
+            and bool(getattr(args, "scan_imports", True))
+        ):
+            from .lean_import_scanner import scan_lean_transitive_imports
+
+            imp_rep_v3 = scan_lean_transitive_imports(
+                args.path,
+                entry_source=v3_src,
+                project_root=getattr(args, "project_root", None),
+                max_depth=int(getattr(args, "max_import_depth", 16)),
+                max_files=int(getattr(args, "max_import_files", 256)),
+                require_all_imports_resolved=bool(getattr(args, "require_all_imports_resolved", False)),
+                checker_fn=check_lean_source_v3,
+                check_kwargs={
+                    "require_auto_implicit_false": args.auto_implicit_false,
+                    "check_vacuity": not args.no_vacuity,
+                    "check_g30_junk_guards": bool(getattr(args, "g30_junk_guards", False)),
+                    "check_g30_polarity_junk": bool(getattr(args, "g30_polarity_junk", False)),
+                    "check_v134_setoption": not args.no_v134_setoption,
+                    "v134_allow_strictening": v3_allow_strictening,
+                    "lean_cli_flags": active_v3_cli_flags,
+                    "forbid_metaprog": not args.allow_metaprog,
+                    "strict": args.strict,
+                },
+            )
+            imp_rep_v3.pop("source_by_uri", None)
+            res_v3_dict["import_scan"] = imp_rep_v3
+            if imp_rep_v3.get("verdict") != "ACCEPT":
+                res_v3_dict["verdict"] = "REJECT"
+                imp_v3_viols = [str(v) for v in (imp_rep_v3.get("violations") or [])]
+                res_v3_dict["violations"] = sorted(set([*(res_v3_dict.get("violations") or []), *imp_v3_viols]))
+                if res_v3.verdict == "ACCEPT" and imp_rep_v3.get("primary_code"):
+                    res_v3_dict["primary_code"] = str(imp_rep_v3["primary_code"])
+                res_v3_dict["gate_bps"] = min(int(res_v3_dict.get("gate_bps", -27200)), -27200)
+                res_v3_dict["findings"] = [*(res_v3_dict.get("findings") or []), *(imp_rep_v3.get("findings") or [])]
+
         if bool(getattr(args, "compile", False)):
             if "REJECT_WEAKENED_LEAN_CLI_FLAGS" in res_v3_dict["violations"]:
                 res_v3_dict["compiler_audit"] = {
                     "verdict": "REJECT",
                     "primary_code": "REJECT_WEAKENED_LEAN_CLI_FLAGS",
+                    "halted_precompile": True,
+                    "exit_code": None,
+                    "cmd": list(res_v3_dict["hardened_lean_cmd"]),
+                    "lean_cli_flags": list(active_v3_cli_flags),
+                    "findings": [],
+                }
+            elif res_v3_dict.get("verdict") != "ACCEPT":
+                res_v3_dict["compiler_audit"] = {
+                    "verdict": "REJECT",
+                    "primary_code": str(res_v3_dict.get("primary_code") or "REJECT_STATIC_PRESCAN"),
                     "halted_precompile": True,
                     "exit_code": None,
                     "cmd": list(res_v3_dict["hardened_lean_cmd"]),
@@ -2276,44 +2338,6 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                         res_v3_dict["primary_code"] = comp_code_v3
                     res_v3_dict["gate_bps"] = min(int(res_v3_dict.get("gate_bps", -27200)), -27200)
                     res_v3_dict["findings"] = [*res_v3_dict["findings"], *comp_rep_v3["findings"]]
-
-        if (
-            args.path is not None
-            and not args.self_test
-            and not args.adversarial_demo
-            and bool(getattr(args, "scan_imports", True))
-        ):
-            from .lean_import_scanner import scan_lean_transitive_imports
-
-            imp_rep_v3 = scan_lean_transitive_imports(
-                args.path,
-                entry_source=v3_src,
-                project_root=getattr(args, "project_root", None),
-                max_depth=int(getattr(args, "max_import_depth", 16)),
-                max_files=int(getattr(args, "max_import_files", 256)),
-                require_all_imports_resolved=bool(getattr(args, "require_all_imports_resolved", False)),
-                check_kwargs={
-                    "require_auto_implicit_false": args.auto_implicit_false,
-                    "check_vacuity": not args.no_vacuity,
-                    "check_g30_junk_guards": bool(getattr(args, "g30_junk_guards", False)),
-                    "check_g30_polarity_junk": bool(getattr(args, "g30_polarity_junk", False)),
-                    "check_v134_setoption": not args.no_v134_setoption,
-                    "v134_allow_strictening": v3_allow_strictening,
-                    "lean_cli_flags": active_v3_cli_flags,
-                    "auto_implicit_enforced_by_cli": not args.auto_implicit_false,
-                    "strict": args.strict,
-                },
-            )
-            imp_rep_v3.pop("source_by_uri", None)
-            res_v3_dict["import_scan"] = imp_rep_v3
-            if imp_rep_v3.get("verdict") != "ACCEPT":
-                res_v3_dict["verdict"] = "REJECT"
-                imp_v3_viols = [str(v) for v in (imp_rep_v3.get("violations") or [])]
-                res_v3_dict["violations"] = sorted(set([*(res_v3_dict.get("violations") or []), *imp_v3_viols]))
-                if res_v3.verdict == "ACCEPT" and imp_rep_v3.get("primary_code"):
-                    res_v3_dict["primary_code"] = str(imp_rep_v3["primary_code"])
-                res_v3_dict["gate_bps"] = min(int(res_v3_dict.get("gate_bps", -27200)), -27200)
-                res_v3_dict["findings"] = [*(res_v3_dict.get("findings") or []), *(imp_rep_v3.get("findings") or [])]
 
         if label_check_lean_evidence(res_v3_dict):
             prefix = "::warning title=ProofGate ran static checks only::" if os.environ.get("GITHUB_ACTIONS") == "true" else ""

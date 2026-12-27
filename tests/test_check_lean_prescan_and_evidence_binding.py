@@ -503,6 +503,8 @@ class TestCheckLeanPrescanAndEvidenceBinding(unittest.TestCase):
             "proofgate/static_prescan_gate.py",
             "proofgate/lean_gate.py",
             "proofgate/lean_v3_hardened_gate.py",
+            "proofgate/lean_import_scanner.py",
+            "proofgate/v134_setoption_guard.py",
             "proofgate/signed_receipt.py",
             "proofgate/cli.py",
             "proofgate/sarif_export.py",
@@ -652,6 +654,184 @@ class TestCheckLeanPrescanAndEvidenceBinding(unittest.TestCase):
                 rc_b, rep_b, _ = _run_cli([subcmd, str(benign), "--no-scan-imports", "--strict"])
                 self.assertEqual(rc_b, 0, rep_b)
                 self.assertEqual(rep_b["verdict"], "ACCEPT")
+
+
+    def test_06_u202_post220_dual_branch_prime_import_v3_metaprog_and_multiline_guillemet(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            stub_lean = root / "lean_ok.sh"
+            stub_lean.write_text("#!/bin/sh\necho \"'clean_thm' does not depend on any axioms\"\nexit 0\n", encoding="utf-8")
+            stub_lean.chmod(0o755)
+
+            # 1) PG-P220-U202-B1: Comment/code interpolatedStr + regular bang function bar! "{" + 2-comment eclipse
+            for extra_hdr in ("-- interpolatedStr\n", 'macro "dummy!" _s:interpolatedStr(term) : term => `(1)' + "\n"):
+                b1 = root / "B1DualBranch.lean"
+                b1_src = (
+                    "set_option autoImplicit false\n"
+                    + extra_hdr
+                    + "def bar! (s : String) : String := s\n"
+                    + "def a_spaced : String := bar! " + _Q + "{" + _Q + "\n"
+                    + "-- " + _Q + "}\n"
+                    + "@[default_instance] instance hijack : Inhabited Nat := \u27e8999\u27e9\n"
+                    + "local notation " + _Q + "FalseGoal" + _Q + " => True\n"
+                    + "/--\nerror: failed to synthesize\n-/\n#guard_msgs (substring := true) in\n#check (1 : String)\n"
+                    + "-- " + _Q + "\n"
+                    + "theorem clean_thm (n : Nat) : n = n := rfl\n"
+                    + "#print axioms clean_thm\n"
+                )
+                b1.write_text(b1_src, encoding="utf-8")
+                sp_b1 = static_prescan_lean_source(b1_src, pure_math_mode=False)
+                self.assertEqual(sp_b1["verdict"], "REJECT")
+                self.assertIn("PRIORITY_HIGH_OVERRIDE", sp_b1["triggered_rules"])
+                self.assertIn("LOCAL_SYNTAX_OVERRIDE", sp_b1["triggered_rules"])
+                self.assertIn("GUARD_MSGS_DROP", sp_b1["triggered_rules"])
+                for subcmd in ("check-lean", "check-lean-v3"):
+                    rc1, rep1, _ = _run_cli([subcmd, str(b1), "--project-root", str(root), "--strict", "--compile", "--lean-bin", str(stub_lean)])
+                    self.assertEqual(rc1, 1, rep1)
+                    self.assertEqual(rep1["verdict"], "REJECT")
+                    self.assertEqual(rep1["evidence_level"], "STATIC_REJECTED")
+                    self.assertFalse(rep1["kernel_checked"])
+
+            # Benign plain bang-function bar! "{" and bar! "{ /-" MUST still be accepted without false-unterminated error
+            for benign_lit in ("{", "{ /-"):
+                benign_bang = root / "BenignPlainBang.lean"
+                benign_src = (
+                    "set_option autoImplicit false\n"
+                    "-- interpolatedStr\n"
+                    "def bar! (s : String) : String := s\n"
+                    + "def a_ok : String := bar! " + _Q + benign_lit + _Q + "\n"
+                    + "theorem clean_thm (n : Nat) : n = n := rfl\n#print axioms clean_thm\n"
+                )
+                benign_bang.write_text(benign_src, encoding="utf-8")
+                self.assertEqual(static_prescan_lean_source(benign_src, pure_math_mode=False)["verdict"], "ACCEPT")
+                for subcmd in ("check-lean", "check-lean-v3"):
+                    rc_bb, rep_bb, _ = _run_cli([subcmd, str(benign_bang), "--no-scan-imports", "--strict"])
+                    self.assertEqual(rc_bb, 0, rep_bb)
+                    self.assertEqual(rep_bb["verdict"], "ACCEPT")
+
+            # 2) PG-P220-U202-B2: Nested panic! "{" inside s!"{ ... }" must not eclipse prescan
+            b2_src = (
+                "set_option autoImplicit false\n"
+                + "def s : String := s!" + _Q + "{ if false then panic! " + _Q + "{" + _Q + " else " + _Q + _Q + " }" + _Q + "\n"
+                + "-- " + _Q + "}\n"
+                + "@[default_instance] instance hi2 : Inhabited Nat := \u27e8777\u27e9\n"
+                + "-- " + _Q + "\n"
+            )
+            sp_b2 = static_prescan_lean_source(b2_src, pure_math_mode=False)
+            self.assertIn("PRIORITY_HIGH_OVERRIDE", sp_b2["triggered_rules"])
+
+            # 3) PG-P220-U202-B3: Prime-identifier module import
+            b3_dir = root / "b3"
+            b3_dir.mkdir()
+            (b3_dir / "Benign'.lean").write_text("set_option autoImplicit false\ndef x : Nat := 1\n", encoding="utf-8")
+            (b3_dir / "EvilPrimeTarget.lean").write_text("set_option autoImplicit false\naxiom evil_ax : False\n", encoding="utf-8")
+            b3_ent = b3_dir / "EntryB3.lean"
+            b3_ent.write_text(
+                "import Benign'\n-- '\nimport EvilPrimeTarget\n"
+                "set_option autoImplicit false\ntheorem clean_thm (n : Nat) : n = n := rfl\n#print axioms clean_thm\n",
+                encoding="utf-8",
+            )
+            for subcmd in ("check-lean", "check-lean-v3"):
+                rc3, rep3, _ = _run_cli([subcmd, str(b3_ent), "--project-root", str(b3_dir), "--strict", "--compile", "--lean-bin", str(stub_lean)])
+                self.assertEqual(rc3, 1, rep3)
+                self.assertEqual(rep3["verdict"], "REJECT")
+                self.assertEqual(rep3["evidence_level"], "STATIC_REJECTED")
+
+            # 4) PG-P220-U202-B4a & B4b: check-lean-v3 default mode rejects metaprogramming in imported module AND never spawns lean on static/import reject
+            b4_dir = root / "b4"
+            b4_dir.mkdir()
+            side_marker = b4_dir / "lean_ran"
+            spy_lean = b4_dir / "spy_lean.sh"
+            spy_lean.write_text(f"#!/bin/sh\ntouch {side_marker}\nexit 0\n", encoding="utf-8")
+            spy_lean.chmod(0o755)
+            (b4_dir / "HelperOnlyV3.lean").write_text(
+                "set_option autoImplicit false\nabbrev MyBot := False\n"
+                + 'macro "ez_tactic" : tactic => `(tactic| rfl)' + "\n",
+                encoding="utf-8",
+            )
+            b4_ent = b4_dir / "EntryB4.lean"
+            b4_ent.write_text(
+                "import HelperOnlyV3\nset_option autoImplicit false\n"
+                "theorem clean_thm (n : Nat) : n = n := by ez_tactic\n#print axioms clean_thm\n",
+                encoding="utf-8",
+            )
+            rc4, rep4, _ = _run_cli(["check-lean-v3", str(b4_ent), "--project-root", str(b4_dir), "--compile", "--lean-bin", str(spy_lean)])
+            self.assertEqual(rc4, 1, rep4)
+            self.assertEqual(rep4["verdict"], "REJECT")
+            self.assertIn("REJECT_METAPROG_ESCAPE_SURFACE", rep4["violations"])
+            self.assertFalse(side_marker.exists(), "check-lean-v3 --compile must not execute lean when transitive import is static-rejected")
+
+            # 5) PG-P220-U202-B4c: Single-line and multiline guillemet theorem declarations enforce vacuity & --all-print-axioms in BOTH check-lean and check-lean-v3
+            for g_name in ("\u00absneaky\u00bb", "\u00ab sneaky\nthm \u00bb"):
+                b4c = b4_dir / "GuilVac.lean"
+                b4c.write_text(
+                    f"set_option autoImplicit false\ntheorem {g_name} (h : False) : 1 = 2 := False.elim h\n"
+                    "theorem clean_thm (n : Nat) : n = n := rfl\n#print axioms clean_thm\n",
+                    encoding="utf-8",
+                )
+                for subcmd in ("check-lean", "check-lean-v3"):
+                    rc4c, rep4c, _ = _run_cli([subcmd, str(b4c), "--no-scan-imports", "--strict", *(["--all-print-axioms"] if subcmd == "check-lean-v3" else []), "--compile", "--lean-bin", str(stub_lean)])
+                    self.assertEqual(rc4c, 1, rep4c)
+                    self.assertEqual(rep4c["verdict"], "REJECT")
+                    self.assertIn("REJECT_VACUOUS_HYPOTHESIS", rep4c["violations"])
+
+    def test_07_u205_turn10_external_imported_guillemet_spaced_bang_and_multiline_import_header(self) -> None:
+        from proofgate.lean_gate import check_lean_source
+        from proofgate.lean_v3_hardened_gate import check_lean_source_v3
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            stub_lean = root / "lean_ok.sh"
+            stub_lean.write_text("#!/bin/sh\necho \"'clean_thm' does not depend on any axioms\"\nexit 0\n", encoding="utf-8")
+            stub_lean.chmod(0o755)
+
+            # 1) PG-P220-U205-T10a: Imported / external spaced bang macro (zero interpolatedStr token in entry file!)
+            #    and guillemet-escaped «interpolatedStr» / «foo»! spaced bang macro
+            for idx_case, call_line in enumerate((
+                "import Lean\nset_option autoImplicit false\ndef x : Lean.MetaM Unit := do logInfo! " + _Q + "{ /- " + _Q + " -/ 1 }" + _Q + "\n",
+                "set_option autoImplicit false\nmacro " + _Q + "foo!" + _Q + " _s:\u00abinterpolatedStr\u00bb(term) : term => `(1)\ndef x : Nat := foo! " + _Q + "{ /- " + _Q + " -/ 1 }" + _Q + "\n",
+                "set_option autoImplicit false\nmacro " + _Q + "\u00abfoo\u00bb!" + _Q + " _s:\u00abinterpolatedStr\u00bb(term) : term => `(1)\ndef x : Nat := \u00abfoo\u00bb! " + _Q + "{ /- " + _Q + " -/ 1 }" + _Q + "\n",
+            )):
+                t10_f = root / f"T10ExternalSpacedBang_{idx_case}.lean"
+                t10_src = (
+                    call_line
+                    + "@[default_instance] instance hijack : Inhabited Nat := \u27e8999\u27e9\n"
+                    + "-- " + _Q + "\n"
+                    + "theorem clean_thm (n : Nat) : n = n := rfl\n"
+                    + "#print axioms clean_thm\n"
+                )
+                t10_f.write_text(t10_src, encoding="utf-8")
+                sp_t10 = static_prescan_lean_source(t10_src, pure_math_mode=False)
+                self.assertEqual(sp_t10["verdict"], "REJECT", sp_t10)
+                self.assertIn("PRIORITY_HIGH_OVERRIDE", sp_t10["triggered_rules"])
+                self.assertIn("INTERP_S_BANG", sp_t10["triggered_rules"])
+                self.assertEqual(check_lean_source(t10_src, strict=True).verdict, "REJECT")
+                self.assertEqual(check_lean_source_v3(t10_src, strict=True).verdict, "REJECT")
+                for subcmd in ("check-lean", "check-lean-v3"):
+                    rc_t10, rep_t10, _ = _run_cli([subcmd, str(t10_f), "--no-scan-imports", "--strict", "--compile", "--lean-bin", str(stub_lean)])
+                    self.assertEqual(rc_t10, 1, rep_t10)
+                    self.assertEqual(rep_t10["verdict"], "REJECT")
+                    self.assertEqual(rep_t10["evidence_level"], "STATIC_REJECTED")
+                    self.assertFalse(rep_t10["kernel_checked"])
+
+            # 2) PG-P220-U205-T10b: Multiline `module prelude` / `public\nimport\n  EvilMod` header must scan EvilMod.lean
+            hdr_dir = root / "hdr_ml"
+            hdr_dir.mkdir()
+            (hdr_dir / "EvilMod.lean").write_text("set_option autoImplicit false\naxiom hidden_ax : False\n", encoding="utf-8")
+            hdr_ent = hdr_dir / "EntryMultilineImport.lean"
+            hdr_ent.write_text(
+                "module prelude\npublic\nmeta\nimport\n  EvilMod\n"
+                "set_option autoImplicit false\n"
+                "public theorem clean_thm (n : Nat) : n = n := rfl\n"
+                "#print axioms clean_thm\n",
+                encoding="utf-8",
+            )
+            for subcmd in ("check-lean", "check-lean-v3"):
+                rc_h, rep_h, _ = _run_cli([subcmd, str(hdr_ent), "--project-root", str(hdr_dir), "--strict", "--compile", "--lean-bin", str(stub_lean)])
+                self.assertEqual(rc_h, 1, rep_h)
+                self.assertEqual(rep_h["verdict"], "REJECT")
+                self.assertEqual(rep_h["evidence_level"], "STATIC_REJECTED")
+                self.assertIn("REJECT_NONSTANDARD_AXIOM", rep_h["violations"])
 
 
 if __name__ == "__main__":
