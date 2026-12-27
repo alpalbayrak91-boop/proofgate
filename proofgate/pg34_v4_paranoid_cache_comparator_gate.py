@@ -253,6 +253,30 @@ def audit_ci_invocation_mode_v4(
     return {"safe": len(reasons) == 0, "reasons": reasons, "command": joined}
 
 
+_V4_SM_BANG_HEAD_RE = re.compile(r'\b[sm]!\s*"([^"]*)')
+_V4_UNESCAPED_LBRACE_RE = re.compile(r"(?<!\\)(?:\\\\)*\{")
+_V4_SORRY_ADMIT_RE = re.compile(r"\b(?:sorry|admit)\b")
+
+
+def find_v4_sm_interp_sorry_admit_span(src: str) -> tuple[int, int] | None:
+    """Linear-time O(N) scan for `[sm]! "...{...sorry|admit...}..."` without quadratic backtracking."""
+    if "sorry" not in src and "admit" not in src:
+        return None
+    for m in _V4_SM_BANG_HEAD_RE.finditer(src):
+        body = m.group(1)
+        if "}" not in body or ("sorry" not in body and "admit" not in body):
+            continue
+        parts = body.split("}")
+        off = m.start(1)
+        for seg in parts[:-1]:
+            if "sorry" in seg or "admit" in seg:
+                mb = _V4_UNESCAPED_LBRACE_RE.search(seg)
+                if mb is not None and _V4_SORRY_ADMIT_RE.search(seg, mb.end()) is not None:
+                    return (m.start(), off + len(seg) + 1)
+            off += len(seg) + 1
+    return None
+
+
 def audit_lean436_native_and_interp_v4(
     lean_source: str,
     printed_axioms: Iterable[str] = (),
@@ -268,7 +292,7 @@ def audit_lean436_native_and_interp_v4(
         reasons.append("NATIVE_EVAL_METAPROG_NATIVE_EQ_TRUE")
     if re.search(r"\b(?:native_decide|bv_decide|bv_check)\b", src):
         reasons.append("NATIVE_EVAL_TACTIC")
-    if re.search(r"\b[sm]!\s*\"[^\"]*(?<!\\)(?:\\\\)*\{[^}]*\b(?:sorry|admit)\b[^}]*\}", src):
+    if find_v4_sm_interp_sorry_admit_span(src) is not None:
         reasons.append("INTERP_STRING_SORRY_OR_ADMIT_EVASION")
     for ax in printed_axioms:
         ax_s = str(ax).strip()

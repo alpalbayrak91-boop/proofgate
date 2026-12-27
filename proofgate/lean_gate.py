@@ -18,6 +18,7 @@ if __name__ not in _sys.modules:
 
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
+import bisect
 import hashlib
 import json
 import re
@@ -54,12 +55,43 @@ except ImportError:
         HARDENED_LEAN_CLI_FLAGS = _FALLBACK_HARDENED_LEAN_CLI_FLAGS
         _v134_static_audit_lean_source = None  # type: ignore[assignment]
 
+_FALLBACK_SM_BANG_HEAD_RE = re.compile(r'\b[sm]!\s*"([^"]*)')
+_FALLBACK_UNESCAPED_LBRACE_RE = re.compile(r"(?<!\\)(?:\\\\)*\{")
+_FALLBACK_SORRY_ADMIT_RE = re.compile(r"\b(?:sorry|admit)\b")
+
+
+def _fallback_find_v4_sm_interp_sorry_admit_span(src: str) -> Optional[Tuple[int, int]]:
+    if "sorry" not in src and "admit" not in src:
+        return None
+    for m in _FALLBACK_SM_BANG_HEAD_RE.finditer(src):
+        body = m.group(1)
+        if "}" not in body or ("sorry" not in body and "admit" not in body):
+            continue
+        parts = body.split("}")
+        off = m.start(1)
+        for seg in parts[:-1]:
+            if "sorry" in seg or "admit" in seg:
+                mb = _FALLBACK_UNESCAPED_LBRACE_RE.search(seg)
+                if mb is not None and _FALLBACK_SORRY_ADMIT_RE.search(seg, mb.end()) is not None:
+                    return (m.start(), off + len(seg) + 1)
+            off += len(seg) + 1
+    return None
+
+
 try:
-    from .pg34_v4_paranoid_cache_comparator_gate import audit_lean436_native_and_interp_v4
+    from .pg34_v4_paranoid_cache_comparator_gate import (
+        audit_lean436_native_and_interp_v4,
+        find_v4_sm_interp_sorry_admit_span,
+    )
 except ImportError:
     try:
-        from pg34_v4_paranoid_cache_comparator_gate import audit_lean436_native_and_interp_v4  # type: ignore[no-redef]
+        from pg34_v4_paranoid_cache_comparator_gate import (  # type: ignore[no-redef]
+            audit_lean436_native_and_interp_v4,
+            find_v4_sm_interp_sorry_admit_span,
+        )
     except ImportError:
+        find_v4_sm_interp_sorry_admit_span = _fallback_find_v4_sm_interp_sorry_admit_span  # type: ignore[assignment]
+
         def audit_lean436_native_and_interp_v4(
             lean_source: str,
             printed_axioms: Iterable[str] = (),
@@ -73,7 +105,7 @@ except ImportError:
                 reasons.append("NATIVE_EVAL_METAPROG_NATIVE_EQ_TRUE")
             if re.search(r"\b(?:native_decide|bv_decide|bv_check)\b", src):
                 reasons.append("NATIVE_EVAL_TACTIC")
-            if re.search(r'\b[sm]!\s*"[^"]*(?<!\\)(?:\\\\)*\{[^}]*\b(?:sorry|admit)\b[^}]*\}', src):
+            if _fallback_find_v4_sm_interp_sorry_admit_span(src) is not None:
                 reasons.append("INTERP_STRING_SORRY_OR_ADMIT_EVASION")
             for ax in printed_axioms:
                 ax_s = str(ax).strip()
@@ -529,9 +561,21 @@ _LG_CHAR_LIT_RE: re.Pattern[str] = re.compile(
     r"'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\r])'"
 )
 _LG_BARE_INTERP_KEYWORDS: frozenset[str] = frozenset(
-    {"dbg_trace", "throwError", "throwErrorAt", "throwNamedError", "throwNamedErrorAt", "trace"}
+    {
+        "dbg_trace",
+        "throwError",
+        "throwErrorAt",
+        "throwNamedError",
+        "throwNamedErrorAt",
+        "logNamedError",
+        "logNamedErrorAt",
+        "logNamedWarning",
+        "logNamedWarningAt",
+        "trace",
+        "trace_goal",
+    }
 )
-_LG_BUILTIN_INTERP_PREFIXES: frozenset[str] = frozenset({"s", "m", "f", "println"})
+_LG_BUILTIN_INTERP_PREFIXES: frozenset[str] = frozenset({"s", "m", "f", "println", "reportDbgIssue"})
 _LG_PLAIN_TERM_BANG_MACROS: frozenset[str] = frozenset({"panic", "assert", "debug_assert", "unreachable"})
 
 
@@ -567,6 +611,14 @@ def _lg_is_arg_ident_tok(tok: str) -> bool:
     return _lg_is_lean_id_first(c0) or c0 == "\u00ab"
 
 
+def _lg_is_projectable_tok(tok: str) -> bool:
+    return (
+        tok in ("<parens>", "<braces>", "<brackets>", "\u27e9", "!")
+        or _lg_is_arg_ident_tok(tok)
+        or (bool(tok) and tok[0].isdigit())
+    )
+
+
 def _lg_consume_one_arg_back(recent: List[str], end_idx: int) -> Optional[int]:
     """Walk backward over one atomic + postfix Lean term/name argument in `recent[:end_idx]`."""
     p = end_idx
@@ -587,6 +639,7 @@ def _lg_consume_one_arg_back(recent: List[str], end_idx: int) -> Optional[int]:
         if (
             p >= 3
             and recent[p - 2] == "."
+            and _lg_is_projectable_tok(recent[p - 3])
             and (_lg_is_arg_ident_tok(recent[p - 1]) or (bool(recent[p - 1]) and recent[p - 1][0].isdigit()))
         ):
             p -= 2
@@ -612,9 +665,11 @@ def _lg_consume_one_arg_back(recent: List[str], end_idx: int) -> Optional[int]:
         return p if ang_depth == 0 else None
     if _lg_is_arg_ident_tok(tok):
         p -= 1
-        while p >= 1 and recent[p - 1] == "`":
+        while p >= 1 and recent[p - 1] in ("`", "<lead_dot>"):
             p -= 1
         return p
+    if tok in ("<str>", "<char>", "<interp>") or (bool(tok) and tok[0].isdigit()):
+        return p - 1
     return None
 
 
@@ -623,16 +678,20 @@ def _lg_is_bare_interp_context(recent: List[str]) -> bool:
         return False
     if recent[-1] in ("dbg_trace", "throwError"):
         return not (len(recent) >= 2 and recent[-2] == ".")
-    if len(recent) >= 2 and recent[-2] == "trace" and recent[-1] == "<brackets>":
+    if len(recent) >= 2 and recent[-2] in ("trace", "trace_goal") and recent[-1] == "<brackets>":
         return not (len(recent) >= 3 and recent[-3] == ".")
     p1 = _lg_consume_one_arg_back(recent, len(recent))
     if p1 is not None and p1 >= 1:
         kw1 = recent[p1 - 1]
-        if kw1 in ("throwErrorAt", "throwNamedError"):
+        if kw1 in ("throwErrorAt", "throwNamedError", "logNamedError", "logNamedWarning"):
             if not (p1 >= 2 and recent[p1 - 2] == "."):
                 return True
         p2 = _lg_consume_one_arg_back(recent, p1)
-        if p2 is not None and p2 >= 1 and recent[p2 - 1] == "throwNamedErrorAt":
+        if p2 is not None and p2 >= 1 and recent[p2 - 1] in (
+            "throwNamedErrorAt",
+            "logNamedErrorAt",
+            "logNamedWarningAt",
+        ):
             if not (p2 >= 2 and recent[p2 - 2] == "."):
                 return True
     return False
@@ -704,6 +763,7 @@ def _lex_lean_source_branch(
         return k, mid_ws
 
     just_closed_char = False
+    after_trivia = True
     max_interp_exceeded = False
     discovered_custom_bangs: List[str] = []
     discovered_custom_bang_set: Set[str] = set()
@@ -730,6 +790,7 @@ def _lex_lean_source_branch(
             if ch == "-" and nxt == "/":
                 block_depth -= 1
                 _emit_both("  ", "  ")
+                after_trivia = True
                 i += 2
                 continue
             nl = "\n" if ch == "\n" else " "
@@ -750,6 +811,7 @@ def _lex_lean_source_branch(
                 top[0] = "INTERP_CODE"
                 top[1] = []
                 _emit_both("{", "{")
+                after_trivia = True
                 i += 1
                 continue
             if ch == '"':
@@ -757,6 +819,7 @@ def _lex_lean_source_branch(
                 interp_depth -= 1
                 stack[-1][1].append("<interp>")
                 _emit_both('"', " ")
+                after_trivia = False
                 i += 1
                 continue
             _emit_both(ch, "\n" if ch == "\n" else " ")
@@ -775,51 +838,60 @@ def _lex_lean_source_branch(
             _emit_both(")", ")")
             stack.pop()
             stack[-1][1].append("<parens>")
+            after_trivia = False
             i += 1
             continue
         if ch == "]" and mode == "BRACKET":
             _emit_both("]", "]")
             stack.pop()
             stack[-1][1].append("<brackets>")
+            after_trivia = False
             i += 1
             continue
         if ch == "}" and mode == "BRACE":
             _emit_both("}", "}")
             stack.pop()
             stack[-1][1].append("<braces>")
+            after_trivia = False
             i += 1
             continue
 
         if ch.isspace():
             _emit_both(ch, ch)
+            after_trivia = True
             i += 1
             continue
 
         if ch in ";,":
             _emit_both(ch, ch)
             recent.clear()
+            after_trivia = True
             i += 1
             continue
 
         if ch == "(":
             _emit_both("(", "(")
             stack.append(["PAREN", []])
+            after_trivia = True
             i += 1
             continue
         if ch == "[":
             _emit_both("[", "[")
             stack.append(["BRACKET", []])
+            after_trivia = True
             i += 1
             continue
         if ch == "{":
             _emit_both("{", "{")
             stack.append(["BRACE", []])
+            after_trivia = True
             i += 1
             continue
 
         if ch == "/" and nxt == "-":
             block_depth = 1
             _emit_both("  ", "  ")
+            after_trivia = True
             i += 2
             continue
 
@@ -827,6 +899,7 @@ def _lex_lean_source_branch(
             while i < n and src[i] != "\n":
                 _emit_both(" ", " ")
                 i += 1
+            after_trivia = True
             continue
 
         prev_ch = src[i - 1] if i > 0 else " "
@@ -849,11 +922,12 @@ def _lex_lean_source_branch(
                 masked = '"' + "".join("\n" if x == "\n" else " " for x in seg[1:-1]) + '"'
                 _emit_both(seg, masked)
                 recent.append("<str>")
+                after_trivia = False
                 i = ep + len(closing)
                 continue
 
         if (_lg_is_lean_id_first(ch) or ch == "\u00ab") and not (
-            ch != "\u00ab" and (_lg_is_lean_id_rest(prev_ch) or prev_ch in ".\u00bb")
+            ch != "\u00ab" and (_lg_is_lean_id_rest(prev_ch) or prev_ch == "\u00bb")
         ):
             start_id = i
             if ch == "\u00ab":
@@ -887,7 +961,7 @@ def _lex_lean_source_branch(
                     break
             ident_tok = src[start_id:i]
             if ident_tok.endswith("!"):
-                b_pref = ident_tok[:-1]
+                b_pref = ("." + ident_tok[:-1]) if prev_ch == "." else ident_tok[:-1]
                 if b_pref not in _LG_PLAIN_TERM_BANG_MACROS:
                     k_sp, mid_ws = _scan_ws_and_comments(i)
                     if k_sp < n and src[k_sp] == '"':
@@ -905,6 +979,7 @@ def _lex_lean_source_branch(
                             continue
             _emit_both(ident_tok, ident_tok)
             recent.append(ident_tok)
+            after_trivia = False
             continue
 
         if ch == "!":
@@ -926,6 +1001,7 @@ def _lex_lean_source_branch(
                         continue
             _emit_both("!", "!")
             recent.append("!")
+            after_trivia = False
             i += 1
             continue
 
@@ -941,6 +1017,7 @@ def _lex_lean_source_branch(
                     masked_ch = "'" + "".join("\n" if x == "\n" else " " for x in lit[1:-1]) + "'"
                     _emit_both(lit, masked_ch)
                     recent.append("<char>")
+                    after_trivia = False
                     i = m_ch.end()
                     just_closed_char = True
                     continue
@@ -971,6 +1048,7 @@ def _lex_lean_source_branch(
             masked = '"' + "".join("\n" if x == "\n" else " " for x in seg[1 : (-1 if closed else None)]) + ('"' if closed else "")
             _emit_both(seg, masked)
             recent.append("<str>")
+            after_trivia = False
             i = j
             continue
 
@@ -982,10 +1060,12 @@ def _lex_lean_source_branch(
             num_tok = src[s_num:i]
             _emit_both(num_tok, num_tok)
             recent.append(num_tok)
+            after_trivia = False
             continue
 
         _emit_both(ch, ch)
-        recent.append(ch)
+        recent.append("<lead_dot>" if (ch == "." and after_trivia) else ch)
+        after_trivia = False
         i += 1
 
     hard_unterm = unterminated + (1 if (block_depth > 0 or max_interp_exceeded) else 0)
@@ -3455,6 +3535,45 @@ def extract_lean_expected_axiom_receipts(src: str, *, require_nonempty: bool = F
     return ()
 
 
+_LG_INTERP_HEAD_STD_RE = re.compile(
+    r'(?:(?<![\w\'])(?:[^\W\d][\w\'.]*!|\u00ab[^\u00bb]+\u00bb!|dbg_trace|throwError|throwErrorAt)|[!#%&*+\-./:<=>?@^|~]*!)\s*"([^"]*)'
+)
+_LG_INTERP_HEAD_NO_BANG_RE = re.compile(
+    r'(?<![\w\'])(?:[^\W\d][\w\'.]*!|\u00ab[^\u00bb]+\u00bb!|dbg_trace|throwError|throwErrorAt)\s*"([^"]*)'
+)
+_LG_UNESCAPED_LBRACE_RE = re.compile(r"(?<!\\)(?:\\\\)*\{")
+_LG_SORRY_WORD_RE = re.compile(r"\bsorry\b")
+
+
+def _find_interp_sorry_span(
+    with_strings: str,
+    *,
+    allow_standalone_bang: bool,
+) -> Optional[Tuple[int, int]]:
+    """Linear-time O(N) scan for interpolated string sorry evasion without quadratic backtracking."""
+    if "sorry" not in with_strings:
+        return None
+    head_re = _LG_INTERP_HEAD_STD_RE if allow_standalone_bang else _LG_INTERP_HEAD_NO_BANG_RE
+    for m in head_re.finditer(with_strings):
+        body = m.group(1)
+        if "{" not in body or "sorry" not in body:
+            continue
+        off = m.start(1)
+        for rseg in body.split("}"):
+            if "sorry" in rseg:
+                l_off = off
+                for ln in rseg.split("\n"):
+                    if "sorry" in ln:
+                        mb = _LG_UNESCAPED_LBRACE_RE.search(ln)
+                        if mb is not None:
+                            ms = _LG_SORRY_WORD_RE.search(ln, mb.end())
+                            if ms is not None:
+                                return (m.start(), l_off + ms.end())
+                    l_off += len(ln) + 1
+            off += len(rseg) + 1
+    return None
+
+
 def check_lean_source(
     lean_source: str,
     *,
@@ -3495,11 +3614,13 @@ def check_lean_source(
     violations: List[str] = []
     findings: List[Dict[str, Any]] = []
 
+    src_nl_offsets = [m.start() for m in re.finditer("\n", src)]
+    src_lines = src.split("\n") if src else []
+
     def _add_span(code: str, message: str, start_idx: int = 0, end_idx: int = 0) -> None:
         violations.append(code)
-        prefix = src[:start_idx]
-        line = prefix.count("\n") + 1
-        snippet = src.splitlines()[line - 1].strip() if src.splitlines() and 1 <= line <= len(src.splitlines()) else ""
+        line = bisect.bisect_left(src_nl_offsets, start_idx) + 1
+        snippet = src_lines[line - 1].strip() if 1 <= line <= len(src_lines) else ""
         findings.append({
             "code": code,
             "message": message,
@@ -3524,14 +3645,17 @@ def check_lean_source(
             f"Too many distinct custom bang-quote prefixes ({len(lex.get('custom_bang_names') or ())}) for bounded power-set Galois lexing",
         )
 
-    interp_sorry_pat = (
-        r"""(?:[^\W\d][\w'.]*!|[!#%&*+\-./:<=>?@^|~]*!|dbg_trace|throwError|throwErrorAt)\s*"[^"]*(?<!\\)(?:\\\\)*\{[^"}\n]*\bsorry\b"""
-        if _has_standalone_bang_macro_surface(with_strings, code_only)
-        else r"""(?:[^\W\d][\w'.]*!|dbg_trace|throwError|throwErrorAt)\s*"[^"]*(?<!\\)(?:\\\\)*\{[^"}\n]*\bsorry\b"""
+    interp_span = _find_interp_sorry_span(
+        with_strings,
+        allow_standalone_bang=_has_standalone_bang_macro_surface(with_strings, code_only),
     )
-    m_interp = re.search(interp_sorry_pat, with_strings)
-    if m_interp:
-        _add_span("REJECT_LEXER_INTERP_SORRY_EVASION", 'Interpolated s!"..." string contains sorry evasion', m_interp.start(), m_interp.end())
+    if interp_span is not None:
+        _add_span(
+            "REJECT_LEXER_INTERP_SORRY_EVASION",
+            'Interpolated s!"..." string contains sorry evasion',
+            interp_span[0],
+            interp_span[1],
+        )
 
     v4_code_audit = audit_lean436_native_and_interp_v4(code_only, printed_axioms=axioms)
     v4_interp_audit = audit_lean436_native_and_interp_v4(with_strings, printed_axioms=())
@@ -3559,12 +3683,12 @@ def check_lean_source(
                 f"Native-evaluation axiom detected in #print axioms (PG-34 v4): {ax_name}",
             )
     if "INTERP_STRING_SORRY_OR_ADMIT_EVASION" in v4_interp_audit["reasons"] and "REJECT_LEXER_INTERP_SORRY_EVASION" not in violations:
-        m_v4_interp = re.search(r'\b[sm]!\s*"[^"]*(?<!\\)(?:\\\\)*\{[^}]*\b(?:sorry|admit)\b[^}]*\}', with_strings)
+        v4_span = find_v4_sm_interp_sorry_admit_span(with_strings)
         _add_span(
             "REJECT_LEXER_INTERP_SORRY_EVASION",
             "Interpolated s!/m! string contains sorry/admit evasion (PG-34 v4)",
-            m_v4_interp.start() if m_v4_interp else 0,
-            m_v4_interp.end() if m_v4_interp else 0,
+            v4_span[0] if v4_span is not None else 0,
+            v4_span[1] if v4_span is not None else 0,
         )
 
     _unwrapped_ws_opt = _unwrap_guillemets(with_strings)

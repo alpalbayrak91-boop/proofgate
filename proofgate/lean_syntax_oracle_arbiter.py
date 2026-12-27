@@ -400,12 +400,31 @@ def _collect_idents_and_atoms(node: Any) -> Tuple[List[str], List[str], List[str
 
 
 def _has_bang_interpolated_cst(tree: Any) -> bool:
-    """Return True iff CST contains `!`-prefixed interpolated string (excluding bare `dbg_trace` / `throwError*`)."""
+    """Return True iff CST contains `!`-prefixed interpolated string (excluding bare `dbg_trace`/`throw*`/`logNamed*`/`trace*`)."""
     BARE_INTERP_CST_HEADS = frozenset({
         "Term.dbgTrace",
         "Lean.Parser.Term.dbgTrace",
         "Term.throwError",
         "Lean.Parser.Term.throwError",
+        "Term.logNamedErrorMacro",
+        "Term.logNamedErrorAtMacro",
+        "Term.logNamedWarningMacro",
+        "Term.logNamedWarningAtMacro",
+    })
+    BARE_INTERP_CST_ATOMS = frozenset({
+        "dbg_trace",
+        "throwError",
+        "throwErrorAt",
+        "throwNamedError",
+        "throwNamedErrorAt",
+        "logNamedError",
+        "logNamedErrorAt",
+        "logNamedWarning",
+        "logNamedWarningAt",
+        "trace",
+        "trace[",
+        "trace_goal",
+        "trace_goal[",
     })
     stack: List[Tuple[Any, bool]] = [(tree, False)]
     while stack:
@@ -413,16 +432,20 @@ def _has_bang_interpolated_cst(tree: Any) -> bool:
         h = _paren_head(sub)
         if h == "str":
             continue
-        if h == "interpolatedStrKind" and not under_bare:
-            return True
-        next_bare = under_bare or (h in BARE_INTERP_CST_HEADS)
+        if h == "interpolatedStrKind":
+            if not under_bare:
+                return True
+            next_bare = False
+        else:
+            next_bare = under_bare or (h in BARE_INTERP_CST_HEADS)
         if isinstance(sub, tuple) and len(sub) == 2 and sub[0] in ("PAREN", "LIST", "ROOTS") and isinstance(sub[1], list):
-            direct_atoms = [
-                it[1] for it in sub[1]
-                if isinstance(it, tuple) and len(it) == 2 and it[0] in ("STR", "ATOM", "IDENT")
-            ]
-            if any(_unwrap_ident(str(a)) in ("dbg_trace", "throwError", "throwErrorAt", "throwNamedError", "throwNamedErrorAt", "trace") for a in direct_atoms):
-                next_bare = True
+            if h != "interpolatedStrKind":
+                direct_atoms = [
+                    it[1] for it in sub[1]
+                    if isinstance(it, tuple) and len(it) == 2 and it[0] in ("STR", "ATOM", "IDENT")
+                ]
+                if any(_unwrap_ident(str(a)) in BARE_INTERP_CST_ATOMS for a in direct_atoms):
+                    next_bare = True
             for ch in reversed(sub[1]):
                 stack.append((ch, next_bare))
     return False
