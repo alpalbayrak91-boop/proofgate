@@ -577,9 +577,9 @@ class LeanGateResult:
 
 
 _LEX_HOSTILE_FAST_RE = re.compile(
-    r"[\x00-\x08\x0e-\x1f\x7f-\x9f\u00ad\u034f\u061c\u180e"
+    r"[\x00-\x08\x0e-\x1b\x1f\x7f-\x84\x86-\x9f\u00ad\u034f\u061c\u180e"
     r"\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\ufe00-\ufe0f"
-    r"\ud800-\udfff\u2028\u2029\U000e0000-\U000e007f]"
+    r"\ud800-\udfff\U000e0000-\U000e007f]"
 )
 
 _MAX_POWERSET_CUSTOM_BANGS = 4

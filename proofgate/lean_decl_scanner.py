@@ -36,9 +36,9 @@ MAX_LEAN_CUMULATIVE_NESTING_WEIGHT: int = 524_288
 _UNICODE_IDENT = r"(?![0-9\u2070-\u209f])\w[\w'\u0300-\u036f]*"
 _UNICODE_IDENT_TOKEN_RE = re.compile(_UNICODE_IDENT)
 _HOSTILE_SOURCE_CHAR_RE = re.compile(
-    r"[\x00-\x08\x0e-\x1f\x7f-\x9f\u00ad\u034f\u061c\u180e"
+    r"[\x00-\x08\x0e-\x1b\x1f\x7f-\x84\x86-\x9f\u00ad\u034f\u061c\u180e"
     r"\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\ufe00-\ufe0f"
-    r"\ud800-\udfff\u2028\u2029\U000e0000-\U000e007f]"
+    r"\ud800-\udfff\U000e0000-\U000e007f]"
 )
 _LONE_CR_RE = re.compile(r"\r(?!\n)")
 _NON_ASCII_RUN_RE = re.compile(r"[^\x00-\x7f]+")
