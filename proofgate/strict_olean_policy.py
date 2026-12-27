@@ -36,7 +36,10 @@ import secrets
 import shutil
 import subprocess
 import time
+import ctypes
 import signal
+import sys
+import threading
 import math
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
@@ -980,9 +983,92 @@ def _module_name_from_relpath(rel_path: pathlib.Path) -> str:
 
 
 
+_PR_SET_CHILD_SUBREAPER: int = 36
+_PR_GET_CHILD_SUBREAPER: int = 37
+_SUBREAPER_LOCK = threading.Lock()
+_SUBREAPER_REFCOUNT: int = 0
+_SUBREAPER_PREV_STATE: int = 0
+_LINUX_LIBC: Any = None
+
+
+def _get_linux_libc() -> Any:
+    global _LINUX_LIBC
+    if _LINUX_LIBC is not None:
+        return _LINUX_LIBC
+    if not sys.platform.startswith("linux"):
+        return None
+    for soname in ("libc.so.6", None):
+        try:
+            _LINUX_LIBC = ctypes.CDLL(soname, use_errno=True)
+            return _LINUX_LIBC
+        except OSError:
+            continue
+    return None
+
+
+def _acquire_subreaper() -> bool:
+    """Enable Linux PR_SET_CHILD_SUBREAPER so reparented grandchildren can be reaped in init-less containers."""
+    global _SUBREAPER_REFCOUNT, _SUBREAPER_PREV_STATE
+    libc = _get_linux_libc()
+    if libc is None:
+        return False
+    with _SUBREAPER_LOCK:
+        if _SUBREAPER_REFCOUNT == 0:
+            prev = ctypes.c_int(0)
+            try:
+                rc_get = int(libc.prctl(_PR_GET_CHILD_SUBREAPER, ctypes.byref(prev), 0, 0, 0))
+            except Exception:
+                return False
+            if rc_get != 0:
+                return False
+            _SUBREAPER_PREV_STATE = int(prev.value)
+            if _SUBREAPER_PREV_STATE == 0:
+                try:
+                    rc_set = int(libc.prctl(_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0))
+                except Exception:
+                    return False
+                if rc_set != 0:
+                    return False
+        _SUBREAPER_REFCOUNT += 1
+        return True
+
+
+def _release_subreaper() -> None:
+    global _SUBREAPER_REFCOUNT
+    libc = _get_linux_libc()
+    if libc is None:
+        return
+    with _SUBREAPER_LOCK:
+        if _SUBREAPER_REFCOUNT <= 0:
+            _SUBREAPER_REFCOUNT = 0
+            return
+        _SUBREAPER_REFCOUNT -= 1
+        if _SUBREAPER_REFCOUNT == 0 and _SUBREAPER_PREV_STATE == 0:
+            try:
+                libc.prctl(_PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0)
+            except Exception:
+                pass
+
+
+def _reap_process_group_descendants(pgid: Any, budget_sec: float = 1.0) -> None:
+    """Wait and reap reparented orphan descendants belonging strictly to process group `pgid`."""
+    if os.name == "nt" or not isinstance(pgid, int) or pgid <= 1:
+        return
+    reap_deadline = time.monotonic() + budget_sec
+    while time.monotonic() < reap_deadline:
+        try:
+            wpid, _ = os.waitpid(-pgid, os.WNOHANG)
+        except (ChildProcessError, OSError):
+            break
+        if wpid == 0:
+            time.sleep(0.005)
+
+
 def _terminate_process_group(proc: subprocess.Popen[str]) -> None:
-    """Kill the entire child process group (POSIX), reap the child, and close pipes."""
-    if proc.returncode is None:
+    """Kill the entire child process group (POSIX), reap child and reparented group descendants, and close pipes."""
+    pgid = getattr(proc, "pid", None)
+    was_running = proc.returncode is None
+    if was_running:
         if os.name != "nt":
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -1011,6 +1097,8 @@ def _terminate_process_group(proc: subprocess.Popen[str]) -> None:
                     pipe.close()
                 except (OSError, ValueError):
                     pass
+    if was_running:
+        _reap_process_group_descendants(pgid, budget_sec=1.0)
 
 
 def _run_subprocess_with_deadline(
@@ -1024,7 +1112,7 @@ def _run_subprocess_with_deadline(
     """Run a command bounded by min(per_call_timeout_sec, remaining monotonic deadline).
 
     Returns (CompletedProcess, False) on normal exit, or (None, True) on timeout
-    after killing the child process group and reaping.
+    after killing the child process group and reaping all group descendants.
     """
     remaining = deadline - time.monotonic()
     if remaining <= 0.0:
@@ -1040,16 +1128,22 @@ def _run_subprocess_with_deadline(
         popen_kwargs["stdin"] = subprocess.DEVNULL
     if os.name != "nt":
         popen_kwargs["start_new_session"] = True
-    proc = subprocess.Popen(list(cmd), **popen_kwargs)
+    subreaper_active = _acquire_subreaper()
     try:
-        stdout, stderr = proc.communicate(timeout=eff_timeout)
-    except subprocess.TimeoutExpired:
-        _terminate_process_group(proc)
-        return None, True
-    except BaseException:
-        _terminate_process_group(proc)
-        raise
-    return subprocess.CompletedProcess(list(cmd), proc.returncode, stdout, stderr), False
+        proc = subprocess.Popen(list(cmd), **popen_kwargs)
+        try:
+            stdout, stderr = proc.communicate(timeout=eff_timeout)
+        except subprocess.TimeoutExpired:
+            _terminate_process_group(proc)
+            return None, True
+        except BaseException:
+            _terminate_process_group(proc)
+            raise
+        _reap_process_group_descendants(proc.pid, budget_sec=0.05)
+        return subprocess.CompletedProcess(list(cmd), proc.returncode, stdout, stderr), False
+    finally:
+        if subreaper_active:
+            _release_subreaper()
 
 
 def _build_timeout_rejection(

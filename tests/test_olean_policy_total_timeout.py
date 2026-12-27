@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import pathlib
@@ -326,7 +327,6 @@ class TestOleanPolicyTotalTimeout(unittest.TestCase):
             self.assertEqual(out["primary_code"], "REJECT_INVALID_TIMEOUT_BUDGET")
             self.assertFalse(out["sealed"])
 
-
     def test_invalid_timeout_strict_json_and_overflow_int(self) -> None:
         with tempfile.TemporaryDirectory(prefix="pg_to_nan_") as td_str:
             proj = pathlib.Path(td_str)
@@ -399,6 +399,79 @@ class TestOleanPolicyTotalTimeout(unittest.TestCase):
         fake_proc.stdin.close.assert_called_once()
         fake_proc.stdout.close.assert_called_once()
         fake_proc.stderr.close.assert_called_once()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux PR_SET_CHILD_SUBREAPER negative regression")
+    def test_negative_regression_unreaped_grandchild_is_zombie_until_pgid_reap_and_sibling_preserved(
+        self,
+    ) -> None:
+        from unittest import mock
+        import proofgate.strict_olean_policy as sop
+
+        libc = sop._get_linux_libc()
+        self.assertIsNotNone(libc)
+
+        with tempfile.TemporaryDirectory(prefix="pg_to_f4neg_") as td_str:
+            td = pathlib.Path(td_str)
+            pid_pair = td / "pids.txt"
+            spawner = _make_exec(
+                td / "spawn_gc.py",
+                "#!/usr/bin/env python3\n"
+                "import os, pathlib, subprocess, sys, time\n"
+                "gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+                f"pathlib.Path({str(pid_pair)!r}).write_text(f'{{os.getpid()}},{{gc.pid}}', encoding='utf-8')\n"
+                "time.sleep(30)\n",
+            )
+            sibling = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(0.35)"],
+                start_new_session=True,
+            )
+            acquired = sop._acquire_subreaper()
+            self.assertTrue(acquired)
+            captured_pgid = 0
+            gc_pid = 0
+            try:
+                with mock.patch.object(sop, "_reap_process_group_descendants", return_value=None):
+                    proc_res, timed_out = sop._run_subprocess_with_deadline(
+                        [str(spawner)],
+                        env=dict(os.environ),
+                        per_call_timeout_sec=0.25,
+                        deadline=time.monotonic() + 0.25,
+                    )
+                self.assertIsNone(proc_res)
+                self.assertTrue(timed_out)
+                self.assertTrue(pid_pair.is_file())
+                p_str, gc_str = pid_pair.read_text(encoding="utf-8").strip().split(",")
+                captured_pgid = int(p_str)
+                gc_pid = int(gc_str)
+
+                # Negative control: without _reap_process_group_descendants, the killed reparented
+                # grandchild remains in the process table as a zombie (`os.kill(gc_pid, 0)` succeeds).
+                time.sleep(0.05)
+                zombie_present = False
+                try:
+                    os.kill(gc_pid, 0)
+                    zombie_present = True
+                except ProcessLookupError:
+                    zombie_present = False
+                self.assertTrue(
+                    zombie_present,
+                    f"Negative control failed: expected unreaped zombie for grandchild {gc_pid}",
+                )
+
+                # Scoped pgid reaping reaps `gc_pid` while leaving unrelated `sibling` untouched.
+                sop._reap_process_group_descendants(captured_pgid, budget_sec=1.0)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(gc_pid, 0)
+            finally:
+                sop._release_subreaper()
+                sib_rc = sibling.wait(timeout=5.0)
+                self.assertEqual(sib_rc, 0)
+
+        self.assertEqual(sop._SUBREAPER_REFCOUNT, 0)
+        cur_state = ctypes.c_int(-1)
+        rc_get = int(libc.prctl(sop._PR_GET_CHILD_SUBREAPER, ctypes.byref(cur_state), 0, 0, 0))
+        self.assertEqual(rc_get, 0)
+        self.assertEqual(int(cur_state.value), sop._SUBREAPER_PREV_STATE)
 
 
 if __name__ == "__main__":

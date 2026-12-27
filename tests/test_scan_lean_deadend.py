@@ -27,7 +27,8 @@ DEFAULT_JSON_OUT = ROOT_DIR / "dist" / "proofgate-core-full13" / "lean" / "deade
 FORMAL_SOUNDNESS_PATH = ROOT_DIR / "formal" / "Eylem584ScanLeanDeadendSoundness.lean"
 
 _SPEC = importlib.util.spec_from_file_location("scan_lean_deadend", SCRIPT_PATH)
-assert _SPEC is not None and _SPEC.loader is not None
+if _SPEC is None or _SPEC.loader is None:
+    raise RuntimeError(f"Unable to load {SCRIPT_PATH}")
 scanner = importlib.util.module_from_spec(_SPEC)
 sys.modules["scan_lean_deadend"] = scanner
 _SPEC.loader.exec_module(scanner)
@@ -280,37 +281,63 @@ class TestSampleFixtureAndCommittedArtifacts(unittest.TestCase):
         self.assertEqual([(f.location, f.rule_id) for f in findings], expected)
 
     def test_19_cli_exit_codes_and_github_annotations(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            out_sample = Path(td) / "sample_report.json"
-            sarif_sample = Path(td) / "sample.sarif"
-            buf_out = io.StringIO()
-            with redirect_stdout(buf_out):
-                rc = scanner.main(
-                    [
-                        str(SAMPLE_FIXTURE_PATH),
-                        "--output",
-                        str(out_sample),
-                        "--sarif-out",
-                        str(sarif_sample),
-                        "--gh-annotations",
-                    ]
-                )
-            self.assertEqual(rc, 1)
-            stdout_text = buf_out.getvalue()
-            self.assertIn("::error file=tests/fixtures/lean_deadend_sample.lean,line=18", stdout_text)
-            self.assertIn("::error file=tests/fixtures/lean_deadend_sample.lean,line=41", stdout_text)
-            sarif_doc = json.loads(sarif_sample.read_text(encoding="utf-8"))
-            self.assertEqual(sorted(sarif_doc.keys()), ["runs", "version"])
-            self.assertEqual(sarif_doc["version"], "2.1.0")
-            self.assertEqual(len(sarif_doc["runs"][0]["results"]), 14)
+        prev_cwd = os.getcwd()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                out_sample = Path(td) / "sample_report.json"
+                sarif_sample = Path(td) / "sample.sarif"
 
-            with redirect_stdout(io.StringIO()):
-                rc_nofail = scanner.main([str(SAMPLE_FIXTURE_PATH), "--no-fail", "--output", str(out_sample)])
-            self.assertEqual(rc_nofail, 0)
+                os.chdir(ROOT_DIR)
+                buf_out = io.StringIO()
+                with redirect_stdout(buf_out):
+                    rc = scanner.main(
+                        [
+                            str(SAMPLE_FIXTURE_PATH),
+                            "--output",
+                            str(out_sample),
+                            "--sarif-out",
+                            str(sarif_sample),
+                            "--gh-annotations",
+                        ]
+                    )
+                self.assertEqual(rc, 1)
+                stdout_text = buf_out.getvalue()
+                self.assertIn("::error file=tests/fixtures/lean_deadend_sample.lean,line=18", stdout_text)
+                self.assertIn("::error file=tests/fixtures/lean_deadend_sample.lean,line=41", stdout_text)
+                sarif_doc = json.loads(sarif_sample.read_text(encoding="utf-8"))
+                self.assertEqual(sorted(sarif_doc.keys()), ["runs", "version"])
+                self.assertEqual(sarif_doc["version"], "2.1.0")
+                self.assertEqual(len(sarif_doc["runs"][0]["results"]), 14)
 
-            with redirect_stderr(io.StringIO()):
-                rc_missing = scanner.main([str(Path(td) / "missing_dir"), "--output", str(out_sample)])
-            self.assertEqual(rc_missing, 2)
+                parent_dir = ROOT_DIR.parent
+                if parent_dir != ROOT_DIR:
+                    os.chdir(parent_dir)
+                    rel_from_parent = SAMPLE_FIXTURE_PATH.resolve().relative_to(parent_dir.resolve()).as_posix()
+                    buf_parent = io.StringIO()
+                    with redirect_stdout(buf_parent):
+                        rc_parent = scanner.main(
+                            [
+                                str(SAMPLE_FIXTURE_PATH),
+                                "--output",
+                                str(Path(td) / "parent_report.json"),
+                                "--gh-annotations",
+                            ]
+                        )
+                    self.assertEqual(rc_parent, 1)
+                    parent_out = buf_parent.getvalue()
+                    self.assertIn(f"::error file={rel_from_parent},line=18", parent_out)
+                    self.assertIn(f"::error file={rel_from_parent},line=41", parent_out)
+
+                os.chdir(ROOT_DIR)
+                with redirect_stdout(io.StringIO()):
+                    rc_nofail = scanner.main([str(SAMPLE_FIXTURE_PATH), "--no-fail", "--output", str(out_sample)])
+                self.assertEqual(rc_nofail, 0)
+
+                with redirect_stderr(io.StringIO()):
+                    rc_missing = scanner.main([str(Path(td) / "missing_dir"), "--output", str(out_sample)])
+                self.assertEqual(rc_missing, 2)
+        finally:
+            os.chdir(prev_cwd)
 
     def test_20_formal_soundness_lean_module_is_clean(self) -> None:
         self.assertTrue(FORMAL_SOUNDNESS_PATH.is_file())
@@ -503,6 +530,38 @@ class TestSampleFixtureAndCommittedArtifacts(unittest.TestCase):
         res = scanner.scan_lean_text(src, "rt12.lean")
         self.assertEqual([f.rule_id for f in res], ["PG-DEADEND-CODEGEN-OVERRIDE"] * 3)
         self.assertEqual([f.line for f in res], [2, 3, 4])
+
+    def test_33_negative_regression_external_cwd_annotation_path_differs_from_repo_cwd(self) -> None:
+        prev_cwd = os.getcwd()
+        try:
+            with tempfile.TemporaryDirectory() as ext_td:
+                ext_dir = Path(ext_td).resolve()
+                out_json = ext_dir / "ext_report.json"
+                os.chdir(ext_dir)
+                buf_ext = io.StringIO()
+                with redirect_stdout(buf_ext):
+                    rc_ext = scanner.main(
+                        [
+                            str(SAMPLE_FIXTURE_PATH),
+                            "--output",
+                            str(out_json),
+                            "--gh-annotations",
+                        ]
+                    )
+                self.assertEqual(rc_ext, 1)
+                ext_out = buf_ext.getvalue()
+                self.assertNotIn(
+                    "::error file=tests/fixtures/lean_deadend_sample.lean,line=18",
+                    ext_out,
+                    "External non-ancestor cwd must not emit bare repo-relative annotation path",
+                )
+                self.assertIn(
+                    f"::error file={SAMPLE_FIXTURE_PATH.resolve().as_posix()},line=18",
+                    ext_out,
+                )
+        finally:
+            os.chdir(prev_cwd)
+
 
 if __name__ == "__main__":
     unittest.main()

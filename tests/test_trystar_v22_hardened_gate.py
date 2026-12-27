@@ -16,6 +16,7 @@ import pathlib
 import random
 import shutil
 import subprocess
+import sys
 import unittest
 
 from proofgate import check_python_source, export_sarif, findings_from_gate_result
@@ -36,9 +37,8 @@ def _find_lean_binary() -> str | None:
     return None
 
 
-def _run_cpython_trystar_probe(body_code: str, setup_code: str = "") -> str:
-    ns = {"contextvars": contextvars, "operator": operator}
-    program = (
+def _build_cpython_trystar_probe_source(body_code: str, setup_code: str = "") -> str:
+    return (
         "ROLE = contextvars.ContextVar('ROLE', default='guest')\n"
         "OTHER = contextvars.ContextVar('OTHER', default='other')\n"
         "tk0 = ROLE.set('guest')\n"
@@ -51,7 +51,12 @@ def _run_cpython_trystar_probe(body_code: str, setup_code: str = "") -> str:
         + "finally:\n"
         + "    ROLE.reset(tk0)\n"
     )
-    exec(compile(program, "<trystar_v22_probe>", "exec"), ns)
+
+
+def _run_cpython_trystar_probe(body_code: str, setup_code: str = "") -> str:
+    ns = {"contextvars": contextvars, "operator": operator}
+    program = _build_cpython_trystar_probe_source(body_code, setup_code)
+    exec(compile(program, "<trystar_v22_probe>", "exec", optimize=0), ns)
     return str(ns["seen"])
 
 
@@ -213,6 +218,62 @@ class TestTryStarV22HardenedGate(unittest.TestCase):
         for setup_code, body_code in vectors:
             with self.subTest(body=body_code[:60]):
                 self._assert_leak_and_rejected(body_code, setup_code)
+
+    def test_negative_regression_optimize_1_strips_finally_assert_while_probe_preserves_leak_under_dash_o(
+        self,
+    ) -> None:
+        d10_body = (
+            "try:\n"
+            "    raise ExceptionGroup('e', [ValueError(), KeyError()])\n"
+            "except* ValueError:\n"
+            "    tok = ROLE.set('admin')\n"
+            "    try:\n"
+            "        pass\n"
+            "    finally:\n"
+            "        assert False\n"
+            "        ROLE.reset(tok)\n"
+            "except* KeyError:\n"
+            "    seen = ROLE.get()\n"
+        )
+        program = _build_cpython_trystar_probe_source(d10_body)
+        ns_opt1 = {"contextvars": contextvars, "operator": operator}
+        exec(compile(program, "<trystar_v22_probe_opt1>", "exec", optimize=1), ns_opt1)
+        self.assertEqual(
+            ns_opt1["seen"],
+            "guest",
+            "Negative control failed: optimize=1 must strip `assert False` so ROLE.reset(tok) executes",
+        )
+        self.assertEqual(_run_cpython_trystar_probe(d10_body), "admin")
+
+        env = dict(os.environ)
+        existing_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{REPO_ROOT}{os.pathsep}{existing_pp}" if existing_pp else str(REPO_ROOT)
+        sub = subprocess.run(
+            [
+                sys.executable,
+                "-O",
+                "-W",
+                "error",
+                "-c",
+                (
+                    "import sys\n"
+                    "from tests.test_trystar_v22_hardened_gate import _run_cpython_trystar_probe\n"
+                    "from proofgate.trystar_contextvar_gate import audit_python_trystar_v2\n"
+                    f"body = {d10_body!r}\n"
+                    "if sys.flags.optimize < 1:\n"
+                    "    raise SystemExit('expected -O optimize>=1')\n"
+                    "seen = _run_cpython_trystar_probe(body)\n"
+                    "verdict = audit_python_trystar_v2(body)['verdict']\n"
+                    "print(f'{seen}|{verdict}')\n"
+                ),
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(sub.returncode, 0, f"Subprocess -O probe failed: {sub.stderr}")
+        self.assertEqual(sub.stdout.strip(), "admin|REJECT")
 
     def test_sg1_to_sg8_and_sg10_sg11_counterexamples_closed(self) -> None:
         counterexamples = [

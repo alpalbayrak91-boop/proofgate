@@ -299,5 +299,5 @@ jobs:
           python-version: "3.12"
       - name: Verify 4-file metadata, release tag, wheel, pip show, and CLI version parity
         run: |
-          python -m pip install --quiet --upgrade setuptools wheel
+          python -m pip install --quiet --upgrade "setuptools>=77" wheel "packaging>=24.2"
           python -W error::DeprecationWarning scripts/verify_release_version_parity.py --check-wheel --format json
