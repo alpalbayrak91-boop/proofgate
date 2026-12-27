@@ -1324,9 +1324,11 @@ def audit_lean_adversarial_and_resource_preflight(
                     if not found_body_delim:
                         issues.append(("REJECT_MALFORMED_DECLARATION", f"Bodyless or truncated '{kw}' declaration missing ':='", tk.line))
                     elif found_body_delim == ":=":
-                        # Ensure RHS after ':=' is non-empty before EOF or next top-level command
+                        # Ensure RHS after ':=' is non-empty before EOF or next top-level command (use _gx['with_strings'] when Galois lex blanked string literals)
                         m_stop = _TOP_BOUNDARY_MULTILINE_RE.search(code_only, delim_end_pos)
-                        rhs_slice = code_only[delim_end_pos : (m_stop.start() if m_stop else len(code_only))].strip()
+                        _stop_idx = m_stop.start() if m_stop else len(code_only)
+                        _rhs_src = _gx["with_strings"] if (_use_galois_lex and len(_gx.get("with_strings", "")) == len(code_only)) else code_only
+                        rhs_slice = _rhs_src[delim_end_pos:_stop_idx].strip()
                         if not rhs_slice:
                             issues.append(("REJECT_MALFORMED_DECLARATION", f"Truncated '{kw}' declaration with empty body after ':='", tk.line))
                 line_pfx.append(tk)
