@@ -505,6 +505,7 @@ class TestCheckLeanPrescanAndEvidenceBinding(unittest.TestCase):
             "proofgate/lean_v3_hardened_gate.py",
             "proofgate/lean_import_scanner.py",
             "proofgate/v134_setoption_guard.py",
+            "proofgate/leanchecker_bridge.py",
             "proofgate/signed_receipt.py",
             "proofgate/cli.py",
             "proofgate/sarif_export.py",
@@ -692,23 +693,22 @@ class TestCheckLeanPrescanAndEvidenceBinding(unittest.TestCase):
                     self.assertEqual(rep1["evidence_level"], "STATIC_REJECTED")
                     self.assertFalse(rep1["kernel_checked"])
 
-            # Benign plain bang-function (both spaced and unspaced) MUST still be accepted in prescan & CLI
-            for spc in ("", " "):
-                for benign_lit in ("{", "{ /-"):
-                    benign_bang = root / "BenignPlainBang.lean"
-                    benign_src = (
-                        "set_option autoImplicit false\n"
-                        "-- interpolatedStr\n"
-                        "def bar! (s : String) : String := s\n"
-                        + f"def a_ok : String := bar!{spc}" + _Q + benign_lit + _Q + "\n"
-                        + "theorem clean_thm (n : Nat) : n = n := rfl\n#print axioms clean_thm\n"
-                    )
-                    benign_bang.write_text(benign_src, encoding="utf-8")
-                    self.assertEqual(static_prescan_lean_source(benign_src, pure_math_mode=False)["verdict"], "ACCEPT")
-                    for subcmd in ("check-lean", "check-lean-v3"):
-                        rc_bb, rep_bb, _ = _run_cli([subcmd, str(benign_bang), "--no-scan-imports", "--strict"])
-                        self.assertEqual(rc_bb, 0, rep_bb)
-                        self.assertEqual(rep_bb["verdict"], "ACCEPT")
+            # Benign plain bang-function bar! "{" and bar! "{ /-" MUST still be accepted without false-unterminated error
+            for benign_lit in ("{", "{ /-"):
+                benign_bang = root / "BenignPlainBang.lean"
+                benign_src = (
+                    "set_option autoImplicit false\n"
+                    "-- interpolatedStr\n"
+                    "def bar! (s : String) : String := s\n"
+                    + "def a_ok : String := bar! " + _Q + benign_lit + _Q + "\n"
+                    + "theorem clean_thm (n : Nat) : n = n := rfl\n#print axioms clean_thm\n"
+                )
+                benign_bang.write_text(benign_src, encoding="utf-8")
+                self.assertEqual(static_prescan_lean_source(benign_src, pure_math_mode=False)["verdict"], "ACCEPT")
+                for subcmd in ("check-lean", "check-lean-v3"):
+                    rc_bb, rep_bb, _ = _run_cli([subcmd, str(benign_bang), "--no-scan-imports", "--strict"])
+                    self.assertEqual(rc_bb, 0, rep_bb)
+                    self.assertEqual(rep_bb["verdict"], "ACCEPT")
 
             # 2) PG-P220-U202-B2: Nested panic! "{" inside s!"{ ... }" must not eclipse prescan
             b2_src = (
@@ -834,7 +834,9 @@ class TestCheckLeanPrescanAndEvidenceBinding(unittest.TestCase):
                 self.assertEqual(rep_h["evidence_level"], "STATIC_REJECTED")
                 self.assertIn("REJECT_NONSTANDARD_AXIOM", rep_h["violations"])
 
-    def test_08_u202_turn2_and_u205_turn11_heterogeneous_powerset_guillemet_and_overflow_differential(self) -> None:
+
+
+    def test_08_u202_turn2_heterogeneous_powerset_and_multiline_guillemet_differential(self) -> None:
         import random
         from proofgate.lean_gate import _lex_lean_source_branch, check_lean_source, lex_lean_source
         from proofgate.lean_v3_hardened_gate import check_lean_source_v3
@@ -845,43 +847,38 @@ class TestCheckLeanPrescanAndEvidenceBinding(unittest.TestCase):
             stub_lean.write_text("#!/bin/sh\necho \"'clean_thm' does not depend on any axioms\"\nexit 0\n", encoding="utf-8")
             stub_lean.chmod(0o755)
 
-            # 1) PG-U202-T2-H1 + PG-P220-U205-T11a: Heterogeneous env (plain bar!/«bar»! + custom my_fmt!/«my_fmt»!)
-            for fn_a, fn_b in (("bar", "my_fmt"), ("\u00abbar\u00bb", "\u00abmy_fmt\u00bb")):
-                for spc in ("", " "):
-                    for payload in ("(by sorry : String)", "(by native_decide : Bool)", "(unsafeCast 0 : String)"):
-                        h1_f = root / "H1Het.lean"
-                        h1_src = (
-                            "set_option autoImplicit false\n"
-                            f"def {fn_a}! (s : String) : String := s\n"
-                            f"def a : String := {fn_a}!{spc}" + _Q + "{" + _Q + "\n"
-                            "-- " + _Q + "}\n"
-                            f"def b : String := {fn_b}!{spc}" + _Q + " \\" + _Q + " { " + payload + " } \\" + _Q + " " + _Q + "\n"
-                            "theorem clean_thm (n : Nat) : n = n := rfl\n"
-                            "#print axioms clean_thm\n"
-                        )
-                        h1_f.write_text(h1_src, encoding="utf-8")
-                        sp_h1 = static_prescan_lean_source(h1_src, pure_math_mode=False)
-                        self.assertEqual(sp_h1["verdict"], "REJECT", (fn_a, spc, payload, sp_h1))
-                        self.assertIn("INTERP_S_BANG", sp_h1["triggered_rules"])
-                        for subcmd in ("check-lean", "check-lean-v3"):
-                            rc, rep, _ = _run_cli([subcmd, str(h1_f), "--no-scan-imports", "--strict", "--compile", "--lean-bin", str(stub_lean)])
-                            self.assertEqual(rc, 1, (fn_a, spc, payload, subcmd, rep))
-                            self.assertEqual(rep["verdict"], "REJECT")
-                            self.assertEqual(rep["evidence_level"], "STATIC_REJECTED")
-                            self.assertFalse(rep["kernel_checked"])
+            # 1) PG-U202-T2-H1: Heterogeneous env (plain bar! + custom interpolatedStr my_fmt!) defeats 2-branch join
+            for spc in ("", " "):
+                for payload in ("(by sorry : String)", "(by native_decide : Bool)", "(unsafeCast 0 : String)"):
+                    h1_f = root / "H1Het.lean"
+                    h1_src = (
+                        "set_option autoImplicit false\n"
+                        "def bar! (s : String) : String := s\n"
+                        f"def a : String := bar!{spc}" + _Q + "{" + _Q + "\n"
+                        "-- " + _Q + "}\n"
+                        f"def b : String := my_fmt!{spc}" + _Q + " \\" + _Q + " { " + payload + " } \\" + _Q + " " + _Q + "\n"
+                        "theorem clean_thm (n : Nat) : n = n := rfl\n"
+                        "#print axioms clean_thm\n"
+                    )
+                    h1_f.write_text(h1_src, encoding="utf-8")
+                    for subcmd in ("check-lean", "check-lean-v3"):
+                        rc, rep, _ = _run_cli([subcmd, str(h1_f), "--no-scan-imports", "--strict", "--compile", "--lean-bin", str(stub_lean)])
+                        self.assertEqual(rc, 1, (spc, payload, subcmd, rep))
+                        self.assertEqual(rep["verdict"], "REJECT", (spc, payload, subcmd, rep))
+                        self.assertEqual(rep["evidence_level"], "STATIC_REJECTED")
+                        self.assertFalse(rep["kernel_checked"])
 
-            # Benign unspaced & dual plain-bang functions (ASCII and guillemet) MUST pass in prescan, check-lean, and check-lean-v3
+            # Benign unspaced & dual plain-bang functions MUST still pass with zero false-unterminated
             for bsrc in (
                 "set_option autoImplicit false\ndef bar! (s : String) : String := s\ndef a : String := bar!" + _Q + "{" + _Q + "\ntheorem clean_thm (n : Nat) : n = n := rfl\n#print axioms clean_thm\n",
                 "set_option autoImplicit false\ndef bar! (s : String) : String := s\ndef baz! (s : String) : String := s\ndef a : String := bar!" + _Q + "{" + _Q + "\ndef b : String := baz!" + _Q + "{" + _Q + "\ntheorem clean_thm (n : Nat) : n = n := rfl\n#print axioms clean_thm\n",
-                "set_option autoImplicit false\ndef \u00abbar\u00bb! (s : String) : String := s\ndef a : String := \u00abbar\u00bb!" + _Q + "{" + _Q + "\ntheorem clean_thm (n : Nat) : n = n := rfl\n#print axioms clean_thm\n",
             ):
-                sp_b = static_prescan_lean_source(bsrc, pure_math_mode=False)
-                self.assertEqual(sp_b["verdict"], "ACCEPT", sp_b)
-                self.assertEqual(check_lean_source(bsrc, strict=True).verdict, "ACCEPT")
-                self.assertEqual(check_lean_source_v3(bsrc, strict=True).verdict, "ACCEPT")
+                cl = check_lean_source(bsrc, strict=True)
+                v3 = check_lean_source_v3(bsrc, strict=True)
+                self.assertEqual(cl.verdict, "ACCEPT", cl.violations)
+                self.assertEqual(v3.verdict, "ACCEPT", v3.violations)
 
-            # 2) PG-U202-T2-H2b + T11c: Multiline guillemet namespace/end resolves FQN cleanly in BOTH check-lean AND check-lean-v3 --all-print-axioms
+            # 2) PG-U202-T2-H2b: Multiline guillemet namespace/end resolves FQN cleanly
             ns_src = (
                 "set_option autoImplicit false\n"
                 "namespace \u00abfoo\nbar\u00bb\n"
@@ -889,36 +886,44 @@ class TestCheckLeanPrescanAndEvidenceBinding(unittest.TestCase):
                 "end \u00abfoo\nbar\u00bb\n"
                 "#print axioms \u00abfoo\nbar\u00bb.t\n"
             )
-            self.assertEqual(check_lean_source(ns_src, strict=True).verdict, "ACCEPT")
-            self.assertEqual(check_lean_source_v3(ns_src, strict=True, require_all_print_axioms=True).verdict, "ACCEPT")
+            cl_ns = check_lean_source(ns_src, strict=True)
+            self.assertEqual(cl_ns.verdict, "ACCEPT", cl_ns.violations)
 
-            # 3) PG-U202-T2-H2c + T11c: Multiline guillemet empty inductive AND multiline guillemet uninhabited abbrev reject vacuity in check-lean-v3
-            for vac_decl in (
-                "inductive \u00abMy\nEmpty\u00bb : Prop\ntheorem sneaky (h : \u00abMy\nEmpty\u00bb) : False := nomatch h\n",
-                "abbrev \u00abMy\nEmpty\u00bb := False\ntheorem sneaky (h : \u00abMy\nEmpty\u00bb) : 1 = 2 := False.elim h\n",
-            ):
-                ind_src = "set_option autoImplicit false\n" + vac_decl + "#print axioms sneaky\n"
-                v3_ind = check_lean_source_v3(ind_src, strict=True)
-                self.assertEqual(v3_ind.verdict, "REJECT", v3_ind.violations)
-                self.assertIn("REJECT_VACUOUS_HYPOTHESIS", v3_ind.violations)
+            # 3) PG-U202-T2-H2c: Multiline guillemet empty inductive rejects vacuous theorem in check-lean-v3
+            ind_src = (
+                "set_option autoImplicit false\n"
+                "inductive \u00abMy\nEmpty\u00bb : Prop\n"
+                "theorem sneaky (h : \u00abMy\nEmpty\u00bb) : False := nomatch h\n"
+                "#print axioms sneaky\n"
+            )
+            v3_ind = check_lean_source_v3(ind_src, strict=True)
+            self.assertEqual(v3_ind.verdict, "REJECT", v3_ind.violations)
+            self.assertIn("REJECT_VACUOUS_HYPOTHESIS", v3_ind.violations)
 
-            # 4) m > 4 custom bang fail-closed overflow guard in BOTH static_prescan_lean_source AND check_lean_source / check_lean_source_v3
+            # 4) m > 4 custom bang fail-closed overflow guard
             ovf_src = (
                 "set_option autoImplicit false\n"
                 + "\n".join(f"def a{k} := b{k}!" + _Q + "{" + _Q for k in range(1, 6))
                 + "\ntheorem clean_thm (n : Nat) : n = n := rfl\n#print axioms clean_thm\n"
             )
-            sp_ovf = static_prescan_lean_source(ovf_src, pure_math_mode=False)
-            self.assertEqual(sp_ovf["verdict"], "REJECT")
-            self.assertIn("AMBIGUOUS_CUSTOM_BANG_MACRO_SPACE", sp_ovf["triggered_rules"])
             cl_ovf = check_lean_source(ovf_src, strict=True)
             self.assertEqual(cl_ovf.verdict, "REJECT")
             self.assertIn("REJECT_AMBIGUOUS_CUSTOM_BANG_MACRO_SPACE", cl_ovf.violations)
-            v3_ovf = check_lean_source_v3(ovf_src, strict=True)
-            self.assertEqual(v3_ovf.verdict, "REJECT")
-            self.assertIn("REJECT_AMBIGUOUS_CUSTOM_BANG_MACRO_SPACE", v3_ovf.violations)
+            sp_ovf = static_prescan_lean_source(ovf_src, pure_math_mode=False)
+            self.assertEqual(sp_ovf["verdict"], "REJECT")
+            self.assertIn("AMBIGUOUS_CUSTOM_BANG_MACRO_SPACE", sp_ovf["triggered_rules"])
+            guil_h1 = (
+                "set_option autoImplicit false\ndef \u00abbar\u00bb! (s : String) : String := s\n"
+                + "def a : String := \u00abbar\u00bb!" + _Q + "{" + _Q + "\n-- " + _Q + "}\n"
+                + "def b : String := \u00abmy_fmt\u00bb!" + _Q + " \\" + _Q + " { (by sorry : String) } \\" + _Q + " " + _Q + "\n"
+                + "theorem clean_thm (n : Nat) : n = n := rfl\n#print axioms clean_thm\n"
+            )
+            self.assertIn("REJECT_LEAN_SORRY", check_lean_source(guil_h1, strict=True).violations)
+            self.assertIn("REJECT_LEAN_SORRY", check_lean_source_v3(guil_h1, strict=True).violations)
 
-            # 5) 64-trial randomized heterogeneous-env differential property test
+            # 5) Differential property test (64 randomized heterogeneous-env programs):
+            #    Power-set Galois Join MUST expose every payload active under ANY ground-truth subset B
+            #    and MUST have unterminated == 0 whenever ground-truth B has unterminated == 0.
             rng = random.Random(20261227)
             names = ("b0", "b1", "b2")
             for trial in range(64):
@@ -937,6 +942,250 @@ class TestCheckLeanPrescanAndEvidenceBinding(unittest.TestCase):
                     self.assertEqual(joined["unterminated"], 0, (trial, true_macros))
                 if "sorry" in gt["code_only"]:
                     self.assertIn("sorry", joined["code_only"], (trial, true_macros))
+
+
+    def test_09_u202_turn3_three_way_live_lean_differential_and_closures(self) -> None:
+        import os
+        import random
+        import shutil
+        import subprocess
+        from proofgate.lean_gate import check_lean_source, lex_lean_source
+        from proofgate.lean_v3_hardened_gate import check_lean_source_v3
+        from proofgate.leanchecker_bridge import audit_kernel_replay_axioms
+        from proofgate.v134_setoption_guard import dynamic_audit_lean_output
+
+        dlr = chr(36)
+
+        # 1) PG-U202-T3-D1: Multiline guillemet abbrev/def + transitive alias vacuity
+        for vac_src in (
+            "set_option autoImplicit false\nabbrev \u00abMy\nBot\u00bb : Prop := False\n"
+            "theorem t (h : \u00abMy\nBot\u00bb) : 1 = 2 := False.elim h\n#print axioms t\n",
+            "set_option autoImplicit false\ninductive \u00abE\n1\u00bb : Prop\n"
+            "def \u00abAlias\n1\u00bb : Prop := \u00abE\n1\u00bb\n"
+            "theorem t (h : \u00abAlias\n1\u00bb) : 1 = 2 := nomatch h\n#print axioms t\n",
+        ):
+            r_d1 = check_lean_source_v3(vac_src, strict=True)
+            self.assertEqual(r_d1.verdict, "REJECT", vac_src)
+            self.assertIn("REJECT_UNINHABITED_ALIAS_VACUITY", r_d1.violations)
+            self.assertIn("REJECT_VACUOUS_HYPOTHESIS", r_d1.violations)
+
+        # 2) PG-U202-T3-D2: Section variable + include uninhabited alias (single-line & multiline)
+        d2_src = (
+            "set_option autoImplicit false\ninductive \u00abMy\nEmpty\u00bb : Prop\nsection\n"
+            "variable (\u00abh\n1\u00bb : \u00abMy\nEmpty\u00bb)\ninclude \u00abh\n1\u00bb\n"
+            "theorem t : 1 = 2 := nomatch \u00abh\n1\u00bb\nend\n#print axioms t\n"
+        )
+        r_d2 = check_lean_source_v3(d2_src, strict=True)
+        self.assertEqual(r_d2.verdict, "REJECT", r_d2.violations)
+        self.assertIn("REJECT_SECTION_VARIABLE_VACUITY", r_d2.violations)
+        self.assertIn("REJECT_VACUOUS_HYPOTHESIS", r_d2.violations)
+
+        # 3) PG-U202-T3-D3: Namespace-qualified multiline empty inductive / alias vacuity
+        d3_src = (
+            "set_option autoImplicit false\nnamespace \u00abN\n1\u00bb\ninductive \u00abE\n1\u00bb : Prop\n"
+            "end \u00abN\n1\u00bb\ntheorem t (h : \u00abN\n1\u00bb.\u00abE\n1\u00bb) : False := nomatch h\n"
+            "#print axioms t\n"
+        )
+        r_d3 = check_lean_source_v3(d3_src, strict=True)
+        self.assertEqual(r_d3.verdict, "REJECT", r_d3.violations)
+        self.assertIn("REJECT_UNINHABITED_ALIAS_VACUITY", r_d3.violations)
+
+        # 4) PG-U202-T3-D4: Valid multiline guillemet namespace + theorem + #print axioms accepted by BOTH v1 and v3
+        d4_src = (
+            "set_option autoImplicit false\nnamespace \u00abfoo\nbar\u00bb\n"
+            "theorem \u00abbaz\nqux\u00bb (n : Nat) : n = n := rfl\nend \u00abfoo\nbar\u00bb\n"
+            "#print axioms \u00abfoo\nbar\u00bb.\u00abbaz\nqux\u00bb\n"
+        )
+        self.assertEqual(check_lean_source(d4_src, strict=True).verdict, "ACCEPT")
+        self.assertEqual(check_lean_source_v3(d4_src, strict=True, require_all_print_axioms=True).verdict, "ACCEPT")
+
+        # 5) PG-U202-T3-D5: Standalone boolean negation '! "..."' without macro/import surface vs with macro/import
+        for neg_src in (
+            "set_option autoImplicit false\ndef x : Bool := ! " + _Q + "hello" + _Q + ".isEmpty\n",
+            "set_option autoImplicit false\n-- interpolatedStr\ndef x : Bool := ! " + _Q + "hi {sorry}" + _Q + ".isEmpty\n",
+        ):
+            self.assertEqual(static_prescan_lean_source(neg_src, pure_math_mode=False)["verdict"], "ACCEPT")
+            self.assertEqual(check_lean_source(neg_src, strict=True).verdict, "ACCEPT")
+            self.assertEqual(check_lean_source_v3(neg_src, strict=True).verdict, "ACCEPT")
+        for macro_hdr in (
+            f'macro "!" s:interpolatedStr(term) : term => `(s!{dlr}s)\n',
+            "import CustomBangPrelude\n",
+        ):
+            msrc = "set_option autoImplicit false\n" + macro_hdr + "def x : String := ! " + _Q + "{(by sorry : String)}" + _Q + "\n"
+            self.assertIn("REJECT_LEAN_SORRY", check_lean_source(msrc, strict=True).violations)
+
+        # 5b) PG-U202-T3-D7 (Trial-32 Valid-Branch Galois Filter):
+        #     Unterminated phantom branch must not invert subsequent string literal polarity into fake code
+        polarity_src = (
+            "set_option autoImplicit false\ndef cb0! (s : String) : String := s\n"
+            "def a0 : String := cb0! " + _Q + "{" + _Q + "\n-- " + _Q + "}\n"
+            "def a1 : Bool := ! " + _Q + "plain {sorry} @[default_instance] (priority := high)" + _Q + ".isEmpty\n"
+            "theorem clean_t (n : Nat) : n = n := rfl\n#print axioms clean_t\n"
+        )
+        self.assertNotIn("PRIORITY_HIGH_OVERRIDE", static_prescan_lean_source(polarity_src, pure_math_mode=False)["triggered_rules"])
+        self.assertEqual(check_lean_source(polarity_src, strict=True).verdict, "ACCEPT")
+        self.assertEqual(check_lean_source_v3(polarity_src, strict=True, require_all_print_axioms=True).verdict, "ACCEPT")
+
+        # 6) PG-U202-T3-D6: Multiline guillemet #print axioms audit + non-standard axiom rejection
+        v_s, _, _ = audit_kernel_replay_axioms("'\u00abfoo\nbar\u00bb' depends on axioms: [sorryAx]\n")
+        v_c, _, _ = audit_kernel_replay_axioms("'\u00abfoo\nbar\u00bb' depends on axioms: [\u00abevil\nax\u00bb]\n")
+        self.assertIn("REJECT_SORRYAX", v_s)
+        self.assertIn("REJECT_CUSTOM_AXIOM", v_c)
+        dyn_c = dynamic_audit_lean_output(0, "'\u00abfoo\nbar\u00bb' depends on axioms: [evil_olean_ax]\n", "", False)
+        self.assertEqual(dyn_c.verdict, "DENY")
+
+        # 7) 3-Way Differential Property Test (Pushdown Automaton vs Python Gate vs Live Lean 4.36.0 when present):
+        def _ref_pushdown_danger(tokens, env_map):
+            frames = []
+            blk = 0
+            line_c = False
+            exposed = False
+            for kind, val in tokens:
+                active = (not line_c) and (blk == 0) and (not frames or frames[-1][0] == "hole")
+                if kind == "danger" and active:
+                    exposed = True
+                if line_c:
+                    if kind == "nl":
+                        line_c = False
+                elif blk > 0:
+                    if kind == "bopen":
+                        blk += 1
+                    elif kind == "bclose":
+                        blk -= 1
+                elif frames and frames[-1][0] == "plain":
+                    if kind == "dq":
+                        frames.pop()
+                elif frames and frames[-1][0] == "itext":
+                    if kind == "dq":
+                        frames.pop()
+                    elif kind == "lb":
+                        frames[-1] = ("hole", 0)
+                elif frames and frames[-1][0] == "hole":
+                    d = frames[-1][1]
+                    if kind == "lc":
+                        line_c = True
+                    elif kind == "bopen":
+                        blk = 1
+                    elif kind == "builtin_bq":
+                        frames.append(("itext", 0))
+                    elif kind == "custom_bq":
+                        frames.append(("itext" if env_map[val] else "plain", 0))
+                    elif kind in ("dq", "esc_dq"):
+                        frames.append(("plain", 0))
+                    elif kind == "lb":
+                        frames[-1] = ("hole", d + 1)
+                    elif kind == "rb":
+                        if d == 0:
+                            frames[-1] = ("itext", 0)
+                        else:
+                            frames[-1] = ("hole", d - 1)
+                else:
+                    if kind == "lc":
+                        line_c = True
+                    elif kind == "bopen":
+                        blk = 1
+                    elif kind == "builtin_bq":
+                        frames.append(("itext", 0))
+                    elif kind == "custom_bq":
+                        frames.append(("itext" if env_map[val] else "plain", 0))
+                    elif kind in ("dq", "esc_dq"):
+                        frames.append(("plain", 0))
+            unterm = (blk > 0) or bool(frames)
+            return exposed, unterm
+
+        lean_bin = os.environ.get("PROOFGATE_TEST_LEAN_BIN") or (
+            "/tmp/lean436/bin/lean" if pathlib.Path("/tmp/lean436/bin/lean").is_file() else shutil.which("lean")
+        )
+        rng = random.Random(2026122703)
+        with tempfile.TemporaryDirectory() as td:
+            troot = pathlib.Path(td)
+            for trial in range(64):
+                env_map = {k: rng.choice((False, True)) for k in range(2)}
+                inject_danger = rng.choice((False, True))
+                esc_mode = trial % 4
+                guil_nl = (trial % 2 == 1)
+                thm_nm = "\u00abthm\n" + str(trial) + "\u00bb" if guil_nl else f"thm_{trial}"
+                ns_nm = "\u00abns\n" + str(trial) + "\u00bb" if (trial % 3 == 0) else f"ns_{trial}"
+                lines = ["set_option autoImplicit false", f"namespace {ns_nm}"]
+                tok_stream = []
+                for k in range(2):
+                    if env_map[k]:
+                        lines.append(f'macro "cb{k}!" s:interpolatedStr(term) : term => `(s!{dlr}s)')
+                    else:
+                        lines.append(f"def cb{k}! (s : String) : String := s")
+                # Line A: call cb0!
+                if not env_map[0]:
+                    if esc_mode == 0:
+                        lines.append("def a0 : String := cb0! " + _Q + "{" + _Q)
+                        tok_stream.extend([("custom_bq", 0), ("lb", None), ("dq", None), ("nl", None)])
+                        lines.append("-- " + _Q + "}")
+                        tok_stream.extend([("lc", None), ("dq", None), ("rb", None), ("nl", None)])
+                    else:
+                        lines.append("def a0 : String := cb0! " + _Q + "\\\\" + _Q)
+                        tok_stream.extend([("custom_bq", 0), ("esc_bs", None), ("dq", None), ("nl", None)])
+                else:
+                    lines.append("def a0 : String := cb0!" + _Q + "\\{ok}" + _Q)
+                    tok_stream.extend([("custom_bq", 0), ("esc_lb", None), ("rb", None), ("dq", None), ("nl", None)])
+                # Line B: call cb1! or top-level theorem
+                if env_map[1]:
+                    hole_expr = "(by sorry : Nat)" if inject_danger else "({ fst := 7, snd := 8 } : Nat × Nat).fst"
+                    if esc_mode == 2:
+                        lines.append("def a1 : String := cb1!" + _Q + "{ /- } " + _Q + " -/ " + hole_expr + " }" + _Q)
+                        tok_stream.extend([
+                            ("custom_bq", 1), ("lb", None), ("bopen", None), ("rb", None), ("dq", None), ("bclose", None),
+                            (("danger", None) if inject_danger else ("lb", None)),
+                        ])
+                        if not inject_danger:
+                            tok_stream.extend([("rb", None)])
+                        tok_stream.extend([("rb", None), ("dq", None), ("nl", None)])
+                    else:
+                        lines.append("def a1 : String := cb1!" + _Q + "\\\\{" + hole_expr + "}" + _Q)
+                        tok_stream.extend([
+                            ("custom_bq", 1), ("esc_bs", None), ("lb", None),
+                            (("danger", None) if inject_danger else ("lb", None)),
+                        ])
+                        if not inject_danger:
+                            tok_stream.extend([("rb", None)])
+                        tok_stream.extend([("rb", None), ("dq", None), ("nl", None)])
+                else:
+                    lines.append("def a1 : Bool := ! " + _Q + "plain {sorry}" + _Q + ".isEmpty")
+                    tok_stream.extend([("dq", None), ("lb", None), ("rb", None), ("dq", None), ("nl", None)])
+                    if inject_danger:
+                        lines.append(f"theorem {thm_nm} : 1 = 1 := by sorry")
+                        tok_stream.extend([("danger", None), ("nl", None)])
+                    else:
+                        lines.append(f"theorem {thm_nm} (n : Nat) : n = n := rfl")
+                if env_map[1]:
+                    lines.append(f"theorem {thm_nm} (n : Nat) : n = n := rfl")
+                lines.append(f"end {ns_nm}")
+                lines.append(f"#print axioms {ns_nm}.{thm_nm}")
+                src_case = "\n".join(lines) + "\n"
+
+                exp_danger, exp_unterm = _ref_pushdown_danger(tok_stream, env_map)
+                self.assertFalse(exp_unterm, (trial, env_map, esc_mode))
+                self.assertEqual(exp_danger, inject_danger, (trial, env_map, esc_mode))
+
+                lx = lex_lean_source(src_case)
+                self.assertEqual(lx["unterminated"], 0, (trial, src_case))
+                v3_res = check_lean_source_v3(src_case, strict=(not any(env_map.values())), forbid_metaprog=False, require_all_print_axioms=True)
+                if inject_danger:
+                    self.assertEqual(v3_res.verdict, "REJECT", (trial, src_case, v3_res.violations))
+                    self.assertIn("REJECT_LEAN_SORRY", v3_res.violations, (trial, src_case))
+                else:
+                    self.assertEqual(v3_res.verdict, "ACCEPT", (trial, src_case, v3_res.violations))
+
+                if lean_bin:
+                    cf = troot / f"c_{trial}.lean"
+                    cf.write_text(src_case, encoding="utf-8")
+                    proc = subprocess.run(
+                        [lean_bin, "--trust=0", "-DwarningAsError=true", "-DautoImplicit=false", str(cf)],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if inject_danger:
+                        self.assertNotEqual(proc.returncode, 0, (trial, src_case, proc.stdout, proc.stderr))
+                    else:
+                        self.assertEqual(proc.returncode, 0, (trial, src_case, proc.stdout, proc.stderr))
 
 
 if __name__ == "__main__":

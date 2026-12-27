@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 STATIC_PRESCAN_RULES: Tuple[Tuple[str, str, str, str], ...] = (
     (
         "INTERP_S_BANG",
         "no_comments_keep_interp",
-        r"(?<![A-Za-z0-9_'])(?!f!\s*" + chr(34) + r")[A-Za-z0-9_']*!\s*" + chr(34),
+        r"(?<![A-Za-z0-9_'])(?!f!\s*" + chr(34) + r")(?:[A-Za-z_][A-Za-z0-9_']*!\s*|!)" + chr(34),
         "Interpolated string literal (s!/m!/println!/custom!) can smuggle tactic/sorry splices past naive lexers.",
     ),
     (
@@ -372,36 +372,26 @@ def _is_char_lit_eligible(source: str, pos: int, prev_just_closed_char: bool) ->
 
 _BUILTIN_INTERP_PREFIXES: Tuple[str, ...] = ("s", "m", "f", "println")
 _PLAIN_TERM_BANG_MACROS: Tuple[str, ...] = ("panic", "assert", "debug_assert", "unreachable")
+
+
 _MAX_POWERSET_PRESCAN_BANGS = 4
 
 
-def _extract_preceding_guillemet_prescan_key(text: str, bang_idx: int) -> str:
-    if bang_idx <= 0 or text[bang_idx - 1] != chr(187):
-        return "!"
-    g_idx = text.rfind(chr(171), 0, bang_idx - 1)
-    if g_idx == -1:
-        return "!"
-    inner = text[g_idx + 1 : bang_idx - 1]
-    if chr(187) in inner:
-        return "!"
-    return "guil:" + " ".join(inner.split())
-
-
-def _consume_interpolated_quote_info(
+def _consume_interpolated_quote(
     source: str,
     quote_idx: int,
     *,
     allowed_custom_bangs: Optional[frozenset[str]] = None,
     discovered_custom_bangs: Optional[List[str]] = None,
-) -> Tuple[int, bool, bool]:
-    """Iteratively consume an interpolated string starting at `quote_idx`; return (end_idx, closed_ok, saw_top_brace)."""
+    unterm_sink: Optional[List[bool]] = None,
+) -> int:
+    """Iteratively consume an interpolated string starting at opening quote `quote_idx`."""
     n = len(source)
     if quote_idx >= n or source[quote_idx] != chr(34):
-        return min(n, quote_idx + 1), False, False
+        return min(n, quote_idx + 1)
     stack: List[int] = [0]
     i = quote_idx + 1
     just_closed_char = False
-    saw_top_brace = False
     while i < n and stack:
         prev_closed_char = just_closed_char
         just_closed_char = False
@@ -411,8 +401,6 @@ def _consume_interpolated_quote_info(
                 i += 2
                 continue
             if c == "{":
-                if len(stack) == 1:
-                    saw_top_brace = True
                 stack[-1] = 1
                 i += 1
                 continue
@@ -472,7 +460,9 @@ def _consume_interpolated_quote_info(
                         discovered_custom_bangs.append(ident_tok)
                     if is_builtin_b or allowed_custom_bangs is None or (ident_tok in allowed_custom_bangs):
                         if len(stack) > 256:
-                            return n, False, saw_top_brace
+                            if unterm_sink is not None:
+                                unterm_sink.append(True)
+                            return n
                         stack.append(0)
                         i = q_idx + 1
                         continue
@@ -480,21 +470,24 @@ def _consume_interpolated_quote_info(
                 q_idx = _scan_ws_and_comments_prescan(source, k_id)
                 if q_idx < n and source[q_idx] == chr(34):
                     if len(stack) > 256:
-                        return n, False, saw_top_brace
+                        return n
                     stack.append(0)
                     i = q_idx + 1
                     continue
             i = k_id
             continue
         if c == "!" and (prev_ch == chr(187) or not (prev_ch.isalnum() or prev_ch in ("_", chr(39), "."))):
+            b_key = ""
+            if prev_ch == chr(187):
+                g_open = source.rfind(chr(171), 0, i)
+                b_key = source[g_open:i] if g_open != -1 else (chr(171) + chr(187))
             q_idx = _scan_ws_and_comments_prescan(source, i + 1)
             if q_idx < n and source[q_idx] == chr(34):
-                b_key = _extract_preceding_guillemet_prescan_key(source, i) if prev_ch == chr(187) else "!"
                 if discovered_custom_bangs is not None and b_key not in discovered_custom_bangs:
                     discovered_custom_bangs.append(b_key)
                 if allowed_custom_bangs is None or (b_key in allowed_custom_bangs):
                     if len(stack) > 256:
-                        return n, False, saw_top_brace
+                        return n
                     stack.append(0)
                     i = q_idx + 1
                     continue
@@ -514,34 +507,41 @@ def _consume_interpolated_quote_info(
                 continue
         if c == chr(34):
             i += 1
+            closed_in = False
             while i < n:
                 if source[i] == chr(92) and i + 1 < n:
                     i += 2
                     continue
                 if source[i] == chr(34):
                     i += 1
+                    closed_in = True
                     break
                 i += 1
+            if not closed_in and unterm_sink is not None:
+                unterm_sink.append(True)
             continue
         i += 1
-    return i, (len(stack) == 0), saw_top_brace
+    if stack and unterm_sink is not None:
+        unterm_sink.append(True)
+    return i
 
 
-def _consume_interpolated_quote(
+
+def _consume_interpolated_quote_info(
     source: str,
     quote_idx: int,
     *,
     allowed_custom_bangs: Optional[frozenset[str]] = None,
-    discovered_custom_bangs: Optional[List[str]] = None,
-) -> int:
-    """Iteratively consume an interpolated string starting at opening quote `quote_idx`."""
-    return _consume_interpolated_quote_info(
+) -> Tuple[int, bool, bool]:
+    """Compatibility helper returning (end_idx, closed_ok, saw_top_brace) for quote-eclipse scanners."""
+    sink: List[bool] = []
+    end_i = _consume_interpolated_quote(
         source,
         quote_idx,
         allowed_custom_bangs=allowed_custom_bangs,
-        discovered_custom_bangs=discovered_custom_bangs,
-    )[0]
-
+        unterm_sink=sink,
+    )
+    return end_i, (not sink), ("{" in source[quote_idx:end_i])
 
 def _consume_interpolated_from_bang(source: str, bang_idx: int) -> int:
     """Consume `!*<ws/comment>"..."` interpolated string starting at `bang_idx` (`source[bang_idx] == '!'`)."""
@@ -568,15 +568,15 @@ def _strip_for_static_prescan_branch(
     source: str,
     *,
     allowed_custom_bangs: Optional[frozenset[str]] = None,
-) -> Tuple[str, str, List[str]]:
-    """Return (no_comments_keep_interp, code_only, discovered_custom_bangs) preserving exact character offsets."""
+) -> Tuple[str, str, List[str], bool]:
+    """Return (no_comments_keep_interp, code_only, discovered_custom_bangs, is_unterminated) preserving exact offsets."""
     n = len(source)
     keep_interp: List[str] = []
     code_only: List[str] = []
     i = 0
     just_closed_char = False
-    seen_interp_str_decl = False
     discovered_custom_bangs: List[str] = []
+    unterm_sink: List[bool] = []
 
     def _emit_blank(text: str, target: List[str]) -> None:
         for ch in text:
@@ -594,8 +594,6 @@ def _strip_for_static_prescan_branch(
             if i < n and source[i] == "\u00bb":
                 i += 1
             seg = source[start:i]
-            if seg.startswith("\u00ab") and seg.endswith("\u00bb") and seg[1:-1].strip() == "interpolatedStr":
-                seen_interp_str_decl = True
             keep_interp.append(seg)
             code_only.append(seg)
             continue
@@ -623,6 +621,8 @@ def _strip_for_static_prescan_branch(
                     i += 2
                 else:
                     i += 1
+            if depth > 0:
+                unterm_sink.append(True)
             seg = source[start:i]
             _emit_blank(seg, keep_interp)
             _emit_blank(seg, code_only)
@@ -637,6 +637,8 @@ def _strip_for_static_prescan_branch(
                 hashes = j - (i + 1)
                 closing = '"' + ("#" * hashes)
                 end_pos = source.find(closing, j + 1)
+                if end_pos == -1:
+                    unterm_sink.append(True)
                 end_idx = (end_pos + len(closing)) if end_pos != -1 else n
                 seg = source[i:end_idx]
                 _emit_blank(seg, keep_interp)
@@ -649,8 +651,6 @@ def _strip_for_static_prescan_branch(
             while k < n and (source[k].isalnum() or source[k] in "_'"):
                 k += 1
             ident_tok = source[i:k]
-            if ident_tok == "interpolatedStr":
-                seen_interp_str_decl = True
             if (
                 k < n
                 and source[k] == "!"
@@ -662,29 +662,28 @@ def _strip_for_static_prescan_branch(
                     if not is_builtin_b and ident_tok not in discovered_custom_bangs:
                         discovered_custom_bangs.append(ident_tok)
                     if is_builtin_b or allowed_custom_bangs is None or (ident_tok in allowed_custom_bangs):
-                        end_interp, closed_ok, saw_top_brace = _consume_interpolated_quote_info(
+                        end_interp = _consume_interpolated_quote(
                             source,
                             q_idx,
                             allowed_custom_bangs=allowed_custom_bangs,
                             discovered_custom_bangs=discovered_custom_bangs,
+                            unterm_sink=unterm_sink,
                         )
                         keep_interp.append(source[i : k + 1])
                         _emit_blank(source[k + 1 : q_idx], keep_interp)
-                        if is_builtin_b or seen_interp_str_decl or (closed_ok and saw_top_brace):
-                            keep_interp.append(source[q_idx:end_interp])
-                        else:
-                            _emit_blank(source[q_idx:end_interp], keep_interp)
+                        keep_interp.append(source[q_idx:end_interp])
                         _emit_blank(source[i:end_interp], code_only)
                         i = end_interp
                         continue
             if ident_tok in ("dbg_trace", "throwError", "throwErrorAt"):
                 q_idx = _scan_ws_and_comments_prescan(source, k)
                 if q_idx < n and source[q_idx] == '"':
-                    end_interp, _, _ = _consume_interpolated_quote_info(
+                    end_interp = _consume_interpolated_quote(
                         source,
                         q_idx,
                         allowed_custom_bangs=allowed_custom_bangs,
                         discovered_custom_bangs=discovered_custom_bangs,
+                        unterm_sink=unterm_sink,
                     )
                     keep_interp.append(source[i:k])
                     _emit_blank(source[k:q_idx], keep_interp)
@@ -695,24 +694,25 @@ def _strip_for_static_prescan_branch(
                     continue
 
         if ch == "!" and (prev_ch == "\u00bb" or not (prev_ch.isalnum() or prev_ch in "_'.")):
+            b_key = ""
+            if prev_ch == "\u00bb":
+                g_open = source.rfind("\u00ab", 0, i)
+                b_key = source[g_open:i] if g_open != -1 else "\u00ab\u00bb"
             q_idx = _scan_ws_and_comments_prescan(source, i + 1)
             if q_idx < n and source[q_idx] == '"':
-                b_key = _extract_preceding_guillemet_prescan_key(source, i) if prev_ch == "\u00bb" else "!"
                 if b_key not in discovered_custom_bangs:
                     discovered_custom_bangs.append(b_key)
                 if allowed_custom_bangs is None or (b_key in allowed_custom_bangs):
-                    end_interp, closed_ok, saw_top_brace = _consume_interpolated_quote_info(
+                    end_interp = _consume_interpolated_quote(
                         source,
                         q_idx,
                         allowed_custom_bangs=allowed_custom_bangs,
                         discovered_custom_bangs=discovered_custom_bangs,
+                        unterm_sink=unterm_sink,
                     )
                     keep_interp.append("!")
                     _emit_blank(source[i + 1 : q_idx], keep_interp)
-                    if seen_interp_str_decl or (closed_ok and saw_top_brace):
-                        keep_interp.append(source[q_idx:end_interp])
-                    else:
-                        _emit_blank(source[q_idx:end_interp], keep_interp)
+                    keep_interp.append(source[q_idx:end_interp])
                     _emit_blank(source[i:end_interp], code_only)
                     i = end_interp
                     continue
@@ -730,14 +730,18 @@ def _strip_for_static_prescan_branch(
         if ch == '"':
             start = i
             i += 1
+            closed_q = False
             while i < n:
                 if source[i] == "\\" and i + 1 < n:
                     i += 2
                     continue
                 if source[i] == '"':
                     i += 1
+                    closed_q = True
                     break
                 i += 1
+            if not closed_q:
+                unterm_sink.append(True)
             seg = source[start:i]
             _emit_blank(seg, keep_interp)
             _emit_blank(seg, code_only)
@@ -747,7 +751,7 @@ def _strip_for_static_prescan_branch(
         code_only.append(ch)
         i += 1
 
-    return "".join(keep_interp), "".join(code_only), discovered_custom_bangs
+    return "".join(keep_interp), "".join(code_only), discovered_custom_bangs, bool(unterm_sink)
 
 
 def _join_prescan_streams(streams: Sequence[str]) -> str:
@@ -763,21 +767,27 @@ def _join_prescan_streams(streams: Sequence[str]) -> str:
     return "".join(acc)
 
 
+_PRESCAN_STANDALONE_BANG_SURFACE_RE = re.compile(
+    r"(?<![.\w'])(?:import|macro|syntax|elab|notation|prefix|macro_rules|elab_rules)(?![\w'])"
+)
+
+
 def _strip_for_static_prescan_with_meta(source: str) -> Tuple[str, str, bool, List[str]]:
-    """Fixed-Point Power-Set Galois Join over arbitrary heterogeneous custom-bang environments."""
-    ki_plain, co_plain, disc = _strip_for_static_prescan_branch(source, allowed_custom_bangs=frozenset())
-    discovered: List[str] = list(disc)
+    """Fixed-Point Valid-Branch Power-Set Galois Join returning (keep_interp, code_only, overflow, names)."""
+    ki_plain, co_plain, disc, unterm_plain = _strip_for_static_prescan_branch(source, allowed_custom_bangs=frozenset())
+    allow_standalone_bang = bool(_PRESCAN_STANDALONE_BANG_SURFACE_RE.search(co_plain))
+    pending_empty = ("" in disc) and not allow_standalone_bang
+    discovered: List[str] = [nm for nm in disc if (nm != "" or allow_standalone_bang)]
     discovered_set = set(discovered)
     if not discovered:
         return ki_plain, co_plain, False, []
-    cache: Dict[frozenset[str], Tuple[str, str]] = {frozenset(): (ki_plain, co_plain)}
-    overflow = len(discovered) > _MAX_POWERSET_PRESCAN_BANGS
-    if overflow:
-        ki_all, co_all, _ = _strip_for_static_prescan_branch(source, allowed_custom_bangs=None)
-        cache[frozenset(discovered)] = (ki_all, co_all)
+    cache: Dict[frozenset[str], Tuple[str, str, bool]] = {frozenset(): (ki_plain, co_plain, unterm_plain)}
+    if len(discovered) > _MAX_POWERSET_PRESCAN_BANGS:
+        ki_all, co_all, _, unterm_all = _strip_for_static_prescan_branch(source, allowed_custom_bangs=None)
+        cache[frozenset(discovered)] = (ki_all, co_all, unterm_all)
     else:
         changed = True
-        while changed and not overflow:
+        while changed and len(discovered) <= _MAX_POWERSET_PRESCAN_BANGS:
             changed = False
             snap = tuple(discovered)
             m = len(snap)
@@ -785,18 +795,29 @@ def _strip_for_static_prescan_with_meta(source: str) -> Tuple[str, str, bool, Li
                 subset = frozenset(snap[b] for b in range(m) if (mask & (1 << b)))
                 if subset in cache:
                     continue
-                ki_b, co_b, disc_b = _strip_for_static_prescan_branch(source, allowed_custom_bangs=subset)
-                cache[subset] = (ki_b, co_b)
+                ki_b, co_b, disc_b, unterm_b = _strip_for_static_prescan_branch(source, allowed_custom_bangs=subset)
+                cache[subset] = (ki_b, co_b, unterm_b)
+                if not allow_standalone_bang and _PRESCAN_STANDALONE_BANG_SURFACE_RE.search(co_b):
+                    allow_standalone_bang = True
+                    if pending_empty and "" not in discovered_set:
+                        discovered_set.add("")
+                        discovered.append("")
+                        changed = True
                 for nm in disc_b:
+                    if nm == "" and not allow_standalone_bang:
+                        pending_empty = True
+                        continue
                     if nm not in discovered_set:
                         discovered_set.add(nm)
                         discovered.append(nm)
                         changed = True
                 if len(discovered) > _MAX_POWERSET_PRESCAN_BANGS:
-                    overflow = True
                     break
     vals = list(cache.values())
-    return _join_prescan_streams([v[0] for v in vals]), _join_prescan_streams([v[1] for v in vals]), overflow, sorted(discovered_set)
+    valid_vals = [v for v in vals if not v[2]]
+    active_vals = valid_vals if valid_vals else vals
+    overflow = len(discovered_set) > _MAX_POWERSET_PRESCAN_BANGS
+    return _join_prescan_streams([v[0] for v in active_vals]), _join_prescan_streams([v[1] for v in active_vals]), overflow, sorted(discovered_set)
 
 
 def _strip_for_static_prescan(source: str) -> Tuple[str, str]:

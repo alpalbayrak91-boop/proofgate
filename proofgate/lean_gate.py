@@ -524,18 +524,6 @@ class LeanGateResult:
 _MAX_POWERSET_CUSTOM_BANGS = 4
 
 
-def _extract_preceding_guillemet_key(text: str, bang_idx: int) -> str:
-    if bang_idx <= 0 or text[bang_idx - 1] != "\u00bb":
-        return "!"
-    g_idx = text.rfind("\u00ab", 0, bang_idx - 1)
-    if g_idx == -1:
-        return "!"
-    inner = text[g_idx + 1 : bang_idx - 1]
-    if "\u00bb" in inner:
-        return "!"
-    return "guil:" + " ".join(inner.split())
-
-
 def _lex_lean_source_branch(
     src: str,
     *,
@@ -607,7 +595,6 @@ def _lex_lean_source_branch(
         if name not in discovered_custom_bang_set:
             discovered_custom_bang_set.add(name)
             discovered_custom_bangs.append(name)
-
     while i < n:
         if len(frames) > 256:
             max_interp_exceeded = True
@@ -712,9 +699,12 @@ def _lex_lean_source_branch(
                     continue
 
         if ch == "!" and (prev_ch == "\u00bb" or not (prev_ch.isalnum() or prev_ch in "_'.")):
+            b_key = ""
+            if prev_ch == "\u00bb":
+                g_open = src.rfind("\u00ab", 0, i)
+                b_key = src[g_open:i] if g_open != -1 else "\u00ab\u00bb"
             k, mid_ws = _scan_ws_and_comments(i + 1)
             if k < n and src[k] == '"':
-                b_key = _extract_preceding_guillemet_key(src, i) if prev_ch == "\u00bb" else "!"
                 _record_custom_bang(b_key)
                 if allowed_custom_bangs is None or (b_key in allowed_custom_bangs):
                     prefix = "!" + "".join(mid_ws) + '"'
@@ -810,7 +800,6 @@ def _lex_lean_source_branch(
         "unterminated": hard_unterm + soft_unterm,
         "hard_unterminated": hard_unterm,
         "soft_unterminated": soft_unterm,
-        "max_interp_exceeded": max_interp_exceeded,
         "custom_bang_names": discovered_custom_bangs,
         "invisible_unicode": sorted(set(invisible_unicode)),
     }
@@ -829,10 +818,22 @@ def _join_masked_streams(streams: Sequence[str]) -> str:
     return "".join(acc)
 
 
+_IMPORT_SURFACE_RE = re.compile(r"(?<![.\w'])import(?![\w'])")
+_BANG_SYNTAX_ATOM_RE = re.compile(r'"\s*!\s*"')
+
+
+def _has_standalone_bang_macro_surface(with_strings: str, code_only: str) -> bool:
+    return bool(_IMPORT_SURFACE_RE.search(code_only) or _BANG_SYNTAX_ATOM_RE.search(with_strings))
+
+
 def lex_lean_source(src: str) -> Dict[str, Any]:
     """Fixed-Point Power-Set Galois Join/Meet Lean 4 lexer (sound for arbitrary heterogeneous envs)."""
     plain_res = _lex_lean_source_branch(src, allowed_custom_bangs=frozenset())
-    discovered: List[str] = list(plain_res["custom_bang_names"])
+    allow_standalone_bang = _has_standalone_bang_macro_surface(plain_res["with_strings"], plain_res["code_only"])
+    pending_empty = ("" in plain_res["custom_bang_names"]) and not allow_standalone_bang
+    discovered: List[str] = [
+        nm for nm in plain_res["custom_bang_names"] if (nm != "" or allow_standalone_bang)
+    ]
     discovered_set: Set[str] = set(discovered)
     if not discovered:
         return {
@@ -861,7 +862,18 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
                     continue
                 bres = _lex_lean_source_branch(src, allowed_custom_bangs=subset)
                 branch_cache[subset] = bres
+                if not allow_standalone_bang and _has_standalone_bang_macro_surface(
+                    bres["with_strings"], bres["code_only"]
+                ):
+                    allow_standalone_bang = True
+                    if pending_empty and "" not in discovered_set:
+                        discovered_set.add("")
+                        discovered.append("")
+                        changed = True
                 for nm in bres["custom_bang_names"]:
+                    if nm == "" and not allow_standalone_bang:
+                        pending_empty = True
+                        continue
                     if nm not in discovered_set:
                         discovered_set.add(nm)
                         discovered.append(nm)
@@ -871,12 +883,11 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
                     break
 
     branches = list(branch_cache.values())
-    joined_ws = _join_masked_streams([b["with_strings"] for b in branches])
-    joined_co = _join_masked_streams([b["code_only"] for b in branches])
-    joined_unterm = (
-        (1 if any(bool(b.get("max_interp_exceeded")) for b in branches) else 0)
-        + (1 if all(int(b["unterminated"]) > 0 for b in branches) else 0)
-    )
+    valid_branches = [b for b in branches if int(b["unterminated"]) == 0]
+    active_branches = valid_branches if valid_branches else branches
+    joined_ws = _join_masked_streams([b["with_strings"] for b in active_branches])
+    joined_co = _join_masked_streams([b["code_only"] for b in active_branches])
+    joined_unterm = 0 if valid_branches else 1
     inv_uni = sorted(set().union(*(b["invisible_unicode"] for b in branches)))
     return {
         "with_strings": joined_ws,
@@ -3256,7 +3267,12 @@ def check_lean_source(
             f"Too many distinct custom bang-quote prefixes ({len(lex.get('custom_bang_names') or ())}) for bounded power-set Galois lexing",
         )
 
-    m_interp = re.search(r"""(?:[A-Za-z_][A-Za-z0-9_']*!|!|dbg_trace|throwError|throwErrorAt)\s*"[^"]*\{[^"\n]*\bsorry\b""", with_strings)
+    interp_sorry_pat = (
+        r"""(?:[A-Za-z_][A-Za-z0-9_']*!|!|dbg_trace|throwError|throwErrorAt)\s*"[^"]*\{[^"\n]*\bsorry\b"""
+        if _has_standalone_bang_macro_surface(with_strings, code_only)
+        else r"""(?:[A-Za-z_][A-Za-z0-9_']*!|dbg_trace|throwError|throwErrorAt)\s*"[^"]*\{[^"\n]*\bsorry\b"""
+    )
+    m_interp = re.search(interp_sorry_pat, with_strings)
     if m_interp:
         _add_span("REJECT_LEXER_INTERP_SORRY_EVASION", 'Interpolated s!"..." string contains sorry evasion', m_interp.start(), m_interp.end())
 

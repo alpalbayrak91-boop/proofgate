@@ -724,8 +724,27 @@ def dynamic_audit_lean_output(
         findings.append("Compiler emitted warning (must be 0 warnings under ProofGate)")
     if "declaration uses `sorry`" in combined or "sorryAx" in combined:
         findings.append("Detected `sorry` or `sorryAx` axiom in compiler output")
-    if "Lean.ofReduceBool" in combined or "Lean.trustCompiler" in combined:
+    if "Lean.ofReduceBool" in combined or "Lean.trustCompiler" in combined or "Lean.ofReduceNat" in combined:
         findings.append("Detected compiler trust axiom (ofReduceBool/trustCompiler)")
+    for m_pa in re.finditer(
+        r"^(?:info:\s*|(?:[^\n:]+:\d+:\d+:\s*(?:info:\s*)?))?'((?:\u00ab[^\u00ab\u00bb]+\u00bb|[^\n])+?)'\s+depends\s+on\s+axioms:\s*\[([^\]]*)\]",
+        combined,
+        flags=re.MULTILINE,
+    ):
+        for raw_ax in m_pa.group(2).split(","):
+            ax = raw_ax.strip()
+            if not ax or ax in ("propext", "Classical.choice", "Quot.sound"):
+                continue
+            if ax == "sorryAx" or ax.endswith(".sorryAx"):
+                if "Detected `sorry` or `sorryAx` axiom in compiler output" not in findings:
+                    findings.append("Detected `sorry` or `sorryAx` axiom in compiler output")
+            elif ax in ("Lean.ofReduceBool", "Lean.trustCompiler", "Lean.ofReduceNat") or "._native.native_decide." in ax:
+                if "Detected compiler trust axiom (ofReduceBool/trustCompiler)" not in findings:
+                    findings.append("Detected compiler trust axiom (ofReduceBool/trustCompiler)")
+            else:
+                msg_ax = f"Detected non-standard axiom `{ax}` in `#print axioms` output"
+                if msg_ax not in findings:
+                    findings.append(msg_ax)
 
     verdict = "ALLOW" if not findings else "DENY"
     return DynamicAuditResult(verdict=verdict, exit_code=exit_code, findings=findings)
