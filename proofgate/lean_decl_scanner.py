@@ -383,29 +383,40 @@ def scan_lean_declarations_and_scopes(
     find_top_level_sig_end: Callable[[str, int], Tuple[int, str]],
 ) -> Dict[str, Any]:
     """Shared token-stream scanner for multiline/guillemet/attributed theorems, scopes, and #print axioms."""
+    _guil_lb_chars = ("\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
     gmap_local: Dict[str, str] = {}
+    nl_sentinels: List[str] = []
     flat_for_lines = code_only
-    if "\u00ab" in code_only and "\n" in code_only:
+    if "\u00ab" in code_only and any(ch in code_only for ch in _guil_lb_chars):
         pua_cp = 0xE000
+        ch_to_sentinel: Dict[str, str] = {}
+        for lb_ch in _guil_lb_chars:
+            if lb_ch in code_only:
+                while chr(pua_cp) in code_only and pua_cp < 0xF8FF:
+                    pua_cp += 1
+                s_ch = chr(pua_cp)
+                pua_cp = min(0xF8FF, pua_cp + 1)
+                ch_to_sentinel[lb_ch] = s_ch
+                gmap_local[s_ch] = lb_ch
+                if lb_ch == "\n":
+                    nl_sentinels.append(s_ch)
+
         def _flat_g(m: re.Match[str]) -> str:
-            nonlocal pua_cp
             seg = m.group(0)
-            if "\n" not in seg:
-                return seg
-            while chr(pua_cp) in code_only and pua_cp < 0xF8FF:
-                pua_cp += 1
-            s_ch = chr(pua_cp)
-            pua_cp = min(0xF8FF, pua_cp + 1)
-            gmap_local[s_ch] = "\n"
-            return seg.replace("\n", s_ch)
+            for lb_ch, s_ch in ch_to_sentinel.items():
+                if lb_ch in seg:
+                    seg = seg.replace(lb_ch, s_ch)
+            return seg
+
         flat_for_lines = re.sub(r"\u00ab[^\u00ab\u00bb]+\u00bb", _flat_g, code_only)
 
     def _unflat(s: str) -> str:
         for k_s, v_s in gmap_local.items():
-            s = s.replace(k_s, v_s)
+            if k_s in s:
+                s = s.replace(k_s, v_s)
         return s
 
-    lines = flat_for_lines.splitlines(keepends=True)
+    lines = flat_for_lines.split("\n")
     tokens, tok_meta = tokenize_lean_code_only(code_only)
 
     # Pass 1: Line-indexed scope tracking (namespace/section/mutual/end/variable/include/#print axioms)
@@ -442,8 +453,8 @@ def scan_lean_declarations_and_scopes(
 
     in_var_block = False
     for raw_ln in lines:
-        ln = raw_ln.rstrip("\r\n")
-        extra_nls = sum(raw_ln.count(k_s) for k_s in gmap_local) if gmap_local else 0
+        ln = raw_ln.rstrip("\r")
+        extra_nls = sum(raw_ln.count(k_s) for k_s in nl_sentinels) if nl_sentinels else 0
         m_ns = ns_re.match(ln)
         if m_ns:
             in_var_block = False
@@ -557,11 +568,11 @@ def scan_lean_declarations_and_scopes(
                     active_vars = line_active_vars[line_idx] if line_idx < len(line_active_vars) else []
                     included_names = line_included_names[line_idx] if line_idx < len(line_included_names) else set()
                     has_used_secvar = False
-                    _sig_ident_set = set(_UNICODE_IDENT_TOKEN_RE.findall(sig)) if active_vars else set()
+                    _sig_ident_set = set(_unwrap_guillemets_local(x) for x in re.findall(_IDENT_SEG, sig)) if active_vars else set()
                     for _bk, _inner in active_vars:
                         if ":" in _inner:
                             _lhs, _ = _inner.split(":", 1)
-                            for _vn in _UNICODE_IDENT_TOKEN_RE.findall(_lhs):
+                            for _vn in (_unwrap_guillemets_local(x) for x in re.findall(_IDENT_SEG, _lhs)):
                                 if _vn in included_names or _vn in _sig_ident_set:
                                     has_used_secvar = True
                                     break
@@ -1159,8 +1170,8 @@ def audit_lean_adversarial_and_resource_preflight(
     declared_short_names: Set[str] = set()
     print_axiom_targets: List[Tuple[str, int]] = []
 
-    _flat_co_for_scopes = re.sub(r"\u00ab[^\u00ab\u00bb]+\u00bb", lambda mm: "«" + mm.group(0)[1:-1].replace("\n", "_") + "»", code_only) if ("«" in code_only and "\n" in code_only) else code_only
-    lines_co = _flat_co_for_scopes.splitlines()
+    _flat_co_for_scopes = re.sub(r"\u00ab[^\u00ab\u00bb]+\u00bb", lambda mm: "«" + re.sub(r"[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]", "_", mm.group(0)[1:-1]) + "»", code_only) if "«" in code_only else code_only
+    lines_co = [ln.rstrip("\r") for ln in _flat_co_for_scopes.split("\n")]
     n_lines = len(lines_co)
     for idx_ln, raw_ln in enumerate(lines_co, 1):
         st = raw_ln.strip()

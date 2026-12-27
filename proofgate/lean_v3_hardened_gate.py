@@ -356,7 +356,7 @@ def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict
     empty_inductives: Dict[str, str] = {}
     struct_fields: Dict[str, List[Tuple[str, str]]] = {}
     flat_code, gmap, _ = _flatten_guillemet_newlines_with_map(code_only)
-    lines = flat_code.splitlines()
+    lines = [ln.rstrip("\r") for ln in flat_code.split("\n")]
     bs = chr(92)
     ns_re = re.compile(rf"^{bs}s*namespace{bs}s+({_IDENT_QUAL}){bs}s*{bs}Z")
     sec_re = re.compile(rf"^{bs}s*(?:(?:public|meta|noncomputable){bs}s+)?(?:section|mutual)(?:{bs}s+({_IDENT_QUAL}))?{bs}s*{bs}Z")
@@ -459,7 +459,7 @@ def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict
 def _extract_uninhabited_aliases(code_only: str) -> Dict[str, str]:
     """Compute transitive closure (depth <= 16) of abbrev/def aliases resolving to uninhabited domains."""
     flat_code, gmap, _ = _flatten_guillemet_newlines_with_map(code_only)
-    flat_lines = flat_code.splitlines(keepends=True)
+    flat_lines = [ln + "\n" for ln in flat_code.split("\n")]
     ns_re = re.compile(rf"^\s*namespace\s+({_IDENT_QUAL})\s*\Z")
     sec_re = re.compile(rf"^\s*(?:(?:public|meta|noncomputable)\s+)?(?:section|mutual)(?:\s+({_IDENT_QUAL}))?\s*\Z")
     end_re = re.compile(rf"^\s*end(?:\s+({_IDENT_QUAL}))?\s*\Z")

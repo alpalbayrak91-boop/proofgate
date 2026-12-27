@@ -237,5 +237,21 @@ class TestLeanV3HardenedGateUnittest(unittest.TestCase):
         test_pure_ast_6ring_gate_invariants_and_10000_pbt()
 
 
+
+    def test_guillemet_unicode_linebreaks_section_include_vacuity(self) -> None:
+        for sep in ("\x0b", "\x0c", "\x85", "\u2028", "\u2029"):
+            src = (
+                f"inductive «E{sep}52» : Prop\n"
+                f"variable («h{sep}52» : «E{sep}52»)\n"
+                f"include «h{sep}52»\n"
+                f"theorem vac_52 : 1 = 2 := nomatch «h{sep}52»\n"
+                "#print axioms vac_52\n"
+            )
+            res = check_lean_source_v3(src)
+            self.assertEqual(res.verdict, "REJECT")
+            self.assertEqual(res.primary_code, "REJECT_SECTION_VARIABLE_VACUITY")
+            self.assertIn("vac_52", res.vacuous_theorems)
+
+
 if __name__ == "__main__":
     unittest.main()
