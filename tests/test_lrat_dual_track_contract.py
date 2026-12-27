@@ -1638,5 +1638,111 @@ class TestFirstUserTimeoutAndSarifContract(unittest.TestCase):
         self.assertNotIn("chr(36)", help_txt)
 
 
+
+class TestNeonTurn8PureRupGuardHardening(unittest.TestCase):
+    def test_no_trailing_newline_and_trailing_comment_cnf_under_require_pure_rup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            cnf_no_nl = tdp / "no_nl.cnf"
+            cnf_tail_comment = tdp / "tail_comment.cnf"
+            prf_ok = tdp / "ok.lrat"
+            prf_vac = tdp / "vac.lrat"
+            cnf_no_nl.write_bytes(b"p cnf 1 2" + chr(10).encode("ascii") + b"1 0" + chr(10).encode("ascii") + b"-1 0")
+            cnf_tail_comment.write_bytes(
+                b"p cnf 1 2" + chr(10).encode("ascii") + b"1 0" + chr(10).encode("ascii") + b"-1 0" + chr(10).encode("ascii") + b"c trailing comment without lf"
+            )
+            prf_ok.write_bytes(b"3 0 1 2 0" + chr(10).encode("ascii"))
+            prf_vac.write_bytes(b"1 d 2 0" + chr(10).encode("ascii") + b"3 -1 0 0" + chr(10).encode("ascii") + b"4 0 1 3 0" + chr(10).encode("ascii"))
+
+            for c_path in (cnf_no_nl, cnf_tail_comment):
+                for b in ("python", "cake_lsr", "cake_lpr"):
+                    if b != "python" and shutil.which(b) is None:
+                        continue
+                    r_ok = dt.verify_lrat_stream_files(
+                        c_path, prf_ok, backend=b, require_pure_rup=True, python_max_bytes=1, cml_heap_mib=64
+                    )
+                    self.assertTrue(r_ok["verified"], f"{c_path.name} failed on {b}: {r_ok}")
+                    self.assertEqual(r_ok["verdict"], "VERIFIED")
+                    self.assertTrue(r_ok["pure_rup_verified"])
+
+                    r_vac = dt.verify_lrat_stream_files(
+                        c_path, prf_vac, backend=b, require_pure_rup=True, python_max_bytes=1, cml_heap_mib=64
+                    )
+                    self.assertFalse(r_vac["verified"], f"vacuous-RAT escaped on {c_path.name}/{b}: {r_vac}")
+                    self.assertEqual(r_vac["verdict"], "REJECTED")
+
+    def test_pure_rup_guard_var_amplification_and_shifted_id_overflow_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            huge_var_cnf = tdp / "huge_var.cnf"
+            huge_var_cnf.write_bytes(b"p cnf 200000000 2" + chr(10).encode("ascii") + b"1 0" + chr(10).encode("ascii") + b"-1 0" + chr(10).encode("ascii"))
+            prf_ok = tdp / "ok.lrat"
+            prf_ok.write_bytes(b"3 0 1 2 0" + chr(10).encode("ascii"))
+            dst_guard = tdp / "guarded_should_not_exist.cnf"
+
+            with self.assertRaises(ValueError) as ctx:
+                dt._write_pure_rup_guarded_cnf(huge_var_cnf, dst_guard, 200_000_000, 2)
+            self.assertIn("PURE_RUP_GUARD_VAR_LIMIT_EXCEEDED", str(ctx.exception))
+            self.assertFalse(dst_guard.exists())
+
+            for b in ("cake_lsr", "cake_lpr"):
+                if shutil.which(b) is None:
+                    continue
+                r_hv = dt.verify_lrat_stream_files(
+                    huge_var_cnf, prf_ok, backend=b, require_pure_rup=True, python_max_bytes=1, cml_heap_mib=64
+                )
+                self.assertFalse(r_hv["verified"])
+                self.assertIn("PURE_RUP_GUARD_VAR_LIMIT_EXCEEDED", r_hv["reason"])
+
+            # Shifted step ID overflow when sid <= MAX_LRAT_CLAUSE_ID but sid + shift > MAX_LRAT_CLAUSE_ID
+            import io
+            near_max_sid = dt.MAX_LRAT_CLAUSE_ID - 1
+            s_out = dt.ascii_to_blrat_stream(
+                io.BytesIO(f"{near_max_sid} 0 1 2 0\n".encode("ascii")),
+                io.BytesIO(),
+                2,
+                2,
+                require_pure_rup=True,
+                cake_pure_rup_id_shift=4,
+            )
+            self.assertFalse(s_out["ok"])
+            self.assertIn("LRAT_STEP_ID_OVERFLOW", s_out["reason"])
+
+            # Small step ID (3) with near-MAX hint or deletion ID (> num_clauses) rejected on both ASCII & Binary
+            for bad_ascii in (
+                f"3 0 1 {near_max_sid} 0\n",
+                f"d {near_max_sid} 0\n3 0 1 2 0\n",
+            ):
+                r_ba = dt.ascii_to_blrat_stream(
+                    io.BytesIO(bad_ascii.encode("ascii")),
+                    io.BytesIO(),
+                    2,
+                    2,
+                    require_pure_rup=True,
+                    cake_pure_rup_id_shift=4,
+                    omit_deletions_from_out=False,
+                )
+                self.assertFalse(r_ba["ok"], r_ba)
+
+            bl_near_hint = b"a" + dt.encode_leb128(6) + b"\x00" + dt.encode_leb128(2) + dt.encode_leb128(near_max_sid << 1) + b"\x00"
+            bl_near_del = b"d" + dt.encode_leb128(near_max_sid << 1) + b"\x00" + b"a" + dt.encode_leb128(6) + b"\x00" + dt.encode_leb128(2) + dt.encode_leb128(4) + b"\x00"
+            for bad_bl in (bl_near_hint, bl_near_del):
+                r_bb = dt.pregate_blrat_stream(
+                    io.BytesIO(bad_bl),
+                    io.BytesIO(),
+                    2,
+                    2,
+                    require_pure_rup=True,
+                    cake_pure_rup_id_shift=4,
+                    omit_deletions_from_out=False,
+                )
+                self.assertFalse(r_bb["ok"], r_bb)
+
+            # Boolean timeout_s rejected cleanly
+            for b_to in (True, False):
+                r_bt = dt.verify_lrat_stream_files(huge_var_cnf, prf_ok, timeout_s=b_to)  # type: ignore[arg-type]
+                self.assertFalse(r_bt["verified"])
+                self.assertEqual(r_bt["reason"], "INVALID_TIMEOUT_SECONDS")
+
 if __name__ == "__main__":
     unittest.main()

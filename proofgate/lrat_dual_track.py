@@ -48,6 +48,7 @@ DEFAULT_MAX_BINARY_LRAT_BYTES: int = 64 * 1024 * 1024
 DEFAULT_PYTHON_MAX_BYTES: int = 512 * 1024
 DEFAULT_MAX_STREAM_BYTES: int = 16 * 1024 * 1024 * 1024
 MAX_LRAT_CLAUSE_ID: int = 268_435_455
+MAX_PURE_RUP_GUARD_VARS: int = 1_000_000
 MAX_EXTENSION_VAR: int = 10_000_000
 MAX_ASCII_LRAT_LINE_BYTES: int = 32 * 1024 * 1024
 VERIFIED_CAKEML_TOKEN: str = "s VERIFIED UNSAT"
@@ -484,6 +485,16 @@ def _kill_process_group(proc: subprocess.Popen[Any]) -> None:
         time.sleep(0.01)
 
 
+def _check_pure_rup_guard_limits(num_vars: int, num_clauses: int) -> Optional[str]:
+    """Fail-closed single-pass bound preventing multi-GB guard-CNF amplification and shifted ID overflow."""
+    if num_vars > MAX_PURE_RUP_GUARD_VARS:
+        return f"PURE_RUP_GUARD_VAR_LIMIT_EXCEEDED:{num_vars}>{MAX_PURE_RUP_GUARD_VARS}"
+    shifted_clauses = num_clauses + (2 * max(0, num_vars))
+    if shifted_clauses > MAX_LRAT_CLAUSE_ID:
+        return f"PURE_RUP_GUARD_CLAUSE_LIMIT_EXCEEDED:{shifted_clauses}>{MAX_LRAT_CLAUSE_ID}"
+    return None
+
+
 def _write_pure_rup_guarded_cnf(
     src_cnf_p: Path,
     dst_cnf_p: Path,
@@ -498,12 +509,17 @@ def _write_pure_rup_guarded_cnf(
     by +2V, every non-RUP RAT step on any pivot in 1..V fails in cake_lsr/cake_lpr
     because (-pivot OR V+1) is permanently active and unresolved by 0 negative hints.
     """
+    limit_err = _check_pure_rup_guard_limits(num_vars, num_clauses)
+    if limit_err is not None:
+        raise ValueError(limit_err)
     if num_vars <= 0:
         shutil.copyfile(src_cnf_p, dst_cnf_p)
         return
     guard_var = num_vars + 1
     new_clauses = num_clauses + (2 * num_vars)
     replaced_header = False
+    saw_bytes = False
+    last_byte = 10
     with src_cnf_p.open("rb") as fin, dst_cnf_p.open("wb") as fout:
         while True:
             line = fin.readline()
@@ -512,11 +528,16 @@ def _write_pure_rup_guarded_cnf(
             if not replaced_header:
                 stripped = line.lstrip(b" \t")
                 if stripped.startswith(b"p"):
-                    fout.write(f"p cnf {guard_var} {new_clauses}\n".encode("ascii"))
+                    hdr_bytes = f"p cnf {guard_var} {new_clauses}\n".encode("ascii")
+                    fout.write(hdr_bytes)
+                    saw_bytes = True
+                    last_byte = 10
                     replaced_header = True
                     continue
             fout.write(line)
-        if dst_cnf_p.stat().st_size > 0:
+            saw_bytes = True
+            last_byte = line[-1]
+        if saw_bytes and last_byte != 10:
             fout.write(b"\n")
         buf = bytearray()
         for v in range(1, num_vars + 1):
@@ -601,6 +622,8 @@ def _drain_bounded_stream(
 
 
 def _is_valid_positive_timeout(timeout_s: Any) -> bool:
+    if isinstance(timeout_s, bool):
+        return False
     try:
         val = float(timeout_s)
     except (TypeError, ValueError, OverflowError):
@@ -978,6 +1001,10 @@ def check_lrat_dual_track(
         cake_cnf = ver_cnf
         shift = (2 * num_vars) if (require_pure_rup and num_vars > 0) else 0
         if require_pure_rup:
+            guard_lim_err = _check_pure_rup_guard_limits(num_vars, num_clauses)
+            if guard_lim_err is not None:
+                result["reason"] = guard_lim_err
+                return result
             cake_cnf = tmp_d / "guarded.cnf"
             _write_pure_rup_guarded_cnf(ver_cnf, cake_cnf, num_vars, num_clauses)
         cake_prf = tmp_d / "verified.blrat"
@@ -1721,8 +1748,12 @@ def ascii_to_blrat_stream(
                             res_wire.append(0)
                             break
                         d_out = (did + cake_pure_rup_id_shift) if (cake_pure_rup_id_shift > 0 and did > num_clauses) else did
+                        if d_out > MAX_LRAT_CLAUSE_ID:
+                            err_reason = f"LRAT_DELETE_ID_OVERFLOW:line={line_no},cid={did}"
+                            break
                         res_wire.extend(encode_leb128(d_out << 1))
-                    wire_buf.extend(res_wire)
+                    if err_reason is None:
+                        wire_buf.extend(res_wire)
         else:
             if toks[-1] != "0":
                 err_reason = f"LRAT_MISSING_ZERO_TERMINATOR:line={line_no}"
@@ -1734,7 +1765,7 @@ def ascii_to_blrat_stream(
             if derived_empty:
                 err_reason = f"LRAT_TRAILING_STEP_AFTER_EMPTY_CLAUSE:line={line_no},step={sid}"
                 break
-            if sid > MAX_LRAT_CLAUSE_ID:
+            if sid > MAX_LRAT_CLAUSE_ID or (cake_pure_rup_id_shift > 0 and (sid + cake_pure_rup_id_shift) > MAX_LRAT_CLAUSE_ID):
                 err_reason = f"LRAT_STEP_ID_OVERFLOW:line={line_no},step={sid}"
                 break
             if sid <= last_step_id:
@@ -1831,6 +1862,9 @@ def ascii_to_blrat_stream(
                         rec_canon.extend(leb_small[u_h] if u_h < 65536 else encode_leb128(u_h))
                         if rec_wire is not None:
                             h_mag_out = (abs_h + cake_pure_rup_id_shift) if (cake_pure_rup_id_shift > 0 and abs_h > num_clauses) else abs_h
+                            if h_mag_out > MAX_LRAT_CLAUSE_ID:
+                                err_reason = f"LRAT_HINT_ID_OVERFLOW:line={line_no},step={sid},hint={val}"
+                                break
                             u_w = (h_mag_out << 1) | (1 if val < 0 else 0)
                             rec_wire.extend(leb_small[u_w] if u_w < 65536 else encode_leb128(u_w))
             if err_reason is None and stage != 2:
@@ -2203,7 +2237,7 @@ def pregate_blrat_stream(
                     )
                     break
                 cid = acc >> 1
-                if cid > MAX_LRAT_CLAUSE_ID:
+                if cid > MAX_LRAT_CLAUSE_ID or (cake_pure_rup_id_shift > 0 and (cid + cake_pure_rup_id_shift) > MAX_LRAT_CLAUSE_ID):
                     err_reason = f"LRAT_STEP_ID_OVERFLOW:step={cid}"
                     break
 
@@ -2347,6 +2381,9 @@ def pregate_blrat_stream(
                         total_hints += 1
                         if shifted_hints is not None:
                             h_out_mag = (h_mag + cake_pure_rup_id_shift) if (cake_pure_rup_id_shift > 0 and h_mag > num_clauses) else h_mag
+                            if h_out_mag > MAX_LRAT_CLAUSE_ID:
+                                err_reason = f"LRAT_HINT_ID_OVERFLOW:step={cid},hint={h_mag}"
+                                break
                             h_out_u = (h_out_mag << 1) | (hu & 1)
                             shifted_hints.extend(encode_leb128(h_out_u))
                     if err_reason is not None:
@@ -2428,6 +2465,9 @@ def pregate_blrat_stream(
                         break
                     if del_wire is not None:
                         d_out = (did + cake_pure_rup_id_shift) if (cake_pure_rup_id_shift > 0 and did > num_clauses) else did
+                        if d_out > MAX_LRAT_CLAUSE_ID:
+                            err_reason = f"LRAT_DELETE_ID_OVERFLOW:cid={did}"
+                            break
                         del_wire.extend(encode_leb128(d_out << 1))
                 if err_reason is not None:
                     break
@@ -3398,6 +3438,19 @@ def verify_lrat_stream_files(
             cake_cnf_p = verified_cnf_p
             pure_rup_shift = (2 * num_vars) if (require_pure_rup and num_vars > 0) else 0
             if require_pure_rup:
+                guard_lim_err = _check_pure_rup_guard_limits(num_vars, num_clauses)
+                if guard_lim_err is not None:
+                    return _reject(
+                        guard_lim_err,
+                        selected=selected,
+                        fmt=fmt_label,
+                        c_sha=cnf_disk_sha,
+                        p_sha=prf_disk_sha,
+                        cc_sha=cnf_content_sha,
+                        nv=num_vars,
+                        nc=num_clauses,
+                        b_sha=actual_cake_sha,
+                    )
                 cake_cnf_p = tmp_dir / "verified_pure_rup_guarded.cnf"
                 _write_pure_rup_guarded_cnf(verified_cnf_p, cake_cnf_p, num_vars, num_clauses)
 
