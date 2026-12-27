@@ -1423,8 +1423,6 @@ def verify_drat_lrat_completeness_certificate(
         resolved_bin: Optional[str] = None
         if verifier_cmd in ("cake_lpr", "cake_lsr"):
             resolved_bin = find_binary(str(verifier_cmd))
-            if resolved_bin is None and not policy_requested:
-                return "UNVERIFIABLE", f"VERIFIER_BINARY_UNAVAILABLE:{verifier_cmd}", meta
 
         with tempfile.TemporaryDirectory(prefix="proofgate_orbit_dt_") as tmpdir:
             tmp = Path(tmpdir)
@@ -1483,8 +1481,18 @@ def verify_drat_lrat_completeness_certificate(
 
         if not dt_res.get("verified"):
             rsn = str(dt_res.get("reason") or f"LRAT_VERIFIER_REJECTED:{verifier_cmd}")
+            if (
+                verifier_cmd in ("cake_lpr", "cake_lsr")
+                and resolved_bin is None
+                and "PYTHON_TRACK_SIZE_CAP_EXCEEDED" in rsn
+            ):
+                return "UNVERIFIABLE", f"VERIFIER_BINARY_UNAVAILABLE:{verifier_cmd}", meta
             if rsn.startswith("BACKEND_TIMEOUT"):
                 return "UNVERIFIABLE", f"VERIFIER_TIMEOUT:{verifier_cmd}:{drat_trim_timeout_s}s", meta
+            if rsn.startswith("PROOF_INVALID_UTF8"):
+                rsn = f"UNREADABLE_OR_INVALID_UTF8_PROOF_INPUT:{rsn}"
+            elif rsn.startswith("CNF_INVALID_UTF8"):
+                rsn = f"UNREADABLE_OR_INVALID_UTF8_CNF_INPUT:{rsn}"
             return "REJECTED", rsn, meta
 
         if verifier_cmd in ("cake_lpr", "cake_lsr") and resolved_bin is None:

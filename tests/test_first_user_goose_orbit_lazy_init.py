@@ -383,6 +383,17 @@ class TestPep562LazyInitAndHygiene(unittest.TestCase):
 
         for sym in proofgate.__all__:
             self.assertTrue(hasattr(proofgate, sym), f"Missing lazy export: {sym}")
+        for submod in (
+            "pg33_diagnostic_equiv",
+            "pg34_v4_paranoid_cache_comparator_gate",
+            "sarif_v2_hardened_exporter",
+            "trystar_contextvar_gate",
+            "v134_setoption_guard",
+        ):
+            self.assertIn(submod, dir(proofgate))
+            self.assertTrue(hasattr(proofgate, submod), f"Missing backward-compatible submodule: {submod}")
+        for leaked in ("importlib", "TYPE_CHECKING", "Any", "Dict", "List", "Tuple"):
+            self.assertNotIn(leaked, dir(proofgate))
 
     def test_zero_chr36_and_zero_assert_on_all_touched_files(self) -> None:
         touched = (

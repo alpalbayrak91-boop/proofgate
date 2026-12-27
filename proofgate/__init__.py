@@ -2,10 +2,10 @@
 """ProofGate Omni-Gate: 6-layer formal verification & multi-step agent trajectory security suite."""
 from __future__ import annotations
 
-import importlib
-from typing import TYPE_CHECKING, Any, Dict, List, Tuple
+import importlib as _importlib
+from typing import TYPE_CHECKING as _TYPE_CHECKING, Any as _Any, Dict as _Dict, List as _List, Tuple as _Tuple
 
-if TYPE_CHECKING:
+if _TYPE_CHECKING:
     from .agent_eval import (
         PageCusumDetector,
         evaluate_agent_run,
@@ -278,7 +278,7 @@ if TYPE_CHECKING:
 
 __version__ = "2.14.5"
 
-_LAZY_SUBMODULES: Tuple[str, ...] = (
+_LAZY_SUBMODULES: _Tuple[str, ...] = (
     "agent_eval",
     "agent_eval_v3_hardened_gate",
     "ast_gate",
@@ -302,10 +302,15 @@ _LAZY_SUBMODULES: Tuple[str, ...] = (
     "g77_v20_hardened_semanteq_auxspec_eg_vendi_gate",
     "v210_sfdr_bose_bartroff_omnigate_auditor",
     "rse_pin_circularity_gate",
+    "pg33_diagnostic_equiv",
+    "pg34_v4_paranoid_cache_comparator_gate",
+    "sarif_v2_hardened_exporter",
+    "trystar_contextvar_gate",
+    "v134_setoption_guard",
     "cli",
 )
 
-_LAZY_EXPORTS: Dict[str, Tuple[str, str]] = {
+_LAZY_EXPORTS: _Dict[str, _Tuple[str, str]] = {
     "AGENT_EVAL_V3_VERSION": ("agent_eval_v3_hardened_gate", "AGENT_EVAL_V3_VERSION"),
     "ALLOWED_STANDARD_AXIOMS": ("leanchecker_bridge", "ALLOWED_STANDARD_AXIOMS"),
     "ASTGateResult": ("ast_gate", "ASTGateResult"),
@@ -750,21 +755,22 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str) -> Any:
+def __getattr__(name: str) -> _Any:
     """PEP 562 lazy attribute & submodule loader for fast CLI and MCP startup."""
     target = _LAZY_EXPORTS.get(name)
     if target is not None:
         mod_name, attr_name = target
-        mod = importlib.import_module(f".{mod_name}", __name__)
+        mod = _importlib.import_module(f".{mod_name}", __name__)
         val = getattr(mod, attr_name)
         globals()[name] = val
         return val
     if name in _LAZY_SUBMODULES:
-        mod = importlib.import_module(f".{name}", __name__)
+        mod = _importlib.import_module(f".{name}", __name__)
         globals()[name] = mod
         return mod
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def __dir__() -> List[str]:
-    return sorted(set(globals().keys()) | set(_LAZY_EXPORTS.keys()) | set(_LAZY_SUBMODULES))
+def __dir__() -> _List[str]:
+    pub_globals = {k for k in globals().keys() if not k.startswith("_") or (k.startswith("__") and k.endswith("__"))}
+    return sorted(pub_globals | set(_LAZY_EXPORTS.keys()) | set(_LAZY_SUBMODULES))

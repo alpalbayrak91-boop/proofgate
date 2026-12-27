@@ -279,6 +279,8 @@ class TestCrossSurfaceLeanVsGooseMcpParity(unittest.TestCase):
     def test_lean_gate_and_goose_mcp_decision_parity(self) -> None:
         samples = [
             ("clean_identity", "theorem clean_id (n : Nat) : n + 0 = n := by rfl\n", True),
+            ("clean_char_dquote_and_string_sorry", "def isDQuote (c : Char) : Bool := c == '\"'\ndef msg : String := \"zero sorry used\"\ntheorem clean_thm : isDQuote 'a' = false := rfl\n", True),
+            ("clean_raw_string_quote_sorry", 'def rawMsg : String := r#"quote " sorry here"#\ntheorem raw_thm : 1 + 1 = 2 := rfl\n', True),
             ("interp_s_bang_sorry", 'theorem t : False := nomatch (s!"{(sorry : Empty)}")\n', False),
             ("guillemet_sorry", "theorem t : False := \u00absorry\u00bb\n", False),
             ("guard_msgs_drop_error", "#guard_msgs (drop error) in\ntheorem t : 0 = 1 := by rfl\n", False),
@@ -307,6 +309,75 @@ class TestCrossSurfaceLeanVsGooseMcpParity(unittest.TestCase):
                 self.assertEqual(cli_ok, expected_accept, f"check_lean_source mismatch on {name}: {cli_res}")
                 self.assertEqual(mcp_ok, expected_accept, f"goose_mcp mismatch on {name}: {mcp_res}")
                 self.assertEqual(cli_ok, mcp_ok, f"CLI vs MCP parity drift on {name}")
+
+
+    def test_goose_mcp_verify_lean_non_string_guards(self) -> None:
+        bad_src = goose_mcp_stdio.verify_lean_spec_gate(None)  # type: ignore[arg-type]
+        self.assertFalse(bad_src["passed"])
+        self.assertEqual(bad_src["verdict"], "REJECT")
+        self.assertIn("LEAN_SOURCE_NOT_STR", bad_src["defects"])
+
+        resp = goose_mcp_stdio.handle_jsonrpc_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 77,
+                "method": "tools/call",
+                "params": {
+                    "name": "proofgate_goose_verify_lean",
+                    "arguments": {"lean_source": "theorem t : True := trivial", "label": 123},
+                },
+            }
+        )
+        self.assertIsNotNone(resp)
+        if resp is not None:
+            self.assertTrue(resp["result"]["isError"])
+            self.assertIn("label must be a string", resp["result"]["content"][0]["text"])
+
+    def test_orbit_missing_cakeml_binary_and_invalid_utf8_reason_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            c_p = tdp / "c1.cnf"
+            p_ok = tdp / "ok.lrat"
+            p_bad = tdp / "forged.lrat"
+            p_utf8 = tdp / "bad_utf8.lrat"
+            c_p.write_bytes(b"p cnf 1 2\n1 0\n-1 0\n")
+            p_ok.write_bytes(b"3 0 1 2 0\n")
+            p_bad.write_bytes(b"3 1 0 1 0\n")
+            p_utf8.write_bytes(b"\xff\xfe5 0 1 2 0\n")
+            c_sha = og.sha256_file(c_p)
+
+            cert_utf8 = _make_partial_orbit_cert(c_sha, og.sha256_file(p_utf8), "builtin-lrat")
+            st_u, rsn_u, _ = og.verify_drat_lrat_completeness_certificate(
+                cert_utf8, seen_reps=[0], coverage_mode="partial_superset_only", cnf_path=c_p, proof_path=p_utf8
+            )
+            self.assertEqual(st_u, "REJECTED")
+            self.assertIn("UNREADABLE_OR_INVALID_UTF8_PROOF_INPUT", rsn_u)
+
+            with mock.patch("proofgate.orbit_exhaustion_gate.find_binary", return_value=None):
+                for pure in (False, True):
+                    cert_bad = _make_partial_orbit_cert(c_sha, og.sha256_file(p_bad), "cake_lpr")
+                    st_b, rsn_b, _ = og.verify_drat_lrat_completeness_certificate(
+                        cert_bad,
+                        seen_reps=[0],
+                        coverage_mode="partial_superset_only",
+                        cnf_path=c_p,
+                        proof_path=p_bad,
+                        require_pure_rup=pure,
+                    )
+                    self.assertEqual(st_b, "REJECTED", f"pure={pure} got {st_b}/{rsn_b}")
+                    self.assertIn("LRAT_NO_EMPTY_CLAUSE_DERIVED", rsn_b)
+
+                    cert_ok = _make_partial_orbit_cert(c_sha, og.sha256_file(p_ok), "cake_lpr")
+                    st_o, rsn_o, _ = og.verify_drat_lrat_completeness_certificate(
+                        cert_ok,
+                        seen_reps=[0],
+                        coverage_mode="partial_superset_only",
+                        cnf_path=c_p,
+                        proof_path=p_ok,
+                        require_pure_rup=pure,
+                    )
+                    self.assertEqual(st_o, "UNVERIFIABLE", f"pure={pure} got {st_o}/{rsn_o}")
+                    self.assertIn("VERIFIER_BINARY_UNAVAILABLE:cake_lpr", rsn_o)
 
     def test_cross_surface_test_file_hygiene(self) -> None:
         raw = Path(__file__).read_bytes()

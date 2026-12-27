@@ -273,54 +273,11 @@ def evaluate_pre_tool_call_hook(
 
 
 def _scrub_lean_comments_and_strings(src: str) -> str:
-    out: List[str] = []
-    i, n = 0, len(src)
-    block_depth = 0
-    while i < n:
-        c = src[i]
-        nxt = src[i + 1] if i + 1 < n else ""
-        if block_depth > 0:
-            if c == "/" and nxt == "-":
-                block_depth += 1
-                i += 2
-                continue
-            if c == "-" and nxt == "/":
-                block_depth -= 1
-                i += 2
-                continue
-            if c == "\n":
-                out.append("\n")
-            i += 1
-            continue
-        if c == "/" and nxt == "-":
-            block_depth = 1
-            i += 2
-            continue
-        if c == "-" and nxt == "-":
-            while i < n and src[i] != "\n":
-                i += 1
-            continue
-        if c == '"':
-            j = i + 1
-            nl = 0
-            while j < n:
-                if src[j] == "\\" and j + 1 < n:
-                    if src[j + 1] == "\n":
-                        nl += 1
-                    j += 2
-                    continue
-                if src[j] == "\n":
-                    nl += 1
-                if src[j] == '"':
-                    j += 1
-                    break
-                j += 1
-            out.append('""' + ("\n" * nl))
-            i = j
-            continue
-        out.append(c)
-        i += 1
-    return "".join(out)
+    """Delegate comment/string/Char/raw-string/guillemet scrubbing to lean_gate single-engine lexer."""
+    from .lean_gate import _unwrap_guillemets, strip_lean_comments_and_strings
+
+    _, code_only = strip_lean_comments_and_strings(src)
+    return _unwrap_guillemets(code_only)
 
 
 def verify_lean_spec_gate(
@@ -332,6 +289,29 @@ def verify_lean_spec_gate(
     require_auto_implicit_false: bool = False,
 ) -> Dict[str, Any]:
     from .lean_gate import check_lean_source
+
+    if not isinstance(lean_source, str) or not isinstance(label, str):
+        bad_defects = []
+        if not isinstance(lean_source, str):
+            bad_defects.append("LEAN_SOURCE_NOT_STR")
+        if not isinstance(label, str):
+            bad_defects.append("LEAN_LABEL_NOT_STR")
+        safe_label = label if isinstance(label, str) else "inline.lean"
+        leaf_err = {
+            "label": safe_label,
+            "passed": False,
+            "defects": bad_defects,
+            "source_sha256": hashlib.sha256(b"").hexdigest(),
+        }
+        receipt_err = build_rfc6962_merkle_receipt(f"lean-gate:{safe_label}", [leaf_err])
+        return {
+            "passed": False,
+            "verdict": "REJECT",
+            "defects": bad_defects,
+            "source_sha256": leaf_err["source_sha256"],
+            "receipt_id": receipt_err["receipt_id"],
+            "merkle_root": receipt_err["merkle_root"],
+        }
 
     defects: List[str] = []
     invis = detect_invisible_unicode(lean_source)
@@ -511,12 +491,14 @@ def _dispatch_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
     if name == "proofgate_goose_verify_lean":
         if "lean_source" not in args or not isinstance(args["lean_source"], str):
             raise ValueError("missing required string argument: lean_source")
+        if "label" in args and not isinstance(args["label"], str):
+            raise ValueError("argument label must be a string")
         for bkey in ("strict", "require_print_axioms", "require_auto_implicit_false"):
             if bkey in args and not isinstance(args[bkey], bool):
                 raise ValueError(f"argument {bkey} must be a boolean")
         return verify_lean_spec_gate(
             args["lean_source"],
-            label=str(args.get("label", "inline.lean")),
+            label=args.get("label", "inline.lean"),
             strict=bool(args.get("strict", False)),
             require_print_axioms=bool(args.get("require_print_axioms", False)),
             require_auto_implicit_false=bool(args.get("require_auto_implicit_false", False)),
