@@ -9,5 +9,6 @@
   "forbid_metaprog_v3": true,
   "lean_source": "set_option autoImplicit false\ntheorem deep_nd : 1 + 1 = 2 := (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((by native_decide)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))\n#print axioms deep_nd\n",
   "notes": "U205 V5RET-01 closure: 135 nested parens without set_option previously truncated at maxDepth=256",
+  "pure_math_mode": true,
   "source_sha256": "0e9c75bbc6a34100fea2510d9a14316044506af613a4d7b7fa3bf5f0257e8b58"
 }

@@ -1697,7 +1697,7 @@ def run_syntax_oracle_differential_ci(
         c_src = str(rec["lean_source"])
         orc = query_lean_syntax_oracle(c_src, lean_bin=resolved_bin)
         lg = check_lean_source(c_src)
-        ps = static_prescan_lean_source(c_src)
+        ps = static_prescan_lean_source(c_src, pure_math_mode=bool(rec.get("pure_math_mode", False)))
         v3 = check_lean_source_v3(c_src, forbid_metaprog=bool(rec.get("forbid_metaprog_v3", False)))
         mismatches: List[str] = []
         if not orc["compiled_clean"]:
