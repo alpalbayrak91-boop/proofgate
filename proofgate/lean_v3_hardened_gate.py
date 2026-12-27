@@ -28,7 +28,9 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 import hashlib
+import collections
 import re
+import threading
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 try:
@@ -185,8 +187,7 @@ _GUILLEMET_LINEBREAK_CHARS: Tuple[str, ...] = (
     "\u2029",
 )
 _GUILLEMET_DEFAULT_SENTINELS: Tuple[str, ...] = (
-    "\x01",
-    "\x02",
+    "\ue000",
     "\ue001",
     "\ue002",
     "\ue003",
@@ -195,36 +196,45 @@ _GUILLEMET_DEFAULT_SENTINELS: Tuple[str, ...] = (
     "\ue006",
     "\ue007",
     "\ue008",
+    "\ue009",
 )
-_ACTIVE_GUILLEMET_MAP: List[Tuple[str, str]] = list(zip(_GUILLEMET_LINEBREAK_CHARS, _GUILLEMET_DEFAULT_SENTINELS))
+_PUA_START_CP: int = 0xE000
+_PUA_END_CP: int = 0xF8FF
+_PUA_TOTAL_SLOTS: int = _PUA_END_CP - _PUA_START_CP + 1
+_LEGACY_GUIL_LOCK = threading.Lock()
+_LEGACY_PUA_CURSOR: int = 0
+_LEGACY_FLAT_TO_GMAP: "collections.OrderedDict[str, Tuple[Tuple[str, str], ...]]" = collections.OrderedDict()
+_LEGACY_SENTINEL_TO_ORIG: "collections.OrderedDict[str, str]" = collections.OrderedDict()
 
 
-def _alloc_collision_free_guillemet_map(text: str) -> Tuple[List[Tuple[str, str]], bool]:
-    """Allocate 10 1-char BMP PUA/control sentinels absent from `text` (discharges Theorem 8C-2 `hns` constructively)."""
-    used = {ch for ch in text if (ord(ch) <= 0x001F or 0xE000 <= ord(ch) <= 0xF8FF)}
+def _alloc_collision_free_guillemet_map(
+    text: str,
+    *,
+    start_offset: int = 0,
+) -> Tuple[Tuple[Tuple[str, str], ...], bool, int]:
+    """Pure collision-free BMP PUA sentinel allocator starting at `start_offset` (Theorems 8C-4, 10C-2, 10C-3)."""
+    used = {ch for ch in text if _PUA_START_CP <= ord(ch) <= _PUA_END_CP}
+    need = len(_GUILLEMET_LINEBREAK_CHARS)
     chosen: List[str] = []
-    for cand in _GUILLEMET_DEFAULT_SENTINELS:
-        if cand not in used:
-            chosen.append(cand)
-            used.add(cand)
-    if len(chosen) < len(_GUILLEMET_LINEBREAK_CHARS):
-        for cp in range(0xE009, 0xF900):
-            ch = chr(cp)
-            if ch not in used:
-                chosen.append(ch)
-                used.add(ch)
-                if len(chosen) == len(_GUILLEMET_LINEBREAK_CHARS):
-                    break
-    if len(chosen) < len(_GUILLEMET_LINEBREAK_CHARS):
-        return list(zip(_GUILLEMET_LINEBREAK_CHARS, _GUILLEMET_DEFAULT_SENTINELS)), True
-    return list(zip(_GUILLEMET_LINEBREAK_CHARS, chosen)), False
+    scanned = 0
+    idx = start_offset % _PUA_TOTAL_SLOTS
+    while scanned < _PUA_TOTAL_SLOTS and len(chosen) < need:
+        ch = chr(_PUA_START_CP + idx)
+        idx = (idx + 1) % _PUA_TOTAL_SLOTS
+        scanned += 1
+        if ch not in used:
+            chosen.append(ch)
+            used.add(ch)
+    if len(chosen) < need:
+        return tuple(zip(_GUILLEMET_LINEBREAK_CHARS, _GUILLEMET_DEFAULT_SENTINELS)), True, idx
+    return tuple(zip(_GUILLEMET_LINEBREAK_CHARS, chosen)), False, idx
 
 
-def _flatten_guillemet_newlines(text: str) -> str:
-    """Replace all Python str.splitlines() line-break chars inside French guillemets with collision-free 1-char sentinels."""
-    global _ACTIVE_GUILLEMET_MAP
-    gmap, _exhausted = _alloc_collision_free_guillemet_map(text)
-    _ACTIVE_GUILLEMET_MAP = gmap
+def _flatten_guillemet_newlines_with_map(
+    text: str,
+) -> Tuple[str, Tuple[Tuple[str, str], ...], bool]:
+    """Pure reentrant flattener returning `(flat_text, gmap, pua_exhausted)` with zero shared mutable state."""
+    gmap, exhausted, _ = _alloc_collision_free_guillemet_map(text, start_offset=0)
 
     def _repl(m: re.Match[str]) -> str:
         s = m.group(0)
@@ -233,28 +243,87 @@ def _flatten_guillemet_newlines(text: str) -> str:
                 s = s.replace(src_ch, dst_ch)
         return s
 
-    return re.sub(r"\u00ab[^\u00ab\u00bb]+\u00bb", _repl, text)
+    return re.sub(r"\u00ab[^\u00ab\u00bb]+\u00bb", _repl, text), gmap, exhausted
 
 
-def _restore_guillemet_newlines(text: str) -> str:
-    """Restore all line-break characters inside unwrapped French guillemet identifiers without PUA sentinel collision."""
-    s = text
-    for src_ch, dst_ch in reversed(_ACTIVE_GUILLEMET_MAP):
-        if dst_ch in s:
-            s = s.replace(dst_ch, src_ch)
-    return s
+def _flatten_guillemet_newlines(text: str) -> str:
+    """1-arg reentrant/interleaving-safe wrapper using rotating disjoint BMP PUA sentinels + exact output map cache."""
+    global _LEGACY_PUA_CURSOR
+    with _LEGACY_GUIL_LOCK:
+        gmap, _exhausted, next_cursor = _alloc_collision_free_guillemet_map(
+            text,
+            start_offset=_LEGACY_PUA_CURSOR,
+        )
+        _LEGACY_PUA_CURSOR = next_cursor
+
+        def _repl(m: re.Match[str]) -> str:
+            s = m.group(0)
+            for src_ch, dst_ch in gmap:
+                if src_ch in s:
+                    s = s.replace(src_ch, dst_ch)
+            return s
+
+        flat_spans: List[str] = []
+        def _repl_collect(m: re.Match[str]) -> str:
+            out_s = _repl(m)
+            flat_spans.append(out_s)
+            return out_s
+
+        flat = re.sub(r"\u00ab[^\u00ab\u00bb]+\u00bb", _repl_collect, text)
+        for key_s in (flat, *flat_spans, *(sp[1:-1] for sp in flat_spans)):
+            _LEGACY_FLAT_TO_GMAP[key_s] = gmap
+            _LEGACY_FLAT_TO_GMAP.move_to_end(key_s)
+        while len(_LEGACY_FLAT_TO_GMAP) > 4096:
+            _LEGACY_FLAT_TO_GMAP.popitem(last=False)
+        for src_ch, dst_ch in gmap:
+            _LEGACY_SENTINEL_TO_ORIG[dst_ch] = src_ch
+            _LEGACY_SENTINEL_TO_ORIG.move_to_end(dst_ch)
+        while len(_LEGACY_SENTINEL_TO_ORIG) > 5120:
+            _LEGACY_SENTINEL_TO_ORIG.popitem(last=False)
+        return flat
 
 
-def _split_qual_ident_segments(qual_raw: str) -> List[str]:
+def _restore_guillemet_newlines(
+    text: str,
+    gmap: Optional[Sequence[Tuple[str, str]]] = None,
+) -> str:
+    """Restore line-break characters using explicit `gmap` (pure) or rotating disjoint sentinel registry (1-arg)."""
+    if gmap is not None:
+        s = text
+        for src_ch, dst_ch in reversed(gmap):
+            if dst_ch in s:
+                s = s.replace(dst_ch, src_ch)
+        return s
+    with _LEGACY_GUIL_LOCK:
+        exact_gmap = _LEGACY_FLAT_TO_GMAP.get(text)
+        if exact_gmap is not None:
+            s = text
+            for src_ch, dst_ch in reversed(exact_gmap):
+                if dst_ch in s:
+                    s = s.replace(dst_ch, src_ch)
+            return s
+        if not any(_PUA_START_CP <= ord(ch) <= _PUA_END_CP for ch in text):
+            return text
+        return "".join(_LEGACY_SENTINEL_TO_ORIG.get(ch, ch) for ch in text)
+
+
+def _split_qual_ident_segments(
+    qual_raw: str,
+    gmap: Optional[Sequence[Tuple[str, str]]] = None,
+) -> List[str]:
     segs = [
-        _restore_guillemet_newlines(_unwrap_guillemets(seg)).strip()
+        _restore_guillemet_newlines(_unwrap_guillemets(seg), gmap).strip()
         for seg in re.findall(_IDENT_SEG, qual_raw)
     ]
     return [sg for sg in segs if sg]
 
 
-def _scoped_name_candidates(cur_ns: Sequence[str], qual_raw: str) -> List[str]:
-    segs = _split_qual_ident_segments(qual_raw)
+def _scoped_name_candidates(
+    cur_ns: Sequence[str],
+    qual_raw: str,
+    gmap: Optional[Sequence[Tuple[str, str]]] = None,
+) -> List[str]:
+    segs = _split_qual_ident_segments(qual_raw, gmap)
     if not segs:
         return []
     if segs[0] == "_root_":
@@ -284,7 +353,7 @@ def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict
     """D7+D8 closure: detect zero-constructor inductives and structure field types (multiline & namespace-aware)."""
     empty_inductives: Dict[str, str] = {}
     struct_fields: Dict[str, List[Tuple[str, str]]] = {}
-    flat_code = _flatten_guillemet_newlines(code_only)
+    flat_code, gmap, _ = _flatten_guillemet_newlines_with_map(code_only)
     lines = flat_code.splitlines()
     bs = chr(92)
     ns_re = re.compile(rf"^{bs}s*namespace{bs}s+({_IDENT_QUAL}){bs}s*{bs}Z")
@@ -312,19 +381,19 @@ def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict
         ln = lines[i]
         m_ns = ns_re.match(ln)
         if m_ns:
-            for seg in _split_qual_ident_segments(m_ns.group(1)):
+            for seg in _split_qual_ident_segments(m_ns.group(1), gmap):
                 scope_stack.append(("ns", seg))
             i += 1
             continue
         m_sec = sec_re.match(ln)
         if m_sec:
-            sname = ".".join(_split_qual_ident_segments(m_sec.group(1))) if m_sec.group(1) else ""
+            sname = ".".join(_split_qual_ident_segments(m_sec.group(1), gmap)) if m_sec.group(1) else ""
             scope_stack.append(("sec", sname))
             i += 1
             continue
         m_end = end_re.match(ln)
         if m_end:
-            pops = len(_split_qual_ident_segments(m_end.group(1))) if m_end.group(1) else 1
+            pops = len(_split_qual_ident_segments(m_end.group(1), gmap)) if m_end.group(1) else 1
             for _ in range(max(1, pops)):
                 if scope_stack:
                     scope_stack.pop()
@@ -333,7 +402,7 @@ def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict
 
         m_ind = ind_re.match(ln)
         if m_ind:
-            cands = _scoped_name_candidates(_cur_ns(), m_ind.group("name"))
+            cands = _scoped_name_candidates(_cur_ns(), m_ind.group("name"), gmap)
             has_ctor = False
             j = i + 1
             while j < n:
@@ -356,7 +425,7 @@ def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict
 
         m_str = str_re.match(ln)
         if m_str:
-            cands = _scoped_name_candidates(_cur_ns(), m_str.group("name"))
+            cands = _scoped_name_candidates(_cur_ns(), m_str.group("name"), gmap)
             fields: List[Tuple[str, str]] = []
             j = i + 1
             while j < n:
@@ -369,9 +438,9 @@ def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict
                     break
                 mf = field_re.match(nxt)
                 if mf:
-                    fname = _restore_guillemet_newlines(_unwrap_guillemets(mf.group("fname"))).strip()
+                    fname = _restore_guillemet_newlines(_unwrap_guillemets(mf.group("fname")), gmap).strip()
                     ftype = _collapse_spaces_keep_ident_newlines(
-                        _restore_guillemet_newlines(_unwrap_guillemets(mf.group("ftype")))
+                        _restore_guillemet_newlines(_unwrap_guillemets(mf.group("ftype")), gmap)
                     )
                     if fname and ftype:
                         fields.append((fname, ftype))
@@ -387,7 +456,7 @@ def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict
 
 def _extract_uninhabited_aliases(code_only: str) -> Dict[str, str]:
     """Compute transitive closure (depth <= 16) of abbrev/def aliases resolving to uninhabited domains."""
-    flat_code = _flatten_guillemet_newlines(code_only)
+    flat_code, gmap, _ = _flatten_guillemet_newlines_with_map(code_only)
     flat_lines = flat_code.splitlines(keepends=True)
     ns_re = re.compile(rf"^\s*namespace\s+({_IDENT_QUAL})\s*\Z")
     sec_re = re.compile(rf"^\s*(?:(?:public|meta|noncomputable)\s+)?(?:section|mutual)(?:\s+({_IDENT_QUAL}))?\s*\Z")
@@ -397,13 +466,13 @@ def _extract_uninhabited_aliases(code_only: str) -> Dict[str, str]:
     for raw_ln in flat_lines:
         ln = raw_ln.rstrip("\r\n")
         if (m_ns := ns_re.match(ln)) is not None:
-            for seg in _split_qual_ident_segments(m_ns.group(1)):
+            for seg in _split_qual_ident_segments(m_ns.group(1), gmap):
                 scope_stack.append(("ns", seg))
         elif (m_sec := sec_re.match(ln)) is not None:
-            sname = ".".join(_split_qual_ident_segments(m_sec.group(1))) if m_sec.group(1) else ""
+            sname = ".".join(_split_qual_ident_segments(m_sec.group(1), gmap)) if m_sec.group(1) else ""
             scope_stack.append(("sec", sname))
         elif (m_end := end_re.match(ln)) is not None:
-            pops = len(_split_qual_ident_segments(m_end.group(1))) if m_end.group(1) else 1
+            pops = len(_split_qual_ident_segments(m_end.group(1), gmap)) if m_end.group(1) else 1
             for _ in range(max(1, pops)):
                 if scope_stack:
                     scope_stack.pop()
@@ -414,9 +483,9 @@ def _extract_uninhabited_aliases(code_only: str) -> Dict[str, str]:
     for m in _ALIAS_DECL_RE.finditer(flat_code):
         line_idx = flat_code[: m.start()].count("\n")
         cur_ns = line_ns_list[line_idx] if line_idx < len(line_ns_list) else []
-        cands = _scoped_name_candidates(cur_ns, m.group("name"))
+        cands = _scoped_name_candidates(cur_ns, m.group("name"), gmap)
         rhs = _collapse_spaces_keep_ident_newlines(
-            _restore_guillemet_newlines(_unwrap_guillemets(m.group("rhs")))
+            _restore_guillemet_newlines(_unwrap_guillemets(m.group("rhs")), gmap)
         )
         binders = (m.group("binders") or "").strip()
         if cands and rhs:
@@ -492,7 +561,7 @@ def _scan_multiline_declarations_and_scopes(
     uninhabited_aliases: Mapping[str, str],
 ) -> Dict[str, Any]:
     """Token/offset-aware scanner for multiline theorems/lemmas, section variables, and #print axioms."""
-    flat_code = _flatten_guillemet_newlines(code_only)
+    flat_code, gmap, _ = _flatten_guillemet_newlines_with_map(code_only)
     lines = flat_code.splitlines(keepends=True)
     line_starts: List[int] = []
     acc = 0
@@ -539,35 +608,35 @@ def _scan_multiline_declarations_and_scopes(
         ln = raw_ln.rstrip("\r\n")
         m_ns = ns_re.match(ln)
         if m_ns:
-            for seg in _split_qual_ident_segments(m_ns.group(1)):
+            for seg in _split_qual_ident_segments(m_ns.group(1), gmap):
                 scope_stack.append({"kind": "ns", "name": seg, "vars": []})
                 included_stack.append(set())
         elif (m_sec := sec_re.match(ln)) is not None:
-            sname = ".".join(_split_qual_ident_segments(m_sec.group(1))) if m_sec.group(1) else ""
+            sname = ".".join(_split_qual_ident_segments(m_sec.group(1), gmap)) if m_sec.group(1) else ""
             scope_stack.append({"kind": "sec", "name": sname, "vars": []})
             included_stack.append(set())
         elif (m_end := end_re.match(ln)) is not None:
-            pops = len(_split_qual_ident_segments(m_end.group(1))) if m_end.group(1) else 1
+            pops = len(_split_qual_ident_segments(m_end.group(1), gmap)) if m_end.group(1) else 1
             for _ in range(max(1, pops)):
                 if len(scope_stack) > 1:
                     scope_stack.pop()
                     included_stack.pop()
         elif (m_var := var_re.match(ln)) is not None:
             in_var_block = True
-            rest_v = _restore_guillemet_newlines((m_var.group(1) or "").strip())
+            rest_v = _restore_guillemet_newlines((m_var.group(1) or "").strip(), gmap)
             if rest_v:
                 binders, _ = _extract_binder_groups(rest_v + " :")
                 scope_stack[-1]["vars"].extend(binders)
         elif in_var_block and var_cont_re.match(ln):
-            binders, _ = _extract_binder_groups(_restore_guillemet_newlines(ln.strip()) + " :")
+            binders, _ = _extract_binder_groups(_restore_guillemet_newlines(ln.strip(), gmap) + " :")
             scope_stack[-1]["vars"].extend(binders)
         elif (m_inc := inc_re.match(ln)) is not None:
             in_var_block = False
             for tok in re.findall(_IDENT_SEG, m_inc.group(1)):
-                included_stack[-1].add(_restore_guillemet_newlines(_unwrap_guillemets(tok)))
+                included_stack[-1].add(_restore_guillemet_newlines(_unwrap_guillemets(tok), gmap))
         elif (m_pa := pa_re.match(ln)) is not None:
             in_var_block = False
-            pa_segs = _split_qual_ident_segments(m_pa.group(1))
+            pa_segs = _split_qual_ident_segments(m_pa.group(1), gmap)
             if pa_segs:
                 pa_target = "_root_." + ".".join(pa_segs[1:]) if pa_segs[0] == "_root_" else ".".join(pa_segs)
                 print_calls.append((_cur_ns(), pa_target))
@@ -594,7 +663,7 @@ def _scan_multiline_declarations_and_scopes(
         sig_start = _skip_optional_universe_params(code_only, name_end)
         sig_end, sig_delim = _find_top_level_sig_end(code_only, sig_start)
         sig = code_only[sig_start:sig_end] if sig_end != -1 else ""
-        nm_segs = _split_qual_ident_segments(m.group("name"))
+        nm_segs = _split_qual_ident_segments(m.group("name"), gmap)
         raw_nm = "_root_." + ".".join(nm_segs[1:]) if (nm_segs and nm_segs[0] == "_root_") else ".".join(nm_segs)
         cns = line_ns[line_idx] if line_idx < len(line_ns) else []
         fqn = raw_nm[7:] if raw_nm.startswith("_root_.") else (".".join(cns + [raw_nm]) if cns else raw_nm)
@@ -894,7 +963,7 @@ def check_lean_source_v3(
     )
 
     violations: List[str] = list(base.violations)
-    _, _pua_exhausted = _alloc_collision_free_guillemet_map(src)
+    _, _pua_exhausted, _ = _alloc_collision_free_guillemet_map(src)
     if _pua_exhausted and "REJECT_UNTERMINATED_LEXER" not in violations:
         violations.append("REJECT_UNTERMINATED_LEXER")
     findings: List[Dict[str, Any]] = list(base.findings)

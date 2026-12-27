@@ -77,6 +77,10 @@ _METAPROG_CST_HEADS: frozenset[str] = frozenset({
     "Lean.Parser.Command.run_cmd",
     "Lean.Parser.Command.run_elab",
     "Lean.Parser.Command.run_meta",
+    "Lean.runElab",
+    "Lean.runMeta",
+    "Lean.Elab.Command.runElab",
+    "Lean.Elab.Command.runMeta",
     "Attr.macro",
     "Attr.simproc",
     "Attr.dsimproc",
@@ -92,10 +96,17 @@ _UNSAFE_CST_HEADS: frozenset[str] = frozenset({
     "Attr.extern",
     "Attr.implemented_by",
     "Attr.csimp",
+    "Tactic.nativeDecide",
+    "Lean.Parser.Tactic.nativeDecide",
+    "Tactic.bvDecide",
+    "Lean.Parser.Tactic.bvDecide",
 })
 
 _UNSAFE_CST_IDENTS: frozenset[str] = frozenset({
     "csimp",
+    "implemented_by",
+    "extern",
+    "compiler_extract",
     "lcProof",
     "lcUnreachable",
     "lcAny",

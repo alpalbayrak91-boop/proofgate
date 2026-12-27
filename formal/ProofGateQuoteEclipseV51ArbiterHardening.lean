@@ -1,12 +1,13 @@
 -- SPDX-License-Identifier: MIT
 /-
   ProofGateQuoteEclipseV51ArbiterHardening.lean
-  Pure-Init Lean 4.36.0 V5.1 Hardened CST Syntax Oracle & Stack-Lexer Closure Certificate.
-  Extends V3 (44 theorems), V4+ (7 theorems), and V5 (8 theorems) with 6 V5.1 theorems (65 total):
+  Pure-Init Lean 4.36.0 V5.1 Hardened CST Syntax Oracle, Stack-Lexer & Reentrant Guillemet Closure Certificate.
+  Extends V3 (44 theorems), V4+ (7 theorems), and V5 (8 theorems) with 9 V5.1 theorems (68 total):
     - Theorems 10A-1..10A-3: Fail-Closed Arbiter under CST `...` Truncation, Malformed JSON, and Empty Trace
     - Theorem 10B-1: Strictly Decreasing Measure for Iterative Depth-Bounded S-Expr Parsing (`depth > maxDepth`)
     - Theorem 10B-2: Non-Bang `dbg_trace` / `throwErrorAt` Prescan Non-Divergence Immunity
     - Theorem 10B-3: Fixity Keyword Completeness (`infix`, `infixl`, `infixr`, `postfix`) in Operator-Bang Surface
+    - Theorems 10C-1..10C-3: Global-Map Interleaving Counterexample & Paired/Disjoint Reentrant Guillemet Soundness
 -/
 set_option autoImplicit false
 
@@ -83,11 +84,105 @@ theorem all_macro_and_fixity_keywords_activate_surface (kw : MacroFixitySurfaceK
     isRecognizedMacroSurfaceKw kw = true := by
   cases kw <;> rfl
 
+/-- Parameterized 1-to-1 sentinel encoding/decoding for per-source dynamic guillemet maps. -/
+def encodeWithSentinel (nl sent c : Nat) : Nat :=
+  if c == nl then sent else c
+
+def decodeWithSentinel (nl sent c : Nat) : Nat :=
+  if c == sent then nl else c
+
+def flattenWithSentinel (nl sent : Nat) (cs : List Nat) : List Nat :=
+  cs.map (encodeWithSentinel nl sent)
+
+def restoreWithSentinel (nl sent : Nat) (cs : List Nat) : List Nat :=
+  cs.map (decodeWithSentinel nl sent)
+
+def restoreDefault2Break (c : Nat) : Nat :=
+  if c == 0x0001 then 0x000D else if c == 0x0002 then 0x000A else c
+
+/-- Theorem 10C-1: Constructive counterexample proving process-global sentinel map corruption under interleaving:
+    `A = [0x0001, 0x000D]` shifts `CR` (`0x000D`) to `0x0002`, while interleaved `B = [0x000D]` resets global restore
+    to `0x0001 -> 0x000D, 0x0002 -> 0x000A`, corrupting `restore(flatA)` to `[0x000D, 0x000A] ≠ A`. -/
+theorem global_map_interleaving_corrupts_witness :
+    let csA : List Nat := [0x0001, 0x000D]
+    let flatA := flattenWithSentinel 0x000D 0x0002 csA
+    flatA.map restoreDefault2Break = [0x000D, 0x000A] ∧
+    flatA.map restoreDefault2Break ≠ csA := by
+  decide
+
+theorem decode_encode_with_fresh_sentinel (nl sent c : Nat) (hne : c ≠ sent) :
+    decodeWithSentinel nl sent (encodeWithSentinel nl sent c) = c := by
+  unfold encodeWithSentinel decodeWithSentinel
+  by_cases hcnl : c = nl
+  · subst hcnl
+    simp
+  · have hbeq1 : (c == nl) = false := beq_false_of_ne hcnl
+    have hbeq2 : (c == sent) = false := beq_false_of_ne hne
+    simp [hbeq1, hbeq2]
+
+/-- Theorem 10C-2: Explicit map-paired reentrant flatten/restore is unconditionally round-trip exact across
+    interleaved or concurrent calls `(csA, sentA)` and `(csB, sentB)`, even when `sentB ∈ csA`. -/
+theorem paired_map_interleaving_roundtrip_exact
+    (nlA sentA nlB sentB : Nat) (csA csB : List Nat)
+    (hfreshA : ∀ c ∈ csA, c ≠ sentA)
+    (hfreshB : ∀ c ∈ csB, c ≠ sentB) :
+    let flatA := flattenWithSentinel nlA sentA csA
+    let flatB := flattenWithSentinel nlB sentB csB
+    restoreWithSentinel nlA sentA flatA = csA ∧
+    restoreWithSentinel nlB sentB flatB = csB := by
+  have h1 : ∀ (nl sent : Nat) (xs : List Nat), (∀ c ∈ xs, c ≠ sent) →
+      restoreWithSentinel nl sent (flattenWithSentinel nl sent xs) = xs := by
+    intro nl sent xs hfr
+    induction xs with
+    | nil => rfl
+    | cons hd tl ih =>
+        simp only [flattenWithSentinel, restoreWithSentinel, List.map_cons]
+        have hhd : hd ≠ sent := hfr hd (List.Mem.head _)
+        have htl : ∀ c ∈ tl, c ≠ sent := fun c hc => hfr c (List.Mem.tail _ hc)
+        rw [decode_encode_with_fresh_sentinel nl sent hd hhd]
+        exact congrArg (List.cons hd) (ih htl)
+  exact ⟨h1 nlA sentA csA hfreshA, h1 nlB sentB csB hfreshB⟩
+
+def decodeDisjointRegistry (nlA sentA nlB sentB c : Nat) : Nat :=
+  if c == sentA then nlA else if c == sentB then nlB else c
+
+/-- Theorem 10C-3: Pairwise-disjoint rotating-sentinel allocation (`sentA ≠ sentB`, `sentA ∉ csA`, `sentB ∉ csA`)
+    preserves exact 1-arg restoration across interleaved `flatten(A); flatten(B); restore(sub_flatA)` calls. -/
+theorem disjoint_registry_interleaving_roundtrip_exact
+    (nlA sentA nlB sentB : Nat) (csA : List Nat)
+    (hdisj : sentA ≠ sentB)
+    (hfreshA1 : ∀ c ∈ csA, c ≠ sentA)
+    (hfreshA2 : ∀ c ∈ csA, c ≠ sentB) :
+    (flattenWithSentinel nlA sentA csA).map (decodeDisjointRegistry nlA sentA nlB sentB) = csA := by
+  have _ := hdisj
+  induction csA with
+  | nil => rfl
+  | cons hd tl ih =>
+      simp only [flattenWithSentinel, List.map_cons]
+      have h1 : hd ≠ sentA := hfreshA1 hd (List.Mem.head _)
+      have h2 : hd ≠ sentB := hfreshA2 hd (List.Mem.head _)
+      have htl1 : ∀ c ∈ tl, c ≠ sentA := fun c hc => hfreshA1 c (List.Mem.tail _ hc)
+      have htl2 : ∀ c ∈ tl, c ≠ sentB := fun c hc => hfreshA2 c (List.Mem.tail _ hc)
+      have hhead : decodeDisjointRegistry nlA sentA nlB sentB (encodeWithSentinel nlA sentA hd) = hd := by
+        unfold encodeWithSentinel decodeDisjointRegistry
+        by_cases hnl : hd = nlA
+        · subst hnl
+          simp
+        · have hb0 : (hd == nlA) = false := beq_false_of_ne hnl
+          have hb1 : (hd == sentA) = false := beq_false_of_ne h1
+          have hb2 : (hd == sentB) = false := beq_false_of_ne h2
+          simp [hb0, hb1, hb2]
+      rw [hhead]
+      exact congrArg (List.cons hd) (ih htl1 htl2)
+
 #print axioms arbiterAcceptV51_fail_closed_iff
 #print axioms arbiterAcceptV51_blocks_cst_truncation
 #print axioms arbiterAcceptV51_blocks_malformed_or_empty_trace
 #print axioms iterative_sexpr_cursor_strictly_decreases_measure
 #print axioms non_bang_bare_interp_no_spurious_prescan_divergence
 #print axioms all_macro_and_fixity_keywords_activate_surface
+#print axioms global_map_interleaving_corrupts_witness
+#print axioms paired_map_interleaving_roundtrip_exact
+#print axioms disjoint_registry_interleaving_roundtrip_exact
 
 end ProofGateQuoteEclipseV51ArbiterHardening

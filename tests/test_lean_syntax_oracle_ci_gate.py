@@ -430,5 +430,71 @@ class TestLeanSyntaxOracleCiGate(unittest.TestCase):
             self.assertEqual(arb_dbg["verdict"], "ACCEPT", arb_dbg)
 
 
+    def test_08_guillemet_interleaving_reentrancy_and_multithreaded_safety(self) -> None:
+        """Verify zero process-global _ACTIVE_GUILLEMET_MAP cross-talk under interleaved & concurrent calls."""
+        from concurrent.futures import ThreadPoolExecutor
+        from proofgate import lean_v3_hardened_gate as v3_mod
+        from proofgate.lean_v3_hardened_gate import (
+            _flatten_guillemet_newlines,
+            _flatten_guillemet_newlines_with_map,
+            _restore_guillemet_newlines,
+            check_lean_source_v3,
+        )
+
+        self.assertFalse(hasattr(v3_mod, "_ACTIVE_GUILLEMET_MAP"))
+
+        # 1. Exact Kimi Turn-2 counterexample: A has U+0001 + CR, B has CR only
+        src_a = "\u00abx\x01y\rz\u00bb"
+        src_b = "\u00abp\rq\u00bb"
+        flat_a = _flatten_guillemet_newlines(src_a)
+        flat_b = _flatten_guillemet_newlines(src_b)
+        self.assertEqual(_restore_guillemet_newlines(flat_a), src_a)
+        self.assertEqual(_restore_guillemet_newlines(flat_b), src_b)
+        self.assertEqual(_restore_guillemet_newlines(flat_a[1:-1]), "x\x01y\rz")
+        self.assertEqual(_restore_guillemet_newlines(flat_b[1:-1]), "p\rq")
+
+        # 2. Generalized BMP PUA collision witness: A has U+E000..U+E002 + CR + LS(U+2028), B has CR + LF
+        pua_a = "\u00abx\ue000\ue001\ue002y\rz\u2028w\u00bb"
+        pua_b = "\u00abp\rq\ns\u00bb"
+        fa_exp, gmap_a, exh_a = _flatten_guillemet_newlines_with_map(pua_a)
+        fb_exp, gmap_b, exh_b = _flatten_guillemet_newlines_with_map(pua_b)
+        self.assertFalse(exh_a)
+        self.assertFalse(exh_b)
+        self.assertEqual(_restore_guillemet_newlines(fa_exp, gmap_a), pua_a)
+        self.assertEqual(_restore_guillemet_newlines(fb_exp, gmap_b), pua_b)
+
+        fa_1 = _flatten_guillemet_newlines(pua_a)
+        fb_1 = _flatten_guillemet_newlines(pua_b)
+        self.assertEqual(_restore_guillemet_newlines(fa_1), pua_a)
+        self.assertEqual(_restore_guillemet_newlines(fb_1), pua_b)
+        self.assertEqual(_restore_guillemet_newlines(fa_1[1:-1]), pua_a[1:-1])
+        self.assertEqual(_restore_guillemet_newlines(fb_1[1:-1]), pua_b[1:-1])
+
+        # 3. 16-thread ThreadPoolExecutor concurrent stress on check_lean_source_v3
+        clean_src = (
+            "set_option autoImplicit false\n"
+            "theorem \u00abclean\ue000\u2028thm\u00bb (n : Nat) : n = n := rfl\n"
+            "#print axioms \u00abclean\ue000\u2028thm\u00bb\n"
+        )
+        vac_src = (
+            "set_option autoImplicit false\n"
+            "inductive \u00abEmpty\x01\u2029Dom\u00bb : Type\n"
+            "theorem \u00abbad\x01\rthm\u00bb (h : \u00abEmpty\x01\u2029Dom\u00bb) : 0 = 1 := nomatch h\n"
+            "#print axioms \u00abbad\x01\rthm\u00bb\n"
+        )
+
+        def _worker(idx: int) -> Tuple[int, str, Tuple[str, ...]]:
+            target = clean_src if (idx % 2 == 0) else vac_src
+            res = check_lean_source_v3(target, strict=True)
+            return idx, res.verdict, tuple(res.violations)
+
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            outcomes = list(pool.map(_worker, range(96)))
+        for idx, verd, viols in outcomes:
+            if idx % 2 == 0:
+                self.assertEqual(verd, "ACCEPT", (idx, viols))
+            else:
+                self.assertEqual(verd, "REJECT", (idx, viols))
+
 if __name__ == "__main__":
     unittest.main()
