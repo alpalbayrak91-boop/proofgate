@@ -12,6 +12,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import math
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 

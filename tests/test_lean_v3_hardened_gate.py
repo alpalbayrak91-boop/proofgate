@@ -61,16 +61,21 @@ theorem div_zero_prefix (x : Nat) : Nat.div x 0 = 0 := Nat.div_zero x
 
 
 def test_legacy_v24_reproduces_all_6_bypasses():
-    """Verify D1, D2A, D2B, D4, D6 are ACCEPT on baseline check_lean_source and D3/D5 lack v3-specific codes."""
+    """Verify D1, D4, D6 remain v3-only ACCEPT on baseline check_lean_source while V5 closes D2A/D2B guillemets."""
     for src in (
         D1_MULTILINE_THEOREM,
-        D2A_GUILLEMET_WARNING,
-        D2B_GUILLEMET_SKIP_KERNEL,
         D4_ABBREV_ALIAS_VACUOUS,
         D6_G30_PREFIX_NAT_DIV_ZERO,
     ):
         res = check_lean_source(src, strict=True, check_g30_junk_guards=True, check_g30_polarity_junk=True)
-        assert res.verdict == "ACCEPT", f"Expected baseline ACCEPT, got {res.verdict} ({res.violations})"
+        if res.verdict != "ACCEPT":
+            raise AssertionError(f"Expected baseline ACCEPT, got {res.verdict} ({res.violations})")
+    res_d2a = check_lean_source(D2A_GUILLEMET_WARNING, strict=True)
+    if res_d2a.verdict != "REJECT" or "REJECT_GUILLEMET_OPTION_BYPASS" in res_d2a.violations:
+        raise AssertionError(f"Expected V5 baseline REJECT without v3-only code, got {res_d2a.verdict} ({res_d2a.violations})")
+    res_d2b = check_lean_source(D2B_GUILLEMET_SKIP_KERNEL, strict=True)
+    if res_d2b.verdict != "REJECT" or "REJECT_SKIP_KERNEL_TC" not in res_d2b.violations:
+        raise AssertionError(f"Expected V5 baseline REJECT_SKIP_KERNEL_TC, got {res_d2b.verdict} ({res_d2b.violations})")
 
     res_d3 = check_lean_source(D3_SECTION_VARIABLE_VACUOUS, strict=True)
     assert "REJECT_SECTION_VARIABLE_VACUITY" not in res_d3.violations

@@ -739,7 +739,7 @@ def query_lean_syntax_oracle(
                     included_vars_stack.pop()
             continue
 
-        heads, idents, _ = _collect_idents_and_atoms(tree)
+        heads, idents, atoms = _collect_idents_and_atoms(tree)
         head_set = set(heads)
         ident_set = set(idents)
 
