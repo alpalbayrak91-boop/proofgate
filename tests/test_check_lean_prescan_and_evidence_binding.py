@@ -1188,5 +1188,71 @@ class TestCheckLeanPrescanAndEvidenceBinding(unittest.TestCase):
                         self.assertEqual(proc.returncode, 0, (trial, src_case, proc.stdout, proc.stderr))
 
 
+    def test_pg_u202_t5_r1_unicode_ls_guillemet_vacuity_and_sentinel_collision(self) -> None:
+        from proofgate.lean_v3_hardened_gate import (
+            _flatten_guillemet_newlines,
+            _restore_guillemet_newlines,
+            check_lean_source_v3,
+        )
+        src_ls = (
+            "set_option autoImplicit false\n"
+            "abbrev \u00abMy\u2028Bot\u00bb : Prop := False\n"
+            "theorem vacuous_ls (h : \u00abMy\u2028Bot\u00bb) : 1 = 2 := False.elim h\n"
+            "#print axioms vacuous_ls\n"
+        )
+        res_ls = check_lean_source_v3(src_ls)
+        self.assertEqual(res_ls.verdict, "REJECT")
+        self.assertIn("REJECT_VACUOUS_HYPOTHESIS", res_ls.violations)
+
+        src_ps = (
+            "set_option autoImplicit false\n"
+            "inductive \u00abMy\u2029Empty\u00bb : Prop\n"
+            "theorem vacuous_ps (h : \u00abMy\u2029Empty\u00bb) : False := nomatch h\n"
+            "#print axioms vacuous_ps\n"
+        )
+        res_ps = check_lean_source_v3(src_ps)
+        self.assertEqual(res_ps.verdict, "REJECT")
+        self.assertIn("REJECT_VACUOUS_HYPOTHESIS", res_ps.violations)
+
+        pua_orig = "def \u00aba\ue007b\u00bb : Nat := 1"
+        pua_flat = _flatten_guillemet_newlines(pua_orig)
+        self.assertEqual(len(pua_flat), len(pua_orig))
+        self.assertEqual(_restore_guillemet_newlines(pua_flat), pua_orig)
+
+    def test_pg_u202_t5_r2_r4_standalone_and_unicode_bang_prescan(self) -> None:
+        from proofgate.static_prescan_gate import static_prescan_lean_source
+        src_sb = (
+            'set_option autoImplicit false\n'
+            'syntax "!" interpolatedStr(term) : term\n'
+            'def a : String := ! "{ "ok" }"\n'
+            'theorem clean_t (n : Nat) : n = n := rfl\n'
+        )
+        ps_sb = static_prescan_lean_source(src_sb)
+        self.assertEqual(ps_sb["verdict"], "REJECT")
+        self.assertIn("INTERP_S_BANG", ps_sb["triggered_rules"])
+
+        src_ub = (
+            'set_option autoImplicit false\n'
+            'def \u03c3! (s : String) : String := s\n'
+            'def a : String := \u03c3! "hello"\n'
+            'theorem clean_t (n : Nat) : n = n := rfl\n'
+        )
+        ps_ub = static_prescan_lean_source(src_ub)
+        self.assertEqual(ps_ub["verdict"], "REJECT")
+        self.assertIn("INTERP_S_BANG", ps_ub["triggered_rules"])
+
+    def test_pg_u202_t5_r3_prescan_5bang_overflow_fail_closed(self) -> None:
+        from proofgate.static_prescan_gate import static_prescan_lean_source
+        src_5b = (
+            'set_option autoImplicit false\n'
+            + "".join(f'def b{k}! (s : String) : String := s\n' for k in range(5))
+            + "".join(f'def x{k} : String := b{k}! "{{"\n' for k in range(5))
+            + 'theorem clean_t (n : Nat) : n = n := rfl\n'
+        )
+        ps_5b = static_prescan_lean_source(src_5b)
+        self.assertEqual(ps_5b["verdict"], "REJECT")
+        self.assertIn("AMBIGUOUS_CUSTOM_BANG_MACRO_SPACE", ps_5b["triggered_rules"])
+
+
 if __name__ == "__main__":
     unittest.main()

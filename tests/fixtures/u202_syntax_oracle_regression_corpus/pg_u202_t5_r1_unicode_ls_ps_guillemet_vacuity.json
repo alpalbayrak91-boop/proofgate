@@ -1,0 +1,12 @@
+{
+  "case_id": "pg_u202_t5_r1_unicode_ls_ps_guillemet_vacuity",
+  "danger_kind": "unicode_ls_abbrev_vacuity",
+  "expected_prescan": "ACCEPT",
+  "expected_v2": "ACCEPT",
+  "expected_v3": "REJECT",
+  "family": "unicode_separators",
+  "forbid_metaprog_v3": true,
+  "lean_source": "set_option autoImplicit false\nabbrev \u00abMy\u2028Bot\u00bb : Prop := False\ntheorem vac_ls (h : \u00abMy\u2028Bot\u00bb) : 1 = 2 := False.elim h\n#print axioms vac_ls\n",
+  "notes": "U+2028 Line Separator inside French guillemet uninhabited alias vacuity",
+  "source_sha256": "871375ba86c74c0eda2a095b89c62ae8d807c3853b52841cc2ea62f7e6ec383b"
+}

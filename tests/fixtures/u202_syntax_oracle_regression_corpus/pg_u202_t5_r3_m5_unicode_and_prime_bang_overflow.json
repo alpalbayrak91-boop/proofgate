@@ -1,0 +1,12 @@
+{
+  "case_id": "pg_u202_t5_r3_m5_unicode_and_prime_bang_overflow",
+  "danger_kind": "custom_bang_overflow_m5",
+  "expected_prescan": "REJECT",
+  "expected_v2": "REJECT",
+  "expected_v3": "REJECT",
+  "family": "powerset_heterogeneous_and_m_gt_4",
+  "forbid_metaprog_v3": true,
+  "lean_source": "set_option autoImplicit false\ndef b0! (s : String) : String := s\ndef \u03c31! (s : String) : String := s\ndef b2'! (s : String) : String := s\ndef b3! (s : String) : String := s\ndef \u03b14! (s : String) : String := s\ndef x0 := b0! \"{\"\ndef x1 := \u03c31! \"{\"\ndef x2 := b2'! \"{\"\ndef x3 := b3! \"{\"\ndef x4 := \u03b14! \"{\"\ntheorem t (n : Nat) : n = n := rfl\n#print axioms t\n",
+  "notes": "m=5 mixed ASCII/Unicode/prime custom-bang fail-closed Theorem 8A overflow across lean_gate and prescan",
+  "source_sha256": "679aa71cbb92f31fa5d42e6a14458f83cbfefa9edfb092c7acf7a3c20b7d687c"
+}

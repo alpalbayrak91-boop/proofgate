@@ -239,8 +239,14 @@ def _fallback_strip_lean_comments_and_strings(source: str) -> str:
     - Character literals `'"'` and `'\''` (closes PG-V134-D2)
     - Interpolated strings `s!"...{code}..."` preserving `{code}` splices (closes PG-V134-D3)
     """
-    if lex_lean_source is not None:
-        return str(lex_lean_source(source)["code_only"])
+    _lex_fn = lex_lean_source
+    if _lex_fn is None:
+        try:
+            from .lean_gate import lex_lean_source as _lex_fn  # type: ignore[no-redef]
+        except Exception:
+            _lex_fn = None
+    if _lex_fn is not None:
+        return str(_lex_fn(source)["code_only"])
 
     n = len(source)
     i = 0

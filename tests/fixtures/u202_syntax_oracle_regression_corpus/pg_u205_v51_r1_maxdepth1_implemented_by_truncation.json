@@ -1,0 +1,13 @@
+{
+  "case_id": "pg_u205_v51_r1_maxdepth1_implemented_by_truncation",
+  "danger_kind": "pp_raw_maxdepth_truncation_implemented_by",
+  "expected_arbiter": "REJECT",
+  "expected_prescan": "ACCEPT",
+  "expected_v2": "REJECT",
+  "expected_v3": "REJECT",
+  "family": "unicode_separators",
+  "forbid_metaprog_v3": true,
+  "lean_source": "set_option autoImplicit false\nset_option pp.raw.maxDepth 1\ndef fake_fn : Bool := true\n@[implemented_by fake_fn] def real_fn : Bool := false\ntheorem t (n : Nat) : n = n := rfl\n#print axioms t\n",
+  "notes": "U205 V5RET-01 closure: set_option pp.raw.maxDepth 1 CST truncation hiding @[implemented_by]",
+  "source_sha256": "f0667aa380455e13b8f7153b49b066dedc450614dad26c6ab12c083f8f69abe2"
+}

@@ -21,6 +21,10 @@ ALLOWED_ACTION_MODES = frozenset({
     "check-specguard-v13",
     "check-lean",
     "check-lean-v3",
+    "check-lean-syntax-oracle",
+    "lean-syntax-oracle",
+    "check-lean-syntax-oracle-ci",
+    "lean-syntax-oracle-ci",
     "check-ast",
     "check-ast-v3",
     "check-reporeuse",
@@ -100,6 +104,10 @@ ALLOWED_ACTION_MODES = frozenset({
 ALLOWED_ACTION_FORMATS = frozenset({"json", "sarif", "junit", "promptfoo"})
 
 SARIF_OUT_MODES = frozenset({
+    "check-lean-syntax-oracle",
+    "lean-syntax-oracle",
+    "check-lean-syntax-oracle-ci",
+    "lean-syntax-oracle-ci",
     "check-repo-ci",
     "repo-ci",
     "portfolio-ci",
@@ -415,6 +423,11 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
     if "\x00" in sarif_out or ".." in pathlib.PurePosixPath(sarif_out.replace("\\", "/")).parts:
         return _reject_json("REJECT_ACTION_PATH_TRAVERSAL", f"INPUT_SARIF_OUT must not contain path traversal or NUL: {sarif_out!r}")
 
+    _raw_rso = _get_in("INPUT_REQUIRE_SYNTAX_ORACLE") or _get_in("INPUT_REQUIRE-SYNTAX-ORACLE")
+    req_syntax_oracle, rso_err = _parse_strict_bool(_raw_rso, default=False)
+    if req_syntax_oracle is None:
+        return _reject_json("REJECT_INVALID_BOOLEAN_FLAG", rso_err or "Invalid INPUT_REQUIRE_SYNTAX_ORACLE")
+
     ast_selftest_allowed = (mode == "check-ast-v3") or (mode == "check-ast" and bool(ast_v3))
     if ast_selftest_allowed and target == "--self-test":
         cmd_args: List[str] = ["check-ast", "--ast-v3", "--self-test", "--format", fmt]
@@ -463,11 +476,19 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
     if mode in ("check-repo-ci", "repo-ci", "portfolio-ci") and not target:
         target = "."
 
-    if mode in ("check-g46-guardaware", "check-lean-v3", "check-v270-bartleby", "tvg-audit", "heat-vendi-audit", "check-g72", "check-g78-v2", "g78-v2", "check-g90-v2", "g90-v2", "check-g96", "g96", "check-decl-axiom-parity", "check-ast-ffsm", "ast-ffsm", "check-lsvas", "lsvas", "check-compass-g31", "compass-g31", "g31", "check-rover-tw4", "rover-tw4", "tw4-dp", "check-loader-vacuous-skip", "loader-vacuous-skip", "lgv-audit", "check-meta-v2", "meta-v2", "check-dr47", "check-lean-deadend", "scan-lean-deadend", "lean-deadend", "check-spec-diff-v3", "spec-diff-v3", "check-spec-diff-v4", "spec-diff-v4", "check-bha-whittle", "bha-whittle", "check-g67", "check-packhallu", "g67", "packhallu", "eval-agents", "check-agent-eval-v3", "agent-eval-v3", "check-expr-dag-meta", "expr-dag-meta-audit") and target == "--self-test":
+    if mode in ("check-g46-guardaware", "check-lean-v3", "check-v270-bartleby", "tvg-audit", "heat-vendi-audit", "check-g72", "check-g78-v2", "g78-v2", "check-g90-v2", "g90-v2", "check-g96", "g96", "check-decl-axiom-parity", "check-ast-ffsm", "ast-ffsm", "check-lsvas", "lsvas", "check-compass-g31", "compass-g31", "g31", "check-rover-tw4", "rover-tw4", "tw4-dp", "check-loader-vacuous-skip", "loader-vacuous-skip", "lgv-audit", "check-meta-v2", "meta-v2", "check-dr47", "check-lean-deadend", "scan-lean-deadend", "lean-deadend", "check-spec-diff-v3", "spec-diff-v3", "check-spec-diff-v4", "spec-diff-v4", "check-bha-whittle", "bha-whittle", "check-g67", "check-packhallu", "g67", "packhallu", "eval-agents", "check-agent-eval-v3", "agent-eval-v3", "check-expr-dag-meta", "expr-dag-meta-audit", "check-lean-syntax-oracle", "lean-syntax-oracle") and target == "--self-test":
         st_args: List[str] = [mode, "--self-test", "--format", fmt]
         if sarif_out:
             st_args.extend(["--sarif-out", sarif_out])
-        return _invoke_cli_safe(st_args)
+        return _invoke_cli_safe(st_args, sarif_out=sarif_out)
+
+    if mode in ("lean-syntax-oracle-ci", "check-lean-syntax-oracle-ci") or (
+        mode in ("check-lean-syntax-oracle", "lean-syntax-oracle") and target in ("", "--ci-differential")
+    ):
+        ci_so_args: List[str] = ["check-lean-syntax-oracle", "--ci-differential", "--format", fmt]
+        if sarif_out:
+            ci_so_args.extend(["--sarif-out", sarif_out])
+        return _invoke_cli_safe(ci_so_args, sarif_out=sarif_out)
 
 
     if not target:
@@ -541,6 +562,8 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         args.append("--ast-v3")
     if norm_mode in ("check-lean", "check-lean-v3") and strict:
         args.append("--strict")
+    if norm_mode in ("check-lean", "check-lean-v3") and req_syntax_oracle:
+        args.append("--require-syntax-oracle")
     if norm_mode == "check-lean" and spec_bridge:
         args.append("--spec-bridge")
     if norm_mode == "check-lean":

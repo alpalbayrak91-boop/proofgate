@@ -1,0 +1,12 @@
+{
+  "case_id": "pg_u202_t6_nested_depth3_interp_hole_comment_sorry",
+  "danger_kind": "nested_depth3_hole_comment_sorry",
+  "expected_prescan": "REJECT",
+  "expected_v2": "REJECT",
+  "expected_v3": "REJECT",
+  "family": "nested_interpolation",
+  "forbid_metaprog_v3": true,
+  "lean_source": "set_option autoImplicit false\ndef n : String := s!\"L1 { /- \" } -/ s!\"L2 { (by sorry : Nat) }\" }\"\ntheorem t (x : Nat) : x = x := rfl\n#print axioms t\n",
+  "notes": "Nested interpolation with unbalanced quote/brace inside hole block comment smuggling sorry",
+  "source_sha256": "dde5c5949279cdc06f6028f08cf8be51a7990dfaa47828a84579d4a38835dad7"
+}

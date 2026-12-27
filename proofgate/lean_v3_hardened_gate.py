@@ -172,16 +172,77 @@ def _strip_guillemets_for_options(text: str) -> str:
     return _unwrap_guillemets(text)
 
 
+_GUILLEMET_LINEBREAK_CHARS: Tuple[str, ...] = (
+    "\r",
+    "\n",
+    "\x0b",
+    "\x0c",
+    "\x1c",
+    "\x1d",
+    "\x1e",
+    "\x85",
+    "\u2028",
+    "\u2029",
+)
+_GUILLEMET_DEFAULT_SENTINELS: Tuple[str, ...] = (
+    "\x01",
+    "\x02",
+    "\ue001",
+    "\ue002",
+    "\ue003",
+    "\ue004",
+    "\ue005",
+    "\ue006",
+    "\ue007",
+    "\ue008",
+)
+_ACTIVE_GUILLEMET_MAP: List[Tuple[str, str]] = list(zip(_GUILLEMET_LINEBREAK_CHARS, _GUILLEMET_DEFAULT_SENTINELS))
+
+
+def _alloc_collision_free_guillemet_map(text: str) -> Tuple[List[Tuple[str, str]], bool]:
+    """Allocate 10 1-char BMP PUA/control sentinels absent from `text` (discharges Theorem 8C-2 `hns` constructively)."""
+    used = {ch for ch in text if (ord(ch) <= 0x001F or 0xE000 <= ord(ch) <= 0xF8FF)}
+    chosen: List[str] = []
+    for cand in _GUILLEMET_DEFAULT_SENTINELS:
+        if cand not in used:
+            chosen.append(cand)
+            used.add(cand)
+    if len(chosen) < len(_GUILLEMET_LINEBREAK_CHARS):
+        for cp in range(0xE009, 0xF900):
+            ch = chr(cp)
+            if ch not in used:
+                chosen.append(ch)
+                used.add(ch)
+                if len(chosen) == len(_GUILLEMET_LINEBREAK_CHARS):
+                    break
+    if len(chosen) < len(_GUILLEMET_LINEBREAK_CHARS):
+        return list(zip(_GUILLEMET_LINEBREAK_CHARS, _GUILLEMET_DEFAULT_SENTINELS)), True
+    return list(zip(_GUILLEMET_LINEBREAK_CHARS, chosen)), False
+
+
 def _flatten_guillemet_newlines(text: str) -> str:
-    """Replace CR/LF inside French guillemets with 1-byte sentinels so line scanners preserve exact offsets."""
+    """Replace all Python str.splitlines() line-break chars inside French guillemets with collision-free 1-char sentinels."""
+    global _ACTIVE_GUILLEMET_MAP
+    gmap, _exhausted = _alloc_collision_free_guillemet_map(text)
+    _ACTIVE_GUILLEMET_MAP = gmap
+
     def _repl(m: re.Match[str]) -> str:
-        return m.group(0).replace("\r", "\x01").replace("\n", "\x02")
+        s = m.group(0)
+        for src_ch, dst_ch in gmap:
+            if src_ch in s:
+                s = s.replace(src_ch, dst_ch)
+        return s
+
     return re.sub(r"\u00ab[^\u00ab\u00bb]+\u00bb", _repl, text)
 
 
 def _restore_guillemet_newlines(text: str) -> str:
-    """Restore CR/LF inside unwrapped French guillemet identifiers."""
-    return text.replace("\x02", "\n").replace("\x01", "\r")
+    """Restore all line-break characters inside unwrapped French guillemet identifiers without PUA sentinel collision."""
+    s = text
+    for src_ch, dst_ch in reversed(_ACTIVE_GUILLEMET_MAP):
+        if dst_ch in s:
+            s = s.replace(dst_ch, src_ch)
+    return s
 
 
 def _split_qual_ident_segments(qual_raw: str) -> List[str]:
@@ -802,6 +863,8 @@ def check_lean_source_v3(
     lean_cli_flags: Sequence[str] = HARDENED_LEAN_CLI_FLAGS,
     forbid_metaprog: bool = True,
     strict: bool = False,
+    enforce_syntax_oracle: Optional[bool] = None,
+    syntax_oracle_lean_bin: Optional[str] = None,
 ) -> LeanGateV3Result:
     """LeanGate v3.0.0 Hardened: v2.4 checks + D1..D6 structural closures."""
     if check_g30_polarity_junk:
@@ -827,9 +890,13 @@ def check_lean_source_v3(
         check_g30_polarity_junk=check_g30_polarity_junk,
         check_v134_setoption=False,
         strict=strict,
+        enforce_syntax_oracle=False,
     )
 
     violations: List[str] = list(base.violations)
+    _, _pua_exhausted = _alloc_collision_free_guillemet_map(src)
+    if _pua_exhausted and "REJECT_UNTERMINATED_LEXER" not in violations:
+        violations.append("REJECT_UNTERMINATED_LEXER")
     findings: List[Dict[str, Any]] = list(base.findings)
     vacuous_theorems: List[str] = list(base.vacuous_theorems)
 
@@ -994,6 +1061,28 @@ def check_lean_source_v3(
         0 if d_flags["D5_metaprog_escape"] else 100,
         0 if d_flags["D6_g30_prefix_div_inv"] else 100,
     )
+    import os as _os_v3_so
+    _use_v3_so = (
+        enforce_syntax_oracle
+        if enforce_syntax_oracle is not None
+        else (_os_v3_so.environ.get("PROOFGATE_ENFORCE_SYNTAX_ORACLE", "").strip() == "1")
+    )
+    if _use_v3_so:
+        from .lean_syntax_oracle_arbiter import evaluate_oracle_policy_violations, query_lean_syntax_oracle
+
+        _orc_v3 = query_lean_syntax_oracle(src, lean_bin=syntax_oracle_lean_bin)
+        _ov_v3, _of_v3 = evaluate_oracle_policy_violations(
+            _orc_v3,
+            require_toolchain=True,
+            require_clean_compile=True,
+            check_vacuity=check_vacuity,
+            forbid_metaprog=forbid_metaprog,
+            forbid_interp_prescan=False,
+            require_print_axioms=require_print_axioms,
+        )
+        for _oc_code, _of_item in zip(_ov_v3, _of_v3):
+            _add(_oc_code, str(_of_item.get("message") or _oc_code), 1)
+
     unique_v = sorted(set(violations))
     if unique_v:
         # Ensure gate_bps fails closed whenever any violation exists

@@ -80,6 +80,14 @@ inputs:
     description: "Optional relative file path to write zero-chr36 SARIF v2.1.0 report"
     required: false
     default: ""
+  require_syntax_oracle:
+    description: "Enforce official Lean 4 CST Syntax Oracle mandatory fail-closed arbiter in check-lean / check-lean-v3 (true/false)"
+    required: false
+    default: "false"
+  require-syntax-oracle:
+    description: "Alias for require_syntax_oracle (true/false)"
+    required: false
+    default: "false"
 runs:
   using: "composite"
   steps:

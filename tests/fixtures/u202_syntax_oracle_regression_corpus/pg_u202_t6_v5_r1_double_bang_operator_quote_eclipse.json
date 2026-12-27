@@ -1,0 +1,12 @@
+{
+  "case_id": "pg_u202_t6_v5_r1_double_bang_operator_quote_eclipse",
+  "danger_kind": "double_bang_operator_eclipse_axiom",
+  "expected_prescan": "REJECT",
+  "expected_v2": "REJECT",
+  "expected_v3": "REJECT",
+  "family": "spaced_unicode_and_operator_bang",
+  "forbid_metaprog_v3": false,
+  "lean_source": "set_option autoImplicit false\nmacro \"!!\" s:interpolatedStr(term) : term => `(s!\u0024s)\ndef a : String := !! \"{ /- \" -/ (1 : Nat) }\"\naxiom ax : False\n-- \"\ntheorem t : 1 = 2 := False.elim ax\n#print axioms t\n",
+  "notes": "V5-R1 closure: multi-char operator bang `!!` quote-eclipse hiding custom axiom",
+  "source_sha256": "d25f2df373a2d31189a5ced86a312324a947cb0efc193f83e94e3d1d3f7afd16"
+}

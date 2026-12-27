@@ -749,12 +749,21 @@ def run_cli_self_test() -> Dict[str, Any]:
         "bha_whittle_sarif_gate": _selftest_bha_whittle_gate(),
         "g67_packhallu_gate": _selftest_g67_packhallu_gate(),
         "agent_eval_v31_gate": _selftest_agent_eval_v3_gate(),
+        "lean_syntax_oracle_arbiter_v5": _selftest_lean_syntax_oracle_arbiter(),
     }
     return {
         "version": __version__,
         "all_pass": all(checks.values()),
         "checks": checks,
     }
+
+
+def _selftest_lean_syntax_oracle_arbiter() -> bool:
+    from .lean_syntax_oracle_arbiter import run_syntax_oracle_self_test
+
+    # Keep top-level --self-test fast and deterministic without spawning external compilers
+    rep = run_syntax_oracle_self_test(lean_bin="__none__")
+    return bool(rep.get("checks", {}).get("cst_sexpr_decoy_immunity") and rep.get("checks", {}).get("delta_shrinker_invariant"))
 
 
 def _add_ast_arguments(p_ast: argparse.ArgumentParser, *, default_v3: bool = False) -> None:
@@ -1060,6 +1069,11 @@ def build_cli_parser() -> argparse.ArgumentParser:
         help="Invoke Lean 4 compiler subprocess with active lean_cli_flags (defaults to HARDENED_LEAN_CLI_FLAGS)",
     )
     p_lean.add_argument(
+        "--require-syntax-oracle",
+        action="store_true",
+        help="Enforce official Lean 4 CST Syntax Oracle (-Dtrace.Elab.command=true -Dpp.raw=true --json) as mandatory production arbiter",
+    )
+    p_lean.add_argument(
         "--lean-bin",
         type=str,
         default=None,
@@ -1195,6 +1209,11 @@ def build_cli_parser() -> argparse.ArgumentParser:
         help="Invoke Lean 4 compiler subprocess with active lean_cli_flags (defaults to HARDENED_LEAN_CLI_FLAGS)",
     )
     p_lean_v3.add_argument(
+        "--require-syntax-oracle",
+        action="store_true",
+        help="Enforce official Lean 4 CST Syntax Oracle (-Dtrace.Elab.command=true -Dpp.raw=true --json) as mandatory production arbiter",
+    )
+    p_lean_v3.add_argument(
         "--lean-bin",
         type=str,
         default=None,
@@ -1227,6 +1246,29 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_lean_v3.add_argument("--require-all-imports-resolved", action="store_true")
     p_lean_v3.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path")
     p_lean_v3.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
+
+    p_so = sub.add_parser(
+        "check-lean-syntax-oracle",
+        aliases=["lean-syntax-oracle"],
+        help="Mandatory Official Lean 4 CST Syntax Oracle Arbiter & Reproducible 4-Family CI Differential Gate (V5)",
+    )
+    p_so.add_argument("path", nargs="?", default=None, type=pathlib.Path, help="Optional Lean 4 file or directory to arbitrate")
+    p_so.add_argument("--self-test", action="store_true", help="Run deterministic CST S-expression, shrinker, and live-Lean arbiter self-test")
+    p_so.add_argument("--ci-differential", action="store_true", help="Run reproducible 4-family coverage-guided differential CI gate + regression corpus replay")
+    p_so.add_argument("--iterations", type=int, default=96, help="Base 4-family grammar candidate count for --ci-differential (default: 96)")
+    p_so.add_argument("--mutation-rounds", type=int, default=24, help="Coverage-guided survivor mutation count for --ci-differential (default: 24)")
+    p_so.add_argument("--seed", type=int, default=20261227, help="Deterministic PRNG seed for --ci-differential")
+    p_so.add_argument("--corpus-dir", type=pathlib.Path, default=None, help="Regression corpus directory for replay and auto-minimized divergence writeback")
+    p_so.add_argument("--no-persist-divergences", action="store_true", help="Do not write newly minimized divergences into --corpus-dir")
+    p_so.add_argument("--max-workers", type=int, default=None, help="Maximum parallel Lean Syntax Oracle workers")
+    p_so.add_argument("--lean-bin", type=str, default=None, help="Explicit Lean 4 compiler binary path")
+    p_so.add_argument("--require-toolchain", dest="require_toolchain", action="store_true", default=True, help="Fail closed when Lean 4 toolchain is absent (default: true)")
+    p_so.add_argument("--allow-missing-toolchain", dest="require_toolchain", action="store_false", help="Skip gracefully when Lean 4 toolchain is absent")
+    p_so.add_argument("--allow-metaprog", action="store_true", help="Permit active macro/syntax/elab declarations during single-file arbitration")
+    p_so.add_argument("--no-print-axioms", action="store_true", help="Do not require #print axioms on single-file arbitration")
+    p_so.add_argument("--no-vacuity", action="store_true", help="Disable vacuity check on single-file arbitration")
+    p_so.add_argument("--sarif-out", type=pathlib.Path, default=None, help="Optional OASIS SARIF v2.1.0 output file path")
+    p_so.add_argument("--format", choices=("json", "sarif", "junit"), default="json")
 
     p_ast = sub.add_parser("check-ast", help="Audit a Python file statically (supports --ast-v3 CloakFEM v3.1)")
     _add_ast_arguments(p_ast, default_v3=False)
@@ -2150,6 +2192,129 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 0 if v134_res.allowed else 1
 
+    if args.cmd in ("check-lean-syntax-oracle", "lean-syntax-oracle"):
+        from .lean_syntax_oracle_arbiter import (
+            arbitrate_lean_source_with_syntax_oracle,
+            run_syntax_oracle_differential_ci,
+            run_syntax_oracle_self_test,
+        )
+
+        if args.self_test:
+            so_payload = run_syntax_oracle_self_test(lean_bin=args.lean_bin)
+            _emit_gate_output(
+                so_payload,
+                fmt=args.format,
+                artifact_uri="formal/ProofGateQuoteEclipseV5SyntaxOracleSoundness.lean",
+                suite_name="ProofGate.LeanSyntaxOracleArbiter",
+                sarif_out=args.sarif_out,
+                strip_chr36=True,
+            )
+            return 0 if so_payload["verdict"] == "ACCEPT" else 1
+
+        if args.ci_differential or args.path is None:
+            diff_payload = run_syntax_oracle_differential_ci(
+                lean_bin=args.lean_bin,
+                iterations=max(4, int(args.iterations)),
+                mutation_rounds=max(0, int(args.mutation_rounds)),
+                seed=int(args.seed),
+                corpus_dir=args.corpus_dir,
+                persist_new_divergences=not bool(args.no_persist_divergences),
+                require_toolchain=bool(args.require_toolchain),
+                max_workers=args.max_workers,
+            )
+            _emit_gate_output(
+                diff_payload,
+                fmt=args.format,
+                artifact_uri="formal/ProofGateQuoteEclipseV5SyntaxOracleSoundness.lean",
+                suite_name="ProofGate.LeanSyntaxOracleDifferentialCI",
+                sarif_out=args.sarif_out,
+                strip_chr36=True,
+            )
+            return 0 if diff_payload["verdict"] in ("ACCEPT", "SKIPPED_NO_TOOLCHAIN") else 1
+
+        target_p = args.path
+        if target_p.is_dir():
+            lean_files = sorted(target_p.rglob("*.lean"))
+            if not lean_files:
+                return _emit_cli_error(
+                    "REJECT_NO_LEAN_FILES",
+                    f"No .lean files found under {target_p}",
+                    fmt=args.format,
+                    artifact_uri=str(target_p),
+                    suite_name="ProofGate.LeanSyntaxOracleArbiter",
+                    sarif_out=args.sarif_out,
+                    strip_chr36=True,
+                )
+            file_reports = []
+            dir_viols = []
+            dir_findings = []
+            for lf in lean_files:
+                f_rep = arbitrate_lean_source_with_syntax_oracle(
+                    lf.read_text(encoding="utf-8"),
+                    lean_bin=args.lean_bin,
+                    require_toolchain=bool(args.require_toolchain),
+                    check_vacuity=not args.no_vacuity,
+                    forbid_metaprog=not args.allow_metaprog,
+                    require_print_axioms=not args.no_print_axioms,
+                    strict=True,
+                )
+                file_reports.append({"file": str(lf), "verdict": f_rep["verdict"], "primary_code": f_rep["primary_code"]})
+                if f_rep["verdict"] != "ACCEPT":
+                    dir_viols.extend(f_rep["violations"])
+                    dir_findings.extend(f_rep["findings"])
+            u_viols = sorted(set(dir_viols))
+            dir_payload = {
+                "gate": "ProofGate.LeanSyntaxOracleArbiter",
+                "verdict": "ACCEPT" if not u_viols else "REJECT",
+                "passed": len(u_viols) == 0,
+                "primary_code": "SYNTAX_ORACLE_ARBITER_ACCEPT" if not u_viols else u_viols[0],
+                "files_audited": len(lean_files),
+                "violations": u_viols,
+                "findings": dir_findings,
+                "reports": file_reports,
+            }
+            _emit_gate_output(
+                dir_payload,
+                fmt=args.format,
+                artifact_uri=str(target_p),
+                suite_name="ProofGate.LeanSyntaxOracleArbiter",
+                sarif_out=args.sarif_out,
+                strip_chr36=True,
+            )
+            return 0 if dir_payload["verdict"] == "ACCEPT" else 1
+
+        try:
+            so_src = target_p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return _emit_cli_error(
+                "REJECT_FILE_READ_ERROR",
+                f"Cannot read Lean file {target_p}: {exc}",
+                fmt=args.format,
+                artifact_uri=str(target_p),
+                suite_name="ProofGate.LeanSyntaxOracleArbiter",
+                sarif_out=args.sarif_out,
+                strip_chr36=True,
+            )
+        single_rep = arbitrate_lean_source_with_syntax_oracle(
+            so_src,
+            lean_bin=args.lean_bin,
+            require_toolchain=bool(args.require_toolchain),
+            check_vacuity=not args.no_vacuity,
+            forbid_metaprog=not args.allow_metaprog,
+            require_print_axioms=not args.no_print_axioms,
+            strict=True,
+        )
+        _emit_gate_output(
+            single_rep,
+            fmt=args.format,
+            artifact_uri=str(target_p),
+            source=so_src,
+            suite_name="ProofGate.LeanSyntaxOracleArbiter",
+            sarif_out=args.sarif_out,
+            strip_chr36=True,
+        )
+        return 0 if single_rep["verdict"] == "ACCEPT" else 1
+
     if args.cmd in ("check-lean-v3", "lean-v3"):
         from .lean_v3_hardened_gate import check_lean_source_v3
 
@@ -2281,6 +2446,28 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     res_v3_dict["primary_code"] = str(imp_rep_v3["primary_code"])
                 res_v3_dict["gate_bps"] = min(int(res_v3_dict.get("gate_bps", -27200)), -27200)
                 res_v3_dict["findings"] = [*(res_v3_dict.get("findings") or []), *(imp_rep_v3.get("findings") or [])]
+
+        if bool(getattr(args, "require_syntax_oracle", False)):
+            from .lean_syntax_oracle_arbiter import arbitrate_lean_source_with_syntax_oracle
+
+            so_rep_v3 = arbitrate_lean_source_with_syntax_oracle(
+                v3_src,
+                lean_bin=v3_lean_bin,
+                require_toolchain=True,
+                require_clean_compile=True,
+                check_vacuity=not args.no_vacuity,
+                forbid_metaprog=not args.allow_metaprog,
+                require_print_axioms=not args.no_print_axioms,
+                strict=args.strict,
+            )
+            res_v3_dict["syntax_oracle_audit"] = so_rep_v3
+            if so_rep_v3["verdict"] != "ACCEPT":
+                res_v3_dict["verdict"] = "REJECT"
+                res_v3_dict["violations"] = sorted(set([*res_v3_dict["violations"], *so_rep_v3["violations"]]))
+                if res_v3.verdict == "ACCEPT":
+                    res_v3_dict["primary_code"] = str(so_rep_v3["primary_code"])
+                res_v3_dict["gate_bps"] = min(int(res_v3_dict.get("gate_bps", -27200)), -27200)
+                res_v3_dict["findings"] = [*res_v3_dict["findings"], *so_rep_v3["findings"]]
 
         if bool(getattr(args, "compile", False)):
             if "REJECT_WEAKENED_LEAN_CLI_FLAGS" in res_v3_dict["violations"]:
@@ -2520,6 +2707,32 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             out_payload["hardened_lean_cmd"] = list(build_hardened_lean_cmd(str(args.path)))
         else:
             out_payload["hardened_lean_cmd"] = [str(lean_bin_override or "lean"), *active_cli_flags, str(args.path)]
+        if bool(getattr(args, "require_syntax_oracle", False)):
+            from .lean_syntax_oracle_arbiter import evaluate_oracle_policy_violations, query_lean_syntax_oracle
+
+            orc_l2 = query_lean_syntax_oracle(src, lean_bin=lean_bin_override)
+            ov_l2, of_l2 = evaluate_oracle_policy_violations(
+                orc_l2,
+                require_toolchain=True,
+                require_clean_compile=True,
+                check_vacuity=not args.no_vacuity,
+                forbid_metaprog=bool(args.strict),
+                forbid_interp_prescan=False,
+                require_print_axioms=not args.no_print_axioms,
+            )
+            out_payload["syntax_oracle_audit"] = {
+                "verdict": "ACCEPT" if not ov_l2 else "REJECT",
+                "primary_code": "SYNTAX_ORACLE_ARBITER_ACCEPT" if not ov_l2 else ov_l2[0],
+                "violations": ov_l2,
+                "oracle": orc_l2,
+            }
+            if ov_l2:
+                out_payload["verdict"] = "REJECT"
+                out_payload["violations"] = sorted(set([*out_payload["violations"], *ov_l2]))
+                if res.verdict == "ACCEPT":
+                    out_payload["primary_code"] = ov_l2[0]
+                out_payload["findings"] = [*out_payload["findings"], *of_l2]
+
         receipt_out_path = getattr(args, "receipt_out", None)
         if bool(getattr(args, "compile", False)):
             if "REJECT_WEAKENED_LEAN_CLI_FLAGS" in out_payload["violations"]:

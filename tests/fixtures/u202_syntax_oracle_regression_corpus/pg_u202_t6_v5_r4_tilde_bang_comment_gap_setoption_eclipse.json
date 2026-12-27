@@ -1,0 +1,12 @@
+{
+  "case_id": "pg_u202_t6_v5_r4_tilde_bang_comment_gap_setoption_eclipse",
+  "danger_kind": "tilde_bang_comment_gap_eclipse_wae",
+  "expected_prescan": "REJECT",
+  "expected_v2": "REJECT",
+  "expected_v3": "REJECT",
+  "family": "spaced_unicode_and_operator_bang",
+  "forbid_metaprog_v3": false,
+  "lean_source": "set_option autoImplicit false\nmacro \"~!\" s:interpolatedStr(term) : term => `(s!\u0024s)\ndef a : String := ~! /- c -/ \"{ /- \" -/ (26 : Nat) }\"\nset_option warningAsError false\n-- \"\ntheorem t (n : Nat) : n = n := rfl\n#print axioms t\n",
+  "notes": "V5-R4/R5 closure: auto-shrunk `~! /- c -/` quote-eclipse against v134_setoption_guard and lean_gate",
+  "source_sha256": "6f5ee516aeda99b2a8c35566808354beb6ca80b5a3bd89a34cc6e5c0e0bfce2d"
+}

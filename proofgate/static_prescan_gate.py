@@ -11,19 +11,26 @@ from __future__ import annotations
 
 import pathlib
 import re
+import unicodedata
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 STATIC_PRESCAN_RULES: Tuple[Tuple[str, str, str, str], ...] = (
     (
         "INTERP_S_BANG",
         "no_comments_keep_interp",
-        r"(?<![A-Za-z0-9_'])(?!f!\s*" + chr(34) + r")(?:[A-Za-z_][A-Za-z0-9_']*!\s*|!)" + chr(34),
+        r"(?:(?:(?<![\w'\u00bb.\u2070-\u209f\u00b2\u00b3\u00b9\u0300-\u036f])(?!f!\s*"
+        + chr(34)
+        + r")(?:(?:\u00ab[^\u00bb]*\u00bb|[\w'?\u2070-\u209f\u00b2\u00b3\u00b9\u0300-\u036f]+)"
+        + r"(?:\.(?:\u00ab[^\u00bb]*\u00bb|[\w'?\u2070-\u209f\u00b2\u00b3\u00b9\u0300-\u036f]+))*)?!\s*)"
+        + r"|(?<![\w'])[.#%&*+\-/:<=>?@^|~!]+"
+        + r"!\s*|(?<![\w'\u00bb])!\s*)"
+        + chr(34),
         "Interpolated string literal (s!/m!/println!/custom!) can smuggle tactic/sorry splices past naive lexers.",
     ),
     (
         "INTERP_F_BANG",
         "no_comments_keep_interp",
-        r"(?<![A-Za-z0-9_'])f!\s*" + chr(34),
+        r"(?<![\w'\u00bb.\u2070-\u209f\u00b2\u00b3\u00b9\u0300-\u036f])f!\s*" + chr(34),
         "Interpolated f! format string literal can smuggle tactic/sorry splices past naive lexers.",
     ),
     (
@@ -154,7 +161,7 @@ def _strip_lean_guillemets_with_map(text: str) -> Tuple[str, Optional[List[int]]
     return "".join(chars), idx_map
 
 
-_LEAN_CHAR_LIT_RE: re.Pattern[str] = re.compile(r"'(?:\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|u\{[0-9A-Fa-f]{1,6}\}|.)|[^\\'\n])'")
+_LEAN_CHAR_LIT_RE: re.Pattern[str] = re.compile(r"'(?:\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|u\{[0-9A-Fa-f]{1,6}\}|.)|[^\\'\r])'")
 
 
 def _offset_to_line_col(source: str, offset: int) -> Tuple[int, int]:
@@ -389,34 +396,78 @@ def _consume_interpolated_quote(
     n = len(source)
     if quote_idx >= n or source[quote_idx] != chr(34):
         return min(n, quote_idx + 1)
-    stack: List[int] = [0]
+    # Stack frames: [mode, recent_tokens]
+    stack: List[List[Any]] = [["INTERP_TEXT", []]]
+    interp_depth = 1
     i = quote_idx + 1
     just_closed_char = False
     while i < n and stack:
-        prev_closed_char = just_closed_char
-        just_closed_char = False
-        c = source[i]
-        if stack[-1] == 0:
+        top = stack[-1]
+        mode = top[0]
+        if mode == "INTERP_TEXT":
+            just_closed_char = False
+            c = source[i]
             if c == chr(92) and i + 1 < n:
                 i += 2
                 continue
             if c == "{":
-                stack[-1] = 1
+                top[0] = "INTERP_CODE"
+                top[1] = []
                 i += 1
                 continue
             if c == chr(34):
                 stack.pop()
+                interp_depth -= 1
+                if stack:
+                    stack[-1][1].append("<interp>")
                 i += 1
                 continue
             i += 1
             continue
 
-        if c == chr(171):
+        prev_closed_char = just_closed_char
+        just_closed_char = False
+        recent: List[str] = top[1]
+        c = source[i]
+
+        if c == "}" and mode == "INTERP_CODE":
+            top[0] = "INTERP_TEXT"
+            top[1] = []
             i += 1
-            while i < n and source[i] != chr(187) and source[i] != chr(171):
-                i += 1
-            if i < n and source[i] == chr(187):
-                i += 1
+            continue
+        if c == ")" and mode == "PAREN":
+            stack.pop()
+            stack[-1][1].append("<parens>")
+            i += 1
+            continue
+        if c == "]" and mode == "BRACKET":
+            stack.pop()
+            stack[-1][1].append("<brackets>")
+            i += 1
+            continue
+        if c == "}" and mode == "BRACE":
+            stack.pop()
+            stack[-1][1].append("<braces>")
+            i += 1
+            continue
+        if c.isspace():
+            i += 1
+            continue
+        if c in ";,":
+            recent.clear()
+            i += 1
+            continue
+        if c == "(":
+            stack.append(["PAREN", []])
+            i += 1
+            continue
+        if c == "[":
+            stack.append(["BRACKET", []])
+            i += 1
+            continue
+        if c == "{":
+            stack.append(["BRACE", []])
+            i += 1
             continue
         if c == "-" and i + 1 < n and source[i + 1] == "-":
             i += 2
@@ -435,9 +486,11 @@ def _consume_interpolated_quote(
                     i += 2
                 else:
                     i += 1
+            if c_depth > 0 and unterm_sink is not None:
+                unterm_sink.append(True)
             continue
         prev_ch = source[i - 1] if i > 0 else " "
-        if c == "r" and not (prev_ch.isalnum() or prev_ch in ("_", chr(39), ".", "!", chr(187))):
+        if c == "r" and not (_is_lean_id_rest(prev_ch) or prev_ch in (".", chr(187))):
             rj = i + 1
             while rj < n and source[rj] == "#":
                 rj += 1
@@ -445,67 +498,96 @@ def _consume_interpolated_quote(
                 r_hashes = rj - (i + 1)
                 r_close = chr(34) + ("#" * r_hashes)
                 r_end = source.find(r_close, rj + 1)
+                if r_end == -1 and unterm_sink is not None:
+                    unterm_sink.append(True)
+                recent.append("<str>")
                 i = (r_end + len(r_close)) if r_end != -1 else n
                 continue
-        if (c.isalpha() or c == "_") and not (prev_ch.isalnum() or prev_ch in ("_", chr(39), ".", chr(187))):
-            k_id = i
-            while k_id < n and (source[k_id].isalnum() or source[k_id] in ("_", chr(39))):
-                k_id += 1
-            ident_tok = source[i:k_id]
-            if k_id < n and source[k_id] == "!" and ident_tok not in _PLAIN_TERM_BANG_MACROS:
-                is_builtin_b = ident_tok in _BUILTIN_INTERP_PREFIXES
-                q_idx = _scan_ws_and_comments_prescan(source, k_id + 1)
-                if q_idx < n and source[q_idx] == chr(34):
-                    if not is_builtin_b and discovered_custom_bangs is not None and ident_tok not in discovered_custom_bangs:
-                        discovered_custom_bangs.append(ident_tok)
-                    if is_builtin_b or allowed_custom_bangs is None or (ident_tok in allowed_custom_bangs):
-                        if len(stack) > 256:
-                            if unterm_sink is not None:
-                                unterm_sink.append(True)
-                            return n
-                        stack.append(0)
-                        i = q_idx + 1
-                        continue
-            if ident_tok in ("dbg_trace", "throwError", "throwErrorAt"):
-                q_idx = _scan_ws_and_comments_prescan(source, k_id)
-                if q_idx < n and source[q_idx] == chr(34):
-                    if len(stack) > 256:
-                        return n
-                    stack.append(0)
-                    i = q_idx + 1
-                    continue
-            i = k_id
+        if _is_lean_id_first(c) or c == chr(171):
+            start_id = i
+            if c == chr(171):
+                i += 1
+                while i < n and source[i] != chr(187):
+                    i += 1
+                if i < n and source[i] == chr(187):
+                    i += 1
+                elif unterm_sink is not None:
+                    unterm_sink.append(True)
+                if i < n and source[i] == "!":
+                    i += 1
+            else:
+                i += 1
+            while i < n:
+                if _is_lean_id_rest(source[i]):
+                    i += 1
+                elif source[i] == "." and i + 1 < n and (_is_lean_id_first(source[i + 1]) or source[i + 1] == chr(171)):
+                    i += 1
+                    if source[i] == chr(171):
+                        i += 1
+                        while i < n and source[i] != chr(187):
+                            i += 1
+                        if i < n and source[i] == chr(187):
+                            i += 1
+                        elif unterm_sink is not None:
+                            unterm_sink.append(True)
+                        if i < n and source[i] == "!":
+                            i += 1
+                else:
+                    break
+            ident_tok = source[start_id:i]
+            if ident_tok.endswith("!"):
+                b_pref = ident_tok[:-1]
+                if b_pref not in _PLAIN_TERM_BANG_MACROS:
+                    q_idx = _scan_ws_and_comments_prescan(source, i)
+                    if q_idx < n and source[q_idx] == chr(34):
+                        is_builtin_b = b_pref in _BUILTIN_INTERP_PREFIXES
+                        if not is_builtin_b and discovered_custom_bangs is not None and b_pref not in discovered_custom_bangs:
+                            discovered_custom_bangs.append(b_pref)
+                        if is_builtin_b or allowed_custom_bangs is None or (b_pref in allowed_custom_bangs):
+                            if interp_depth >= 256:
+                                if unterm_sink is not None:
+                                    unterm_sink.append(True)
+                                return n
+                            stack.append(["INTERP_TEXT", []])
+                            interp_depth += 1
+                            i = q_idx + 1
+                            continue
+            recent.append(ident_tok)
             continue
-        if c == "!" and (prev_ch == chr(187) or not (prev_ch.isalnum() or prev_ch in ("_", chr(39), "."))):
-            b_key = ""
-            if prev_ch == chr(187):
-                g_open = source.rfind(chr(171), 0, i)
-                b_key = source[g_open:i] if g_open != -1 else (chr(171) + chr(187))
+        if c == "!":
             q_idx = _scan_ws_and_comments_prescan(source, i + 1)
             if q_idx < n and source[q_idx] == chr(34):
-                if discovered_custom_bangs is not None and b_key not in discovered_custom_bangs:
-                    discovered_custom_bangs.append(b_key)
-                if allowed_custom_bangs is None or (b_key in allowed_custom_bangs):
-                    if len(stack) > 256:
+                if discovered_custom_bangs is not None and "" not in discovered_custom_bangs:
+                    discovered_custom_bangs.append("")
+                if allowed_custom_bangs is None or ("" in allowed_custom_bangs):
+                    if interp_depth >= 256:
+                        if unterm_sink is not None:
+                            unterm_sink.append(True)
                         return n
-                    stack.append(0)
+                    stack.append(["INTERP_TEXT", []])
+                    interp_depth += 1
                     i = q_idx + 1
                     continue
-        if c == "{":
-            stack[-1] += 1
-            i += 1
-            continue
-        if c == "}":
-            stack[-1] -= 1
+            recent.append("!")
             i += 1
             continue
         if c == chr(39) and _is_char_lit_eligible(source, i, prev_closed_char):
             m_inner_char = _LEAN_CHAR_LIT_RE.match(source, i)
             if m_inner_char is not None:
+                recent.append("<char>")
                 i = m_inner_char.end()
                 just_closed_char = True
                 continue
         if c == chr(34):
+            if _is_bare_interp_context(recent):
+                if interp_depth >= 256:
+                    if unterm_sink is not None:
+                        unterm_sink.append(True)
+                    return n
+                stack.append(["INTERP_TEXT", []])
+                interp_depth += 1
+                i += 1
+                continue
             i += 1
             closed_in = False
             while i < n:
@@ -519,13 +601,20 @@ def _consume_interpolated_quote(
                 i += 1
             if not closed_in and unterm_sink is not None:
                 unterm_sink.append(True)
+            recent.append("<str>")
             continue
+        if "0" <= c <= "9":
+            s_num = i
+            i += 1
+            while i < n and (source[i].isalnum() or source[i] == "_"):
+                i += 1
+            recent.append(source[s_num:i])
+            continue
+        recent.append(c)
         i += 1
     if stack and unterm_sink is not None:
         unterm_sink.append(True)
     return i
-
-
 
 def _consume_interpolated_quote_info(
     source: str,
@@ -564,38 +653,257 @@ def _consume_interpolated_string(source: str, start: int) -> int:
     return min(n, start + 1)
 
 
+def _is_lean_id_first(ch: str) -> bool:
+    if ch == "_":
+        return True
+    if "a" <= ch <= "z" or "A" <= ch <= "Z":
+        return True
+    if ord(ch) < 128 or ch in (chr(171), chr(187)):
+        return False
+    return unicodedata.category(ch) in ("Lu", "Ll", "Lt", "Lm", "Lo", "Nl")
+
+
+def _is_lean_id_rest(ch: str) -> bool:
+    if _is_lean_id_first(ch):
+        return True
+    if "0" <= ch <= "9" or ch in "'!?":
+        return True
+    if ord(ch) >= 128:
+        if "\u2070" <= ch <= "\u209f" or ch in ("\u00b2", "\u00b3", "\u00b9"):
+            return True
+        if unicodedata.category(ch) in ("Mn", "Mc", "Nd", "No"):
+            return True
+    return False
+
+
+_BARE_INTERP_KEYWORDS: frozenset[str] = frozenset(
+    {"dbg_trace", "throwError", "throwErrorAt", "throwNamedError", "throwNamedErrorAt", "trace"}
+)
+
+
+def _is_prescan_arg_ident_tok(tok: str) -> bool:
+    if not tok or tok in _BARE_INTERP_KEYWORDS:
+        return False
+    c0 = tok[0]
+    if c0 in "<\"'0123456789;,()[]{}":
+        return False
+    return _is_lean_id_first(c0) or c0 == chr(171)
+
+
+def _consume_one_arg_back_prescan(recent: List[str], end_idx: int) -> Optional[int]:
+    """Walk backward over one atomic + postfix Lean term/name argument in `recent[:end_idx]`."""
+    p = end_idx
+    while p > 0:
+        if recent[p - 1] == "!" and p >= 2 and recent[p - 2] in ("<brackets>", "<parens>"):
+            p -= 1
+            continue
+        if (
+            recent[p - 1] == "<brackets>"
+            and p >= 2
+            and (
+                recent[p - 2] in ("<parens>", "<braces>", "<brackets>", "\u27e9")
+                or _is_prescan_arg_ident_tok(recent[p - 2])
+            )
+        ):
+            p -= 1
+            continue
+        if (
+            p >= 3
+            and recent[p - 2] == "."
+            and (_is_prescan_arg_ident_tok(recent[p - 1]) or (bool(recent[p - 1]) and recent[p - 1][0].isdigit()))
+        ):
+            p -= 2
+            continue
+        break
+    if p <= 0:
+        return None
+    tok = recent[p - 1]
+    if tok in ("<parens>", "<braces>", "<brackets>"):
+        p -= 1
+        if p >= 1 and recent[p - 1] == "#":
+            p -= 1
+        return p
+    if tok == "\u27e9":
+        ang_depth = 1
+        p -= 1
+        while p > 0 and ang_depth > 0:
+            if recent[p - 1] == "\u27e9":
+                ang_depth += 1
+            elif recent[p - 1] == "\u27e8":
+                ang_depth -= 1
+            p -= 1
+        return p if ang_depth == 0 else None
+    if _is_prescan_arg_ident_tok(tok):
+        p -= 1
+        while p >= 1 and recent[p - 1] == "`":
+            p -= 1
+        return p
+    return None
+
+
+def _is_bare_interp_context(recent: List[str]) -> bool:
+    if not recent:
+        return False
+    if recent[-1] in ("dbg_trace", "throwError"):
+        return not (len(recent) >= 2 and recent[-2] == ".")
+    if len(recent) >= 2 and recent[-2] == "trace" and recent[-1] == "<brackets>":
+        return not (len(recent) >= 3 and recent[-3] == ".")
+    p1 = _consume_one_arg_back_prescan(recent, len(recent))
+    if p1 is not None and p1 >= 1:
+        kw1 = recent[p1 - 1]
+        if kw1 in ("throwErrorAt", "throwNamedError"):
+            if not (p1 >= 2 and recent[p1 - 2] == "."):
+                return True
+        p2 = _consume_one_arg_back_prescan(recent, p1)
+        if p2 is not None and p2 >= 1 and recent[p2 - 1] == "throwNamedErrorAt":
+            if not (p2 >= 2 and recent[p2 - 2] == "."):
+                return True
+    return False
+
+
+def _mask_guillemet_keep_interp(seg: str) -> str:
+    """Mask quotes and braces inside guillemet identifiers in keep_interp while preserving exact offsets."""
+    out: List[str] = []
+    in_g = False
+    for ch in seg:
+        if ch == chr(171):
+            in_g = True
+            out.append(ch)
+        elif ch == chr(187):
+            in_g = False
+            out.append(ch)
+        elif in_g and ch in (chr(34), "{", "}"):
+            out.append("_")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def _strip_for_static_prescan_branch(
     source: str,
     *,
     allowed_custom_bangs: Optional[frozenset[str]] = None,
 ) -> Tuple[str, str, List[str], bool]:
-    """Return (no_comments_keep_interp, code_only, discovered_custom_bangs, is_unterminated) preserving exact offsets."""
+    """7-mode iterative stack Galois branch lexer exposing `{ ... }` active Lean splices in `code_only`."""
     n = len(source)
     keep_interp: List[str] = []
     code_only: List[str] = []
-    i = 0
-    just_closed_char = False
     discovered_custom_bangs: List[str] = []
-    unterm_sink: List[bool] = []
+    unterminated = False
+    just_closed_char = False
+    i = 0
 
-    def _emit_blank(text: str, target: List[str]) -> None:
-        for ch in text:
-            target.append("\n" if ch == "\n" else " ")
+    def _emit_code(seg: str) -> None:
+        keep_interp.append(seg)
+        code_only.append(seg)
+
+    def _emit_ident_code(seg: str) -> None:
+        keep_interp.append(_mask_guillemet_keep_interp(seg) if chr(171) in seg else seg)
+        code_only.append(seg)
+
+    def _emit_blank(seg: str) -> None:
+        for c in seg:
+            b = "\n" if c == "\n" else " "
+            keep_interp.append(b)
+            code_only.append(b)
+
+    def _emit_interp_lit(seg: str) -> None:
+        keep_interp.append(seg)
+        for c in seg:
+            code_only.append("\n" if c == "\n" else " ")
+
+    # Stack frames: [mode, recent_tokens, lit_start]
+    # Modes: "CODE", "PAREN", "BRACKET", "BRACE", "INTERP_TEXT", "INTERP_WAIT_RBRACE", "INTERP_CODE"
+    stack: List[List[Any]] = [["CODE", [], 0]]
 
     while i < n:
+        top = stack[-1]
+        mode = top[0]
+
+        if mode == "INTERP_TEXT":
+            just_closed_char = False
+            lit_start = top[2]
+            while i < n:
+                c = source[i]
+                if c == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if c == "{":
+                    _emit_interp_lit(source[lit_start : i + 1])
+                    top[0] = "INTERP_WAIT_RBRACE"
+                    stack.append(["INTERP_CODE", [], 0])
+                    i += 1
+                    break
+                if c == '"':
+                    i += 1
+                    _emit_interp_lit(source[lit_start:i])
+                    stack.pop()
+                    stack[-1][1].append("<interp>")
+                    break
+                i += 1
+            else:
+                unterminated = True
+                if lit_start < i:
+                    _emit_interp_lit(source[lit_start:i])
+                stack.pop()
+            continue
+
         prev_closed_char = just_closed_char
         just_closed_char = False
+        recent: List[str] = top[1]
         ch = source[i]
-        if ch == "\u00ab":
-            start = i
+
+        if ch == "}" and mode == "INTERP_CODE":
+            stack.pop()
+            wait_frame = stack[-1]
+            wait_frame[0] = "INTERP_TEXT"
+            wait_frame[2] = i
             i += 1
-            while i < n and source[i] != "\u00bb" and source[i] != "\u00ab":
-                i += 1
-            if i < n and source[i] == "\u00bb":
-                i += 1
-            seg = source[start:i]
-            keep_interp.append(seg)
-            code_only.append(seg)
+            continue
+        if ch == ")" and mode == "PAREN":
+            _emit_code(")")
+            stack.pop()
+            stack[-1][1].append("<parens>")
+            i += 1
+            continue
+        if ch == "]" and mode == "BRACKET":
+            _emit_code("]")
+            stack.pop()
+            stack[-1][1].append("<brackets>")
+            i += 1
+            continue
+        if ch == "}" and mode == "BRACE":
+            _emit_code("}")
+            stack.pop()
+            stack[-1][1].append("<braces>")
+            i += 1
+            continue
+
+        if ch.isspace():
+            _emit_code(ch)
+            i += 1
+            continue
+
+        if ch in ";,":
+            _emit_code(ch)
+            recent.clear()
+            i += 1
+            continue
+
+        if ch == "(":
+            _emit_code("(")
+            stack.append(["PAREN", [], 0])
+            i += 1
+            continue
+        if ch == "[":
+            _emit_code("[")
+            stack.append(["BRACKET", [], 0])
+            i += 1
+            continue
+        if ch == "{":
+            _emit_code("{")
+            stack.append(["BRACE", [], 0])
+            i += 1
             continue
 
         if ch == "-" and i + 1 < n and source[i + 1] == "-":
@@ -603,9 +911,7 @@ def _strip_for_static_prescan_branch(
             i += 2
             while i < n and source[i] != "\n":
                 i += 1
-            seg = source[start:i]
-            _emit_blank(seg, keep_interp)
-            _emit_blank(seg, code_only)
+            _emit_blank(source[start:i])
             continue
 
         if ch == "/" and i + 1 < n and source[i + 1] == "-":
@@ -622,14 +928,12 @@ def _strip_for_static_prescan_branch(
                 else:
                     i += 1
             if depth > 0:
-                unterm_sink.append(True)
-            seg = source[start:i]
-            _emit_blank(seg, keep_interp)
-            _emit_blank(seg, code_only)
+                unterminated = True
+            _emit_blank(source[start:i])
             continue
 
         prev_ch = source[i - 1] if i > 0 else " "
-        if ch == "r" and not (prev_ch.isalnum() or prev_ch in "_'.!\u00bb"):
+        if ch == "r" and not (_is_lean_id_rest(prev_ch) or prev_ch in (".", chr(187))):
             j = i + 1
             while j < n and source[j] == "#":
                 j += 1
@@ -638,96 +942,98 @@ def _strip_for_static_prescan_branch(
                 closing = '"' + ("#" * hashes)
                 end_pos = source.find(closing, j + 1)
                 if end_pos == -1:
-                    unterm_sink.append(True)
+                    unterminated = True
                 end_idx = (end_pos + len(closing)) if end_pos != -1 else n
-                seg = source[i:end_idx]
-                _emit_blank(seg, keep_interp)
-                _emit_blank(seg, code_only)
+                _emit_blank(source[i:end_idx])
+                recent.append("<str>")
                 i = end_idx
                 continue
 
-        if (ch.isalpha() or ch == "_") and not (prev_ch.isalnum() or prev_ch in "_'.\u00bb"):
-            k = i
-            while k < n and (source[k].isalnum() or source[k] in "_'"):
-                k += 1
-            ident_tok = source[i:k]
-            if (
-                k < n
-                and source[k] == "!"
-                and ident_tok not in _PLAIN_TERM_BANG_MACROS
-            ):
-                is_builtin_b = ident_tok in _BUILTIN_INTERP_PREFIXES
-                q_idx = _scan_ws_and_comments_prescan(source, k + 1)
+        if _is_lean_id_first(ch) or ch == chr(171):
+            start = i
+            if ch == chr(171):
+                i += 1
+                while i < n and source[i] != chr(187):
+                    i += 1
+                if i < n and source[i] == chr(187):
+                    i += 1
+                else:
+                    unterminated = True
+                if i < n and source[i] == "!":
+                    i += 1
+            else:
+                i += 1
+            while i < n:
+                if _is_lean_id_rest(source[i]):
+                    i += 1
+                elif source[i] == "." and i + 1 < n and (
+                    _is_lean_id_first(source[i + 1]) or source[i + 1] == chr(171)
+                ):
+                    i += 1
+                    if source[i] == chr(171):
+                        i += 1
+                        while i < n and source[i] != chr(187):
+                            i += 1
+                        if i < n and source[i] == chr(187):
+                            i += 1
+                        else:
+                            unterminated = True
+                        if i < n and source[i] == "!":
+                            i += 1
+                else:
+                    break
+            ident = source[start:i]
+            _emit_ident_code(ident)
+            if ident.endswith("!"):
+                b_prefix = ident[:-1]
+                if b_prefix in _PLAIN_TERM_BANG_MACROS:
+                    recent.append(ident)
+                    continue
+                q_idx = _scan_ws_and_comments_prescan(source, i)
                 if q_idx < n and source[q_idx] == '"':
-                    if not is_builtin_b and ident_tok not in discovered_custom_bangs:
-                        discovered_custom_bangs.append(ident_tok)
-                    if is_builtin_b or allowed_custom_bangs is None or (ident_tok in allowed_custom_bangs):
-                        end_interp = _consume_interpolated_quote(
-                            source,
-                            q_idx,
-                            allowed_custom_bangs=allowed_custom_bangs,
-                            discovered_custom_bangs=discovered_custom_bangs,
-                            unterm_sink=unterm_sink,
-                        )
-                        keep_interp.append(source[i : k + 1])
-                        _emit_blank(source[k + 1 : q_idx], keep_interp)
-                        keep_interp.append(source[q_idx:end_interp])
-                        _emit_blank(source[i:end_interp], code_only)
-                        i = end_interp
+                    is_builtin_b = b_prefix in _BUILTIN_INTERP_PREFIXES
+                    if not is_builtin_b and b_prefix not in discovered_custom_bangs:
+                        discovered_custom_bangs.append(b_prefix)
+                    if is_builtin_b or allowed_custom_bangs is None or (b_prefix in allowed_custom_bangs):
+                        _emit_blank(source[i:q_idx])
+                        stack.append(["INTERP_TEXT", [], q_idx])
+                        i = q_idx + 1
                         continue
-            if ident_tok in ("dbg_trace", "throwError", "throwErrorAt"):
-                q_idx = _scan_ws_and_comments_prescan(source, k)
-                if q_idx < n and source[q_idx] == '"':
-                    end_interp = _consume_interpolated_quote(
-                        source,
-                        q_idx,
-                        allowed_custom_bangs=allowed_custom_bangs,
-                        discovered_custom_bangs=discovered_custom_bangs,
-                        unterm_sink=unterm_sink,
-                    )
-                    keep_interp.append(source[i:k])
-                    _emit_blank(source[k:q_idx], keep_interp)
-                    keep_interp.append(source[q_idx:end_interp])
-                    code_only.append(source[i:k])
-                    _emit_blank(source[k:end_interp], code_only)
-                    i = end_interp
-                    continue
+            recent.append(ident)
+            continue
 
-        if ch == "!" and (prev_ch == "\u00bb" or not (prev_ch.isalnum() or prev_ch in "_'.")):
-            b_key = ""
-            if prev_ch == "\u00bb":
-                g_open = source.rfind("\u00ab", 0, i)
-                b_key = source[g_open:i] if g_open != -1 else "\u00ab\u00bb"
+        if ch == "!":
+            _emit_code("!")
             q_idx = _scan_ws_and_comments_prescan(source, i + 1)
-            if q_idx < n and source[q_idx] == '"':
-                if b_key not in discovered_custom_bangs:
-                    discovered_custom_bangs.append(b_key)
-                if allowed_custom_bangs is None or (b_key in allowed_custom_bangs):
-                    end_interp = _consume_interpolated_quote(
-                        source,
-                        q_idx,
-                        allowed_custom_bangs=allowed_custom_bangs,
-                        discovered_custom_bangs=discovered_custom_bangs,
-                        unterm_sink=unterm_sink,
-                    )
-                    keep_interp.append("!")
-                    _emit_blank(source[i + 1 : q_idx], keep_interp)
-                    keep_interp.append(source[q_idx:end_interp])
-                    _emit_blank(source[i:end_interp], code_only)
-                    i = end_interp
-                    continue
+            if not prev_closed_char and q_idx < n and source[q_idx] == '"':
+                b_key = _extract_preceding_bang_prefix_prescan(source, i)
+                if b_key not in _PLAIN_TERM_BANG_MACROS:
+                    is_b_in = b_key in _BUILTIN_INTERP_PREFIXES
+                    if not is_b_in and b_key not in discovered_custom_bangs:
+                        discovered_custom_bangs.append(b_key)
+                    if is_b_in or allowed_custom_bangs is None or (b_key in allowed_custom_bangs):
+                        _emit_blank(source[i + 1 : q_idx])
+                        stack.append(["INTERP_TEXT", [], q_idx])
+                        i = q_idx + 1
+                        continue
+            recent.append("!")
+            i += 1
+            continue
 
         if ch == "'" and _is_char_lit_eligible(source, i, prev_closed_char):
             m_char = _LEAN_CHAR_LIT_RE.match(source, i)
             if m_char is not None:
-                seg = m_char.group(0)
-                _emit_blank(seg, keep_interp)
-                _emit_blank(seg, code_only)
+                _emit_blank(m_char.group(0))
+                recent.append("<char>")
                 i = m_char.end()
                 just_closed_char = True
                 continue
 
         if ch == '"':
+            if _is_bare_interp_context(recent):
+                stack.append(["INTERP_TEXT", [], i])
+                i += 1
+                continue
             start = i
             i += 1
             closed_q = False
@@ -741,17 +1047,33 @@ def _strip_for_static_prescan_branch(
                     break
                 i += 1
             if not closed_q:
-                unterm_sink.append(True)
-            seg = source[start:i]
-            _emit_blank(seg, keep_interp)
-            _emit_blank(seg, code_only)
+                unterminated = True
+            _emit_blank(source[start:i])
+            recent.append("<str>")
             continue
 
-        keep_interp.append(ch)
-        code_only.append(ch)
+        if "0" <= ch <= "9":
+            start = i
+            i += 1
+            while i < n and (source[i].isalnum() or source[i] == "_"):
+                i += 1
+            num = source[start:i]
+            _emit_code(num)
+            recent.append(num)
+            continue
+
+        _emit_code(ch)
+        recent.append(ch)
         i += 1
 
-    return "".join(keep_interp), "".join(code_only), discovered_custom_bangs, bool(unterm_sink)
+    while stack:
+        top_f = stack.pop()
+        if top_f[0] in ("INTERP_TEXT", "INTERP_WAIT_RBRACE", "INTERP_CODE"):
+            unterminated = True
+        if top_f[0] == "INTERP_TEXT" and top_f[2] < n:
+            _emit_interp_lit(source[top_f[2] : n])
+
+    return "".join(keep_interp), "".join(code_only), discovered_custom_bangs, unterminated
 
 
 def _join_prescan_streams(streams: Sequence[str]) -> str:
@@ -767,27 +1089,80 @@ def _join_prescan_streams(streams: Sequence[str]) -> str:
     return "".join(acc)
 
 
+_PRESCAN_OP_BANG_CHARS: frozenset[str] = frozenset("!#%&*+-./:<=>?@^|~" + chr(36))
+_PRESCAN_IMPORT_RE = re.compile(r"(?<![.\w'])import(?![\w'])")
+_PRESCAN_MACRO_KW_RE = re.compile(
+    r"(?<![.\w'])(?:macro|syntax|elab|notation|prefix|infix[lr]?|postfix|macro_rules|elab_rules)(?![\w'])"
+)
 _PRESCAN_STANDALONE_BANG_SURFACE_RE = re.compile(
-    r"(?<![.\w'])(?:import|macro|syntax|elab|notation|prefix|macro_rules|elab_rules)(?![\w'])"
+    r"(?<![.\w'])(?:import|macro|syntax|elab|notation|prefix|infix[lr]?|postfix|macro_rules|elab_rules)(?![\w'])"
 )
 
 
+def _extract_preceding_bang_prefix_prescan(source: str, bang_idx: int) -> str:
+    p = bang_idx - 1
+    saw_ident_or_guil = False
+    saw_op = False
+    while p >= 0:
+        c = source[p]
+        if c == chr(187) and not saw_op:
+            g_open = source.rfind(chr(171), 0, p)
+            if g_open == -1:
+                break
+            saw_ident_or_guil = True
+            p = g_open - 1
+            continue
+        if not saw_op and (_is_lean_id_rest(c) or c == "."):
+            saw_ident_or_guil = True
+            p -= 1
+            continue
+        if not saw_ident_or_guil and c in _PRESCAN_OP_BANG_CHARS:
+            saw_op = True
+            p -= 1
+            continue
+        break
+    return source[p + 1 : bang_idx]
+
+
+def _is_pure_op_bang_prescan(b_key: str) -> bool:
+    return (b_key == "") or all(c in _PRESCAN_OP_BANG_CHARS for c in b_key)
+
+
+def _has_op_bang_surface_prescan(op_key: str, raw_source: str, code_only: str) -> bool:
+    if _PRESCAN_IMPORT_RE.search(code_only):
+        return True
+    if not _PRESCAN_MACRO_KW_RE.search(code_only):
+        return False
+    return bool(re.search(rf'"\s*{re.escape(op_key)}!\s*"', raw_source))
+
+
 def _strip_for_static_prescan_with_meta(source: str) -> Tuple[str, str, bool, List[str]]:
-    """Fixed-Point Valid-Branch Power-Set Galois Join returning (keep_interp, code_only, overflow, names)."""
+    """Fixed-Point Valid-Branch Power-Set Galois Join (V5.1 Total Bang-Prefix Partition)."""
     ki_plain, co_plain, disc, unterm_plain = _strip_for_static_prescan_branch(source, allowed_custom_bangs=frozenset())
-    allow_standalone_bang = bool(_PRESCAN_STANDALONE_BANG_SURFACE_RE.search(co_plain))
-    pending_empty = ("" in disc) and not allow_standalone_bang
-    discovered: List[str] = [nm for nm in disc if (nm != "" or allow_standalone_bang)]
-    discovered_set = set(discovered)
+    pending_ops: Set[str] = set()
+    discovered: List[str] = []
+    discovered_set: Set[str] = set()
+    for nm in disc:
+        if _is_pure_op_bang_prescan(nm):
+            if _has_op_bang_surface_prescan(nm, source, co_plain):
+                if nm not in discovered_set:
+                    discovered_set.add(nm)
+                    discovered.append(nm)
+            else:
+                pending_ops.add(nm)
+        elif nm not in discovered_set:
+            discovered_set.add(nm)
+            discovered.append(nm)
     if not discovered:
         return ki_plain, co_plain, False, []
     cache: Dict[frozenset[str], Tuple[str, str, bool]] = {frozenset(): (ki_plain, co_plain, unterm_plain)}
-    if len(discovered) > _MAX_POWERSET_PRESCAN_BANGS:
+    overflow = len(discovered) > _MAX_POWERSET_PRESCAN_BANGS
+    if overflow:
         ki_all, co_all, _, unterm_all = _strip_for_static_prescan_branch(source, allowed_custom_bangs=None)
         cache[frozenset(discovered)] = (ki_all, co_all, unterm_all)
     else:
         changed = True
-        while changed and len(discovered) <= _MAX_POWERSET_PRESCAN_BANGS:
+        while changed and not overflow:
             changed = False
             snap = tuple(discovered)
             m = len(snap)
@@ -797,26 +1172,30 @@ def _strip_for_static_prescan_with_meta(source: str) -> Tuple[str, str, bool, Li
                     continue
                 ki_b, co_b, disc_b, unterm_b = _strip_for_static_prescan_branch(source, allowed_custom_bangs=subset)
                 cache[subset] = (ki_b, co_b, unterm_b)
-                if not allow_standalone_bang and _PRESCAN_STANDALONE_BANG_SURFACE_RE.search(co_b):
-                    allow_standalone_bang = True
-                    if pending_empty and "" not in discovered_set:
-                        discovered_set.add("")
-                        discovered.append("")
+                for pop in list(pending_ops):
+                    if pop not in discovered_set and _has_op_bang_surface_prescan(pop, source, co_b):
+                        discovered_set.add(pop)
+                        discovered.append(pop)
+                        pending_ops.discard(pop)
                         changed = True
                 for nm in disc_b:
-                    if nm == "" and not allow_standalone_bang:
-                        pending_empty = True
-                        continue
+                    if _is_pure_op_bang_prescan(nm):
+                        if not _has_op_bang_surface_prescan(nm, source, co_b):
+                            pending_ops.add(nm)
+                            continue
                     if nm not in discovered_set:
                         discovered_set.add(nm)
                         discovered.append(nm)
                         changed = True
                 if len(discovered) > _MAX_POWERSET_PRESCAN_BANGS:
+                    overflow = True
                     break
+        if overflow:
+            ki_all, co_all, _, unterm_all = _strip_for_static_prescan_branch(source, allowed_custom_bangs=None)
+            cache[frozenset(discovered)] = (ki_all, co_all, unterm_all)
     vals = list(cache.values())
     valid_vals = [v for v in vals if not v[2]]
     active_vals = valid_vals if valid_vals else vals
-    overflow = len(discovered_set) > _MAX_POWERSET_PRESCAN_BANGS
     return _join_prescan_streams([v[0] for v in active_vals]), _join_prescan_streams([v[1] for v in active_vals]), overflow, sorted(discovered_set)
 
 
@@ -859,7 +1238,11 @@ def static_prescan_lean_source(
         else _COMPILED_PRESCAN_RULES
     )
     norm_surfaces = {
-        skey: _strip_lean_guillemets_with_map(stext)
+        skey: (
+            (stext, None)
+            if skey == "no_comments_keep_interp"
+            else _strip_lean_guillemets_with_map(stext)
+        )
         for skey, stext in surfaces.items()
     }
     seen_finding_keys: Set[Tuple[str, int, int]] = set()

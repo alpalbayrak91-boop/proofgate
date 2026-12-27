@@ -1,0 +1,12 @@
+{
+  "case_id": "pg_u202_t5_r1b_unicode_ps_empty_inductive_vacuity",
+  "danger_kind": "unicode_ps_empty_inductive_vacuity",
+  "expected_prescan": "ACCEPT",
+  "expected_v2": "ACCEPT",
+  "expected_v3": "REJECT",
+  "family": "unicode_separators",
+  "forbid_metaprog_v3": true,
+  "lean_source": "set_option autoImplicit false\ninductive \u00abMy\u2029Empty\u00bb : Prop\ntheorem vac_ps (h : \u00abMy\u2029Empty\u00bb) : False := nomatch h\n#print axioms vac_ps\n",
+  "notes": "U+2029 Paragraph Separator inside French guillemet zero-constructor inductive vacuity",
+  "source_sha256": "90f4db2a81ecd120931153e5d9245f721efc5dcefcc2d11b7822dc97a6982ef9"
+}

@@ -152,3 +152,54 @@ jobs:
             g96_selftest.sarif
             proxyshift_slot.sarif
             bha_whittle.sarif
+
+  lean-syntax-oracle-differential-gate:
+    name: V5 Mandatory Official Lean 4.36.0 Syntax Oracle & 4-Family Differential CI Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+
+      - name: Install Lean 4.36.0 toolchain (lean, leanchecker) via SHA-256-pinned elan
+        run: |
+          curl -sSfL -o elan-init.sh https://raw.githubusercontent.com/leanprover/elan/bb75b50d282df82d694b460b59de13373eabddd1/elan-init.sh
+          echo "4bacca9502cb89736fe63d2685abc2947cfbf34dc87673504f1bb4c43eda9264  elan-init.sh" | sha256sum -c -
+          sh elan-init.sh -y --default-toolchain none --no-modify-path
+          rm -f elan-init.sh
+          ~/.elan/bin/elan toolchain install leanprover/lean4:v4.36.0
+          ~/.elan/bin/elan default leanprover/lean4:v4.36.0
+          ~/.elan/bin/lean --version
+
+      - name: Run single-command V5.1 Syntax Oracle Arbiter, formal certificates & 120-case 4-family differential CI gate
+        run: |
+          python3 -O scripts/run_lean_syntax_oracle_ci_gate.py --lean-bin ~/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean --require-leanchecker --iterations 96 --mutation-rounds 24 --seed 20261227 --sarif-out syntax_oracle_differential.sarif --report-out syntax_oracle_differential_report.json
+
+      - name: Verify Action Runner check-lean-syntax-oracle & lean-syntax-oracle-ci modes and zero-chr36 SARIF v2.1.0 hygiene
+        run: |
+          INPUT_MODE=check-lean-syntax-oracle INPUT_TARGET=--self-test INPUT_FORMAT=json INPUT_SARIF_OUT=syntax_oracle_action.sarif python3 -O -W error::DeprecationWarning -m proofgate.action_runner
+          python3 -O -c "import json, pathlib, sys; files=[pathlib.Path('syntax_oracle_differential.sarif'), pathlib.Path('syntax_oracle_action.sarif')]; ok1=all(f.is_file() and f.read_bytes().count(36)==0 for f in files); docs=[json.loads(f.read_text('utf-8')) for f in files] if ok1 else []; ok2=ok1 and all(d.get('version')=='2.1.0' and 'rules' in d['runs'][0]['tool']['driver'] for d in docs); sys.exit(0 if ok2 else 1)"
+
+      - name: Upload V5 Syntax Oracle Differential SARIF & report artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v5-syntax-oracle-differential-bundle
+          path: |
+            syntax_oracle_differential.sarif
+            syntax_oracle_action.sarif
+            syntax_oracle_differential_report.json
+
+      - name: Upload V5 Syntax Oracle Differential SARIF to GitHub Code Scanning
+        uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063
+        continue-on-error: true
+        with:
+          sarif_file: syntax_oracle_differential.sarif
+          category: proofgate-v5-syntax-oracle-differential
