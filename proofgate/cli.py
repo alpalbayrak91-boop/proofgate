@@ -170,18 +170,24 @@ def invoke_check_lean_compiler(
             exec_cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             stdin=subprocess.DEVNULL,
             timeout=timeout_sec,
         )
-    except FileNotFoundError:
-        msg = f"Lean 4 compiler binary not found: {resolved_bin}"
+    except OSError as exc:
+        msg = (
+            f"Lean 4 compiler binary not found: {resolved_bin}"
+            if isinstance(exc, FileNotFoundError)
+            else f"Lean 4 compiler execution failed ({type(exc).__name__}): {exc}"
+        )
         return {
             "verdict": "REJECT",
             "primary_code": "REJECT_LEAN_COMPILE",
             "exit_code": None,
             "cmd": list(cmd_tuple),
             "lean_cli_flags": list(flags_tuple),
-            "findings": [{"code": "REJECT_LEAN_COMPILE", "line": 1, "column": 1, "message": msg}],
+            "findings": [{"code": "REJECT_LEAN_COMPILE", "line": 1, "column": 1, "message": _strip_chr36(msg)}],
         }
     except subprocess.TimeoutExpired:
         msg = f"Lean 4 compilation timed out after {timeout_sec}s."
@@ -1221,7 +1227,19 @@ def build_cli_parser() -> argparse.ArgumentParser:
         help="Optional Lean 4 compiler binary path when --compile is enabled",
     )
     p_lean_v3.add_argument("--g30-junk-guards", action="store_true")
-    p_lean_v3.add_argument("--g30-polarity-junk", action="store_true")
+    p_lean_v3.add_argument(
+        "--g30-polarity-junk",
+        dest="g30_polarity_junk",
+        action="store_true",
+        default=True,
+        help="Enable G30 polarity-aware junk-value, Nat.sub underflow, DBM vacuity, and CompGuard guards (default: enabled)",
+    )
+    p_lean_v3.add_argument(
+        "--no-g30-polarity-junk",
+        dest="g30_polarity_junk",
+        action="store_false",
+        help="Disable default G30 polarity-aware junk-value guards on check-lean-v3",
+    )
     p_lean_v3.add_argument("--allow-metaprog", action="store_true")
     p_lean_v3.add_argument(
         "--scan-imports",
@@ -2390,7 +2408,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             res_v3 = check_lean_source_v3(
                 v3_src,
                 require_print_axioms=not args.no_print_axioms,
-                require_all_print_axioms=args.all_print_axioms,
+                require_all_print_axioms=(True if args.all_print_axioms else None),
                 require_auto_implicit_false=args.auto_implicit_false,
                 check_vacuity=not args.no_vacuity,
                 check_g30_junk_guards=args.g30_junk_guards,
@@ -2399,6 +2417,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 v134_allow_strictening=v3_allow_strictening,
                 lean_cli_flags=active_v3_cli_flags,
                 forbid_metaprog=not args.allow_metaprog,
+                auto_implicit_enforced_by_cli=not args.auto_implicit_false,
                 strict=args.strict,
             )
         res_v3_dict = res_v3.to_dict()
@@ -3446,7 +3465,15 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         elif args.path.is_file():
             try:
                 src = args.path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
+            except (OSError, UnicodeDecodeError) as exc:
+                if args.also_static_gate and not is_olean_target:
+                    return _emit_cli_error(
+                        "REJECT_FILE_READ_ERROR",
+                        f"Cannot read Lean file {args.path}: {exc}",
+                        fmt=args.format,
+                        artifact_uri=str(args.path),
+                        suite_name="ProofGate.KernelReplay",
+                    )
                 src = ""
         else:
             src = ""
@@ -4619,22 +4646,43 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             else:
                 g46_obj = {"lean_source": raw_g46, "artifact_uri": args.path.name}
                 g46_uri = args.path.name
-        res_g46 = audit_g46_v47_guardaware_bundle(
-            g46_obj,
-            default_uri=g46_uri,
-            min_vs2=args.min_vs2,
-        )
+        try:
+            res_g46 = audit_g46_v47_guardaware_bundle(
+                g46_obj,
+                default_uri=g46_uri,
+                min_vs2=args.min_vs2,
+            )
+        except ValueError as exc:
+            return _emit_cli_error(
+                "REJECT_G46_INVALID_INPUT",
+                str(exc),
+                fmt=args.format,
+                artifact_uri=g46_uri,
+                suite_name="ProofGate.G46GuardAwareSchurVendiGate",
+                sarif_out=args.sarif_out,
+                strip_chr36=True,
+            )
+        except (Exception, RecursionError, MemoryError) as exc:
+            return _emit_cli_error(
+                "REJECT_INTERNAL_AUDITOR_EXCEPTION",
+                f"G46 internal auditor exception ({type(exc).__name__}): {exc}",
+                fmt=args.format,
+                artifact_uri=g46_uri,
+                suite_name="ProofGate.G46GuardAwareSchurVendiGate",
+                sarif_out=args.sarif_out,
+                strip_chr36=True,
+            )
         sarif_g46 = export_g46_v47_guardaware_sarif_v210(res_g46, artifact_uri=g46_uri)
+        sarif_txt = _strip_chr36(json.dumps(sarif_g46, indent=2, ensure_ascii=False))
         if args.sarif_out is not None:
             args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
-            sarif_txt = json.dumps(sarif_g46, indent=2, ensure_ascii=False)
-            args.sarif_out.write_text(sarif_txt + chr(10), encoding="utf-8")
+            args.sarif_out.write_text(sarif_txt + chr(10), encoding="utf-8", errors="replace")
         if args.format == "sarif":
-            print(json.dumps(sarif_g46, indent=2, ensure_ascii=False))
+            print(sarif_txt)
         elif args.format == "junit":
-            print(export_junit_xml(res_g46, suite_name="ProofGate.G46GuardAwareSchurVendiGate"))
+            print(_strip_chr36(export_junit_xml(res_g46, suite_name="ProofGate.G46GuardAwareSchurVendiGate")))
         else:
-            print(json.dumps(res_g46, indent=2, ensure_ascii=False))
+            print(_strip_chr36(json.dumps(res_g46, indent=2, ensure_ascii=False)))
         return 0 if res_g46.get("verdict") == "ACCEPT" else 1
 
     if args.cmd in ("check-parity-v8", "check-decl-axiom-parity-v8", "decl-axiom-parity-v8"):
@@ -5357,7 +5405,13 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     suite_name="ProofGate.CompassG31",
                     sarif_out=args.sarif_out,
                 )
-            cg31_uri = str(args.path)
+            if args.path.is_absolute():
+                try:
+                    cg31_uri = args.path.resolve().relative_to(pathlib.Path.cwd().resolve()).as_posix()
+                except ValueError:
+                    cg31_uri = args.path.name
+            else:
+                cg31_uri = args.path.as_posix()
         else:
             cg31_src = DEFAULT_CLEAN_LEAN_SOURCE
             cg31_uri = "formal/ProofGateCompassG31Soundness.lean"

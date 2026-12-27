@@ -291,7 +291,7 @@ def _parse_tcp_port(raw: Optional[str]) -> Tuple[Optional[int], Optional[str]]:
 
 
 def _invoke_cli_safe(cmd_args: List[str], *, sarif_out: str = "") -> int:
-    """Execute CLI entrypoint while ensuring unexpected SystemExit(0) never yields a false green CI pass."""
+    """Execute CLI entrypoint while ensuring unexpected SystemExit(0) or internal exception fails closed."""
     try:
         rc = cli_main(cmd_args)
         final_rc = int(rc) if isinstance(rc, int) else 1
@@ -300,6 +300,11 @@ def _invoke_cli_safe(cmd_args: List[str], *, sarif_out: str = "") -> int:
         if code == 0:
             return _reject_json("REJECT_ACTION_UNEXPECTED_SYSTEM_EXIT", "CLI terminated early via SystemExit(0)")
         final_rc = code
+    except (Exception, RecursionError, MemoryError) as exc:
+        return _reject_json(
+            "REJECT_ACTION_UNHANDLED_EXCEPTION",
+            f"CLI raised {type(exc).__name__}: {exc}",
+        )
     _write_github_action_metadata(
         "ACCEPT" if final_rc == 0 else "REJECT",
         "ACTION_PASS" if final_rc == 0 else "ACTION_REJECT",
@@ -311,7 +316,7 @@ def _invoke_cli_safe(cmd_args: List[str], *, sarif_out: str = "") -> int:
 
 def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
     if argv is not None:
-        return cli_main(list(argv))
+        return _invoke_cli_safe(list(argv))
 
     hydrated = _hydrate_composite_with_inputs_from_workflow() if not os.environ.get("INPUT_MODE") else {}
 
@@ -566,9 +571,9 @@ def run_from_env(argv: Optional[Sequence[str]] = None) -> int:
         args.append("--require-syntax-oracle")
     if norm_mode == "check-lean" and spec_bridge:
         args.append("--spec-bridge")
+    if norm_mode in ("check-lean", "check-lean-v3") and no_print_axioms:
+        args.append("--no-print-axioms")
     if norm_mode == "check-lean":
-        if no_print_axioms:
-            args.append("--no-print-axioms")
         if scan_imports:
             args.append("--scan-imports")
         if project_root:
