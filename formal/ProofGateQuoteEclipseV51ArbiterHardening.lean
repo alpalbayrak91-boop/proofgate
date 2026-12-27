@@ -2,7 +2,7 @@
 /-
   ProofGateQuoteEclipseV51ArbiterHardening.lean
   Pure-Init Lean 4.36.0 V5.1 Hardened CST Syntax Oracle, Stack-Lexer & Reentrant Guillemet Closure Certificate.
-  Extends V3 (44 theorems), V4+ (7 theorems), and V5 (8 theorems) with 9 V5.1 theorems (68 total):
+  Extends V3 (44 theorems), V4+ (7 theorems), and V5 (8 theorems) with 10 V5.1 theorems (69 total):
     - Theorems 10A-1..10A-3: Fail-Closed Arbiter under CST `...` Truncation, Malformed JSON, and Empty Trace
     - Theorem 10B-1: Strictly Decreasing Measure for Iterative Depth-Bounded S-Expr Parsing (`depth > maxDepth`)
     - Theorem 10B-2: Non-Bang `dbg_trace` / `throwErrorAt` Prescan Non-Divergence Immunity
@@ -182,6 +182,7 @@ theorem disjoint_registry_interleaving_roundtrip_exact
 #print axioms non_bang_bare_interp_no_spurious_prescan_divergence
 #print axioms all_macro_and_fixity_keywords_activate_surface
 #print axioms global_map_interleaving_corrupts_witness
+#print axioms decode_encode_with_fresh_sentinel
 #print axioms paired_map_interleaving_roundtrip_exact
 #print axioms disjoint_registry_interleaving_roundtrip_exact
 
