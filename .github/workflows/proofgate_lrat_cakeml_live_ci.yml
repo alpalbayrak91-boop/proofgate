@@ -38,6 +38,7 @@ jobs:
   cakeml-live-streaming-rss-gate:
     name: CakeML SHA-256 Pinned >64 MiB Stream, Fail-Closed & RSS Gate
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -55,7 +56,7 @@ jobs:
           'tests/test_cakeml_live_ci_harness.py',
           '.github/workflows/proofgate_lrat_cakeml_live_ci.yml'];
           bad = [f for f in files if pathlib.Path(f).read_bytes().count(36) > 0 or hp in pathlib.Path(f).read_text(encoding='utf-8')];
-          raise SystemExit(1 if bad else 0)"
+          print('KURAL-3 FAIL:', bad) if bad else None; raise SystemExit(1 if bad else 0)"
 
       - name: Bootstrap SHA-256-Pinned cake_lpr and cake_lsr from Verified Assembly
         run: |
@@ -71,7 +72,7 @@ jobs:
           PROOFGATE_CAKE_LPR_BIN: "/tmp/pg_cakeml_bin/cake_lpr"
           PROOFGATE_CAKE_LSR_BIN: "/tmp/pg_cakeml_bin/cake_lsr"
         run: |
-          python3 -W error::DeprecationWarning -m unittest tests.test_cakeml_live_ci_harness tests.test_lrat_dual_track_contract -v
+          python3 -W error::DeprecationWarning -W error::ResourceWarning -m unittest tests.test_cakeml_live_ci_harness tests.test_lrat_dual_track_contract -v
 
       - name: Upload CakeML Live RSS and Gate Telemetry
         if: always()
@@ -79,3 +80,5 @@ jobs:
         with:
           name: cakeml-live-streaming-telemetry
           path: cakeml-live-telemetry.json
+          if-no-files-found: ignore
+          retention-days: 14

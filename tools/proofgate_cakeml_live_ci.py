@@ -33,6 +33,9 @@ import sys
 import tarfile
 import tempfile
 import time
+import importlib
+import re
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -82,6 +85,22 @@ def _ru_maxrss_mib(who: int) -> float:
     return round(val / 1024.0, 3)
 
 
+MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+_SAFE_PIN_NAME_RE = re.compile(r"[A-Za-z0-9._-]+")
+_HEX64_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def _write_new_regular_file(path: Path, data: bytes) -> None:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+
+
 def safe_extract_pinned_sources(
     archive_bytes: bytes,
     pins: Dict[str, Any],
@@ -89,29 +108,44 @@ def safe_extract_pinned_sources(
 ) -> Dict[str, Path]:
     """Verify archive SHA-256 and safely extract only regular pinned source files."""
     expected_arch = str(pins["archive_sha256"]).lower()
+    if not _HEX64_RE.fullmatch(expected_arch):
+        raise ValueError(f"INVALID_ARCHIVE_SHA256_PIN:{expected_arch}")
     got_arch = _sha256_bytes(archive_bytes)
     if got_arch != expected_arch:
         raise ValueError(f"CAKEML_ARCHIVE_SHA256_MISMATCH:expected={expected_arch},got={got_arch}")
 
-    src_pins: Dict[str, str] = {k: str(v).lower() for k, v in pins["source_sha256"].items()}
+    src_pins: Dict[str, str] = {}
+    for k, v in pins["source_sha256"].items():
+        ks, vs = str(k), str(v).lower()
+        if not _SAFE_PIN_NAME_RE.fullmatch(ks) or ks in (".", ".."):
+            raise ValueError(f"UNSAFE_PIN_FILENAME:{ks}")
+        if not _HEX64_RE.fullmatch(vs):
+            raise ValueError(f"INVALID_SOURCE_SHA256_PIN:{ks}")
+        src_pins[ks] = vs
+
     extracted: Dict[str, Path] = {}
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as tf:
         for member in tf.getmembers():
-            parts = Path(member.name).parts
+            raw_name = member.name
+            if raw_name.startswith("/") or chr(92) in raw_name or chr(0) in raw_name:
+                raise ValueError(f"UNSAFE_TAR_MEMBER_PATH:{raw_name}")
+            parts = Path(raw_name).parts
+            if ".." in parts:
+                raise ValueError(f"UNSAFE_TAR_MEMBER_PATH:{raw_name}")
             if len(parts) != 2:
                 continue
-            if ".." in parts or member.name.startswith("/"):
-                raise ValueError(f"UNSAFE_TAR_MEMBER_PATH:{member.name}")
             fname = parts[1]
             if fname not in src_pins:
                 continue
+            if fname in extracted:
+                raise ValueError(f"DUPLICATE_TAR_MEMBER:{raw_name}")
             if not member.isfile() or member.issym() or member.islnk():
-                raise ValueError(f"NON_REGULAR_TAR_MEMBER:{member.name}")
+                raise ValueError(f"NON_REGULAR_TAR_MEMBER:{raw_name}")
             fobj = tf.extractfile(member)
             if fobj is None:
-                raise ValueError(f"EMPTY_TAR_MEMBER_HANDLE:{member.name}")
+                raise ValueError(f"EMPTY_TAR_MEMBER_HANDLE:{raw_name}")
             raw = fobj.read()
             got_sha = _sha256_bytes(raw)
             if got_sha != src_pins[fname]:
@@ -119,7 +153,7 @@ def safe_extract_pinned_sources(
                     f"CAKEML_SOURCE_SHA256_MISMATCH:{fname}:expected={src_pins[fname]},got={got_sha}"
                 )
             out_f = dest_dir / fname
-            out_f.write_bytes(raw)
+            _write_new_regular_file(out_f, raw)
             extracted[fname] = out_f
 
     missing = sorted(set(src_pins.keys()) - set(extracted.keys()))
@@ -138,14 +172,30 @@ def bootstrap_cakeml_binaries(
     """Download/load pinned CakeML archive, verify source SHA-256s, compile cake_lpr & cake_lsr."""
     pins = json.loads(pins_path.read_text(encoding="utf-8"))
     if local_archive is not None:
+        if local_archive.stat().st_size > MAX_ARCHIVE_BYTES:
+            raise ValueError(f"ARCHIVE_TOO_LARGE:{local_archive.stat().st_size}")
         archive_bytes = local_archive.read_bytes()
     else:
+        url = str(pins["archive_url"])
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme != "https" or parsed.netloc != "codeload.github.com":
+            raise ValueError(f"DISALLOWED_ARCHIVE_URL:{url}")
         req = urllib.request.Request(
-            str(pins["archive_url"]),
+            url,
             headers={"User-Agent": "ProofGate-CakeML-CI/1.0"},
         )
         with urllib.request.urlopen(req, timeout=60) as resp:
-            archive_bytes = resp.read()
+            chunks: List[bytes] = []
+            total = 0
+            while True:
+                blk = resp.read(65536)
+                if not blk:
+                    break
+                total += len(blk)
+                if total > MAX_ARCHIVE_BYTES:
+                    raise ValueError(f"ARCHIVE_TOO_LARGE:>{MAX_ARCHIVE_BYTES}")
+                chunks.append(blk)
+            archive_bytes = b"".join(chunks)
 
     bin_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="pg_cakeml_build_") as td:
@@ -166,11 +216,17 @@ def bootstrap_cakeml_binaries(
         out_lsr = bin_dir / "cake_lsr"
 
         for asm_p, out_p in ((lpr_asm, out_lpr), (lsr_asm, out_lsr)):
-            cmd = [cc, "-O2", "-g0", "-fno-ident", str(basis_c), str(asm_p), "-o", str(out_p)]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
-            if proc.returncode != 0 or not out_p.is_file():
-                raise RuntimeError(f"GCC_BUILD_FAILED:{out_p.name}:rc={proc.returncode}:{proc.stderr}")
-            out_p.chmod(0o755)
+            tmp_p = bin_dir / f".{out_p.name}.tmp.{os.getpid()}"
+            cmd = [cc, "-O2", "-g0", "-fno-ident", str(basis_c), str(asm_p), "-o", str(tmp_p)]
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+                if proc.returncode != 0 or not tmp_p.is_file():
+                    raise RuntimeError(f"GCC_BUILD_FAILED:{out_p.name}:rc={proc.returncode}:{proc.stderr}")
+                tmp_p.chmod(0o755)
+                os.replace(tmp_p, out_p)
+            except Exception:
+                tmp_p.unlink(missing_ok=True)
+                raise
 
     lpr_sha = _sha256_file(out_lpr)
     lsr_sha = _sha256_file(out_lsr)
@@ -220,6 +276,73 @@ def synthesize_over_64mib_blrat_gz(cnf_out: Path, gz_out: Path) -> Tuple[int, in
         decompressed_bytes += len(buf)
         gz.write(buf)
     return decompressed_bytes, num_steps + 3
+
+
+def _gate2_worker_entry(payload_json: str) -> Dict[str, Any]:
+    cfg = json.loads(payload_json)
+    mod_name, func_name = str(cfg["verify_callable_spec"]).split(":", 1)
+    verify_fn = getattr(importlib.import_module(mod_name), func_name)
+    gc.collect()
+    st_before = _read_proc_status_kib()
+    ru_before = _ru_maxrss_mib(resource.RUSAGE_SELF)
+    res = verify_fn(
+        Path(cfg["big_cnf"]),
+        Path(cfg["big_gz"]),
+        backend="cake_lsr",
+        require_pure_rup=True,
+        strict_deletions=True,
+        expected_add_steps=int(cfg["expected_adds"]),
+        cake_lsr_bin=str(cfg["lsr_bin"]),
+        cake_sha256_pin=str(cfg["lsr_sha"]),
+        cml_heap_mib=512,
+        timeout_s=180.0,
+    )
+    st_after = _read_proc_status_kib()
+    ru_after = _ru_maxrss_mib(resource.RUSAGE_SELF)
+    child_peak = _ru_maxrss_mib(resource.RUSAGE_CHILDREN)
+    if "VmHWM" in st_before and "VmHWM" in st_after:
+        hwm_delta = round(max(0.0, (st_after["VmHWM"] - st_before["VmHWM"]) / 1024.0), 3)
+        peak_mib = round(st_after["VmHWM"] / 1024.0, 3)
+    else:
+        hwm_delta = round(max(0.0, ru_after - ru_before), 3)
+        peak_mib = ru_after
+    return {
+        "result": res,
+        "python_hwm_delta_mib": hwm_delta,
+        "python_peak_rss_mib": peak_mib,
+        "cake_lsr_peak_rss_mib": child_peak,
+    }
+
+
+def _run_gate2_isolated_subprocess(
+    *,
+    big_cnf: Path,
+    big_gz: Path,
+    expected_adds: int,
+    lsr_bin: str,
+    lsr_sha: str,
+    verify_callable_spec: str,
+) -> Dict[str, Any]:
+    payload = json.dumps(
+        {
+            "big_cnf": str(big_cnf),
+            "big_gz": str(big_gz),
+            "expected_adds": expected_adds,
+            "lsr_bin": lsr_bin,
+            "lsr_sha": lsr_sha,
+            "verify_callable_spec": verify_callable_spec,
+        }
+    )
+    proc = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "--gate2-worker-json", payload],
+        capture_output=True,
+        text=True,
+        timeout=240,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"GATE2_WORKER_FAILED:rc={proc.returncode}:{proc.stderr}")
+    return json.loads(proc.stdout)
 
 
 def run_live_cakeml_gates(
@@ -299,34 +422,24 @@ def run_live_cakeml_gates(
         if raw_blrat_bytes < min_req_bytes:
             raise RuntimeError(f"GATE2_STREAM_UNDER_64MIB:{raw_blrat_bytes}<{min_req_bytes}")
 
-        gc.collect()
-        proc_before = _read_proc_status_kib()
-        py_ru_before = _ru_maxrss_mib(resource.RUSAGE_SELF)
-
-        r_big = dt.verify_lrat_stream_files(
-            big_cnf,
-            big_gz,
-            backend="cake_lsr",
-            require_pure_rup=True,
-            strict_deletions=True,
-            expected_add_steps=expected_adds,
-            cake_lsr_bin=str(lsr_bin),
-            cake_sha256_pin=lsr_sha,
-            cml_heap_mib=512,
-            timeout_s=180.0,
+        g2 = _run_gate2_isolated_subprocess(
+            big_cnf=big_cnf,
+            big_gz=big_gz,
+            expected_adds=expected_adds,
+            lsr_bin=str(lsr_bin),
+            lsr_sha=lsr_sha,
+            verify_callable_spec=os.environ.get(
+                "PROOFGATE_GATE2_VERIFY_SPEC",
+                "proofgate.lrat_dual_track:verify_lrat_stream_files",
+            ),
         )
-        gc.collect()
-        proc_after = _read_proc_status_kib()
-        py_ru_after = _ru_maxrss_mib(resource.RUSAGE_SELF)
-        child_ru_peak_mib = _ru_maxrss_mib(resource.RUSAGE_CHILDREN)
+        r_big = g2["result"]
+        py_rss_delta_mib = float(g2["python_hwm_delta_mib"])
+        py_ru_after = float(g2["python_peak_rss_mib"])
+        child_ru_peak_mib = float(g2["cake_lsr_peak_rss_mib"])
 
         if not r_big["verified"] or r_big["exit_code"] != 0 or r_big["add_steps"] != expected_adds:
             raise RuntimeError(f"GATE2_OVER64MIB_LIVE_CAKE_LSR_FAILED:{r_big}")
-
-        if "VmRSS" in proc_before and "VmRSS" in proc_after:
-            py_rss_delta_mib = round(max(0.0, (proc_after["VmRSS"] - proc_before["VmRSS"]) / 1024.0), 3)
-        else:
-            py_rss_delta_mib = round(max(0.0, py_ru_after - py_ru_before), 3)
 
         if py_rss_delta_mib > float(budgets["max_python_rss_delta_mib"]):
             raise RuntimeError(f"GATE2_PYTHON_RSS_DELTA_EXCEEDED:{py_rss_delta_mib}")
@@ -349,7 +462,9 @@ def run_live_cakeml_gates(
         r_3a = dt.verify_lrat_stream_files(
             big_cnf, no_empty_blrat, backend="cake_lsr", cake_lsr_bin=str(lsr_bin), cake_sha256_pin=lsr_sha, cml_heap_mib=256
         )
-        if r_3a["verified"] or r_3a["exit_code"] != 2:
+        if raw_probe.returncode != 0:
+            raise RuntimeError(f"GATE3A_RAW_PROBE_UNEXPECTED_RC:{raw_probe.returncode}")
+        if r_3a["verified"] or r_3a["exit_code"] != 2 or r_3a.get("reason") != "LRAT_NO_EMPTY_CLAUSE_DERIVED":
             raise RuntimeError(f"GATE3A_NO_EMPTY_CLAUSE_FAIL_OPEN:{r_3a}")
 
         # 3b. Semantically invalid RUP step (passes pregate framing, reaches live cake_lsr, raw_rc=0 + stderr)
@@ -428,8 +543,9 @@ def _write_step_summary(report: Dict[str, Any]) -> None:
         f"(`{s['decompressed_blrat_bytes']}` B, `{s['add_steps']}` add steps) verified in `{s['verify_elapsed_ms']} ms`\n"
         f"- **RSS Telemetry**: Python delta `{s['python_rss_delta_mib']} MiB`, "
         f"Python peak `{s['python_peak_rss_mib']} MiB`, `cake_lsr` peak `{s['cake_lsr_peak_rss_mib']} MiB`\n"
-        f"- **Fail-Closed Neutralization**: raw CakeML `rc={fc['raw_cake_lsr_rc_on_no_empty_clause']}` "
-        f"-> `{fc['gate_3b_bad_rup_lsr_reason']}`; M03 -> `{fc['gate_3c_m03_reason']}`\n"
+        f"- **Fail-Closed Neutralization**: 3a raw CakeML `rc={fc['raw_cake_lsr_rc_on_no_empty_clause']}` "
+        f"-> `{fc['gate_3a_no_empty_reason']}`; 3b bad RUP -> `{fc['gate_3b_bad_rup_lsr_reason']}` / "
+        f"`{fc['gate_3b_bad_rup_lpr_reason']}`; M03 -> `{fc['gate_3c_m03_reason']}`\n"
     )
     with Path(summary_path).open("a", encoding="utf-8") as fh:
         fh.write(md)
@@ -443,7 +559,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--run-gates", action="store_true")
     parser.add_argument("--bin-dir", type=Path, default=None)
     parser.add_argument("--report-out", type=Path, default=None)
+    parser.add_argument("--gate2-worker-json", type=str, default=None)
     args = parser.parse_args(argv)
+
+    if args.gate2_worker_json is not None:
+        print(json.dumps(_gate2_worker_entry(args.gate2_worker_json)))
+        return 0
 
     if args.bootstrap_dir is not None:
         manifest = bootstrap_cakeml_binaries(

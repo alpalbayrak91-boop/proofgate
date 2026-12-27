@@ -15,7 +15,7 @@
   "rss_budgets": {
     "min_decompressed_blrat_bytes": 67108865,
     "max_python_rss_delta_mib": 32.0,
-    "max_python_peak_rss_mib": 192.0,
+    "max_python_peak_rss_mib": 64.0,
     "max_cake_lsr_peak_rss_mib": 1024.0
   }
 }
