@@ -181,8 +181,10 @@ def discover_syntax_oracle_lean_bin(lean_bin: Optional[str] = None) -> Optional[
         return None
     for env_key in ("PROOFGATE_SYNTAX_ORACLE_LEAN_BIN", "PROOFGATE_TEST_LEAN_BIN", "LEAN_BIN"):
         env_val = os.environ.get(env_key, "").strip()
-        if env_val and _probe_lean_binary_version(env_val) is not None:
-            return str(pathlib.Path(env_val))
+        if env_val:
+            if _probe_lean_binary_version(env_val) is not None:
+                return str(pathlib.Path(env_val))
+            return None
     candidates: List[str] = []
     for env_key in ():
         env_val = os.environ.get(env_key, "").strip()
