@@ -408,11 +408,14 @@ def replay_lean_kernel(
                     env=env,
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     stdin=subprocess.DEVNULL,
                     timeout=eff_timeout,
                 )
-            except subprocess.TimeoutExpired:
-                msg = f"leanchecker replay timed out after {eff_timeout}s (fresh={fresh})."
+            except (subprocess.TimeoutExpired, OSError) as _b_exc:
+                _is_to = isinstance(_b_exc, subprocess.TimeoutExpired)
+                msg = f"leanchecker replay timed out after {eff_timeout}s (fresh={fresh})." if _is_to else f"leanchecker execution failed: {_b_exc}"
                 return KernelReplayResult(
                     verdict="REJECT",
                     primary_code="REJECT_LEANCHECKER_REPLAY",
@@ -611,11 +614,14 @@ def replay_lean_kernel(
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 stdin=subprocess.DEVNULL,
                 timeout=eff_timeout,
             )
-        except subprocess.TimeoutExpired:
-            msg = f"Lean --trust={trust_level} compilation timed out after {eff_timeout}s."
+        except (subprocess.TimeoutExpired, OSError) as _c_exc:
+            _is_cto = isinstance(_c_exc, subprocess.TimeoutExpired)
+            msg = f"Lean --trust={trust_level} compilation timed out after {eff_timeout}s." if _is_cto else f"Lean compiler execution failed: {_c_exc}"
             return KernelReplayResult(
                 verdict="REJECT",
                 primary_code="REJECT_LEAN_COMPILE",
@@ -667,11 +673,14 @@ def replay_lean_kernel(
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 stdin=subprocess.DEVNULL,
                 timeout=eff_timeout,
             )
-        except subprocess.TimeoutExpired:
-            msg = f"leanchecker replay timed out after {eff_timeout}s (fresh={fresh})."
+        except (subprocess.TimeoutExpired, OSError) as _k_exc:
+            _is_kto = isinstance(_k_exc, subprocess.TimeoutExpired)
+            msg = f"leanchecker replay timed out after {eff_timeout}s (fresh={fresh})." if _is_kto else f"leanchecker execution failed: {_k_exc}"
             return KernelReplayResult(
                 verdict="REJECT",
                 primary_code="REJECT_LEANCHECKER_REPLAY",

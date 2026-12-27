@@ -187,7 +187,7 @@ _DECL_SPLIT_RE = re.compile(
     r"(?m)^(?=\s*(?:private\s+|protected\s+|noncomputable\s+|public\s+)*(?:theorem|lemma|def|example|instance|axiom)\b)"
 )
 _DANGEROUS_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", re.IGNORECASE)
-_CHAR_LIT_RE = re.compile(r"^'(?:\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|\\[^\n]|[^\n'\\])'")
+_CHAR_LIT_RE = re.compile(r"'(?:\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|\\[^\n]|[^\n'\\])'")
 _SPOOF_POLARITY_RE = re.compile(
     r"(?:\u00ac|\bnot\b|->|\u2192|\u2228|\\\/|\bOr\b|\bFalse\b|!=\s*true\b|=\s*false\b)"
 )
@@ -268,9 +268,12 @@ def normalize_g46_v47_sarif_uri(uri: str) -> Tuple[Optional[str], Optional[str]]
 
 def strip_lean4_comments_and_strings_v47(source: str) -> Tuple[str, List[str]]:
     """D1 & CM1: Char-literal, multi-char escape, #^k raw-string & guillemet safe Lean 4 lexer."""
-    clean_src = _ZW_RE.sub("", source)
+    work_src = source[1:] if source.startswith("\ufeff") else source
     out: List[str] = []
     errors: List[str] = []
+    if _ZW_RE.search(work_src):
+        errors.append("FORBIDDEN_ZERO_WIDTH_OR_MIDFILE_BOM")
+    clean_src = _ZW_RE.sub(" ", work_src)
     i = 0
     n = len(clean_src)
     block_depth = 0
@@ -380,7 +383,7 @@ def strip_lean4_comments_and_strings_v47(source: str) -> Tuple[str, List[str]]:
         if ch == "'":
             prev_ch = clean_src[i - 1] if i > 0 else " "
             if not (prev_ch.isalnum() or prev_ch in ("_", "\u00bb")):
-                m_char = _CHAR_LIT_RE.match(clean_src[i:])
+                m_char = _CHAR_LIT_RE.match(clean_src, i)
                 if m_char is not None:
                     clen = len(m_char.group(0))
                     out.append(" " * clen)
@@ -393,8 +396,11 @@ def strip_lean4_comments_and_strings_v47(source: str) -> Tuple[str, List[str]]:
             i += 1
             continue
 
-        out.append(ch)
-        i += 1
+        k_plain = i + 1
+        while k_plain < n and clean_src[k_plain] not in "-/\u00ab#\'\"\n":
+            k_plain += 1
+        out.append(clean_src[i:k_plain])
+        i = k_plain
 
     if block_depth > 0:
         errors.append("UNCLOSED_BLOCK_COMMENT")
@@ -418,8 +424,9 @@ class ProofGateG46V47GuardAwareAuditor:
     GE_PAIR_GUARD_RE = re.compile(r"\b([a-zA-Z_][\w']*)\s*(?:>=|\u2265|>)\s*([a-zA-Z_][\w']*)\b")
     NONEMPTY_GUARD_RE = re.compile(r"\b([a-zA-Z_][\w']*)\.Nonempty\b|\bSet\.Nonempty\s+([a-zA-Z_][\w']*)")
     SUMMABLE_GUARD_RE = re.compile(r"\bSummable\s+([a-zA-Z_][\w']*)")
-    TYPE_NAT_RE = re.compile(r"^([a-zA-Z_][\w']*(?:\s+[a-zA-Z_][\w']*)*)\s*:\s*(?:Nat|\u2115)\Z")
-    TYPE_INT_RE = re.compile(r"^([a-zA-Z_][\w']*(?:\s+[a-zA-Z_][\w']*)*)\s*:\s*(?:Int|\u2124)\Z")
+    _U_ID = r"(?![0-9\u2070-\u209f])\w[\w'\u0300-\u036f]*"
+    TYPE_NAT_RE = re.compile(rf"^({_U_ID}(?:\s+{_U_ID})*)\s*:\s*(?:Nat|\u2115)\Z")
+    TYPE_INT_RE = re.compile(rf"^({_U_ID}(?:\s+{_U_ID})*)\s*:\s*(?:Int|\u2124)\Z")
     DECL_KW_RE = re.compile(
         r"^\s*(?:private\s+|protected\s+|noncomputable\s+|public\s+)*(theorem|lemma|def|example|instance|axiom)\b"
     )
@@ -438,28 +445,46 @@ class ProofGateG46V47GuardAwareAuditor:
 
     @staticmethod
     def _strip_outer_parens(expr: str) -> str:
-        cur = expr.strip()
-        while len(cur) >= 2 and cur[0] == "(" and cur[-1] == ")":
-            depth = 0
-            balanced = True
-            for idx, ch in enumerate(cur):
-                if ch == "(":
-                    depth += 1
-                elif ch == ")":
-                    depth -= 1
-                    if depth == 0 and idx < len(cur) - 1:
-                        balanced = False
-                        break
-            if balanced and depth == 0:
-                cur = cur[1:-1].strip()
-            else:
-                break
-        return cur
+        from proofgate.denom_positivity_guard import strip_outer_parens as _shared_strip_parens
+        return _shared_strip_parens(expr)
 
     @staticmethod
     def _split_signature(decl_text: str) -> Tuple[str, Optional[str], int]:
-        """Split declaration into (hyp_part, target_part, target_line_offset)."""
-        sig = decl_text.split(":=", 1)[0]
+        """Split declaration into (hyp_part, target_part, target_line_offset), skipping depth-0 let/have ':='."""
+        depth = 0
+        seen_colon = False
+        pending_let = 0
+        sig_end = -1
+        i = 0
+        n = len(decl_text)
+        while i < n:
+            ch = decl_text[i]
+            if ch in "([{⦃":
+                depth += 1
+            elif ch in ")]}⦄":
+                depth = max(0, depth - 1)
+            elif depth == 0:
+                if seen_colon and ch in ("l", "h"):
+                    for _kw in ("let", "have"):
+                        _kl = len(_kw)
+                        if (
+                            decl_text[i : i + _kl] == _kw
+                            and (i == 0 or not (decl_text[i - 1].isalnum() or decl_text[i - 1] in "_'."))
+                            and (i + _kl >= n or not (decl_text[i + _kl].isalnum() or decl_text[i + _kl] in "_'"))
+                        ):
+                            pending_let += 1
+                            break
+                if ch == ":" and i + 1 < n and decl_text[i + 1] == "=":
+                    if pending_let > 0:
+                        pending_let -= 1
+                        i += 2
+                        continue
+                    sig_end = i
+                    break
+                if ch == ":":
+                    seen_colon = True
+            i += 1
+        sig = decl_text[:sig_end] if sig_end != -1 else decl_text
         depth = 0
         last_top_colon = -1
         for idx, ch in enumerate(sig):
@@ -531,7 +556,8 @@ class ProofGateG46V47GuardAwareAuditor:
 
         binders = self._extract_top_binders(hyp_text, base_line)
         for lhs, rhs, bline in binders:
-            full_b = f"{lhs} : {rhs}"
+            clean_rhs = self._strip_outer_parens(rhs)
+            full_b = f"{lhs} : {clean_rhs}"
             m_nat = self.TYPE_NAT_RE.match(full_b)
             if m_nat:
                 for v in m_nat.group(1).split():
@@ -677,7 +703,26 @@ class ProofGateG46V47GuardAwareAuditor:
                 )
         return findings
 
+    @staticmethod
+    def _is_locally_shadowed(prefix_text: str, var_name: str) -> bool:
+        return bool(
+            re.search(rf"\b(?:let|fun)\s+(?:\(\s*)?{re.escape(var_name)}\b", prefix_text)
+        )
+
     def audit(self, lean_code: str) -> AuditReportV47:
+        try:
+            from proofgate.denom_positivity_guard import denom_budget_scope
+            with denom_budget_scope():
+                return self._audit_impl(lean_code)
+        except (Exception, RecursionError, MemoryError) as exc:
+            return AuditReportV47(
+                passed=False,
+                findings=[AuditFindingV47("LexerUnclosedDelimiterGuard", "BLOCK", 1, f"Fail-closed internal G46 auditor exception ({type(exc).__name__}): {exc}", "CWE-755")],
+                stats={"total_lines": 0, "findings_count": 1, "junk_hits": 0, "interval_hits": 0, "unbound_debruijn_refs": 0},
+                decl_count=0,
+            )
+
+    def _audit_impl(self, lean_code: str) -> AuditReportV47:
         if not isinstance(lean_code, str) or not lean_code.strip():
             return AuditReportV47(
                 passed=False,
@@ -685,8 +730,28 @@ class ProofGateG46V47GuardAwareAuditor:
                 stats={"total_lines": 0, "findings_count": 1, "junk_hits": 0, "interval_hits": 0, "unbound_debruijn_refs": 0},
                 decl_count=0,
             )
-        clean_code, lex_errors = strip_lean4_comments_and_strings_v47(lean_code)
+        from proofgate.lean_decl_scanner import audit_lean_adversarial_and_resource_preflight
+        from proofgate.denom_positivity_guard import denom_budget_scope
+        _EXACT_PF_CODES = frozenset({
+            "REJECT_CONFUSABLE_MIXED_SCRIPT_IDENT",
+            "REJECT_COMBINING_MARK_IDENTIFIER",
+            "REJECT_RESOURCE_BUDGET_EXCEEDED",
+            "REJECT_MALFORMED_DECLARATION",
+        })
+        preflight = audit_lean_adversarial_and_resource_preflight(lean_code, require_computational_decl=True)
         findings: List[AuditFindingV47] = []
+        for code_p, msg_p, ln_p in preflight["issues"]:
+            _rid = code_p if code_p in _EXACT_PF_CODES else "LexerUnclosedDelimiterGuard"
+            findings.append(AuditFindingV47(_rid, "BLOCK", ln_p, f"{code_p}: {msg_p}", "CWE-116"))
+        if any(c == "REJECT_RESOURCE_BUDGET_EXCEEDED" for c, _, _ in preflight["issues"]):
+            return AuditReportV47(
+                passed=False,
+                findings=findings,
+                stats={"total_lines": 0, "findings_count": len(findings), "junk_hits": 0, "interval_hits": 0, "unbound_debruijn_refs": 0},
+                decl_count=0,
+            )
+        work_code = lean_code[1:] if lean_code.startswith("\ufeff") else lean_code
+        clean_code, lex_errors = strip_lean4_comments_and_strings_v47(work_code)
         for lerr in lex_errors:
             findings.append(AuditFindingV47("LexerUnclosedDelimiterGuard", "BLOCK", 1, lerr, "CWE-116"))
 
@@ -698,10 +763,16 @@ class ProofGateG46V47GuardAwareAuditor:
         junk_hits = 0
         interval_hits = 0
         unbound_debruijn_refs = 0
+        sec_var_stack: List[List[str]] = [[]]
+        _sec_open_re = re.compile(r"^\s*(?:(?:noncomputable|public|meta)\s+)?(?:section|namespace)\b")
+        _sec_end_re = re.compile(r"^\s*end\b")
+        _sec_var_re = re.compile(r"^\s*variable\s+(.+)\Z")
 
         for chunk in chunks:
+            _inherited_vars = " ".join(v for fr in sec_var_stack for v in fr)
             hyp_part, target_part, target_line_off = self._split_signature(chunk)
-            guards, conj_props, prem_findings = self._collect_decl_guards_and_prem_findings(hyp_part, cur_line)
+            _eff_hyp = (_inherited_vars + " " + hyp_part).strip() if _inherited_vars else hyp_part
+            guards, conj_props, prem_findings = self._collect_decl_guards_and_prem_findings(_eff_hyp, cur_line)
             findings.extend(prem_findings)
 
             iv_findings = self._check_decl_intervals(
@@ -758,23 +829,31 @@ class ProofGateG46V47GuardAwareAuditor:
                         junk_hits += 1
                         findings.append(AuditFindingV47("LogNonPosGuard", "BLOCK", idx, f"Unguarded Real.log '{arg}'", "CWE-682"))
 
-                if re.search(
-                    r"(?:(?<![/-])/(?![/-])\s*\(*\s*0(?:\s*:\s*[^)\n]+)?\s*\)*(?:\b|(?=\s|\)|\Z))|\bNat\.div\s+\S+\s+\(*\s*0\b)",
-                    line,
-                ):
-                    junk_hits += 1
-                    findings.append(AuditFindingV47("DivByZeroGuard", "BLOCK", idx, "Explicit division by zero", "CWE-369"))
-                else:
-                    for m in re.finditer(r"(?<![/-])/(?![/-])\s*\(?([a-zA-Z_][\w']*)\)?", line):
-                        denom = m.group(1)
-                        if denom not in guards["nonzero_vars"]:
-                            junk_hits += 1
-                            findings.append(AuditFindingV47("DivByZeroGuard", "BLOCK", idx, f"Unguarded division by '{denom}'", "CWE-369"))
-                    for m in re.finditer(r"\b([a-zA-Z_][\w']*)\u207b\u00b9|\bInv\.inv\s+\(?([a-zA-Z_][\w']*|0)", line):
-                        denom = m.group(1) or m.group(2)
-                        if denom and denom not in guards["nonzero_vars"]:
-                            junk_hits += 1
-                            findings.append(AuditFindingV47("DivByZeroGuard", "BLOCK", idx, f"Unguarded reciprocal '{denom}'", "CWE-369"))
+                from .denom_positivity_guard import (
+                    DenomVerdict,
+                    classify_denominator,
+                    extract_division_denominators,
+                )
+                for op_off, denom in extract_division_denominators(line):
+                    _prefix_ctx = line[:op_off]
+                    _d_verdict = classify_denominator(
+                        denom,
+                        nonzero_vars=guards["nonzero_vars"],
+                        pos_vars=guards["pos_vars"],
+                        nat_vars=guards["nat_vars"],
+                        is_shadowed=lambda v, _pfx=_prefix_ctx: self._is_locally_shadowed(_pfx, v),
+                    )
+                    if _d_verdict == DenomVerdict.ZERO:
+                        junk_hits += 1
+                        findings.append(AuditFindingV47("DivByZeroGuard", "BLOCK", idx, "Explicit division by zero", "CWE-369"))
+                    elif _d_verdict != DenomVerdict.NONZERO:
+                        junk_hits += 1
+                        findings.append(AuditFindingV47("DivByZeroGuard", "BLOCK", idx, f"Unguarded division by {denom!r}", "CWE-369"))
+                for m in re.finditer(r"\b([a-zA-Z_][\w']*)\u207b\u00b9|\bInv\.inv\s+\(?([a-zA-Z_][\w']*|0)", line):
+                    denom = m.group(1) or m.group(2)
+                    if denom and denom not in guards["nonzero_vars"]:
+                        junk_hits += 1
+                        findings.append(AuditFindingV47("DivByZeroGuard", "BLOCK", idx, f"Unguarded reciprocal '{denom}'", "CWE-369"))
 
                 for m in re.finditer(r"\bNat\.sub\s+([a-zA-Z_][\w']*)\s+([a-zA-Z_][\w']*)", line):
                     a_v, b_v = m.group(1), m.group(2)
@@ -813,7 +892,45 @@ class ProofGateG46V47GuardAwareAuditor:
                     if len(binder_stack) > 1:
                         binder_stack.pop()
 
+            for _cln in chunk.splitlines():
+                _cst = _cln.strip()
+                if _sec_open_re.match(_cst):
+                    sec_var_stack.append([])
+                elif _sec_end_re.match(_cst):
+                    if len(sec_var_stack) > 1:
+                        sec_var_stack.pop()
+                else:
+                    _mv = _sec_var_re.match(_cst)
+                    if _mv:
+                        sec_var_stack[-1].append(_mv.group(1).strip())
             cur_line += len(chunk.splitlines())
+
+        from .compass_g31_guillemet_secvar_typeannot_dur_gate import ProofGateG32HardenedAuditor
+        _g46_g32_rep = ProofGateG32HardenedAuditor().audit(work_code)
+        _existing_natsub_lines = {f.line_no for f in findings if f.rule_id == "NatSubUnderflowGuard"}
+        _existing_unsafe_lines = {f.line_no for f in findings if f.rule_id == "UnsafeDeclGuard"}
+        _existing_axiom_lines = {f.line_no for f in findings if f.rule_id == "FabricatedAxiomGuard"}
+        _existing_div_lines = {f.line_no for f in findings if f.rule_id == "DivModZeroGuard"}
+        for _gf in _g46_g32_rep.findings:
+            if _gf.rule_id == "NatSubUnderflowGuard" and _gf.line_no not in _existing_natsub_lines:
+                junk_hits += 1
+                findings.append(AuditFindingV47("NatSubUnderflowGuard", "BLOCK", _gf.line_no, _gf.detail, "CWE-191"))
+                _existing_natsub_lines.add(_gf.line_no)
+            elif _gf.rule_id == "DivByZeroGuard" and _gf.line_no not in _existing_div_lines:
+                junk_hits += 1
+                findings.append(AuditFindingV47("DivModZeroGuard", "BLOCK", _gf.line_no, _gf.detail, "CWE-369"))
+                _existing_div_lines.add(_gf.line_no)
+            elif _gf.rule_id == "UnsafeDeclGuard" and _gf.line_no not in _existing_unsafe_lines:
+                findings.append(AuditFindingV47("UnsafeDeclGuard", "BLOCK", _gf.line_no, _gf.detail, "CWE-749"))
+                _existing_unsafe_lines.add(_gf.line_no)
+            elif _gf.rule_id in ("FabricatedAxiomGuard", "SorryBodyGuard") and _gf.line_no not in _existing_axiom_lines:
+                findings.append(AuditFindingV47("FabricatedAxiomGuard", "BLOCK", _gf.line_no, _gf.detail, "CWE-749"))
+                _existing_axiom_lines.add(_gf.line_no)
+            elif _gf.rule_id in _EXACT_PF_CODES:
+                if not any(f.rule_id == _gf.rule_id and f.line_no == _gf.line_no for f in findings):
+                    findings.append(AuditFindingV47(_gf.rule_id, "BLOCK", _gf.line_no, _gf.detail, "CWE-116"))
+            elif _gf.rule_id in ("UnclosedLexicalConstructGuard", "InternalAuditorExceptionGuard", "DuplicateDeclFqnGuard"):
+                findings.append(AuditFindingV47("LexerUnclosedDelimiterGuard", "BLOCK", _gf.line_no, _gf.detail, "CWE-116"))
 
         return AuditReportV47(
             passed=not any(f.severity == "BLOCK" for f in findings),

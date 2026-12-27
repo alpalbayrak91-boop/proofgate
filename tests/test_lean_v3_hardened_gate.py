@@ -61,11 +61,12 @@ theorem div_zero_prefix (x : Nat) : Nat.div x 0 = 0 := Nat.div_zero x
 
 
 def test_legacy_v24_reproduces_all_6_bypasses():
-    """Verify D1, D4, D6 remain v3-only ACCEPT on baseline check_lean_source while V5 closes D2A/D2B guillemets."""
+    """Verify D4 remains v3-only ACCEPT on baseline check_lean_source while D1, D2A/D2B, D6 are closed."""
+    res_d1 = check_lean_source(D1_MULTILINE_THEOREM, strict=True, check_g30_junk_guards=True, check_g30_polarity_junk=True)
+    if res_d1.verdict != "REJECT" or "REJECT_VACUOUS_HYPOTHESIS" not in res_d1.violations:
+        raise AssertionError(f"Expected D1 REJECT_VACUOUS_HYPOTHESIS, got {res_d1.verdict} ({res_d1.violations})")
     for src in (
-        D1_MULTILINE_THEOREM,
         D4_ABBREV_ALIAS_VACUOUS,
-        D6_G30_PREFIX_NAT_DIV_ZERO,
     ):
         res = check_lean_source(src, strict=True, check_g30_junk_guards=True, check_g30_polarity_junk=True)
         if res.verdict != "ACCEPT":
@@ -76,6 +77,9 @@ def test_legacy_v24_reproduces_all_6_bypasses():
     res_d2b = check_lean_source(D2B_GUILLEMET_SKIP_KERNEL, strict=True)
     if res_d2b.verdict != "REJECT" or "REJECT_SKIP_KERNEL_TC" not in res_d2b.violations:
         raise AssertionError(f"Expected V5 baseline REJECT_SKIP_KERNEL_TC, got {res_d2b.verdict} ({res_d2b.violations})")
+    res_d6 = check_lean_source(D6_G30_PREFIX_NAT_DIV_ZERO, strict=True, check_g30_junk_guards=True, check_g30_polarity_junk=True)
+    if res_d6.verdict != "REJECT" or "REJECT_G30_JUNK_VALUE" not in res_d6.violations:
+        raise AssertionError(f"Expected D6 REJECT_G30_JUNK_VALUE, got {res_d6.verdict} ({res_d6.violations})")
 
     res_d3 = check_lean_source(D3_SECTION_VARIABLE_VACUOUS, strict=True)
     assert "REJECT_SECTION_VARIABLE_VACUITY" not in res_d3.violations
@@ -231,6 +235,22 @@ class TestLeanV3HardenedGateUnittest(unittest.TestCase):
 
     def test_09_pure_ast_6ring_gate_invariants_and_10000_pbt(self) -> None:
         test_pure_ast_6ring_gate_invariants_and_10000_pbt()
+
+
+
+    def test_guillemet_unicode_linebreaks_section_include_vacuity(self) -> None:
+        for sep in ("\x0b", "\x0c", "\x85", "\u2028", "\u2029"):
+            src = (
+                f"inductive «E{sep}52» : Prop\n"
+                f"variable («h{sep}52» : «E{sep}52»)\n"
+                f"include «h{sep}52»\n"
+                f"theorem vac_52 : 1 = 2 := nomatch «h{sep}52»\n"
+                "#print axioms vac_52\n"
+            )
+            res = check_lean_source_v3(src)
+            self.assertEqual(res.verdict, "REJECT")
+            self.assertEqual(res.primary_code, "REJECT_SECTION_VARIABLE_VACUITY")
+            self.assertIn("vac_52", res.vacuous_theorems)
 
 
 if __name__ == "__main__":

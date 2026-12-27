@@ -50,6 +50,7 @@ class LeanDeclNodeV32:
     inherited_vars: Tuple[str, ...] = ()
     attributes: Tuple[str, ...] = ()
     is_unsafe: bool = False
+    is_partial: bool = False
     duplicate_of: Optional[str] = None
 
     @property
@@ -138,10 +139,11 @@ Gate31Report = Gate32Report
 
 
 def _is_ident_char(ch: str) -> bool:
-    return ch.isalnum() or ch in "_'"
+    return ch.isalnum() or ch in "_'" or (0x0300 <= ord(ch) <= 0x036F)
 
 
-_PLAIN_IDENT_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_']*\Z")
+_UNICODE_IDENT_PAT_S = r"(?![0-9\u2070-\u209f])\w[\w'\u0300-\u036f]*"
+_PLAIN_IDENT_RE = re.compile(rf"\A{_UNICODE_IDENT_PAT_S}\Z")
 
 
 def canonicalize_lean_ident_segment(seg: str) -> str:
@@ -160,7 +162,7 @@ def canonicalize_lean_ident_segment(seg: str) -> str:
 
 
 def canonicalize_lean_name_v32(name: str) -> str:
-    segs = re.findall(r"(?:«[^»]+»|[A-Za-z_][A-Za-z0-9_']*)", name)
+    segs = re.findall(rf"(?:«[^»]+»|{_UNICODE_IDENT_PAT_S})", name)
     if not segs:
         return name.strip()
     return '.'.join(canonicalize_lean_ident_segment(s) for s in segs)
@@ -258,8 +260,24 @@ def strip_lean_comments_and_mask_literals_v32(
                 continue
 
         if ch == '-' and nxt == '-':
-            while i < n and src[i] != nl:
-                i += 1
+            nl_idx = src.find(nl, i + 2)
+            i = n if nl_idx == -1 else nl_idx
+            continue
+        if ch == '-' and nxt == '/':
+            lex_findings.append(Gate32Finding(
+                'UnclosedLexicalConstructGuard', 'error', '<lexer>', line_no,
+                "Stray closing block-comment delimiter '-/'",
+            ))
+            out.append('  ')
+            i += 2
+            continue
+        if ch == '»':
+            lex_findings.append(Gate32Finding(
+                'UnclosedLexicalConstructGuard', 'error', '<lexer>', line_no,
+                "Stray closing guillemet '»'",
+            ))
+            out.append(' ')
+            i += 1
             continue
 
         if ch == '/' and nxt == '-':
@@ -361,6 +379,17 @@ def strip_lean_comments_and_mask_literals_v32(
 
         if ch == nl:
             line_no += 1
+            out.append(nl)
+            i += 1
+            continue
+        # Fast C-level span jump across plain code characters when outside strings/comments/interpolations
+        if not interp_stack:
+            k_plain = i + 1
+            while k_plain < n and src[k_plain] not in '/-«»"\'\n!r':
+                k_plain += 1
+            out.append(src[i:k_plain])
+            i = k_plain
+            continue
         out.append(ch)
         i += 1
 
@@ -390,7 +419,7 @@ def strip_lean_comments_and_mask_literals_v31(src: str) -> str:
     return cleaned
 
 
-_LEAN_SEG = r"(?:«[^»]+»|[A-Za-z_][A-Za-z0-9_']*)"
+_LEAN_SEG = rf"(?:«[^»]+»|{_UNICODE_IDENT_PAT_S})"
 _LEAN_NAME = rf"(?:{_LEAN_SEG}(?:\.{_LEAN_SEG})*)"
 
 _DECL_MOD_UNIT = r'(?:@\[[^\]]*\]|noncomputable|private|protected|scoped|local|unsafe|partial)'
@@ -401,7 +430,17 @@ _DECL_HEADER_RE = re.compile(
     rf'(?P<kind>{_DECL_KIND_PAT})\s+'
     rf'(?P<name>{_LEAN_NAME})(?P<rest>.*)\Z'
 )
+_DECL_START_RE = re.compile(
+    rf'\A(?P<mods>(?:{_DECL_MOD_UNIT}\s+)*)'
+    rf'(?P<kind>{_DECL_KIND_PAT})(?:\s+.*|\Z)'
+)
+_EXAMPLE_HEADER_RE = re.compile(
+    rf'\A(?P<mods>(?:{_DECL_MOD_UNIT}\s+)*)'
+    rf'(?P<kind>example)(?P<rest>(?:(?:\s|:|\(|\[|\{{).*)?)\Z'
+)
 _STANDALONE_ATTR_RE = re.compile(r'\A(?:@\[[^\]]*\]\s*)+\Z')
+_STANDALONE_MOD_RE = re.compile(rf'\A(?:{_DECL_MOD_UNIT}\s*)+\Z')
+_STANDALONE_OPEN_IN_RE = re.compile(r'\Aopen\s+(?:scoped\s+)?.*?\bin\Z')
 _NAMESPACE_RE = re.compile(rf'\Anamespace\s+({_LEAN_NAME})(?:\s|\Z)')
 _SECTION_RE = re.compile(rf'\A(?:noncomputable\s+)?section(?:\s+({_LEAN_NAME}))?(?:\s|\Z)')
 _END_RE = re.compile(rf'\Aend(?:\s+({_LEAN_NAME}))?(?:\s|\Z)')
@@ -414,7 +453,7 @@ _NON_DECL_BOUNDARY_RE = re.compile(
     r'\A(?:(?:import|open|namespace|end|section|variable|include|omit|universe|set_option|mutual)\b|#)'
 )
 _INLINE_TOP_CMD_RE = re.compile(
-    rf'(?<=\s)(?=(?:{_DECL_MOD_UNIT}\s+)*(?:{_DECL_KIND_PAT}|namespace|section|end|variable|include|omit)\b)'
+    rf'(?<=\s)(?=(?:{_DECL_MOD_UNIT}\s+)*(?:{_DECL_KIND_PAT}|example|namespace|section|end|variable|include|omit)\b)'
 )
 
 
@@ -422,10 +461,21 @@ def _split_lean_name(name: str) -> List[str]:
     return [canonicalize_lean_ident_segment(s) for s in re.findall(_LEAN_SEG, name)]
 
 
+_TOP_CMD_FAST_WORDS = frozenset({
+    'theorem', 'lemma', 'def', 'abbrev', 'structure', 'inductive', 'class',
+    'instance', 'opaque', 'axiom', 'example', 'namespace', 'section', 'end',
+    'variable', 'include', 'omit',
+})
+
+
 def _split_depth0_commands_on_line(line: str) -> List[str]:
     st = line.strip()
     if not st:
         return []
+    # Fast-path: if at most 1 command keyword token appears after the first word, no inline split is possible
+    _w_toks = st.split()
+    if len(_w_toks) <= 2 or not any(w in _TOP_CMD_FAST_WORDS for w in _w_toks[1:]):
+        return [st]
     depths = [0] * (len(st) + 1)
     d = 0
     for idx, ch in enumerate(st):
@@ -530,11 +580,15 @@ def parse_lean_project_decls_v32(
             cur_inc_snapshot = set()
             cur_omit_snapshot = set()
 
+    pending_mods: List[str] = []
     for lineno, raw in enumerate(lines, start=1):
         sub_commands = _split_depth0_commands_on_line(raw)
         if not sub_commands:
             continue
         for raw_cmd in sub_commands:
+            if _STANDALONE_OPEN_IN_RE.match(raw_cmd.strip()):
+                _flush()
+                continue
             st = _OPEN_IN_PREFIX_RE.sub('', raw_cmd.strip()).strip()
             if not st:
                 continue
@@ -542,6 +596,18 @@ def parse_lean_project_decls_v32(
                 _flush()
                 pending_attrs.extend(re.findall(r'@\[([^\]]*)\]', st))
                 continue
+            if _STANDALONE_MOD_RE.match(st):
+                _flush()
+                pending_attrs.extend(re.findall(r'@\[([^\]]*)\]', st))
+                _rem_mod = re.sub(r'@\[[^\]]*\]', ' ', st).strip()
+                if _rem_mod:
+                    pending_mods.extend(_rem_mod.split())
+                continue
+            if pending_mods:
+                _cand_st = ' '.join(pending_mods + [st])
+                if _DECL_START_RE.match(_cand_st) or _EXAMPLE_HEADER_RE.match(_cand_st):
+                    st = _cand_st
+                    pending_mods = []
             m_var = _VARIABLE_RE.match(st)
             if m_var:
                 _flush()
@@ -575,6 +641,12 @@ def parse_lean_project_decls_v32(
                 for seg in _split_lean_name(m_ns.group(1)):
                     scope_stack.append(('namespace', seg))
                     var_frames.append(([], set(), set()))
+                continue
+            if re.match(r"^(?:(?:noncomputable|public|meta)\s+)?mutual\s*\Z", st):
+                _flush()
+                pending_attrs = []
+                scope_stack.append(('mutual', None))
+                var_frames.append(([], set(), set()))
                 continue
             m_sec = _SECTION_RE.match(st)
             if m_sec:
@@ -621,17 +693,19 @@ def parse_lean_project_decls_v32(
                         "Unmatched 'end' at root scope",
                     ))
                 continue
-            if _DECL_HEADER_RE.match(st) or _NON_DECL_BOUNDARY_RE.match(st):
+            if _DECL_START_RE.match(st) or _EXAMPLE_HEADER_RE.match(st) or _NON_DECL_BOUNDARY_RE.match(st):
                 _flush()
-                if _DECL_HEADER_RE.match(st):
+                if _DECL_START_RE.match(st) or _EXAMPLE_HEADER_RE.match(st):
                     cur_start = lineno
                     cur_lines = [st]
                     cur_attrs = pending_attrs[:]
                     cur_ns = _active_ns()
                     cur_var_snapshot, cur_inc_snapshot, cur_omit_snapshot = _snapshot_vars()
                     pending_attrs = []
+                    pending_mods = []
                 else:
                     pending_attrs = []
+                    pending_mods = []
             elif cur_lines:
                 cur_lines.append(st)
     _flush()
@@ -640,27 +714,56 @@ def parse_lean_project_decls_v32(
     for start_line, clines, extra_attrs, ns_segs, v_snap, inc_snap, omit_snap in chunks:
         joined = ' '.join(clines)
         m = _DECL_HEADER_RE.match(joined)
-        if not m:
-            continue
-        mods = m.group('mods') or ''
-        kind = m.group('kind')
-        short_name = canonicalize_lean_name_v32(m.group('name'))
-        rest = m.group('rest')
+        if m:
+            mods = m.group('mods') or ''
+            kind = m.group('kind')
+            short_name = canonicalize_lean_name_v32(m.group('name'))
+            rest = m.group('rest')
+        else:
+            m_ex = _EXAMPLE_HEADER_RE.match(joined)
+            if not m_ex:
+                continue
+            mods = m_ex.group('mods') or ''
+            kind = 'example'
+            short_name = f'_example_L{start_line}'
+            rest = m_ex.group('rest')
         inline_attrs = re.findall(r'@\[([^\]]*)\]', mods)
         all_attrs = tuple(extra_attrs + inline_attrs)
         is_unsafe = bool(re.search(r'\bunsafe\b', mods))
+        is_partial = bool(re.search(r'\bpartial\b', mods))
         fqn = '.'.join(ns_segs + [short_name]) if ns_segs else short_name
 
         depth, split_idx = 0, -1
-        for idx in range(len(rest) - 1):
+        seen_top_colon = False
+        pending_let_assign = 0
+        idx = 0
+        while idx < len(rest) - 1:
             c = rest[idx]
-            if c in '([{':
+            if c in '([{⦃':
                 depth += 1
-            elif c in ')]}':
+            elif c in ')]}⦄':
                 depth = max(0, depth - 1)
-            elif depth == 0 and rest[idx : idx + 2] == ':=':
-                split_idx = idx
-                break
+            elif depth == 0:
+                if seen_top_colon and c in ('l', 'h'):
+                    for _kw in ('let', 'have'):
+                        _kl = len(_kw)
+                        if (
+                            rest[idx : idx + _kl] == _kw
+                            and (idx == 0 or not (rest[idx - 1].isalnum() or rest[idx - 1] in "_'."))
+                            and (idx + _kl >= len(rest) or not (rest[idx + _kl].isalnum() or rest[idx + _kl] in "_'"))
+                        ):
+                            pending_let_assign += 1
+                            break
+                if rest[idx : idx + 2] == ':=':
+                    if pending_let_assign > 0:
+                        pending_let_assign -= 1
+                        idx += 2
+                        continue
+                    split_idx = idx
+                    break
+                if c == ':':
+                    seen_top_colon = True
+            idx += 1
         if split_idx == -1 and kind in {'structure', 'inductive', 'class', 'instance'}:
             where_m = re.search(r'\bwhere\b', rest)
             if where_m:
@@ -668,6 +771,14 @@ def parse_lean_project_decls_v32(
                 body = ' '.join(rest[where_m.end() :].split())
             else:
                 sig, body = ' '.join(rest.split()), ''
+        elif split_idx == -1 and kind in {'def', 'abbrev', 'theorem', 'lemma', 'example'}:
+            m_eqn = re.search(r'\|\s*[^|\n]+?=>', rest)
+            if m_eqn:
+                sig = ' '.join(rest[: m_eqn.start()].split())
+                body = ' '.join(rest[m_eqn.start() :].split())
+            else:
+                sig = ' '.join(rest.split())
+                body = ''
         else:
             sig = ' '.join((rest if split_idx == -1 else rest[:split_idx]).split())
             body = '' if split_idx == -1 else ' '.join(rest[split_idx + 2 :].split())
@@ -700,6 +811,7 @@ def parse_lean_project_decls_v32(
             inherited_vars=tuple(inherited_list),
             attributes=all_attrs,
             is_unsafe=is_unsafe,
+            is_partial=is_partial,
             duplicate_of=dup_of,
         )
     return decls, parse_findings
@@ -757,9 +869,9 @@ def _compute_compass_cones_v32(
             cr = canonicalize_lean_name_v32(r)
             matched = short_to_keys.get(cr, short_to_keys.get(r, [r] if r in decls else []))
             roots.extend(matched)
+        if not roots:
+            roots = list(decls.keys())
     else:
-        roots = [k for k, n in decls.items() if n.compass_kind == 'theorem']
-    if not roots:
         roots = list(decls.keys())
 
     spec_reachable: Set[str] = set()
@@ -786,7 +898,10 @@ def _compute_compass_cones_v32(
             if e.target not in trust_reachable:
                 q_trust.append(e.target)
 
-    axioms = {k for k, n in decls.items() if n.compass_kind == 'axiom'}
+    axioms = {
+        k for k, n in decls.items()
+        if n.compass_kind == 'axiom' or (n.kind == 'opaque' and not n.body) or n.is_unsafe or n.is_partial
+    }
     dups = {k for k, n in decls.items() if n.duplicate_of is not None}
     review_cone = spec_reachable | axioms | dups
     trust_cone = trust_reachable | axioms | dups
@@ -807,23 +922,8 @@ lean_compass_extract_v31 = lean_compass_extract_v32
 
 
 def _strip_outer_parens(expr: str) -> str:
-    s = expr.strip()
-    while len(s) >= 2 and s[0] == '(' and s[-1] == ')':
-        d = 0
-        wraps_all = True
-        for idx, ch in enumerate(s):
-            if ch == '(':
-                d += 1
-            elif ch == ')':
-                d -= 1
-                if d == 0 and idx < len(s) - 1:
-                    wraps_all = False
-                    break
-        if wraps_all and d == 0:
-            s = s[1:-1].strip()
-        else:
-            break
-    return s
+    from proofgate.denom_positivity_guard import strip_outer_parens as _shared_strip_parens
+    return _shared_strip_parens(expr)
 
 
 def split_signature_hypotheses_and_conclusion_v32(
@@ -941,7 +1041,7 @@ _extract_conjunctive_clauses_v31 = _extract_conjunctive_clauses_v32
 
 _Weight = Tuple[Fraction, int]
 _NUM_PAT = r'(-?\d+(?:/\d+)?)'
-_IDENT_PAT = r"([A-Za-z_][A-Za-z0-9_']*)"
+_IDENT_PAT = rf"({_UNICODE_IDENT_PAT_S}(?:\.{_UNICODE_IDENT_PAT_S})?)"
 _OP_PAT = r'(<=|>=|!=|<|>|=|≠|≤|≥)'
 _TYPE_NAMES = {'Nat', 'Int', 'Real', 'Rat', 'Prop', 'True', 'False', 'Type', 'Sort'}
 
@@ -953,8 +1053,56 @@ _ATOM_REL_SPLIT_RE = re.compile(rf'\A(.+?)\s*{_OP_PAT}\s*(.+)\Z')
 _ZERO_NODE = '__ZERO__'
 
 
+def _simplify_ring_identities(expr: str, _depth: int = 0) -> str:
+    s = _strip_outer_parens(expr.strip()).strip()
+    if _depth >= 8 or not s:
+        return s
+    from proofgate.denom_positivity_guard import split_top_level_op
+    add_p = split_top_level_op(s, "+")
+    if len(add_p) > 1:
+        kept_a: List[str] = []
+        const_sum = 0
+        for p in add_p:
+            ps = _simplify_ring_identities(p, _depth + 1)
+            if ps == "0":
+                continue
+            if ps.isdigit():
+                const_sum += int(ps)
+            else:
+                kept_a.append(ps)
+        if not kept_a:
+            return str(const_sum)
+        if len(kept_a) == 1 and const_sum == 0:
+            return _strip_outer_parens(kept_a[0]).strip()
+        if len(kept_a) == 1 and const_sum > 0:
+            inner_a = _strip_outer_parens(kept_a[0]).strip()
+            sub_add = split_top_level_op(inner_a, "+")
+            if len(sub_add) == 2 and sub_add[1].isdigit():
+                return f"{sub_add[0].strip()} + {int(sub_add[1]) + const_sum}"
+            return f"{inner_a} + {const_sum}"
+        if const_sum > 0:
+            kept_a.append(str(const_sum))
+        return " + ".join(kept_a)
+    mul_p = split_top_level_op(s, "*")
+    if len(mul_p) > 1:
+        kept_m: List[str] = []
+        for p in mul_p:
+            ps = _simplify_ring_identities(p, _depth + 1)
+            if ps == "0":
+                return "0"
+            if ps == "1":
+                continue
+            kept_m.append(ps)
+        if not kept_m:
+            return "1"
+        if len(kept_m) == 1:
+            return _strip_outer_parens(kept_m[0]).strip()
+        return " * ".join(kept_m)
+    return s
+
+
 def _parse_affine_side(expr: str) -> Optional[Tuple[Optional[str], Fraction]]:
-    s = _strip_outer_parens(expr.strip())
+    s = _simplify_ring_identities(expr)
     m_c = _PURE_CONST_RE.match(s)
     if m_c:
         return (None, Fraction(m_c.group(1)))
@@ -1317,7 +1465,7 @@ def _extract_balanced_after(text: str, start_idx: int) -> Optional[Tuple[str, in
                 d -= 1
             j += 1
         return (text[i + 1 : j - 1].strip(), j) if d == 0 else None
-    m = re.match(r"([A-Za-z0-9_'.«»]+)", text[i:])
+    m = re.match(r"([\w'.«»]+)", text[i:])
     return (m.group(1), i + m.end()) if m else None
 
 
@@ -1331,14 +1479,19 @@ def _expr_is_provably_positive(expr: str, dbm: DbmSolverResultV32) -> bool:
     m_add = re.fullmatch(rf'{_IDENT_PAT}\s*\+\s*([1-9]\d*)', e)
     if m_add and m_add.group(1) in dbm.lower_bounds and dbm.lower_bounds[m_add.group(1)][0] >= 0:
         return True
+    m_succ = re.fullmatch(rf'{_IDENT_PAT}\.succ', e)
+    if m_succ and m_succ.group(1) in dbm.lower_bounds and dbm.lower_bounds[m_succ.group(1)][0] >= 0:
+        return True
     return False
 
 
-def _expr_is_provably_nonzero(expr: str, dbm: DbmSolverResultV32) -> bool:
+def _expr_is_provably_nonzero(
+    expr: str, dbm: DbmSolverResultV32, nat_vars: Optional[Set[str]] = None
+) -> bool:
     e = _strip_outer_parens(expr)
     if e in {'0', '0.0'}:
         return False
-    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_']*\s*\+\s*[1-9]\d*", e) or re.fullmatch(r"[1-9]\d*\s*\+\s*[A-Za-z_][A-Za-z0-9_']*", e):
+    if re.fullmatch(rf"{_UNICODE_IDENT_PAT_S}\s*\+\s*[1-9]\d*", e) or re.fullmatch(rf"[1-9]\d*\s*\+\s*{_UNICODE_IDENT_PAT_S}", e):
         return True
     if re.fullmatch(r'-?[1-9]\d*(?:/[1-9]\d*)?', e) or e in dbm.nonzero_vars:
         return True
@@ -1349,14 +1502,27 @@ def _expr_is_provably_nonzero(expr: str, dbm: DbmSolverResultV32) -> bool:
             if m_diff.group(1) == m_diff.group(2)
             else (m_diff.group(1), m_diff.group(2)) in dbm.neq_pairs
         )
+    from proofgate.denom_positivity_guard import DenomVerdict, classify_denominator
+    if (
+        classify_denominator(
+            e,
+            nonzero_vars=set(dbm.nonzero_vars),
+            pos_vars=set(dbm.positive_vars),
+            nat_vars=set(nat_vars or ()),
+        )
+        == DenomVerdict.NONZERO
+    ):
+        return True
     return _expr_is_provably_positive(e, dbm)
 
 
 def _is_nat_sub_provably_safe(
     lhs_expr: str, rhs_expr: str, nat_vars: Set[str], dbm: DbmSolverResultV32
 ) -> bool:
-    ac = _strip_outer_parens(lhs_expr)
-    bc = _strip_outer_parens(rhs_expr)
+    ac = _simplify_ring_identities(lhs_expr)
+    bc = _simplify_ring_identities(rhs_expr)
+    if ac == bc:
+        return True
     if bc == '0':
         return True
     lhs_terms = [t.strip() for t in ac.split("+") if t.strip()]
@@ -1390,18 +1556,219 @@ def _is_nat_sub_provably_safe(
     return False
 
 
-_INFIX_SUB_RE = re.compile(
-    r"(?:\(([^()]+)\)|(?<![A-Za-z0-9_'.])\b([A-Za-z_][A-Za-z0-9_']*))"
-    r'\s*-\s*'
-    r"(?:\(([^()]+)\)|([0-9]+|[A-Za-z_][A-Za-z0-9_']*)\b)"
-)
+_SUB_STOP_KW = frozenset({
+    'if', 'then', 'else', 'by', 'in', 'of', 'with', 'return',
+    'show', 'have', 'fun', 'not', 'let', 'do', 'match', 'where',
+    'from', 'forall', 'exists', 'and', 'or', 'And', 'Or', 'Not', 'Iff',
+})
+
+
+def _iter_balanced_infix_sub(text: str) -> List[Tuple[int, int, str, str]]:
+    """Yield (lhs_start, rhs_end, lhs_expr, rhs_expr) for every binary infix '-' at any nesting depth."""
+    out: List[Tuple[int, int, str, str]] = []
+    n = len(text)
+    open_to_close = {'(': ')', '[': ']', '{': '}', '⦃': '⦄'}
+    close_to_open = {')': '(', ']': '[', '}': '{', '⦄': '⦃'}
+    boundary_chars = set('+-*/%^=<>≤≥≠∧∨→↔¬,;:;')
+    i = 0
+    while i < n:
+        if text[i] != '-':
+            i += 1
+            continue
+        prev_c = text[i - 1] if i > 0 else ' '
+        next_c = text[i + 1] if i + 1 < n else ' '
+        if next_c in ('>', '-') or prev_c in ('-', '<', ':'):
+            i += 1
+            continue
+        # Check unary minus vs binary minus
+        p = i - 1
+        while p >= 0 and text[p].isspace():
+            p -= 1
+        if p < 0 or text[p] in open_to_close or text[p] in boundary_chars:
+            i += 1
+            continue
+        # Walk left across balanced atom/application spine for LHS
+        lhs_end = p + 1
+        pos = lhs_end
+        lhs_tokens: List[Tuple[int, int]] = []
+        while pos > 0:
+            q = pos - 1
+            while q >= 0 and text[q].isspace():
+                q -= 1
+            if q < 0:
+                break
+            ch_q = text[q]
+            if ch_q in close_to_open:
+                op_c = close_to_open[ch_q]
+                d = 1
+                k = q - 1
+                while k >= 0 and d > 0:
+                    if text[k] == ch_q:
+                        d += 1
+                    elif text[k] == op_c:
+                        d -= 1
+                    k -= 1
+                if d != 0:
+                    break
+                lhs_tokens.append((k + 1, q + 1))
+                pos = k + 1
+                continue
+            if ch_q == '»':
+                k = text.rfind('«', 0, q)
+                if k < 0:
+                    break
+                while k > 0 and (text[k - 1].isalnum() or text[k - 1] in "_'."):
+                    k -= 1
+                lhs_tokens.append((k, q + 1))
+                pos = k
+                continue
+            if _is_ident_char(ch_q) or ch_q == '.':
+                k = q
+                while k > 0 and (_is_ident_char(text[k - 1]) or text[k - 1] == '.'):
+                    k -= 1
+                w = text[k : q + 1]
+                if w in _SUB_STOP_KW:
+                    break
+                lhs_tokens.append((k, q + 1))
+                pos = k
+                continue
+            break
+        if not lhs_tokens:
+            i += 1
+            continue
+        lhs_start = lhs_tokens[-1][0]
+        lhs_expr = text[lhs_start:lhs_end].strip()
+
+        # Walk right across balanced atom/application spine for RHS
+        r = i + 1
+        while r < n and text[r].isspace():
+            r += 1
+        if r >= n:
+            i += 1
+            continue
+        rhs_start = r
+        rhs_tokens: List[Tuple[int, int]] = []
+        pos_r = r
+        while pos_r < n:
+            while pos_r < n and text[pos_r].isspace():
+                pos_r += 1
+            if pos_r >= n:
+                break
+            ch_r = text[pos_r]
+            if ch_r in open_to_close:
+                cl_c = open_to_close[ch_r]
+                d = 1
+                k = pos_r + 1
+                while k < n and d > 0:
+                    if text[k] == ch_r:
+                        d += 1
+                    elif text[k] == cl_c:
+                        d -= 1
+                    k += 1
+                if d != 0:
+                    break
+                # Include trailing .field / .succ / .pred chain on parenthesized group
+                while k < n and text[k] == '.':
+                    m_dot = re.match(r"\.(?:«[^»]+»|\w[\w']*)", text[k:])
+                    if not m_dot:
+                        break
+                    k += m_dot.end()
+                rhs_tokens.append((pos_r, k))
+                pos_r = k
+                continue
+            if ch_r == '«' or _is_ident_char(ch_r):
+                k = pos_r
+                while k < n:
+                    if text[k] == '«':
+                        end_g = text.find('»', k + 1)
+                        if end_g == -1:
+                            break
+                        k = end_g + 1
+                    elif _is_ident_char(text[k]) or text[k] == '.':
+                        k += 1
+                    else:
+                        break
+                w = text[pos_r:k]
+                if w in _SUB_STOP_KW or (w == 'by' and rhs_tokens):
+                    break
+                rhs_tokens.append((pos_r, k))
+                pos_r = k
+                continue
+            break
+        if not rhs_tokens:
+            i += 1
+            continue
+        rhs_end = rhs_tokens[-1][1]
+        rhs_expr = text[rhs_start:rhs_end].strip()
+        if lhs_expr and rhs_expr:
+            out.append((lhs_start, rhs_end, lhs_expr, rhs_expr))
+        i += 1
+    return out
 
 
 class ProofGateG32HardenedAuditor:
     def audit(
         self, lean_code: str, target_theorems: Optional[List[str]] = None
     ) -> Gate32Report:
-        decls, parse_findings = parse_lean_project_decls_v32(lean_code)
+        try:
+            from proofgate.denom_positivity_guard import denom_budget_scope
+            with denom_budget_scope():
+                return self._audit_impl(lean_code, target_theorems=target_theorems)
+        except (Exception, RecursionError, MemoryError) as exc:
+            err_f = Gate32Finding(
+                'InternalAuditorExceptionGuard',
+                'error',
+                '<internal>',
+                1,
+                f'Fail-closed internal G32 auditor exception ({type(exc).__name__}): {exc}',
+            )
+            return Gate32Report(
+                passed=False,
+                findings=[err_f],
+                review_cone_nodes=[],
+                trust_cone_nodes=[],
+                pruned_nodes=[],
+                compass_edges=[],
+                stats={'total_decls': 0, 'review_cone_count': 0, 'trust_cone_count': 0, 'pruned_count': 0, 'findings_count': 1},
+            )
+
+    def _audit_impl(
+        self, lean_code: str, target_theorems: Optional[List[str]] = None
+    ) -> Gate32Report:
+        from proofgate.lean_decl_scanner import audit_lean_adversarial_and_resource_preflight
+        preflight = audit_lean_adversarial_and_resource_preflight(
+            lean_code,
+            require_computational_decl=(target_theorems is None),
+        )
+        _exact_pf_codes = frozenset({
+            'REJECT_CONFUSABLE_MIXED_SCRIPT_IDENT',
+            'REJECT_COMBINING_MARK_IDENTIFIER',
+            'REJECT_RESOURCE_BUDGET_EXCEEDED',
+            'REJECT_MALFORMED_DECLARATION',
+        })
+        preflight_findings: List[Gate32Finding] = [
+            Gate32Finding(
+                code_p if code_p in _exact_pf_codes else 'UnclosedLexicalConstructGuard',
+                'error',
+                '<preflight>',
+                ln_p,
+                f'{code_p}: {msg_p}',
+            )
+            for code_p, msg_p, ln_p in preflight['issues']
+        ]
+        if any(c == 'REJECT_RESOURCE_BUDGET_EXCEEDED' for c, _, _ in preflight['issues']):
+            return Gate32Report(
+                passed=False,
+                findings=preflight_findings,
+                review_cone_nodes=[],
+                trust_cone_nodes=[],
+                pruned_nodes=[],
+                compass_edges=[],
+                stats={'total_decls': 0, 'review_cone_count': 0, 'trust_cone_count': 0, 'pruned_count': 0, 'findings_count': len(preflight_findings)},
+            )
+        clean_input = lean_code[1:] if isinstance(lean_code, str) and lean_code.startswith('\ufeff') else lean_code
+        decls, parse_findings = parse_lean_project_decls_v32(clean_input)
+        parse_findings = preflight_findings + parse_findings
         review_cone, trust_cone, pruned, edges = _compute_compass_cones_v32(
             decls, target_theorems=target_theorems
         )
@@ -1420,18 +1787,19 @@ class ProofGateG32HardenedAuditor:
                     f"Project-local axiom '{node.fqn}'",
                 ))
             if node.kind == 'opaque' and not node.body:
-                _, opaque_concl = split_signature_hypotheses_and_conclusion_v32(
-                    node.signature, node.inherited_vars
-                )
-                if re.search(r'\b(?:Prop|False)\b|[=<>≤≥≠]', opaque_concl):
-                    findings.append(Gate32Finding(
-                        'FabricatedAxiomGuard', 'error', node.fqn, node.start_line,
-                        f"Bodyless opaque proposition '{node.fqn}' acts as unchecked axiom",
-                    ))
+                findings.append(Gate32Finding(
+                    'FabricatedAxiomGuard', 'error', node.fqn, node.start_line,
+                    f"Bodyless opaque declaration '{node.fqn}' acts as unchecked constant/axiom",
+                ))
             if node.is_unsafe:
                 findings.append(Gate32Finding(
                     'UnsafeDeclGuard', 'error', node.fqn, node.start_line,
                     f"Unsafe decl '{node.fqn}'",
+                ))
+            if node.is_partial:
+                findings.append(Gate32Finding(
+                    'UnsafeDeclGuard', 'error', node.fqn, node.start_line,
+                    f"Partial non-terminating decl '{node.fqn}'",
                 ))
             combined_sorry_surface = f'{node.signature} {node.body}'
             if re.search(r'\b(?:sorry|admit|native_decide)\b', combined_sorry_surface):
@@ -1440,23 +1808,356 @@ class ProofGateG32HardenedAuditor:
                     f"sorry/admit/native_decide in '{node.fqn}'",
                 ))
 
+        _NON_NAT_RET_HEADS = {
+            'Int', 'Real', 'Rat', 'Float', 'NNReal', 'EReal', 'ENNReal', 'Complex',
+            'ℤ', 'ℝ', 'ℚ', 'ℂ',
+        }
+        _type_aliases: Dict[str, str] = {}
+        for _d in decls.values():
+            if _d.kind in {'abbrev', 'def'} and _d.body and ('->' in _d.body or '→' in _d.body):
+                _dsig = (_d.signature or '').strip()
+                if not _dsig or re.search(r':\s*(?:Type|Sort)\b', _dsig):
+                    for _anm in {_d.short_name, _d.fqn, _d.fqn.rsplit('.', 1)[-1]}:
+                        _type_aliases[_anm] = _d.body.strip()
+
+        def _resolve_fn_codomain_head(ty_str: str) -> Optional[str]:
+            cur = _strip_outer_parens(ty_str.strip()).strip()
+            if cur in _type_aliases:
+                cur = _strip_outer_parens(_type_aliases[cur]).strip()
+            has_arr = False
+            for _ in range(16):
+                # Split at top-level -> or →
+                d = 0
+                split_pos = -1
+                arr_len = 0
+                i = 0
+                while i < len(cur):
+                    ch = cur[i]
+                    if ch in '([{⦃':
+                        d += 1
+                    elif ch in ')]}⦄':
+                        d = max(0, d - 1)
+                    elif d == 0:
+                        if cur[i : i + 2] == '->':
+                            split_pos = i
+                            arr_len = 2
+                            break
+                        if ch == '→':
+                            split_pos = i
+                            arr_len = 1
+                            break
+                    i += 1
+                if split_pos < 0:
+                    break
+                has_arr = True
+                cur = _strip_outer_parens(cur[split_pos + arr_len :].strip()).strip()
+                if cur in _type_aliases:
+                    cur = _strip_outer_parens(_type_aliases[cur]).strip()
+            if not has_arr:
+                return None
+            hm = re.match(r"([A-Za-z_ℤℝℚℂ][A-Za-z0-9_'.]*)", cur)
+            return hm.group(1) if hm else None
+
+        def _extract_typed_binders_balanced(text: str) -> List[Tuple[List[str], str]]:
+            out_b: List[Tuple[List[str], str]] = []
+            b_pairs = {'(': ')', '{': '}', '[': ']', '⦃': '⦄'}
+            i, n = 0, len(text)
+            while i < n:
+                ch = text[i]
+                if ch in b_pairs:
+                    cl = b_pairs[ch]
+                    d = 1
+                    j = i + 1
+                    while j < n and d > 0:
+                        if text[j] == ch:
+                            d += 1
+                        elif text[j] == cl:
+                            d -= 1
+                        j += 1
+                    if d == 0:
+                        inner = text[i + 1 : j - 1].strip()
+                        # Find top-level ':'
+                        cd = 0
+                        colon_i = -1
+                        for k, c2 in enumerate(inner):
+                            if c2 in '([{⦃':
+                                cd += 1
+                            elif c2 in ')]}⦄':
+                                cd = max(0, cd - 1)
+                            elif cd == 0 and c2 == ':' and (k + 1 >= len(inner) or inner[k + 1] != '='):
+                                colon_i = k
+                                break
+                        if colon_i > 0:
+                            bvars = [
+                                canonicalize_lean_ident_segment(t)
+                                for t in re.findall(_LEAN_SEG, inner[:colon_i])
+                            ]
+                            bty = inner[colon_i + 1 :].strip()
+                            if bvars and bty:
+                                out_b.append((bvars, bty))
+                        i = j
+                        continue
+                i += 1
+            return out_b
+
+        nat_struct_fields: Set[str] = set()
+        all_struct_fields: Set[str] = set()
+        for _sd in decls.values():
+            if _sd.kind == 'structure' and _sd.body:
+                for _fm in re.finditer(rf"({_LEAN_SEG})\s*:\s*\(*\s*(Nat|ℕ|[\w'.]+)", _sd.body):
+                    _fnm = canonicalize_lean_ident_segment(_fm.group(1))
+                    _fty = _strip_outer_parens(_fm.group(2)).strip()
+                    all_struct_fields.add(_fnm)
+                    if _fty in {'Nat', 'ℕ'}:
+                        nat_struct_fields.add(_fnm)
+
+        non_nat_returning_fns: Set[str] = {
+            'Int.ofNat', 'Int.negSucc', 'Rat.ofInt', 'Real.ofRat', 'Float.ofNat',
+        }
+        nat_returning_fns: Set[str] = set()
+        for _d in decls.values():
+            if _d.compass_kind != 'definition' or not _d.signature:
+                continue
+            _, _ret_ty = split_signature_hypotheses_and_conclusion_v32(
+                _d.signature, _d.inherited_vars
+            )
+            _rt_clean = _strip_outer_parens(_ret_ty.strip()).strip()
+            if _rt_clean in _type_aliases:
+                _rt_clean = _type_aliases[_rt_clean]
+            _head = _resolve_fn_codomain_head(f'_ -> {_rt_clean}')
+            if not _head:
+                continue
+            _names = {_d.short_name, _d.fqn, _d.fqn.rsplit('.', 1)[-1]}
+            if _head in _NON_NAT_RET_HEADS:
+                non_nat_returning_fns.update(_names)
+            elif _head in {'Nat', 'ℕ'}:
+                nat_returning_fns.update(_names)
+
+        _clean_for_open = strip_lean_comments_and_mask_literals_v31(lean_code)
+        _has_open_nat = bool(re.search(r'\bopen\s+(?:scoped\s+)?[^\n]*\bNat\b', _clean_for_open))
+
+        _LEAN_APP_STOP_KW = {
+            'if', 'then', 'else', 'by', 'in', 'of', 'with', 'return',
+            'show', 'have', 'fun', 'not', 'let', 'do', 'match', 'where',
+            'from', 'forall', 'exists',
+        }
+        _STDLIB_NAT_RET_FNS = {
+            'Nat.succ', 'Nat.pred', 'Nat.gcd', 'Nat.lcm', 'Nat.dist',
+            'Nat.sqrt', 'Nat.min', 'Nat.max', 'Nat.mod', 'Nat.div',
+            'List.length', 'Array.size', 'String.length', 'Fin.val',
+            'min', 'max',
+        }
+
+        def _extract_app_spine_atoms(prefix: str, _depth: int = 0) -> List[str]:
+            atoms: List[str] = []
+            pos = len(prefix)
+            pairs = {')': '(', ']': '[', '}': '{'}
+            while pos > 0:
+                while pos > 0 and prefix[pos - 1].isspace():
+                    pos -= 1
+                if pos <= 0:
+                    break
+                ch = prefix[pos - 1]
+                if ch in pairs:
+                    open_ch = pairs[ch]
+                    depth = 1
+                    j = pos - 2
+                    while j >= 0 and depth > 0:
+                        if prefix[j] == ch:
+                            depth += 1
+                        elif prefix[j] == open_ch:
+                            depth -= 1
+                        j -= 1
+                    if depth != 0:
+                        break
+                    atoms.append(prefix[j + 1 : pos])
+                    pos = j + 1
+                    continue
+                if ch == '»':
+                    j = prefix.rfind('«', 0, pos - 1)
+                    if j >= 0:
+                        canon_tok = canonicalize_lean_ident_segment(prefix[j:pos])
+                        while j > 0 and prefix[j - 1] == '.':
+                            k = j - 1
+                            while k > 0 and (prefix[k - 1].isalnum() or prefix[k - 1] in "_'"):
+                                k -= 1
+                            canon_tok = prefix[k:j] + canon_tok
+                            j = k
+                        atoms.append(canon_tok)
+                        pos = j
+                        continue
+                if ch.isalnum() or ch in "_'.":
+                    j = pos - 1
+                    while j > 0 and (prefix[j - 1].isalnum() or prefix[j - 1] in "_'."):
+                        j -= 1
+                    tok = prefix[j:pos]
+                    if tok in _LEAN_APP_STOP_KW:
+                        break
+                    atoms.append(tok)
+                    pos = j
+                    continue
+                break
+            atoms.reverse()
+            if _depth < 6 and atoms and len(atoms[0]) >= 2 and atoms[0][0] == '(' and atoms[0][-1] == ')':
+                _inner = _strip_outer_parens(atoms[0]).strip()
+                if _inner and _inner != atoms[0]:
+                    _sub = _extract_app_spine_atoms(_inner, _depth + 1)
+                    if _sub:
+                        atoms = _sub + atoms[1:]
+            return atoms
+
+        def _shift_affine_expr(base_expr: str, delta: int) -> str:
+            aff = _parse_affine_side(base_expr)
+            if aff is not None and aff[1].denominator == 1:
+                v_nm, c_fr = aff
+                nc = int(c_fr) + delta
+                if v_nm is None:
+                    return str(nc)
+                if nc == 0:
+                    return v_nm
+                if nc > 0:
+                    return f'{v_nm} + {nc}'
+                return f'{v_nm} - {-nc}'
+            return f'{base_expr} + {delta}' if delta >= 0 else f'{base_expr} - {-delta}'
+
+        def _eval_nat_succ_pred_chain(
+            expr_s: str, nat_v: Set[str], allow_bare: bool
+        ) -> Optional[Tuple[str, str, int]]:
+            s = _strip_outer_parens(expr_s.strip()).strip()
+            if not s:
+                return None
+            if s.isdigit():
+                return ('exact', s, 0)
+            s_canon = canonicalize_lean_ident_segment(s)
+            if s_canon in nat_v:
+                return ('exact', s_canon, 0)
+            # Prefix Nat.succ / succ
+            m_ps = re.match(r'\A(?:Nat\.succ' + (r'|succ' if allow_bare else '') + r')\s+(.+)\Z', s)
+            if m_ps:
+                ex_a = _extract_balanced_after(s, s.index(' '))
+                if ex_a and ex_a[1] == len(s):
+                    sub = _eval_nat_succ_pred_chain(ex_a[0], nat_v, allow_bare)
+                    if sub is None:
+                        return ('floor', '', 1)
+                    sk, sb, sv = sub
+                    if sk == 'exact':
+                        return ('exact', sb, sv + 1)
+                    if sk == 'pred':
+                        return ('floor', '', 1)
+                    if sk == 'floor':
+                        return ('floor', '', sv + 1)
+            # Prefix Nat.pred / pred
+            m_pp = re.match(r'\A(?:Nat\.pred' + (r'|pred' if allow_bare else '') + r')\s+(.+)\Z', s)
+            if m_pp:
+                ex_a = _extract_balanced_after(s, s.index(' '))
+                if ex_a and ex_a[1] == len(s):
+                    sub = _eval_nat_succ_pred_chain(ex_a[0], nat_v, allow_bare)
+                    if sub is None:
+                        return ('pred_any', ex_a[0], 0)
+                    sk, sb, sv = sub
+                    if sk == 'exact':
+                        if sv >= 1:
+                            return ('exact', sb, sv - 1)
+                        return ('pred', sb, 0)
+                    if sk == 'floor' and sv >= 1:
+                        return ('floor', '', sv - 1)
+                    return ('pred_any', ex_a[0], 0)
+            # Dot-notation .succ / .pred
+            if s.endswith('.succ') and len(s) > 5:
+                base_p = s[:-5].strip()
+                if not any(c.isspace() for c in base_p) or (base_p.startswith('(') and base_p.endswith(')')):
+                    sub = _eval_nat_succ_pred_chain(base_p, nat_v, allow_bare)
+                    if sub is not None:
+                        sk, sb, sv = sub
+                        if sk == 'exact':
+                            return ('exact', sb, sv + 1)
+                        if sk == 'pred':
+                            return ('floor', '', 1)
+                        if sk == 'floor':
+                            return ('floor', '', sv + 1)
+            if s.endswith('.pred') and len(s) > 5:
+                base_p = s[:-5].strip()
+                if not any(c.isspace() for c in base_p) or (base_p.startswith('(') and base_p.endswith(')')):
+                    sub = _eval_nat_succ_pred_chain(base_p, nat_v, allow_bare)
+                    if sub is not None:
+                        sk, sb, sv = sub
+                        if sk == 'exact':
+                            if sv >= 1:
+                                return ('exact', sb, sv - 1)
+                            return ('pred', sb, 0)
+                        if sk == 'floor' and sv >= 1:
+                            return ('floor', '', sv - 1)
+                        return ('pred_any', base_p, 0)
+            aff = _parse_affine_side(s)
+            if aff is not None and aff[0] in nat_v and aff[1] >= 0 and aff[1].denominator == 1:
+                return ('exact', aff[0], int(aff[1]))
+            return None
+
+        def _is_chain_sub_safe(
+            chain_info: Tuple[str, str, int],
+            rhs_expr: str,
+            nat_v: Set[str],
+            dbm_res: DbmSolverResultV32,
+        ) -> bool:
+            rc = _strip_outer_parens(rhs_expr.strip()).strip()
+            if rc == '0':
+                return True
+            ck, cb, cv = chain_info
+            if ck == 'exact':
+                shifted_lhs = _shift_affine_expr(cb, cv)
+                return _is_nat_sub_provably_safe(shifted_lhs, rc, nat_v, dbm_res)
+            if ck == 'floor':
+                return rc.isdigit() and int(rc) <= cv
+            if ck == 'pred':
+                shifted_rhs = _shift_affine_expr(rc, 1)
+                return _is_nat_sub_provably_safe(cb, shifted_rhs, nat_v, dbm_res)
+            return False
+
         for key in sorted(review_cone):
             node = decls[key]
+            _body_no_leading_comment = re.sub(r'\A(?:\s*/-.*?-/)*\s*', '', node.body.strip(), flags=re.DOTALL)
+            _body_unwrapped = _strip_outer_parens(_body_no_leading_comment).strip()
+            _is_thm_surface = node.compass_kind == 'theorem' or (
+                node.kind == 'example' and bool(re.match(r'\Aby\b', _body_unwrapped))
+            )
             scope_text = (
                 node.signature
-                if node.compass_kind == 'theorem'
+                if _is_thm_surface
                 else f'{node.signature} := {node.body}'
+            )
+            div_scope_text = (
+                f'{node.signature} := {node.body}'
+                if node.kind == 'example'
+                else scope_text
             )
             hyps_text, concl_text = split_signature_hypotheses_and_conclusion_v32(
                 node.signature, node.inherited_vars
             )
             nat_vars = {
+                canonicalize_lean_ident_segment(tok)
+                for _bvs, _bty in _extract_typed_binders_balanced(hyps_text + ' ' + node.signature)
+                if _strip_outer_parens(_bty).strip() in {'Nat', 'ℕ'}
+                for tok in _bvs
+                if tok
+            }
+            nat_vars |= {
                 tok
                 for m in _NAT_VAR_RE.finditer(hyps_text + ' ' + node.signature)
                 for tok in m.group(1).split()
                 if tok
             }
+            rat_vars = {
+                canonicalize_lean_ident_segment(tok)
+                for _bvs, _bty in _extract_typed_binders_balanced(hyps_text + ' ' + node.signature)
+                if _strip_outer_parens(_bty).strip() in {'Rat', 'ℚ', 'PNat', 'ℕ+'}
+                for tok in _bvs
+                if tok
+            }
             dbm = solve_hypothesis_dbm_v32(hyps_text, nat_vars=nat_vars)
+            if rat_vars and 'den' not in all_struct_fields:
+                for _rv in rat_vars:
+                    dbm.positive_vars.add(f'{_rv}.den')
+                    dbm.nonzero_vars.add(f'{_rv}.den')
 
             if node.compass_kind == 'theorem' and re.fullmatch(
                 r'True(?:\s*(?:/\\|∧)\s*True)*', _strip_outer_parens(concl_text)
@@ -1482,21 +2183,21 @@ class ProofGateG32HardenedAuditor:
                         'LogNonPosGuard', 'error', node.fqn, node.start_line,
                         f'Unguarded Real.log({ex[0]})',
                     ))
-            for m in re.finditer(r'(?<![/<>!=])/(?![/\\])', scope_text):
-                ex = _extract_balanced_after(scope_text, m.end())
+            for m in re.finditer(r'(?<![/<>!=\\])/(?![/\\])', div_scope_text):
+                ex = _extract_balanced_after(div_scope_text, m.end())
                 if (
                     ex
                     and ex[0] not in {'Nat', 'Int', 'Real', 'Rat'}
-                    and not _expr_is_provably_nonzero(ex[0], dbm)
+                    and not _expr_is_provably_nonzero(ex[0], dbm, nat_vars=nat_vars)
                 ):
                     findings.append(Gate32Finding(
                         'DivByZeroGuard', 'error', node.fqn, node.start_line,
                         f"Unguarded div by '{ex[0]}'",
                     ))
-            for m in re.finditer(r'\b(?:Nat|Fin)\.div\b', scope_text):
-                a1 = _extract_balanced_after(scope_text, m.end())
-                a2 = _extract_balanced_after(scope_text, a1[1]) if a1 else None
-                if a2 and not _expr_is_provably_nonzero(a2[0], dbm):
+            for m in re.finditer(r'\b(?:(?:Nat|Fin)\.(?:div|mod)|HDiv\.hDiv|Div\.div|HMod\.hMod|Mod\.mod)\b', div_scope_text):
+                a1 = _extract_balanced_after(div_scope_text, m.end())
+                a2 = _extract_balanced_after(div_scope_text, a1[1]) if a1 else None
+                if a2 and not _expr_is_provably_nonzero(a2[0], dbm, nat_vars=nat_vars):
                     findings.append(Gate32Finding(
                         'DivByZeroGuard', 'error', node.fqn, node.start_line,
                         f"Unguarded Nat/Fin.div by '{a2[0]}'",
@@ -1509,25 +2210,163 @@ class ProofGateG32HardenedAuditor:
                         'NatSubUnderflowGuard', 'error', node.fqn, node.start_line,
                         f'Unguarded Nat.sub ({_strip_outer_parens(a1[0])}) ({_strip_outer_parens(a2[0])})',
                     ))
-            sub_surface = concl_text if node.compass_kind == 'theorem' else f'{concl_text} := {node.body}'
-            _is_monus_shift_eq = bool(node.compass_kind == "theorem" and re.search(r"\([^()]+\)\s*-\s*\([^()]+\)\s*=\s*[A-Za-z_][A-Za-z0-9_']*\s*-\s*[A-Za-z_][A-Za-z0-9_']*", concl_text))
-            _is_explicit_monus_zero = bool(node.compass_kind == "theorem" and re.search(r"\b([A-Za-z_][A-Za-z0-9_']*)\s*(?:<=|≤)\s*([A-Za-z_][A-Za-z0-9_']*).*\1\s*-\s*\2\s*=\s*0", scope_text))
-            for m in _INFIX_SUB_RE.finditer(sub_surface):
-                lhs_s = (m.group(1) or m.group(2) or '').strip()
-                rhs_s = (m.group(3) or m.group(4) or '').strip()
-                if "Int" in lhs_s or rhs_s in {"Int", "Nat", "Real", "Rat"} or sub_surface[m.end():].startswith("."):
+            sub_surface = concl_text if _is_thm_surface else f'{concl_text} := {node.body}'
+            _local_non_nat_fns = set(non_nat_returning_fns)
+            _local_nat_fns = set(nat_returning_fns)
+            _allow_bare_nat = _has_open_nat or ('Nat' in node.fqn.split('.')[:-1])
+            for _bvars, _bty in _extract_typed_binders_balanced(hyps_text + ' ' + node.signature):
+                _bhead = _resolve_fn_codomain_head(_bty)
+                if _bhead:
+                    if _bhead in _NON_NAT_RET_HEADS:
+                        _local_non_nat_fns.update(_bvars)
+                    elif _bhead in {'Nat', 'ℕ'}:
+                        _local_nat_fns.update(_bvars)
+            # Augment nat_vars with 'where' sub-binders, pattern-matching '| a, b => ...' Nat domain binders, projections, and lets
+            if not _is_thm_surface and node.body:
+                for _wbvs, _wbty in _extract_typed_binders_balanced(node.body):
+                    if _strip_outer_parens(_wbty).strip() in {'Nat', 'ℕ'}:
+                        nat_vars.update(canonicalize_lean_ident_segment(t) for t in _wbvs if t)
+                _sig_ty = node.signature.split(':', 1)[1] if ':' in node.signature else concl_text
+                if node.body.lstrip().startswith('|') and ('->' in _sig_ty or '→' in _sig_ty):
+                    _dom_parts = [p.strip() for p in re.split(r'->|→', _sig_ty)]
+                    _dom_tys = [_strip_outer_parens(p).strip() for p in _dom_parts[:-1]]
+                    _added_pat_nv = False
+                    for _arm_m in re.finditer(r'\|\s*([^=>|]+?)=>', node.body):
+                        _pats = [p.strip() for p in _arm_m.group(1).split(',')]
+                        for _pi, _pat in enumerate(_pats):
+                            if _pi < len(_dom_tys) and _dom_tys[_pi] in {'Nat', 'ℕ'}:
+                                _p_clean = _strip_outer_parens(_pat).strip()
+                                if re.fullmatch(_UNICODE_IDENT_PAT_S, _p_clean):
+                                    nat_vars.add(_p_clean)
+                                    _added_pat_nv = True
+                    if _added_pat_nv:
+                        dbm = solve_hypothesis_dbm_v32(hyps_text, nat_vars=nat_vars)
+            if nat_struct_fields:
+                _proj_surf = f"{scope_text} {node.body}"
+                for _pm in re.finditer(rf"({_UNICODE_IDENT_PAT_S})\.({_UNICODE_IDENT_PAT_S})", _proj_surf):
+                    if _pm.group(2) in nat_struct_fields:
+                        nat_vars.add(f"{_pm.group(1)}.{_pm.group(2)}")
+
+            _local_let_aliases: Dict[str, str] = {}
+            for _lm in re.finditer(
+                rf"\b(?:let|have)\s+({_UNICODE_IDENT_PAT_S})(?:\s*:\s*([^:=;]+?))?\s*:=\s*([^;\n]+)",
+                sub_surface,
+            ):
+                _lv = _lm.group(1)
+                _lty = _strip_outer_parens((_lm.group(2) or '').strip()).strip()
+                _lrhs = _strip_outer_parens(_lm.group(3).strip()).strip()
+                if _lty in {'Nat', 'ℕ'} or (_lty == '' and any(tok in nat_vars for tok in re.findall(_UNICODE_IDENT_PAT_S, _lrhs))):
+                    nat_vars.add(_lv)
+                    _local_let_aliases[_lv] = _lrhs
+
+            def _subst_local_lets(expr_in: str) -> str:
+                cur_e = expr_in
+                for _lv, _lrhs in _local_let_aliases.items():
+                    if _lv != _lrhs:
+                        cur_e = re.sub(rf"(?<!\w){re.escape(_lv)}(?!\w)", f"({_lrhs})", cur_e)
+                return cur_e
+
+            _is_monus_shift_eq = bool(_is_thm_surface and re.search(rf"\([^()]+\)\s*-\s*\([^()]+\)\s*=\s*{_UNICODE_IDENT_PAT_S}\s*-\s*{_UNICODE_IDENT_PAT_S}", concl_text))
+            _is_explicit_monus_zero = bool(_is_thm_surface and re.search(rf"\b({_UNICODE_IDENT_PAT_S})\s*(?:<=|≤)\s*({_UNICODE_IDENT_PAT_S}).*\1\s*-\s*\2\s*=\s*0", scope_text))
+
+            for _ls, _re_end, lhs_raw, rhs_raw in _iter_balanced_infix_sub(sub_surface):
+                lhs_s = _strip_outer_parens(lhs_raw).strip()
+                rhs_s = _strip_outer_parens(rhs_raw).strip()
+                if (
+                    lhs_s in (_NON_NAT_RET_HEADS | {'Nat', 'ℕ'})
+                    or rhs_s in (_NON_NAT_RET_HEADS | {'Nat', 'ℕ'})
+                    or re.search(r":\s*\(*\s*(?:Int|ℤ|Real|ℝ|Rat|ℚ|Float|Complex)\b", lhs_raw + " " + rhs_raw)
+                    or sub_surface[_re_end:].startswith(".")
+                ):
                     continue
-                _pre_prefix = sub_surface[:m.start()].rstrip()
-                if m.group(2) and re.search(r"[A-Za-z0-9_')]\Z", _pre_prefix):
+                _spine = _extract_app_spine_atoms(lhs_s)
+                if len(_spine) >= 2:
+                    _head_fn = _spine[0]
+                    _head_short = _head_fn.rsplit('.', 1)[-1]
+                    if (
+                        _head_fn in _local_non_nat_fns
+                        or _head_short in _local_non_nat_fns
+                        or _head_fn.startswith(('Int.', 'Real.', 'Rat.', 'Float.', 'Complex.', 'NNReal.', 'ENNReal.', 'EReal.'))
+                    ):
+                        continue
+                    _is_bare_nat_sp = (
+                        _allow_bare_nat
+                        and _head_fn in {'succ', 'pred'}
+                        and _head_fn not in _local_non_nat_fns
+                        and _head_fn not in nat_vars
+                    )
+                    _is_known_nat_fn = (
+                        _head_fn in _local_nat_fns
+                        or _head_short in _local_nat_fns
+                        or _head_fn in _STDLIB_NAT_RET_FNS
+                        or _head_fn.startswith('Nat.')
+                        or _is_bare_nat_sp
+                    )
+                    if _is_known_nat_fn:
+                        if _is_monus_shift_eq or _is_explicit_monus_zero:
+                            continue
+                        if _head_fn in {'Nat.succ', 'succ', 'Nat.pred', 'pred'} and len(_spine) == 2 and "succ" not in all_struct_fields:
+                            _ch = _eval_nat_succ_pred_chain(lhs_s, nat_vars, _allow_bare_nat)
+                            if _ch is not None and _is_chain_sub_safe(_ch, _subst_local_lets(rhs_s), nat_vars, dbm):
+                                continue
+                        else:
+                            _rhs_sub = _simplify_ring_identities(_subst_local_lets(rhs_s))
+                            _lhs_sub = _simplify_ring_identities(_subst_local_lets(lhs_s))
+                            if _rhs_sub == '0' or _lhs_sub == _rhs_sub:
+                                continue
+                        findings.append(Gate32Finding(
+                            'NatSubUnderflowGuard', 'error', node.fqn, node.start_line,
+                            f'Unguarded infix Nat sub ({lhs_s}) - ({rhs_s})',
+                        ))
+                        continue
+                    # Unknown multi-arg function call (e.g. non-local helper without known return type): skip to avoid Int/Real FPs
                     continue
+
                 if _is_monus_shift_eq or _is_explicit_monus_zero:
                     continue
-                lhs_idents = set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_']*\b", lhs_s))
-                if (lhs_idents & nat_vars) and not _is_nat_sub_provably_safe(lhs_s, rhs_s, nat_vars, dbm):
+                lhs_eval = _subst_local_lets(lhs_s)
+                rhs_eval = _subst_local_lets(rhs_s)
+                if "succ" not in all_struct_fields:
+                    _lhs_chain = _eval_nat_succ_pred_chain(lhs_eval, nat_vars, _allow_bare_nat)
+                    if _lhs_chain is not None:
+                        if not _is_chain_sub_safe(_lhs_chain, rhs_eval, nat_vars, dbm):
+                            findings.append(Gate32Finding(
+                                'NatSubUnderflowGuard', 'error', node.fqn, node.start_line,
+                                f'Unguarded infix Nat sub ({lhs_s}) - ({rhs_s})',
+                            ))
+                        continue
+                lhs_idents = {
+                    canonicalize_lean_ident_segment(t)
+                    for t in re.findall(_LEAN_SEG, lhs_eval)
+                }
+                for _dm in re.finditer(rf"({_UNICODE_IDENT_PAT_S}\.{_UNICODE_IDENT_PAT_S})", lhs_eval):
+                    if _dm.group(1) in nat_vars:
+                        lhs_idents.add(_dm.group(1))
+                if (lhs_idents & nat_vars) and not _is_nat_sub_provably_safe(lhs_eval, rhs_eval, nat_vars, dbm):
                     findings.append(Gate32Finding(
                         'NatSubUnderflowGuard', 'error', node.fqn, node.start_line,
                         f'Unguarded infix Nat sub ({lhs_s}) - ({rhs_s})',
                     ))
+
+            # Theorem tactic-body 'have' scan for unconditionally underflowing Nat subtractions (e.g. n - (n + 1))
+            if _is_thm_surface and node.body:
+                for _hm in re.finditer(r"\bhave\b(?:(?!:=)[^:])*:\s*((?:(?!:=).)+?):=", node.body):
+                    _hprop = _hm.group(1).strip()
+                    for _, _, _hl_raw, _hr_raw in _iter_balanced_infix_sub(_hprop):
+                        _hl = _simplify_ring_identities(_hl_raw)
+                        _hr = _simplify_ring_identities(_hr_raw)
+                        _al = _parse_affine_side(_hl)
+                        _ar = _parse_affine_side(_hr)
+                        if _al is not None and _ar is not None:
+                            _v1, _c1 = _al
+                            _v2, _c2 = _ar
+                            if (_v1 is None and _v2 is None and 0 <= _c1 < _c2) or (
+                                _v1 is not None and _v1 == _v2 and _v1 in nat_vars and _c1 < _c2
+                            ):
+                                findings.append(Gate32Finding(
+                                    'NatSubUnderflowGuard', 'error', node.fqn, node.start_line,
+                                    f'Unconditional Nat sub underflow in tactic have: ({_hl}) - ({_hr})',
+                                ))
 
             hdr_b = len(_extract_binder_var_names(hyps_text))
             btc = concl_text if node.compass_kind == 'theorem' else f'{concl_text} {node.body}'
@@ -1783,7 +2622,8 @@ def _prune_dead_stmts_v32(stmts: List[ast.stmt], is_local_scope: bool = False) -
                 if all(ts is not None for ts in target_sets):
                     live_targets: List[ast.expr] = []
                     for t_node, ts in zip(st.targets, target_sets):
-                        assert ts is not None
+                        if ts is None:
+                            continue
                         if ts & loaded:
                             live_targets.append(t_node)
                     if not live_targets:
