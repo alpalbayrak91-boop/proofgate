@@ -3297,6 +3297,11 @@ def check_lean_source(
             "Excessive nested string-interpolation depth exceeded pre-scan limit.",
         )
         prescan_rep = {"triggered_rules": []}
+    if int(prescan_rep.get("max_interp_nesting", 0)) > 256:
+        _add_span(
+            "REJECT_UNTERMINATED_LEXER",
+            "Excessive nested string-interpolation depth exceeded pre-scan limit.",
+        )
     m_zaeh = _ZAEH_SYNTAX_UNIF_RE.search(unwrapped_for_prescan)
     if m_zaeh:
         _add_span(
