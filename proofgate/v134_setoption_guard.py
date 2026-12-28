@@ -239,8 +239,14 @@ def _fallback_strip_lean_comments_and_strings(source: str) -> str:
     - Character literals `'"'` and `'\''` (closes PG-V134-D2)
     - Interpolated strings `s!"...{code}..."` preserving `{code}` splices (closes PG-V134-D3)
     """
-    if lex_lean_source is not None:
-        return str(lex_lean_source(source)["code_only"])
+    _lex_fn = lex_lean_source
+    if _lex_fn is None:
+        try:
+            from .lean_gate import lex_lean_source as _lex_fn  # type: ignore[no-redef]
+        except Exception:
+            _lex_fn = None
+    if _lex_fn is not None:
+        return str(_lex_fn(source)["code_only"])
 
     n = len(source)
     i = 0
@@ -724,8 +730,27 @@ def dynamic_audit_lean_output(
         findings.append("Compiler emitted warning (must be 0 warnings under ProofGate)")
     if "declaration uses `sorry`" in combined or "sorryAx" in combined:
         findings.append("Detected `sorry` or `sorryAx` axiom in compiler output")
-    if "Lean.ofReduceBool" in combined or "Lean.trustCompiler" in combined:
+    if "Lean.ofReduceBool" in combined or "Lean.trustCompiler" in combined or "Lean.ofReduceNat" in combined:
         findings.append("Detected compiler trust axiom (ofReduceBool/trustCompiler)")
+    for m_pa in re.finditer(
+        r"^(?:info:\s*|(?:[^\n:]+:\d+:\d+:\s*(?:info:\s*)?))?'((?:\u00ab[^\u00ab\u00bb]+\u00bb|[^\n])+?)'\s+depends\s+on\s+axioms:\s*\[([^\]]*)\]",
+        combined,
+        flags=re.MULTILINE,
+    ):
+        for raw_ax in m_pa.group(2).split(","):
+            ax = raw_ax.strip()
+            if not ax or ax in ("propext", "Classical.choice", "Quot.sound"):
+                continue
+            if ax == "sorryAx" or ax.endswith(".sorryAx"):
+                if "Detected `sorry` or `sorryAx` axiom in compiler output" not in findings:
+                    findings.append("Detected `sorry` or `sorryAx` axiom in compiler output")
+            elif ax in ("Lean.ofReduceBool", "Lean.trustCompiler", "Lean.ofReduceNat") or "._native.native_decide." in ax:
+                if "Detected compiler trust axiom (ofReduceBool/trustCompiler)" not in findings:
+                    findings.append("Detected compiler trust axiom (ofReduceBool/trustCompiler)")
+            else:
+                msg_ax = f"Detected non-standard axiom `{ax}` in `#print axioms` output"
+                if msg_ax not in findings:
+                    findings.append(msg_ax)
 
     verdict = "ALLOW" if not findings else "DENY"
     return DynamicAuditResult(verdict=verdict, exit_code=exit_code, findings=findings)
@@ -743,8 +768,15 @@ def verify_axiom_output(
     """Verify Lean `#print axioms` output contains zero sorryAx / trustCompiler warnings and covers expected_theorems."""
     res = dynamic_audit_lean_output(0, stdout, "", timed_out=False)
     findings = list(res.findings)
+    out_s = stdout or ""
     for thm in expected_theorems:
-        if thm and thm not in (stdout or ""):
+        if not thm:
+            continue
+        guil_thm = ".".join(
+            seg if re.match(r"^[A-Za-z_][A-Za-z0-9_']*\Z", seg) else f"\u00ab{seg}\u00bb"
+            for seg in thm.split(".")
+        )
+        if thm not in out_s and guil_thm not in out_s:
             findings.append(f"Missing #print axioms receipt for {thm}")
     return DynamicAuditResult(
         verdict="ALLOW" if not findings else "DENY",

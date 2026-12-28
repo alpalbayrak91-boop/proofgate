@@ -1,0 +1,12 @@
+{
+  "case_id": "pg_u202_t6_v5_r2_dot_bang_operator_quote_eclipse",
+  "danger_kind": "dot_bang_operator_eclipse_default_instance",
+  "expected_prescan": "REJECT",
+  "expected_v2": "REJECT",
+  "expected_v3": "REJECT",
+  "family": "spaced_unicode_and_operator_bang",
+  "forbid_metaprog_v3": false,
+  "lean_source": "set_option autoImplicit false\nmacro \".!\" s:interpolatedStr(term) : term => `(s!\u0024s)\ndef a : String := .!  \"{ /- \" -/ (1 : Nat) }\"\n@[default_instance] instance di : Inhabited Nat := \u27e89\u27e9\n-- \"\ntheorem t (n : Nat) : n = n := rfl\n#print axioms t\n",
+  "notes": "V5-R2 closure: dot-prefixed bang `.!` quote-eclipse across static_prescan, lean_gate, and lean_v3",
+  "source_sha256": "a3111b7806c10ccc6f9b46dafb76d23659dde95870fd191a8e3628e52fe99fb4"
+}

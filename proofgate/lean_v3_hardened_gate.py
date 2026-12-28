@@ -28,7 +28,9 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 import hashlib
+import collections
 import re
+import threading
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 try:
@@ -103,7 +105,7 @@ except ImportError:
         lex_lean_source,
     )
 
-_IDENT_SEG = r"(?:\u00ab[^\u00bb\n]+\u00bb|[A-Za-z_][A-Za-z0-9_']*)"
+_IDENT_SEG = r"(?:\u00ab[^\u00ab\u00bb]+\u00bb|[A-Za-z_][A-Za-z0-9_']*)"
 _IDENT_QUAL = rf"{_IDENT_SEG}(?:\.{_IDENT_SEG})*"
 
 _MODIFIER_WORDS = (
@@ -118,7 +120,7 @@ _MODIFIER_WORDS = (
 )
 
 _MULTILINE_DECL_RE = re.compile(
-    rf"(?<![.\w'])(?P<kind>theorem|lemma)\s+(?P<name>{_IDENT_QUAL})\b",
+    rf"(?<![.\w'\u00bb])(?P<kind>theorem|lemma)\s+(?P<name>{_IDENT_QUAL})(?![\w'.\u00ab])",
     re.MULTILINE,
 )
 
@@ -172,30 +174,235 @@ def _strip_guillemets_for_options(text: str) -> str:
     return _unwrap_guillemets(text)
 
 
+_GUILLEMET_LINEBREAK_CHARS: Tuple[str, ...] = (
+    "\r",
+    "\n",
+    "\x0b",
+    "\x0c",
+    "\x1c",
+    "\x1d",
+    "\x1e",
+    "\x85",
+    "\u2028",
+    "\u2029",
+)
+_GUILLEMET_DEFAULT_SENTINELS: Tuple[str, ...] = (
+    "\ue000",
+    "\ue001",
+    "\ue002",
+    "\ue003",
+    "\ue004",
+    "\ue005",
+    "\ue006",
+    "\ue007",
+    "\ue008",
+    "\ue009",
+)
+_PUA_START_CP: int = 0xE000
+_PUA_END_CP: int = 0xF8FF
+_PUA_TOTAL_SLOTS: int = _PUA_END_CP - _PUA_START_CP + 1
+_LEGACY_GUIL_LOCK = threading.Lock()
+_LEGACY_PUA_CURSOR: int = 0
+_LEGACY_FLAT_TO_GMAP: "collections.OrderedDict[str, Tuple[Tuple[str, str], ...]]" = collections.OrderedDict()
+_LEGACY_SENTINEL_TO_ORIG: "collections.OrderedDict[str, str]" = collections.OrderedDict()
+
+
+def _alloc_collision_free_guillemet_map(
+    text: str,
+    *,
+    start_offset: int = 0,
+) -> Tuple[Tuple[Tuple[str, str], ...], bool, int]:
+    """Pure collision-free BMP PUA sentinel allocator starting at `start_offset` (Theorems 8C-4, 10C-2, 10C-3)."""
+    used = {ch for ch in text if _PUA_START_CP <= ord(ch) <= _PUA_END_CP}
+    need = len(_GUILLEMET_LINEBREAK_CHARS)
+    chosen: List[str] = []
+    scanned = 0
+    idx = start_offset % _PUA_TOTAL_SLOTS
+    while scanned < _PUA_TOTAL_SLOTS and len(chosen) < need:
+        ch = chr(_PUA_START_CP + idx)
+        idx = (idx + 1) % _PUA_TOTAL_SLOTS
+        scanned += 1
+        if ch not in used:
+            chosen.append(ch)
+            used.add(ch)
+    if len(chosen) < need:
+        return tuple(zip(_GUILLEMET_LINEBREAK_CHARS, _GUILLEMET_DEFAULT_SENTINELS)), True, idx
+    return tuple(zip(_GUILLEMET_LINEBREAK_CHARS, chosen)), False, idx
+
+
+def _flatten_guillemet_newlines_with_map(
+    text: str,
+) -> Tuple[str, Tuple[Tuple[str, str], ...], bool]:
+    """Pure reentrant flattener returning `(flat_text, gmap, pua_exhausted)` with zero shared mutable state."""
+    gmap, exhausted, _ = _alloc_collision_free_guillemet_map(text, start_offset=0)
+
+    def _repl(m: re.Match[str]) -> str:
+        s = m.group(0)
+        for src_ch, dst_ch in gmap:
+            if src_ch in s:
+                s = s.replace(src_ch, dst_ch)
+        return s
+
+    return re.sub(r"\u00ab[^\u00ab\u00bb]+\u00bb", _repl, text), gmap, exhausted
+
+
+def _flatten_guillemet_newlines(text: str) -> str:
+    """1-arg reentrant/interleaving-safe wrapper using rotating disjoint BMP PUA sentinels + exact output map cache."""
+    global _LEGACY_PUA_CURSOR
+    with _LEGACY_GUIL_LOCK:
+        gmap, _exhausted, next_cursor = _alloc_collision_free_guillemet_map(
+            text,
+            start_offset=_LEGACY_PUA_CURSOR,
+        )
+        _LEGACY_PUA_CURSOR = next_cursor
+
+        def _repl(m: re.Match[str]) -> str:
+            s = m.group(0)
+            for src_ch, dst_ch in gmap:
+                if src_ch in s:
+                    s = s.replace(src_ch, dst_ch)
+            return s
+
+        flat_spans: List[str] = []
+        def _repl_collect(m: re.Match[str]) -> str:
+            out_s = _repl(m)
+            flat_spans.append(out_s)
+            return out_s
+
+        flat = re.sub(r"\u00ab[^\u00ab\u00bb]+\u00bb", _repl_collect, text)
+        for key_s in (flat, *flat_spans, *(sp[1:-1] for sp in flat_spans)):
+            _LEGACY_FLAT_TO_GMAP[key_s] = gmap
+            _LEGACY_FLAT_TO_GMAP.move_to_end(key_s)
+        while len(_LEGACY_FLAT_TO_GMAP) > 4096:
+            _LEGACY_FLAT_TO_GMAP.popitem(last=False)
+        for src_ch, dst_ch in gmap:
+            _LEGACY_SENTINEL_TO_ORIG[dst_ch] = src_ch
+            _LEGACY_SENTINEL_TO_ORIG.move_to_end(dst_ch)
+        while len(_LEGACY_SENTINEL_TO_ORIG) > 5120:
+            _LEGACY_SENTINEL_TO_ORIG.popitem(last=False)
+        return flat
+
+
+def _restore_guillemet_newlines(
+    text: str,
+    gmap: Optional[Sequence[Tuple[str, str]]] = None,
+) -> str:
+    """Restore line-break characters using explicit `gmap` (pure) or rotating disjoint sentinel registry (1-arg)."""
+    if gmap is not None:
+        s = text
+        for src_ch, dst_ch in reversed(gmap):
+            if dst_ch in s:
+                s = s.replace(dst_ch, src_ch)
+        return s
+    with _LEGACY_GUIL_LOCK:
+        exact_gmap = _LEGACY_FLAT_TO_GMAP.get(text)
+        if exact_gmap is not None:
+            s = text
+            for src_ch, dst_ch in reversed(exact_gmap):
+                if dst_ch in s:
+                    s = s.replace(dst_ch, src_ch)
+            return s
+        if not any(_PUA_START_CP <= ord(ch) <= _PUA_END_CP for ch in text):
+            return text
+        return "".join(_LEGACY_SENTINEL_TO_ORIG.get(ch, ch) for ch in text)
+
+
+def _split_qual_ident_segments(
+    qual_raw: str,
+    gmap: Optional[Sequence[Tuple[str, str]]] = None,
+) -> List[str]:
+    segs = [
+        _restore_guillemet_newlines(_unwrap_guillemets(seg), gmap).strip()
+        for seg in re.findall(_IDENT_SEG, qual_raw)
+    ]
+    return [sg for sg in segs if sg]
+
+
+def _scoped_name_candidates(
+    cur_ns: Sequence[str],
+    qual_raw: str,
+    gmap: Optional[Sequence[Tuple[str, str]]] = None,
+) -> List[str]:
+    segs = _split_qual_ident_segments(qual_raw, gmap)
+    if not segs:
+        return []
+    if segs[0] == "_root_":
+        core = segs[1:]
+        if not core:
+            return []
+        fqn = ".".join(core)
+        return [fqn, f"_root_.{fqn}"]
+    full = list(cur_ns) + segs
+    out: List[str] = []
+    for k in range(len(full)):
+        cand = ".".join(full[k:])
+        if cand not in out:
+            out.append(cand)
+    if cur_ns:
+        rfqn = "_root_." + ".".join(full)
+        if rfqn not in out:
+            out.append(rfqn)
+    return out
+
+
+def _collapse_spaces_keep_ident_newlines(text: str) -> str:
+    return re.sub(r"[ \t]+", " ", text).strip()
+
+
 def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict[str, str], Dict[str, List[Tuple[str, str]]]]:
-    """D7+D8 closure: detect zero-constructor inductives and structure field types."""
+    """D7+D8 closure: detect zero-constructor inductives and structure field types (multiline & namespace-aware)."""
     empty_inductives: Dict[str, str] = {}
     struct_fields: Dict[str, List[Tuple[str, str]]] = {}
-    lines = code_only.splitlines()
+    flat_code, gmap, _ = _flatten_guillemet_newlines_with_map(code_only)
+    lines = flat_code.splitlines()
     bs = chr(92)
+    ns_re = re.compile(rf"^{bs}s*namespace{bs}s+({_IDENT_QUAL}){bs}s*{bs}Z")
+    sec_re = re.compile(rf"^{bs}s*(?:(?:public|meta|noncomputable){bs}s+)?(?:section|mutual)(?:{bs}s+({_IDENT_QUAL}))?{bs}s*{bs}Z")
+    end_re = re.compile(rf"^{bs}s*end(?:{bs}s+({_IDENT_QUAL}))?{bs}s*{bs}Z")
     ind_re = re.compile(
-        f"^{bs}s*(?:(?:private|protected|public|noncomputable){bs}s+)*inductive{bs}s+(?P<name>{_IDENT_QUAL}){bs}b"
+        f"^{bs}s*(?:(?:private|protected|public|noncomputable){bs}s+)*inductive{bs}s+(?P<name>{_IDENT_QUAL})(?![{bs}w'.\u00ab])"
     )
     str_re = re.compile(
-        f"^{bs}s*(?:(?:private|protected|public|noncomputable){bs}s+)*structure{bs}s+(?P<name>{_IDENT_QUAL}){bs}b"
+        f"^{bs}s*(?:(?:private|protected|public|noncomputable){bs}s+)*structure{bs}s+(?P<name>{_IDENT_QUAL})(?![{bs}w'.\u00ab])"
     )
     top_cmd_re = re.compile(
         f"^(?:theorem|lemma|def|abbrev|inductive|structure|class|instance|axiom|opaque|section|namespace|end|variable|include|open|set_option|#print|#check|#eval|example|private|protected|public|noncomputable|@{bs}[){bs}b"
     )
     field_re = re.compile(f"^{bs}s+(?P<fname>{_IDENT_SEG}){bs}s*:{bs}s*(?P<ftype>.+){bs}Z")
 
+    scope_stack: List[Tuple[str, str]] = []
+
+    def _cur_ns() -> List[str]:
+        return [nm for kind, nm in scope_stack if kind == "ns"]
+
     i = 0
     n = len(lines)
     while i < n:
         ln = lines[i]
+        m_ns = ns_re.match(ln)
+        if m_ns:
+            for seg in _split_qual_ident_segments(m_ns.group(1), gmap):
+                scope_stack.append(("ns", seg))
+            i += 1
+            continue
+        m_sec = sec_re.match(ln)
+        if m_sec:
+            sname = ".".join(_split_qual_ident_segments(m_sec.group(1), gmap)) if m_sec.group(1) else ""
+            scope_stack.append(("sec", sname))
+            i += 1
+            continue
+        m_end = end_re.match(ln)
+        if m_end:
+            pops = len(_split_qual_ident_segments(m_end.group(1), gmap)) if m_end.group(1) else 1
+            for _ in range(max(1, pops)):
+                if scope_stack:
+                    scope_stack.pop()
+            i += 1
+            continue
+
         m_ind = ind_re.match(ln)
         if m_ind:
-            iname = _unwrap_guillemets(m_ind.group("name")).strip()
+            cands = _scoped_name_candidates(_cur_ns(), m_ind.group("name"), gmap)
             has_ctor = False
             j = i + 1
             while j < n:
@@ -210,14 +417,15 @@ def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict
                     has_ctor = True
                     break
                 j += 1
-            if iname and not has_ctor:
-                empty_inductives[iname] = "empty_inductive"
+            if cands and not has_ctor:
+                for cname in cands:
+                    empty_inductives[cname] = "empty_inductive"
             i = j
             continue
 
         m_str = str_re.match(ln)
         if m_str:
-            sname = _unwrap_guillemets(m_str.group("name")).strip()
+            cands = _scoped_name_candidates(_cur_ns(), m_str.group("name"), gmap)
             fields: List[Tuple[str, str]] = []
             j = i + 1
             while j < n:
@@ -230,13 +438,16 @@ def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict
                     break
                 mf = field_re.match(nxt)
                 if mf:
-                    fname = _unwrap_guillemets(mf.group("fname")).strip()
-                    ftype = _normalize_prop(_unwrap_guillemets(mf.group("ftype")))
+                    fname = _restore_guillemet_newlines(_unwrap_guillemets(mf.group("fname")), gmap).strip()
+                    ftype = _collapse_spaces_keep_ident_newlines(
+                        _restore_guillemet_newlines(_unwrap_guillemets(mf.group("ftype")), gmap)
+                    )
                     if fname and ftype:
                         fields.append((fname, ftype))
                 j += 1
-            if sname and fields:
-                struct_fields[sname] = fields
+            if cands and fields:
+                for cname in cands:
+                    struct_fields[cname] = fields
             i = j
             continue
         i += 1
@@ -245,27 +456,55 @@ def _extract_empty_inductives_and_structure_fields(code_only: str) -> Tuple[Dict
 
 def _extract_uninhabited_aliases(code_only: str) -> Dict[str, str]:
     """Compute transitive closure (depth <= 16) of abbrev/def aliases resolving to uninhabited domains."""
+    flat_code, gmap, _ = _flatten_guillemet_newlines_with_map(code_only)
+    flat_lines = flat_code.splitlines(keepends=True)
+    ns_re = re.compile(rf"^\s*namespace\s+({_IDENT_QUAL})\s*\Z")
+    sec_re = re.compile(rf"^\s*(?:(?:public|meta|noncomputable)\s+)?(?:section|mutual)(?:\s+({_IDENT_QUAL}))?\s*\Z")
+    end_re = re.compile(rf"^\s*end(?:\s+({_IDENT_QUAL}))?\s*\Z")
+    scope_stack: List[Tuple[str, str]] = []
+    line_ns_list: List[List[str]] = []
+    for raw_ln in flat_lines:
+        ln = raw_ln.rstrip("\r\n")
+        if (m_ns := ns_re.match(ln)) is not None:
+            for seg in _split_qual_ident_segments(m_ns.group(1), gmap):
+                scope_stack.append(("ns", seg))
+        elif (m_sec := sec_re.match(ln)) is not None:
+            sname = ".".join(_split_qual_ident_segments(m_sec.group(1), gmap)) if m_sec.group(1) else ""
+            scope_stack.append(("sec", sname))
+        elif (m_end := end_re.match(ln)) is not None:
+            pops = len(_split_qual_ident_segments(m_end.group(1), gmap)) if m_end.group(1) else 1
+            for _ in range(max(1, pops)):
+                if scope_stack:
+                    scope_stack.pop()
+        line_ns_list.append([nm for kind, nm in scope_stack if kind == "ns"])
+
     raw_aliases: Dict[str, str] = {}
     param_aliases: Set[str] = set()
-    for m in _ALIAS_DECL_RE.finditer(code_only):
-        name = _unwrap_guillemets(m.group("name")).strip()
-        rhs = _normalize_prop(_unwrap_guillemets(m.group("rhs")))
+    for m in _ALIAS_DECL_RE.finditer(flat_code):
+        line_idx = flat_code[: m.start()].count("\n")
+        cur_ns = line_ns_list[line_idx] if line_idx < len(line_ns_list) else []
+        cands = _scoped_name_candidates(cur_ns, m.group("name"), gmap)
+        rhs = _collapse_spaces_keep_ident_newlines(
+            _restore_guillemet_newlines(_unwrap_guillemets(m.group("rhs")), gmap)
+        )
         binders = (m.group("binders") or "").strip()
-        if name and rhs:
-            raw_aliases[name] = rhs
-            if binders:
-                param_aliases.add(name)
+        if cands and rhs:
+            for cname in cands:
+                raw_aliases[cname] = rhs
+                if binders:
+                    param_aliases.add(cname)
 
     empty_inductives, struct_fields = _extract_empty_inductives_and_structure_fields(code_only)
     uninhabited_map: Dict[str, str] = dict(empty_inductives)
     for sname, fields in struct_fields.items():
         for fname, ftype in fields:
-            if _is_uninhabited_domain(ftype):
+            if _is_uninhabited_domain(_normalize_prop(ftype)):
                 uninhabited_map[sname] = f"structure_uninhabited_field({fname}: {ftype})"
                 break
     for name, rhs in raw_aliases.items():
-        if _is_uninhabited_domain(rhs):
-            uninhabited_map[name] = f"param_alias({rhs})" if name in param_aliases else rhs
+        rhs_norm = _normalize_prop(rhs)
+        if _is_uninhabited_domain(rhs_norm):
+            uninhabited_map[name] = f"param_alias({rhs_norm})" if name in param_aliases else rhs_norm
 
     for _ in range(16):
         changed = False
@@ -273,15 +512,16 @@ def _extract_uninhabited_aliases(code_only: str) -> Dict[str, str]:
             if name in uninhabited_map:
                 continue
             if rhs in uninhabited_map:
-                uninhabited_map[name] = f"{rhs} -> {uninhabited_map[rhs]}"
+                root_desc = uninhabited_map[rhs]
+                uninhabited_map[name] = f"param_alias({rhs} -> {root_desc})" if name in param_aliases else f"{rhs} -> {root_desc}"
                 changed = True
                 continue
             for alias_k, alias_root in list(uninhabited_map.items()):
-                if re.search(rf"\b(?:Prod|PProd|PLift|ULift)\b.*\b{re.escape(alias_k)}\b", rhs):
+                if re.search(rf"\b(?:Prod|PProd|PLift|ULift)\b.*(?<![.\w']){re.escape(alias_k)}(?![.\w'])", rhs):
                     uninhabited_map[name] = f"{rhs} (via {alias_k} -> {alias_root})"
                     changed = True
                     break
-                if re.search(rf"(?:\b{re.escape(alias_k)}\b\s*×|×\s*\b{re.escape(alias_k)}\b)", rhs):
+                if re.search(rf"(?:(?<![.\w']){re.escape(alias_k)}(?![.\w'])\s*×|×\s*(?<![.\w']){re.escape(alias_k)}(?![.\w']))", rhs):
                     uninhabited_map[name] = f"{rhs} (via {alias_k} -> {alias_root})"
                     changed = True
                     break
@@ -302,17 +542,17 @@ def _substitute_aliases_in_sig(sig: str, uninhabited_aliases: Mapping[str, str])
     """Replace known uninhabited alias identifiers (including D13 parameterized applications) with `False`."""
     if not uninhabited_aliases:
         return sig
-    out = sig
+    out = _unwrap_guillemets(sig)
     for alias_name in sorted(uninhabited_aliases.keys(), key=len, reverse=True):
         val = uninhabited_aliases.get(alias_name, "")
         if val.startswith("param_alias("):
             out = re.sub(
-                rf"(?<![.\w']){re.escape(alias_name)}(?![\w'])(?:\s+(?:\([^()\n]*\)|[A-Za-z0-9_'.]+))*",
+                rf"(?<![.\w']){re.escape(alias_name)}(?![.\w'])(?:\s+(?:\([^()\n]*\)|[A-Za-z0-9_'.]+))*",
                 "False",
                 out,
             )
         else:
-            out = re.sub(rf"(?<![.\w']){re.escape(alias_name)}(?![\w'])", "False", out)
+            out = re.sub(rf"(?<![.\w']){re.escape(alias_name)}(?![.\w'])", "False", out)
     return out
 
 
@@ -321,7 +561,8 @@ def _scan_multiline_declarations_and_scopes(
     uninhabited_aliases: Mapping[str, str],
 ) -> Dict[str, Any]:
     """Token/offset-aware scanner for multiline theorems/lemmas, section variables, and #print axioms."""
-    lines = code_only.splitlines(keepends=True)
+    flat_code, gmap, _ = _flatten_guillemet_newlines_with_map(code_only)
+    lines = flat_code.splitlines(keepends=True)
     line_starts: List[int] = []
     acc = 0
     for ln in lines:
@@ -329,10 +570,9 @@ def _scan_multiline_declarations_and_scopes(
         acc += len(ln)
 
     def _offset_to_line(offset: int) -> int:
-        return code_only[:offset].count("\n") + 1
+        return flat_code[:offset].count("\n") + 1
 
     # Track section/namespace stack with scoped variables
-    # Each frame: {"kind": "ns"|"sec", "name": str, "vars": List[Tuple[str, str, Set[str]]]}
     scope_stack: List[Dict[str, Any]] = [{"kind": "root", "name": "", "vars": []}]
     ns_re = re.compile(rf"^\s*namespace\s+({_IDENT_QUAL})\s*\Z")
     sec_re = re.compile(rf"^\s*(?:(?:public|meta|noncomputable)\s+)?(?:section|mutual)(?:\s+({_IDENT_QUAL}))?\s*\Z")
@@ -340,9 +580,8 @@ def _scan_multiline_declarations_and_scopes(
     var_re = re.compile(r"^\s*variable(?:\s+(.*))?\Z")
     var_cont_re = re.compile(r"^\s+[\(\{\[]")
     inc_re = re.compile(r"^\s*include\s+(.+)\Z")
-    pa_re = re.compile(rf"^\s*#print\s+axioms\s+({_IDENT_QUAL})")
+    pa_re = re.compile(rf"^\s*#print\s+axioms\s+({_IDENT_QUAL})(?![\w'.\u00ab])")
 
-    # Collect line-level scope snapshots for offset lookup
     line_active_vars: List[List[Tuple[str, str]]] = []
     line_included_names: List[Set[str]] = []
     line_ns: List[List[str]] = []
@@ -369,36 +608,38 @@ def _scan_multiline_declarations_and_scopes(
         ln = raw_ln.rstrip("\r\n")
         m_ns = ns_re.match(ln)
         if m_ns:
-            for seg in _unwrap_guillemets(m_ns.group(1)).split("."):
+            for seg in _split_qual_ident_segments(m_ns.group(1), gmap):
                 scope_stack.append({"kind": "ns", "name": seg, "vars": []})
                 included_stack.append(set())
         elif (m_sec := sec_re.match(ln)) is not None:
-            sname = _unwrap_guillemets(m_sec.group(1)) if m_sec.group(1) else ""
+            sname = ".".join(_split_qual_ident_segments(m_sec.group(1), gmap)) if m_sec.group(1) else ""
             scope_stack.append({"kind": "sec", "name": sname, "vars": []})
             included_stack.append(set())
         elif (m_end := end_re.match(ln)) is not None:
-            ename = _unwrap_guillemets(m_end.group(1)) if m_end.group(1) else ""
-            pops = len(ename.split(".")) if ename else 1
-            for _ in range(pops):
+            pops = len(_split_qual_ident_segments(m_end.group(1), gmap)) if m_end.group(1) else 1
+            for _ in range(max(1, pops)):
                 if len(scope_stack) > 1:
                     scope_stack.pop()
                     included_stack.pop()
         elif (m_var := var_re.match(ln)) is not None:
             in_var_block = True
-            rest_v = (m_var.group(1) or "").strip()
+            rest_v = _restore_guillemet_newlines((m_var.group(1) or "").strip(), gmap)
             if rest_v:
                 binders, _ = _extract_binder_groups(rest_v + " :")
                 scope_stack[-1]["vars"].extend(binders)
         elif in_var_block and var_cont_re.match(ln):
-            binders, _ = _extract_binder_groups(ln.strip() + " :")
+            binders, _ = _extract_binder_groups(_restore_guillemet_newlines(ln.strip(), gmap) + " :")
             scope_stack[-1]["vars"].extend(binders)
         elif (m_inc := inc_re.match(ln)) is not None:
             in_var_block = False
-            for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*", m_inc.group(1)):
-                included_stack[-1].add(tok)
+            for tok in re.findall(_IDENT_SEG, m_inc.group(1)):
+                included_stack[-1].add(_restore_guillemet_newlines(_unwrap_guillemets(tok), gmap))
         elif (m_pa := pa_re.match(ln)) is not None:
             in_var_block = False
-            print_calls.append((_cur_ns(), _unwrap_guillemets(m_pa.group(1))))
+            pa_segs = _split_qual_ident_segments(m_pa.group(1), gmap)
+            if pa_segs:
+                pa_target = "_root_." + ".".join(pa_segs[1:]) if pa_segs[0] == "_root_" else ".".join(pa_segs)
+                print_calls.append((_cur_ns(), pa_target))
         elif ln.strip():
             in_var_block = False
 
@@ -406,15 +647,12 @@ def _scan_multiline_declarations_and_scopes(
         line_included_names.append(_cur_included())
         line_ns.append(_cur_ns())
 
-    # Now scan all theorem/lemma declarations across newlines (fixes D1)
     theorems: List[Dict[str, Any]] = []
-    for m in _MULTILINE_DECL_RE.finditer(code_only):
+    for m in _MULTILINE_DECL_RE.finditer(flat_code):
         start_off = m.start("kind")
-        # Verify declaration starts at a command boundary (start of line or preceded by modifier / `in` / `]`)
         line_idx = _offset_to_line(start_off) - 1
-        line_prefix = code_only[line_starts[line_idx] : start_off].strip()
+        line_prefix = flat_code[line_starts[line_idx] : start_off].strip()
         if line_prefix:
-            # Allow modifiers, attributes, or `open ... in` before `theorem`/`lemma`
             cleaned_pre = re.sub(r"@\[[^\]]*\]", " ", line_prefix)
             cleaned_pre = re.sub(r"\bopen\s+[^:\n]+?\s+in\b", " ", cleaned_pre).strip()
             toks = cleaned_pre.split()
@@ -425,24 +663,24 @@ def _scan_multiline_declarations_and_scopes(
         sig_start = _skip_optional_universe_params(code_only, name_end)
         sig_end, sig_delim = _find_top_level_sig_end(code_only, sig_start)
         sig = code_only[sig_start:sig_end] if sig_end != -1 else ""
-        raw_nm = _unwrap_guillemets(m.group("name"))
+        nm_segs = _split_qual_ident_segments(m.group("name"), gmap)
+        raw_nm = "_root_." + ".".join(nm_segs[1:]) if (nm_segs and nm_segs[0] == "_root_") else ".".join(nm_segs)
         cns = line_ns[line_idx] if line_idx < len(line_ns) else []
         fqn = raw_nm[7:] if raw_nm.startswith("_root_.") else (".".join(cns + [raw_nm]) if cns else raw_nm)
         is_multiline_header = "\n" in code_only[m.start("kind") : m.end("name")]
 
-        # Check private modifier on same line or immediately preceding non-empty line
         is_private = bool(re.search(r"\bprivate\b", line_prefix))
         if not is_private and line_idx > 0:
             prev_ln = lines[line_idx - 1].strip()
             if prev_ln in ("private", "private noncomputable", "noncomputable private"):
                 is_private = True
 
-        # Active section variables + include check (fixes D3)
         active_vars = line_active_vars[line_idx] if line_idx < len(line_active_vars) else []
         included_names = line_included_names[line_idx] if line_idx < len(line_included_names) else set()
         body_preview = ""
         if sig_end != -1:
-            body_preview = code_only[sig_end : min(len(code_only), sig_end + 1200)]
+            body_preview = _unwrap_guillemets(code_only[sig_end : min(len(code_only), sig_end + 1200)])
+        unwrapped_sig_preview = _unwrap_guillemets(sig)
 
         inherited_binders: List[str] = []
         for b_kind, inner in active_vars:
@@ -450,9 +688,9 @@ def _scan_multiline_declarations_and_scopes(
                 inherited_binders.append(f"[{inner}]")
             elif ":" in inner:
                 lhs, _ = inner.split(":", 1)
-                vnames = re.findall(r"[A-Za-z_][A-Za-z0-9_']*", lhs)
+                vnames = [_unwrap_guillemets(t) for t in re.findall(_IDENT_SEG, lhs)]
                 if any(vn in included_names for vn in vnames) or any(
-                    re.search(rf"(?<![\w']){re.escape(vn)}(?![\w'])", sig + " " + body_preview)
+                    re.search(rf"(?<![\w']){re.escape(vn)}(?![\w'])", unwrapped_sig_preview + " " + body_preview)
                     for vn in vnames
                 ):
                     inherited_binders.append(f"({inner})")
@@ -463,7 +701,8 @@ def _scan_multiline_declarations_and_scopes(
 
         section_vacuity: Optional[str] = None
         if inherited_binders:
-            combined_sig = " ".join(inherited_binders) + " " + sig_with_aliases
+            inh_with_aliases = _substitute_aliases_in_sig(" ".join(inherited_binders), uninhabited_aliases)
+            combined_sig = inh_with_aliases + " " + sig_with_aliases
             comb_vac = _detect_vacuous_hypotheses(combined_sig)
             if comb_vac is not None and own_vacuity is None:
                 section_vacuity = comb_vac
@@ -473,7 +712,7 @@ def _scan_multiline_declarations_and_scopes(
             "short_name": raw_nm,
             "is_private": is_private,
             "is_multiline_header": is_multiline_header,
-            "line": line_idx + 1,
+            "line": code_only[:start_off].count("\n") + 1,
             "start_offset": start_off,
             "end_offset": name_end,
             "sig": sig,
@@ -693,6 +932,8 @@ def check_lean_source_v3(
     lean_cli_flags: Sequence[str] = HARDENED_LEAN_CLI_FLAGS,
     forbid_metaprog: bool = True,
     strict: bool = False,
+    enforce_syntax_oracle: Optional[bool] = None,
+    syntax_oracle_lean_bin: Optional[str] = None,
 ) -> LeanGateV3Result:
     """LeanGate v3.0.0 Hardened: v2.4 checks + D1..D6 structural closures."""
     if check_g30_polarity_junk:
@@ -718,9 +959,13 @@ def check_lean_source_v3(
         check_g30_polarity_junk=check_g30_polarity_junk,
         check_v134_setoption=False,
         strict=strict,
+        enforce_syntax_oracle=False,
     )
 
     violations: List[str] = list(base.violations)
+    _, _pua_exhausted, _ = _alloc_collision_free_guillemet_map(src)
+    if _pua_exhausted and "REJECT_UNTERMINATED_LEXER" not in violations:
+        violations.append("REJECT_UNTERMINATED_LEXER")
     findings: List[Dict[str, Any]] = list(base.findings)
     vacuous_theorems: List[str] = list(base.vacuous_theorems)
 
@@ -885,6 +1130,28 @@ def check_lean_source_v3(
         0 if d_flags["D5_metaprog_escape"] else 100,
         0 if d_flags["D6_g30_prefix_div_inv"] else 100,
     )
+    import os as _os_v3_so
+    _use_v3_so = (
+        enforce_syntax_oracle
+        if enforce_syntax_oracle is not None
+        else (_os_v3_so.environ.get("PROOFGATE_ENFORCE_SYNTAX_ORACLE", "").strip() == "1")
+    )
+    if _use_v3_so:
+        from .lean_syntax_oracle_arbiter import evaluate_oracle_policy_violations, query_lean_syntax_oracle
+
+        _orc_v3 = query_lean_syntax_oracle(src, lean_bin=syntax_oracle_lean_bin)
+        _ov_v3, _of_v3 = evaluate_oracle_policy_violations(
+            _orc_v3,
+            require_toolchain=True,
+            require_clean_compile=True,
+            check_vacuity=check_vacuity,
+            forbid_metaprog=forbid_metaprog,
+            forbid_interp_prescan=False,
+            require_print_axioms=require_print_axioms,
+        )
+        for _oc_code, _of_item in zip(_ov_v3, _of_v3):
+            _add(_oc_code, str(_of_item.get("message") or _oc_code), 1)
+
     unique_v = sorted(set(violations))
     if unique_v:
         # Ensure gate_bps fails closed whenever any violation exists

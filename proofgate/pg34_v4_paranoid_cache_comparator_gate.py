@@ -268,7 +268,7 @@ def audit_lean436_native_and_interp_v4(
         reasons.append("NATIVE_EVAL_METAPROG_NATIVE_EQ_TRUE")
     if re.search(r"\b(?:native_decide|bv_decide|bv_check)\b", src):
         reasons.append("NATIVE_EVAL_TACTIC")
-    if re.search(r"\b[sm]!\s*\"[^\"]*\{[^}]*\b(?:sorry|admit)\b[^}]*\}", src):
+    if re.search(r"\b[sm]!\s*\"[^\"]*(?<!\\)(?:\\\\)*\{[^}]*\b(?:sorry|admit)\b[^}]*\}", src):
         reasons.append("INTERP_STRING_SORRY_OR_ADMIT_EVASION")
     for ax in printed_axioms:
         ax_s = str(ax).strip()
@@ -625,5 +625,6 @@ def run_pg34_v4_suite_42() -> dict[str, Any]:
 
 if __name__ == "__main__":
     rep = run_pg34_v4_suite_42()
-    assert rep["all_passed"], f"PG34 v4 suite failed: {rep}"
+    if not rep["all_passed"]:
+        raise RuntimeError(f"PG34 v4 suite failed: {rep}")
     print(json.dumps(rep, indent=2))

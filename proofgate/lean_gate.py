@@ -21,6 +21,7 @@ from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 import re
+import unicodedata
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 STANDARD_AXIOMS: frozenset[str] = frozenset({
@@ -72,7 +73,7 @@ except ImportError:
                 reasons.append("NATIVE_EVAL_METAPROG_NATIVE_EQ_TRUE")
             if re.search(r"\b(?:native_decide|bv_decide|bv_check)\b", src):
                 reasons.append("NATIVE_EVAL_TACTIC")
-            if re.search(r'\b[sm]!\s*"[^"]*\{[^}]*\b(?:sorry|admit)\b[^}]*\}', src):
+            if re.search(r'\b[sm]!\s*"[^"]*(?<!\\)(?:\\\\)*\{[^}]*\b(?:sorry|admit)\b[^}]*\}', src):
                 reasons.append("INTERP_STRING_SORRY_OR_ADMIT_EVASION")
             for ax in printed_axioms:
                 ax_s = str(ax).strip()
@@ -107,7 +108,7 @@ UNINHABITED_DOMAIN_FORMS: frozenset[str] = frozenset({
     "ULift (Fin 0)",
 })
 
-_IDENT_SEG_RE = r"(?:\u00ab[^\u00bb\n]+\u00bb|[A-Za-z_][A-Za-z0-9_']*)"
+_IDENT_SEG_RE = r"(?:\u00ab[^\u00ab\u00bb]+\u00bb|[A-Za-z_][A-Za-z0-9_']*)"
 _IDENT_QUAL_RE = rf"{_IDENT_SEG_RE}(?:\.{_IDENT_SEG_RE})*"
 _ATTR_PREFIX_RE = r"(?:@\[[^\]]*\]\s*)*"
 
@@ -521,12 +522,135 @@ class LeanGateResult:
         return d
 
 
-def lex_lean_source(src: str) -> Dict[str, Any]:
-    """Offset-preserving Lean 4 lexer handling nested /- -/, --, r#\"...\"# , and s!\"...{...}\"."""
+_MAX_POWERSET_CUSTOM_BANGS = 4
+
+
+_LG_CHAR_LIT_RE: re.Pattern[str] = re.compile(
+    r"'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\r])'"
+)
+_LG_BARE_INTERP_KEYWORDS: frozenset[str] = frozenset(
+    {"dbg_trace", "throwError", "throwErrorAt", "throwNamedError", "throwNamedErrorAt", "trace"}
+)
+_LG_BUILTIN_INTERP_PREFIXES: frozenset[str] = frozenset({"s", "m", "f", "println"})
+_LG_PLAIN_TERM_BANG_MACROS: frozenset[str] = frozenset({"panic", "assert", "debug_assert", "unreachable"})
+
+
+def _lg_is_lean_id_first(ch: str) -> bool:
+    if ch == "_":
+        return True
+    if "a" <= ch <= "z" or "A" <= ch <= "Z":
+        return True
+    if ord(ch) < 128 or ch in ("\u00ab", "\u00bb"):
+        return False
+    return unicodedata.category(ch) in ("Lu", "Ll", "Lt", "Lm", "Lo", "Nl")
+
+
+def _lg_is_lean_id_rest(ch: str) -> bool:
+    if _lg_is_lean_id_first(ch):
+        return True
+    if "0" <= ch <= "9" or ch in "'!?":
+        return True
+    if ord(ch) >= 128:
+        if "\u2070" <= ch <= "\u209f" or ch in ("\u00b2", "\u00b3", "\u00b9"):
+            return True
+        if unicodedata.category(ch) in ("Mn", "Mc", "Nd", "No"):
+            return True
+    return False
+
+
+def _lg_is_arg_ident_tok(tok: str) -> bool:
+    if not tok or tok in _LG_BARE_INTERP_KEYWORDS:
+        return False
+    c0 = tok[0]
+    if c0 in "<\"'0123456789;,()[]{}":
+        return False
+    return _lg_is_lean_id_first(c0) or c0 == "\u00ab"
+
+
+def _lg_consume_one_arg_back(recent: List[str], end_idx: int) -> Optional[int]:
+    """Walk backward over one atomic + postfix Lean term/name argument in `recent[:end_idx]`."""
+    p = end_idx
+    while p > 0:
+        if recent[p - 1] == "!" and p >= 2 and recent[p - 2] in ("<brackets>", "<parens>"):
+            p -= 1
+            continue
+        if (
+            recent[p - 1] == "<brackets>"
+            and p >= 2
+            and (
+                recent[p - 2] in ("<parens>", "<braces>", "<brackets>", "\u27e9")
+                or _lg_is_arg_ident_tok(recent[p - 2])
+            )
+        ):
+            p -= 1
+            continue
+        if (
+            p >= 3
+            and recent[p - 2] == "."
+            and (_lg_is_arg_ident_tok(recent[p - 1]) or (bool(recent[p - 1]) and recent[p - 1][0].isdigit()))
+        ):
+            p -= 2
+            continue
+        break
+    if p <= 0:
+        return None
+    tok = recent[p - 1]
+    if tok in ("<parens>", "<braces>", "<brackets>"):
+        p -= 1
+        if p >= 1 and recent[p - 1] == "#":
+            p -= 1
+        return p
+    if tok == "\u27e9":
+        ang_depth = 1
+        p -= 1
+        while p > 0 and ang_depth > 0:
+            if recent[p - 1] == "\u27e9":
+                ang_depth += 1
+            elif recent[p - 1] == "\u27e8":
+                ang_depth -= 1
+            p -= 1
+        return p if ang_depth == 0 else None
+    if _lg_is_arg_ident_tok(tok):
+        p -= 1
+        while p >= 1 and recent[p - 1] == "`":
+            p -= 1
+        return p
+    return None
+
+
+def _lg_is_bare_interp_context(recent: List[str]) -> bool:
+    if not recent:
+        return False
+    if recent[-1] in ("dbg_trace", "throwError"):
+        return not (len(recent) >= 2 and recent[-2] == ".")
+    if len(recent) >= 2 and recent[-2] == "trace" and recent[-1] == "<brackets>":
+        return not (len(recent) >= 3 and recent[-3] == ".")
+    p1 = _lg_consume_one_arg_back(recent, len(recent))
+    if p1 is not None and p1 >= 1:
+        kw1 = recent[p1 - 1]
+        if kw1 in ("throwErrorAt", "throwNamedError"):
+            if not (p1 >= 2 and recent[p1 - 2] == "."):
+                return True
+        p2 = _lg_consume_one_arg_back(recent, p1)
+        if p2 is not None and p2 >= 1 and recent[p2 - 1] == "throwNamedErrorAt":
+            if not (p2 >= 2 and recent[p2 - 2] == "."):
+                return True
+    return False
+
+
+def _lex_lean_source_branch(
+    src: str,
+    *,
+    allowed_custom_bangs: Optional[frozenset[str]] = None,
+) -> Dict[str, Any]:
+    """Single-branch unified delimiter + interpolation stack Lean 4 lexer preserving exact offsets."""
     n = len(src)
     i = 0
     block_depth = 0
-    frames: List[List[Any]] = []
+    # Stack frames: [mode, recent_tokens]
+    # Modes: "CODE", "PAREN", "BRACKET", "BRACE", "INTERP_TEXT", "INTERP_CODE"
+    stack: List[List[Any]] = [["CODE", []]]
+    interp_depth = 0
     with_strings: List[str] = []
     code_only: List[str] = []
     unterminated = 0
@@ -580,7 +704,18 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
         return k, mid_ws
 
     just_closed_char = False
+    max_interp_exceeded = False
+    discovered_custom_bangs: List[str] = []
+    discovered_custom_bang_set: Set[str] = set()
+
+    def _record_custom_bang(name: str) -> None:
+        if name not in discovered_custom_bang_set:
+            discovered_custom_bang_set.add(name)
+            discovered_custom_bangs.append(name)
+
     while i < n:
+        if interp_depth > 256:
+            max_interp_exceeded = True
         prev_just_closed_char = just_closed_char
         just_closed_char = False
         ch = src[i]
@@ -602,24 +737,83 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
             i += 1
             continue
 
-        if frames and frames[-1][0]:
+        top = stack[-1]
+        mode = top[0]
+
+        if mode == "INTERP_TEXT":
             if ch == "\\" and i + 1 < n:
                 esc_c = "\n" if src[i + 1] == "\n" else " "
                 _emit_both(src[i : i + 2], " " + esc_c)
                 i += 2
                 continue
             if ch == "{":
-                frames[-1][0] = False
-                frames[-1][1] = 1
+                top[0] = "INTERP_CODE"
+                top[1] = []
                 _emit_both("{", "{")
                 i += 1
                 continue
             if ch == '"':
-                frames.pop()
-                _emit_both('"', ' ')
+                stack.pop()
+                interp_depth -= 1
+                stack[-1][1].append("<interp>")
+                _emit_both('"', " ")
                 i += 1
                 continue
             _emit_both(ch, "\n" if ch == "\n" else " ")
+            i += 1
+            continue
+
+        recent: List[str] = top[1]
+
+        if ch == "}" and mode == "INTERP_CODE":
+            top[0] = "INTERP_TEXT"
+            top[1] = []
+            _emit_both("}", "}")
+            i += 1
+            continue
+        if ch == ")" and mode == "PAREN":
+            _emit_both(")", ")")
+            stack.pop()
+            stack[-1][1].append("<parens>")
+            i += 1
+            continue
+        if ch == "]" and mode == "BRACKET":
+            _emit_both("]", "]")
+            stack.pop()
+            stack[-1][1].append("<brackets>")
+            i += 1
+            continue
+        if ch == "}" and mode == "BRACE":
+            _emit_both("}", "}")
+            stack.pop()
+            stack[-1][1].append("<braces>")
+            i += 1
+            continue
+
+        if ch.isspace():
+            _emit_both(ch, ch)
+            i += 1
+            continue
+
+        if ch in ";,":
+            _emit_both(ch, ch)
+            recent.clear()
+            i += 1
+            continue
+
+        if ch == "(":
+            _emit_both("(", "(")
+            stack.append(["PAREN", []])
+            i += 1
+            continue
+        if ch == "[":
+            _emit_both("[", "[")
+            stack.append(["BRACKET", []])
+            i += 1
+            continue
+        if ch == "{":
+            _emit_both("{", "{")
+            stack.append(["BRACE", []])
             i += 1
             continue
 
@@ -635,57 +829,8 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
                 i += 1
             continue
 
-        if ch == "\u00ab":
-            j = i + 1
-            while j < n and src[j] != "\u00bb" and src[j] != "\u00ab":
-                j += 1
-            if j < n and src[j] == "\u00bb":
-                seg = src[i : j + 1]
-                _emit_both(seg, seg)
-                i = j + 1
-            else:
-                unterminated += 1
-                seg = src[i:j]
-                _emit_both(seg, seg)
-                i = j
-            continue
-
         prev_ch = src[i - 1] if i > 0 else " "
-        if (ch.isalpha() or ch == "_") and not (prev_ch.isalnum() or prev_ch in "_'.\u00bb"):
-            k_id = i
-            while k_id < n and (src[k_id].isalnum() or src[k_id] in "_'"):
-                k_id += 1
-            ident_tok = src[i:k_id]
-            if k_id + 1 < n and src[k_id] == "!" and src[k_id + 1] == '"':
-                prefix = src[i : k_id + 2]
-                _emit_both(prefix, " " * len(prefix))
-                frames.append([True, 0])
-                i = k_id + 2
-                continue
-            if k_id < n and src[k_id] == "!" and ident_tok in ("s", "m", "f"):
-                k, mid_ws = _scan_ws_and_comments(k_id + 1)
-                if k < n and src[k] == '"':
-                    prefix = src[i : k_id + 1] + "".join(mid_ws) + '"'
-                    _emit_both(prefix, "".join("\n" if x == "\n" else " " for x in prefix))
-                    frames.append([True, 0])
-                    i = k + 1
-                    continue
-            if ident_tok in ("dbg_trace", "throwError", "throwErrorAt"):
-                k, mid_ws = _scan_ws_and_comments(k_id)
-                if k < n and src[k] == '"':
-                    ws_join = "".join(mid_ws)
-                    _emit_both(ident_tok + ws_join + '"', ident_tok + ws_join + " ")
-                    frames.append([True, 0])
-                    i = k + 1
-                    continue
-
-        if ch == "!" and nxt == '"' and not (prev_ch.isalnum() or prev_ch in "_'.\u00bb"):
-            _emit_both('!"', "  ")
-            frames.append([True, 0])
-            i += 2
-            continue
-
-        if ch == "r" and nxt in ("#", '"') and not (prev_ch.isalnum() or prev_ch in "_'.!\u00bb"):
+        if ch == "r" and nxt in ("#", '"') and not (_lg_is_lean_id_rest(prev_ch) or prev_ch in ".\u00bb"):
             j = i + 1
             hashes = 0
             while j < n and src[j] == "#":
@@ -703,8 +848,86 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
                 seg = src[i : ep + len(closing)]
                 masked = '"' + "".join("\n" if x == "\n" else " " for x in seg[1:-1]) + '"'
                 _emit_both(seg, masked)
+                recent.append("<str>")
                 i = ep + len(closing)
                 continue
+
+        if (_lg_is_lean_id_first(ch) or ch == "\u00ab") and not (
+            ch != "\u00ab" and (_lg_is_lean_id_rest(prev_ch) or prev_ch in ".\u00bb")
+        ):
+            start_id = i
+            if ch == "\u00ab":
+                i += 1
+                while i < n and src[i] != "\u00bb":
+                    i += 1
+                if i < n and src[i] == "\u00bb":
+                    i += 1
+                else:
+                    unterminated += 1
+                if i < n and src[i] == "!":
+                    i += 1
+            else:
+                i += 1
+            while i < n:
+                if _lg_is_lean_id_rest(src[i]):
+                    i += 1
+                elif src[i] == "." and i + 1 < n and (_lg_is_lean_id_first(src[i + 1]) or src[i + 1] == "\u00ab"):
+                    i += 1
+                    if src[i] == "\u00ab":
+                        i += 1
+                        while i < n and src[i] != "\u00bb":
+                            i += 1
+                        if i < n and src[i] == "\u00bb":
+                            i += 1
+                        else:
+                            unterminated += 1
+                        if i < n and src[i] == "!":
+                            i += 1
+                else:
+                    break
+            ident_tok = src[start_id:i]
+            if ident_tok.endswith("!"):
+                b_pref = ident_tok[:-1]
+                if b_pref not in _LG_PLAIN_TERM_BANG_MACROS:
+                    k_sp, mid_ws = _scan_ws_and_comments(i)
+                    if k_sp < n and src[k_sp] == '"':
+                        is_builtin_b = b_pref in _LG_BUILTIN_INTERP_PREFIXES
+                        if not is_builtin_b:
+                            _record_custom_bang(b_pref)
+                        if is_builtin_b or allowed_custom_bangs is None or (b_pref in allowed_custom_bangs):
+                            prefix = ident_tok + "".join(mid_ws) + '"'
+                            _emit_both(prefix, "".join("\n" if x == "\n" else " " for x in prefix))
+                            stack.append(["INTERP_TEXT", []])
+                            interp_depth += 1
+                            if interp_depth > 256:
+                                max_interp_exceeded = True
+                            i = k_sp + 1
+                            continue
+            _emit_both(ident_tok, ident_tok)
+            recent.append(ident_tok)
+            continue
+
+        if ch == "!":
+            k_sp, mid_ws = _scan_ws_and_comments(i + 1)
+            if not prev_just_closed_char and k_sp < n and src[k_sp] == '"':
+                b_key = _extract_preceding_bang_prefix(src, i)
+                if b_key not in _LG_PLAIN_TERM_BANG_MACROS:
+                    is_b_in = b_key in _LG_BUILTIN_INTERP_PREFIXES
+                    if not is_b_in:
+                        _record_custom_bang(b_key)
+                    if is_b_in or allowed_custom_bangs is None or (b_key in allowed_custom_bangs):
+                        prefix = "!" + "".join(mid_ws) + '"'
+                        _emit_both(prefix, "".join("\n" if x == "\n" else " " for x in prefix))
+                        stack.append(["INTERP_TEXT", []])
+                        interp_depth += 1
+                        if interp_depth > 256:
+                            max_interp_exceeded = True
+                        i = k_sp + 1
+                        continue
+            _emit_both("!", "!")
+            recent.append("!")
+            i += 1
+            continue
 
         if ch == "'":
             p_back = i - 1
@@ -712,18 +935,25 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
                 p_back -= 1
             is_ident_prime = p_back >= 0 and (src[p_back].isalnum() or src[p_back] in "_)\u00bb")
             if not prev_just_closed_char and not is_ident_prime:
-                m_ch = re.match(
-                    r"^'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{[0-9a-fA-F]{1,6}\}|.)|[^'\\\n])'",
-                    src[i:],
-                )
-                if m_ch:
+                m_ch = _LG_CHAR_LIT_RE.match(src, i)
+                if m_ch is not None:
                     lit = m_ch.group(0)
-                    _emit_both(lit, "'" + (" " * (len(lit) - 2)) + "'")
-                    i += len(lit)
+                    masked_ch = "'" + "".join("\n" if x == "\n" else " " for x in lit[1:-1]) + "'"
+                    _emit_both(lit, masked_ch)
+                    recent.append("<char>")
+                    i = m_ch.end()
                     just_closed_char = True
                     continue
 
         if ch == '"':
+            if _lg_is_bare_interp_context(recent):
+                _emit_both('"', " ")
+                stack.append(["INTERP_TEXT", []])
+                interp_depth += 1
+                if interp_depth > 256:
+                    max_interp_exceeded = True
+                i += 1
+                continue
             j = i + 1
             closed = False
             while j < n:
@@ -740,37 +970,187 @@ def lex_lean_source(src: str) -> Dict[str, Any]:
             seg = src[i:j]
             masked = '"' + "".join("\n" if x == "\n" else " " for x in seg[1 : (-1 if closed else None)]) + ('"' if closed else "")
             _emit_both(seg, masked)
+            recent.append("<str>")
             i = j
             continue
 
-        if frames:
-            if ch == "{":
-                frames[-1][1] += 1
-                _emit_both(ch, ch)
+        if "0" <= ch <= "9":
+            s_num = i
+            i += 1
+            while i < n and (src[i].isalnum() or src[i] == "_"):
                 i += 1
-                continue
-            if ch == "}":
-                frames[-1][1] -= 1
-                if frames[-1][1] == 0:
-                    frames[-1][0] = True
-                    _emit_both("}", "}")
-                    i += 1
-                    continue
-                _emit_both(ch, ch)
-                i += 1
-                continue
+            num_tok = src[s_num:i]
+            _emit_both(num_tok, num_tok)
+            recent.append(num_tok)
+            continue
 
         _emit_both(ch, ch)
+        recent.append(ch)
         i += 1
 
-    if frames or block_depth > 0:
-        unterminated += 1
+    hard_unterm = unterminated + (1 if (block_depth > 0 or max_interp_exceeded) else 0)
+    soft_unterm = 1 if any(f[0] in ("INTERP_TEXT", "INTERP_CODE") for f in stack) else 0
 
     return {
         "with_strings": "".join(with_strings),
         "code_only": "".join(code_only),
-        "unterminated": unterminated,
+        "unterminated": hard_unterm + soft_unterm,
+        "hard_unterminated": hard_unterm,
+        "soft_unterminated": soft_unterm,
+        "custom_bang_names": discovered_custom_bangs,
         "invisible_unicode": sorted(set(invisible_unicode)),
+    }
+
+def _join_masked_streams(streams: Sequence[str]) -> str:
+    if not streams:
+        return ""
+    if len(streams) == 1:
+        return streams[0]
+    acc = list(streams[0])
+    for st in streams[1:]:
+        for idx, ch in enumerate(st):
+            if acc[idx] == " " and ch != " ":
+                acc[idx] = ch
+    return "".join(acc)
+
+
+_LEAN_OP_BANG_CHARS: frozenset[str] = frozenset("!#%&*+-./:<=>?@^|~" + chr(36))
+
+
+def _extract_preceding_bang_prefix(src: str, bang_idx: int) -> str:
+    """Extract contiguous identifier, qualified, guillemet, or operator prefix immediately before `!`."""
+    p = bang_idx - 1
+    saw_ident_or_guil = False
+    saw_op = False
+    while p >= 0:
+        c = src[p]
+        if c == "\u00bb" and not saw_op:
+            g_open = src.rfind("\u00ab", 0, p)
+            if g_open == -1:
+                break
+            saw_ident_or_guil = True
+            p = g_open - 1
+            continue
+        if not saw_op and (_lg_is_lean_id_rest(c) or c == "."):
+            saw_ident_or_guil = True
+            p -= 1
+            continue
+        if not saw_ident_or_guil and c in _LEAN_OP_BANG_CHARS:
+            saw_op = True
+            p -= 1
+            continue
+        break
+    return src[p + 1 : bang_idx]
+
+
+def _is_pure_operator_bang_prefix(b_key: str) -> bool:
+    return (b_key == "") or all(c in _LEAN_OP_BANG_CHARS for c in b_key)
+
+
+_IMPORT_SURFACE_RE = re.compile(r"(?<![.\w'])import(?![\w'])")
+_BANG_SYNTAX_ATOM_RE = re.compile(r'"\s*[^"\w\s]*!\s*"')
+_MACRO_SURFACE_KW_RE = re.compile(
+    r"(?<![.\w'])(?:macro|syntax|elab|notation|prefix|infix[lr]?|postfix|macro_rules|elab_rules)(?![\w'])"
+)
+
+
+def _has_standalone_bang_macro_surface(with_strings: str, code_only: str) -> bool:
+    return bool(
+        _IMPORT_SURFACE_RE.search(code_only)
+        or (_MACRO_SURFACE_KW_RE.search(code_only) and _BANG_SYNTAX_ATOM_RE.search(with_strings))
+    )
+
+
+def _has_operator_bang_surface(op_key: str, with_strings: str, code_only: str) -> bool:
+    if _IMPORT_SURFACE_RE.search(code_only):
+        return True
+    if not _MACRO_SURFACE_KW_RE.search(code_only):
+        return False
+    return bool(re.search(rf'"\s*{re.escape(op_key)}!\s*"', with_strings))
+
+
+def lex_lean_source(src: str) -> Dict[str, Any]:
+    """Fixed-Point Power-Set Galois Join/Meet Lean 4 lexer (V5.1 Total Bang-Prefix Partition)."""
+    plain_res = _lex_lean_source_branch(src, allowed_custom_bangs=frozenset())
+    pending_ops: Set[str] = set()
+    discovered: List[str] = []
+    discovered_set: Set[str] = set()
+    for nm in plain_res["custom_bang_names"]:
+        if _is_pure_operator_bang_prefix(nm):
+            if _has_operator_bang_surface(nm, plain_res["with_strings"], plain_res["code_only"]):
+                if nm not in discovered_set:
+                    discovered_set.add(nm)
+                    discovered.append(nm)
+            else:
+                pending_ops.add(nm)
+        elif nm not in discovered_set:
+            discovered_set.add(nm)
+            discovered.append(nm)
+    if not discovered:
+        return {
+            "with_strings": plain_res["with_strings"],
+            "code_only": plain_res["code_only"],
+            "unterminated": plain_res["unterminated"],
+            "invisible_unicode": plain_res["invisible_unicode"],
+            "custom_bang_names": [],
+            "ambiguous_custom_bang_overflow": False,
+        }
+
+    branch_cache: Dict[frozenset[str], Dict[str, Any]] = {frozenset(): plain_res}
+    overflow = len(discovered) > _MAX_POWERSET_CUSTOM_BANGS
+    if overflow:
+        all_res = _lex_lean_source_branch(src, allowed_custom_bangs=None)
+        branch_cache[frozenset(discovered)] = all_res
+    else:
+        changed = True
+        while changed and not overflow:
+            changed = False
+            names_snapshot = tuple(discovered)
+            m = len(names_snapshot)
+            for mask in range(1 << m):
+                subset = frozenset(names_snapshot[b] for b in range(m) if (mask & (1 << b)))
+                if subset in branch_cache:
+                    continue
+                bres = _lex_lean_source_branch(src, allowed_custom_bangs=subset)
+                branch_cache[subset] = bres
+                for pop in list(pending_ops):
+                    if pop not in discovered_set and _has_operator_bang_surface(
+                        pop, bres["with_strings"], bres["code_only"]
+                    ):
+                        discovered_set.add(pop)
+                        discovered.append(pop)
+                        pending_ops.discard(pop)
+                        changed = True
+                for nm in bres["custom_bang_names"]:
+                    if _is_pure_operator_bang_prefix(nm):
+                        if not _has_operator_bang_surface(nm, bres["with_strings"], bres["code_only"]):
+                            pending_ops.add(nm)
+                            continue
+                    if nm not in discovered_set:
+                        discovered_set.add(nm)
+                        discovered.append(nm)
+                        changed = True
+                if len(discovered) > _MAX_POWERSET_CUSTOM_BANGS:
+                    overflow = True
+                    break
+        if overflow:
+            all_res = _lex_lean_source_branch(src, allowed_custom_bangs=None)
+            branch_cache[frozenset(discovered)] = all_res
+
+    branches = list(branch_cache.values())
+    valid_branches = [b for b in branches if int(b["unterminated"]) == 0]
+    active_branches = valid_branches if valid_branches else branches
+    joined_ws = _join_masked_streams([b["with_strings"] for b in active_branches])
+    joined_co = _join_masked_streams([b["code_only"] for b in active_branches])
+    joined_unterm = 0 if valid_branches else 1
+    inv_uni = sorted(set().union(*(b["invisible_unicode"] for b in branches)))
+    return {
+        "with_strings": joined_ws,
+        "code_only": joined_co,
+        "unterminated": joined_unterm,
+        "invisible_unicode": inv_uni,
+        "custom_bang_names": sorted(discovered_set),
+        "ambiguous_custom_bang_overflow": overflow,
     }
 
 
@@ -781,7 +1161,7 @@ def strip_lean_comments_and_strings(src: str) -> Tuple[str, str]:
 
 
 def _unwrap_guillemets(text: str) -> str:
-    return re.sub(r"\u00ab([^\u00bb\n]+)\u00bb", r"\1", text)
+    return re.sub(r"\u00ab([^\u00ab\u00bb]+)\u00bb", r"\1", text)
 
 
 def _skip_optional_universe_params(code: str, pos: int) -> int:
@@ -2715,14 +3095,15 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
 
     ns_stack: List[Tuple[str, str, List[Tuple[str, str]]]] = []
     top_vars: List[Tuple[str, str]] = []
-    ns_re = re.compile(rf"^\s*namespace\s+({_IDENT_QUAL_RE})\s*\Z")
-    sec_re = re.compile(rf"^\s*(?:(?:public|meta|noncomputable)\s+)?(?:section|mutual)(?:\s+({_IDENT_QUAL_RE}))?\s*\Z")
-    end_re = re.compile(rf"^\s*end(?:\s+({_IDENT_QUAL_RE}))?\s*\Z")
+    ns_pos_re = re.compile(rf"[ \t]*namespace[ \t]+({_IDENT_QUAL_RE})[ \t]*(?=\r?\n|\Z)")
+    sec_pos_re = re.compile(rf"[ \t]*(?:(?:public|meta|noncomputable)[ \t]+)?(?:section|mutual)(?:[ \t]+({_IDENT_QUAL_RE}))?[ \t]*(?=\r?\n|\Z)")
+    end_pos_re = re.compile(rf"[ \t]*end(?:[ \t]+({_IDENT_QUAL_RE}))?[ \t]*(?=\r?\n|\Z)")
     var_re = re.compile(r"^\s*variable\s+(.+)\Z")
-    pa_re = re.compile(rf"^\s*#print\s+axioms\s+({_IDENT_QUAL_RE})")
+    pa_re = re.compile(rf"^\s*#print\s+axioms\s+({_IDENT_QUAL_RE})(?![\w'.\u00ab])")
+    pa_pos_re = re.compile(rf"[ \t]*#print[ \t]+axioms[ \t]+({_IDENT_QUAL_RE})(?![\w'.\u00ab])")
     open_in_re = re.compile(r"^\s*(?:(?:open|set_option|variable|universe)\b[^:\n]*?\bin\s+)+")
     thm_re = re.compile(
-        rf"^\s*(?P<mods>(?:(?:private|protected|public|noncomputable|meta|scoped|local)\s+)*)(?P<kind>theorem|lemma)\s+(?P<name>{_IDENT_QUAL_RE})\b"
+        rf"[ \t]*(?P<mods>(?:(?:private|protected|public|noncomputable|meta|scoped|local)[ \t]+)*)(?P<kind>theorem|lemma)[ \t]+(?P<name>{_IDENT_QUAL_RE})(?![\w'.\u00ab])"
     )
 
     def _cur_ns() -> List[str]:
@@ -2741,8 +3122,11 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
     attr_depth = 0
     attr_open_line = 1
     attr_open_offset = 0
+    skip_until_offset = 0
 
     for idx, raw_ln in enumerate(lines):
+        if line_starts[idx] < skip_until_offset:
+            continue
         ln = raw_ln.rstrip("\r\n")
         col_cursor = 0
         n_ln = len(ln)
@@ -2763,23 +3147,26 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
             continue
 
         if col_cursor == 0:
-            m_ns = ns_re.match(ln)
+            m_ns = ns_pos_re.match(code_only, line_starts[idx])
             if m_ns:
                 for seg in _unwrap_guillemets(m_ns.group(1)).split("."):
                     ns_stack.append(("ns", seg, []))
+                skip_until_offset = max(skip_until_offset, m_ns.end())
                 continue
-            m_sec = sec_re.match(ln)
+            m_sec = sec_pos_re.match(code_only, line_starts[idx])
             if m_sec:
                 sname = _unwrap_guillemets(m_sec.group(1)) if m_sec.group(1) else ""
                 ns_stack.append(("sec", sname, []))
+                skip_until_offset = max(skip_until_offset, m_sec.end())
                 continue
-            m_end = end_re.match(ln)
+            m_end = end_pos_re.match(code_only, line_starts[idx])
             if m_end:
                 ename = _unwrap_guillemets(m_end.group(1)) if m_end.group(1) else ""
                 pops = len(ename.split(".")) if ename else 1
                 for _ in range(pops):
                     if ns_stack:
                         ns_stack.pop()
+                skip_until_offset = max(skip_until_offset, m_end.end())
                 continue
             m_var = var_re.match(ln)
             if m_var and not open_in_re.match(ln):
@@ -2789,9 +3176,10 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
                 else:
                     top_vars.extend(vb)
                 continue
-            m_pa = pa_re.match(ln)
+            m_pa = pa_pos_re.match(code_only, line_starts[idx])
             if m_pa:
                 print_calls.append((_cur_ns(), _unwrap_guillemets(m_pa.group(1))))
+                skip_until_offset = max(skip_until_offset, m_pa.end())
                 continue
 
         while col_cursor < n_ln:
@@ -2823,10 +3211,10 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
         if attr_depth > 0 or col_cursor >= n_ln:
             continue
 
-        rest_ln = ln[col_cursor:]
-        m_thm = thm_re.match(rest_ln)
+        m_thm = thm_re.match(code_only, line_starts[idx] + col_cursor)
         if m_thm:
-            name_end = line_starts[idx] + col_cursor + m_thm.end("name")
+            name_end = m_thm.end("name")
+            skip_until_offset = max(skip_until_offset, name_end)
             sig_start = _skip_optional_universe_params(code_only, name_end)
             sig_end, sig_delim = _find_top_level_sig_end(code_only, sig_start)
             sig = code_only[sig_start:sig_end] if sig_end != -1 else ""
@@ -2863,7 +3251,7 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
                 "tactic": tactic_tail,
                 "sig": sig,
                 "line": idx + 1,
-                "start_offset": line_starts[idx] + col_cursor + m_thm.start("kind"),
+                "start_offset": m_thm.start("kind"),
                 "end_offset": name_end,
                 "vacuity_reason": _detect_vacuous_hypotheses(sig, section_binders=(list(top_vars) + _cur_vars())) if sig else None,
                 "curried_refutation_class": classify_unsat_refutation_g30(sig, section_binders=(list(top_vars) + _cur_vars())) if sig else "CLEAN_SAT",
@@ -2961,7 +3349,7 @@ _ZAEH_SYNTAX_UNIF_RE = re.compile(
     r"(?:builtin_)?d?simproc|binder_predicate|unif_hint)\b|"
     r"(?<![A-Za-z0-9_.'])(?:unif_hint|binder_predicate|(?:builtin_)?d?simproc)\b)"
 )
-_GUARD_MSGS_DROP_RE = re.compile(r"#guard_msgs\s*\([^)]*\bdrop\b")
+_GUARD_MSGS_DROP_RE = re.compile(r"(?<![.\w'])#\s*guard_msgs\b")
 _ATTR_SCOPE_PREFIX_RE = re.compile(r"^(?:(?:local|scoped|global)\s+)+")
 _ATTR_HEAD_IDENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_'.]*)")
 _STANDALONE_ATTR_CMD_RE = re.compile(r"(?<![.\w'])attribute\s*\[")
@@ -3088,6 +3476,8 @@ def check_lean_source(
     lean_cli_flags: Sequence[str] = HARDENED_LEAN_CLI_FLAGS,
     auto_implicit_enforced_by_cli: bool = False,
     strict: bool = False,
+    enforce_syntax_oracle: Optional[bool] = None,
+    syntax_oracle_lean_bin: Optional[str] = None,
 ) -> LeanGateResult:
     """Audit Lean 4 source for proof loopholes, kernel bypasses, PG-34 v4 native-eval, option overrides, trivial padding, vacuity, optional G30 junk-value guards, optional G78 rounding-contract rules, and optional v13.4 set_option guard."""
     if check_g30_polarity_junk:
@@ -3128,8 +3518,18 @@ def check_lean_source(
             "REJECT_UNTERMINATED_LEXER",
             f"Unterminated comment/string ({lex['unterminated']}) or invisible Unicode {lex['invisible_unicode']}",
         )
+    if lex.get("ambiguous_custom_bang_overflow"):
+        _add_span(
+            "REJECT_AMBIGUOUS_CUSTOM_BANG_MACRO_SPACE",
+            f"Too many distinct custom bang-quote prefixes ({len(lex.get('custom_bang_names') or ())}) for bounded power-set Galois lexing",
+        )
 
-    m_interp = re.search(r"""(?:[A-Za-z_][A-Za-z0-9_']*!|!|dbg_trace|throwError|throwErrorAt)\s*"[^"]*\{[^"\n]*\bsorry\b""", with_strings)
+    interp_sorry_pat = (
+        r"""(?:[^\W\d][\w'.]*!|[!#%&*+\-./:<=>?@^|~]*!|dbg_trace|throwError|throwErrorAt)\s*"[^"]*(?<!\\)(?:\\\\)*\{[^"}\n]*\bsorry\b"""
+        if _has_standalone_bang_macro_surface(with_strings, code_only)
+        else r"""(?:[^\W\d][\w'.]*!|dbg_trace|throwError|throwErrorAt)\s*"[^"]*(?<!\\)(?:\\\\)*\{[^"}\n]*\bsorry\b"""
+    )
+    m_interp = re.search(interp_sorry_pat, with_strings)
     if m_interp:
         _add_span("REJECT_LEXER_INTERP_SORRY_EVASION", 'Interpolated s!"..." string contains sorry evasion', m_interp.start(), m_interp.end())
 
@@ -3159,7 +3559,7 @@ def check_lean_source(
                 f"Native-evaluation axiom detected in #print axioms (PG-34 v4): {ax_name}",
             )
     if "INTERP_STRING_SORRY_OR_ADMIT_EVASION" in v4_interp_audit["reasons"] and "REJECT_LEXER_INTERP_SORRY_EVASION" not in violations:
-        m_v4_interp = re.search(r'\b[sm]!\s*"[^"]*\{[^}]*\b(?:sorry|admit)\b[^}]*\}', with_strings)
+        m_v4_interp = re.search(r'\b[sm]!\s*"[^"]*(?<!\\)(?:\\\\)*\{[^}]*\b(?:sorry|admit)\b[^}]*\}', with_strings)
         _add_span(
             "REJECT_LEXER_INTERP_SORRY_EVASION",
             "Interpolated s!/m! string contains sorry/admit evasion (PG-34 v4)",
@@ -3167,16 +3567,18 @@ def check_lean_source(
             m_v4_interp.end() if m_v4_interp else 0,
         )
 
+    _unwrapped_ws_opt = _unwrap_guillemets(with_strings)
+    _unwrapped_co_opt = _unwrap_guillemets(code_only)
     m_skip = re.search(
         r"\bset_option\s+(?:weak\s*\.\s*)?(?:debug\s*\.\s*(?:skipKernelTC|proofAsSorry|byAsSorry)|terminalTacticsAsSorry)\b(?:\s*\(?\s*true\s*\)?)?|\bdebug\.skipKernelTC\b\s+true\b",
-        with_strings,
+        _unwrapped_ws_opt,
     )
     if m_skip:
         _add_span("REJECT_SKIP_KERNEL_TC", "Dangerous debug kernel bypass option detected", m_skip.start(), m_skip.end())
 
     m_opt_override = re.search(
         r"\bset_option\s+(?:weak\s*\.\s*)?(?:(?:[A-Za-z_][A-Za-z0-9_']*\.)*(?:warningAsError|warn\.sorry)\s+\(?\s*false\s*\)?|maxHeartbeats\s+0|linter\.[A-Za-z0-9_.]+\s+\(?\s*false\s*\)?)",
-        code_only,
+        _unwrapped_co_opt,
     )
     if m_opt_override:
         _add_span(
@@ -3230,7 +3632,11 @@ def check_lean_source(
 
     m_ax = re.search(
         r"(?<![.\w'])axiom(?![\w'])",
-        re.sub(r"\u00ab[^\u00bb\n]+\u00bb", "_GUIL_", code_only),
+        re.sub(
+            r"\u00ab[^\u00ab\u00bb]*\u00bb",
+            lambda _m: "".join("\n" if _c == "\n" else "_" for _c in _m.group(0)),
+            code_only,
+        ),
     )
     if m_ax:
         _add_span("REJECT_NONSTANDARD_AXIOM", "Explicit custom axiom declaration detected", m_ax.start(), m_ax.end())
@@ -3259,7 +3665,21 @@ def check_lean_source(
                 )
                 break
 
-    unwrapped_for_prescan = _unwrap_guillemets(code_only)
+    if "\u00ab" in code_only or "\u00bb" in code_only:
+        _ufp_chars: List[str] = []
+        _ufp_map: Optional[List[int]] = []
+        for _u_idx, _u_ch in enumerate(code_only):
+            if _u_ch not in ("\u00ab", "\u00bb"):
+                _ufp_chars.append(_u_ch)
+                _ufp_map.append(_u_idx)  # type: ignore[union-attr]
+        _ufp_map.append(len(code_only))  # type: ignore[union-attr]
+        unwrapped_for_prescan = "".join(_ufp_chars)
+    else:
+        unwrapped_for_prescan = code_only
+        _ufp_map = None
+
+    def _map_ufp_off(_o: int) -> int:
+        return _ufp_map[_o] if _ufp_map is not None else _o
     try:
         from .static_prescan_gate import (
             _COMPILED_PRESCAN_RULES as _PRESCAN_COMPILED,
@@ -3279,7 +3699,8 @@ def check_lean_source(
             _sp_file = _pl.Path(__file__).resolve().with_name("static_prescan_gate.py")
             if _sp_file.is_file():
                 _sp_spec = _ilu.spec_from_file_location("_pg_standalone_static_prescan", _sp_file)
-                assert _sp_spec is not None and _sp_spec.loader is not None
+                if _sp_spec is None or _sp_spec.loader is None:
+                    raise ImportError('Failed to load static_prescan_gate spec')
                 _sp_mod = _ilu.module_from_spec(_sp_spec)
                 _sp_spec.loader.exec_module(_sp_mod)
                 _PRESCAN_COMPILED = _sp_mod._COMPILED_PRESCAN_RULES
@@ -3302,8 +3723,8 @@ def check_lean_source(
         _add_span(
             "REJECT_ZAEH_SYNTAX_OVERRIDE",
             f"ZAEH notation, fixity, simproc, binder_predicate, or unif_hint override detected: {m_zaeh.group(0).strip()}",
-            m_zaeh.start(),
-            m_zaeh.end(),
+            _map_ufp_off(m_zaeh.start()),
+            _map_ufp_off(m_zaeh.end()),
         )
     elif "LOCAL_SYNTAX_OVERRIDE" in prescan_rep["triggered_rules"]:
         _add_span(
@@ -3321,12 +3742,12 @@ def check_lean_source(
             if p_rid == "PRIORITY_HIGH_OVERRIDE":
                 m_prio = p_re.search(unwrapped_for_prescan)
                 if m_prio:
-                    prio_hit_span = (m_prio.start(), m_prio.end())
+                    prio_hit_span = (_map_ufp_off(m_prio.start()), _map_ufp_off(m_prio.end()))
                 break
     if prio_hit_span is None:
         extra_offs = _prescan_extra_prio_offsets(unwrapped_for_prescan)
         if extra_offs:
-            prio_hit_span = (extra_offs[0], extra_offs[0] + 1)
+            prio_hit_span = (_map_ufp_off(extra_offs[0]), _map_ufp_off(extra_offs[0] + 1))
     if prio_hit_span is not None or "PRIORITY_HIGH_OVERRIDE" in prescan_rep["triggered_rules"]:
         ps, pe = prio_hit_span if prio_hit_span is not None else (0, 0)
         _add_span(
@@ -3341,8 +3762,8 @@ def check_lean_source(
         _add_span(
             "REJECT_GUARD_MSGS_DROP",
             "#guard_msgs (drop ...) suppresses compiler diagnostic messages.",
-            m_gmd.start() if m_gmd else 0,
-            m_gmd.end() if m_gmd else 0,
+            _map_ufp_off(m_gmd.start()) if m_gmd else 0,
+            _map_ufp_off(m_gmd.end()) if m_gmd else 0,
         )
 
     if check_v134_setoption:
@@ -3559,6 +3980,28 @@ def check_lean_source(
                         "decl_name": str(g61_f.get("decl_name", "")),
                     }
                 )
+
+    import os as _os_so
+    _use_so = (
+        enforce_syntax_oracle
+        if enforce_syntax_oracle is not None
+        else (_os_so.environ.get("PROOFGATE_ENFORCE_SYNTAX_ORACLE", "").strip() == "1")
+    )
+    if _use_so:
+        from .lean_syntax_oracle_arbiter import evaluate_oracle_policy_violations, query_lean_syntax_oracle
+
+        _orc_rep = query_lean_syntax_oracle(src, lean_bin=syntax_oracle_lean_bin)
+        _orc_viols, _orc_finds = evaluate_oracle_policy_violations(
+            _orc_rep,
+            require_toolchain=True,
+            require_clean_compile=True,
+            check_vacuity=check_vacuity,
+            forbid_metaprog=bool(strict),
+            forbid_interp_prescan=False,
+            require_print_axioms=require_print_axioms,
+        )
+        for _oc, _of in zip(_orc_viols, _orc_finds):
+            _add_span(_oc, str(_of.get("message") or _oc), 0, 0)
 
     unique_v = sorted(set(violations))
     if unique_v:

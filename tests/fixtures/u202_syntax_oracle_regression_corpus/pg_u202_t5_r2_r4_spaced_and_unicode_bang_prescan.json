@@ -1,0 +1,13 @@
+{
+  "case_id": "pg_u202_t5_r2_r4_spaced_and_unicode_bang_prescan",
+  "danger_kind": "unicode_custom_bang_prescan",
+  "expected_arbiter": "ACCEPT",
+  "expected_prescan": "REJECT",
+  "expected_v2": "ACCEPT",
+  "expected_v3": "ACCEPT",
+  "family": "spaced_unicode_and_operator_bang",
+  "forbid_metaprog_v3": true,
+  "lean_source": "set_option autoImplicit false\ndef \u03c3! (s : String) : String := s\ndef a : String := \u03c3! \"hello\"\ntheorem clean_t (n : Nat) : n = n := rfl\n#print axioms clean_t\n",
+  "notes": "T5-R2/R4 standalone corpus fixture: Unicode custom bang triggers INTERP_S_BANG in static_prescan",
+  "source_sha256": "fd23c822fd4a58d9f1946316b40bce4b26666deb08dd8c1a8f42930be0763052"
+}

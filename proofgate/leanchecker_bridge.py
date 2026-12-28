@@ -63,7 +63,7 @@ KERNEL_TRUST_AXIOMS: frozenset[str] = frozenset({
 })
 
 _PRINT_AXIOMS_RE = re.compile(
-    r"^(?:info:\s*|(?:[^\n:]+:\d+:\d+:\s*(?:info:\s*)?))?'([^'\n]+)'\s+depends\s+on\s+axioms:\s*\[([^\]]*)\]",
+    r"^(?:info:\s*|(?:[^\n:]+:\d+:\d+:\s*(?:info:\s*)?))?'((?:\u00ab[^\u00ab\u00bb]+\u00bb|[^\n])+?)'\s+depends\s+on\s+axioms:\s*\[([^\]]*)\]",
     re.MULTILINE,
 )
 _COMPILER_SORRY_WARN_RE = re.compile(

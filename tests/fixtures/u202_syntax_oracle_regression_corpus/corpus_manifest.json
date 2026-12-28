@@ -1,0 +1,18 @@
+{
+  "count": 12,
+  "files": [
+    "pg_u202_t5_r1_unicode_ls_ps_guillemet_vacuity.json",
+    "pg_u202_t5_r1b_unicode_ps_empty_inductive_vacuity.json",
+    "pg_u202_t5_r2_r4_spaced_and_unicode_bang_prescan.json",
+    "pg_u202_t5_r3_m5_unicode_and_prime_bang_overflow.json",
+    "pg_u202_t6_nested_depth3_interp_hole_comment_sorry.json",
+    "pg_u202_t6_v5_r1_double_bang_operator_quote_eclipse.json",
+    "pg_u202_t6_v5_r2_dot_bang_operator_quote_eclipse.json",
+    "pg_u202_t6_v5_r3_qualified_ident_bang_quote_eclipse.json",
+    "pg_u202_t6_v5_r4_tilde_bang_comment_gap_setoption_eclipse.json",
+    "pg_u202_t6_v5_r5_guillemet_setoption_wae.json",
+    "pg_u205_v51_r1_maxdepth1_implemented_by_truncation.json",
+    "pg_u205_v51_r2_deep135_native_decide_cst_truncation.json"
+  ],
+  "schema_version": "proofgate.syntax_oracle_regression_corpus.v1"
+}

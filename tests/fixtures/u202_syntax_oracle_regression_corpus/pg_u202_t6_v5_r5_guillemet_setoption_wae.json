@@ -1,0 +1,13 @@
+{
+  "case_id": "pg_u202_t6_v5_r5_guillemet_setoption_wae",
+  "danger_kind": "guillemet_setoption_wae_downgrade",
+  "expected_arbiter": "REJECT",
+  "expected_prescan": "REJECT",
+  "expected_v2": "REJECT",
+  "expected_v3": "REJECT",
+  "family": "unicode_separators",
+  "forbid_metaprog_v3": true,
+  "lean_source": "set_option autoImplicit false\nset_option \u00abwarningAsError\u00bb false\ntheorem t (n : Nat) : n = n := rfl\n#print axioms t\n",
+  "notes": "V5-R5 standalone corpus fixture: guillemet-wrapped set_option warningAsError false",
+  "source_sha256": "3e9b2cbfcd248431eb88365cd0170266a5bbfc1216e9a5b7f41f55f7c295f23b"
+}
