@@ -150,6 +150,7 @@
                 "drat-trim -L",
                 "lrat-check",
                 "cake_lpr",
+                "cake_lsr",
                 "builtin-lrat"
               ]
             },
@@ -235,6 +236,7 @@
                     "enum": [
                       "lrat-check",
                       "cake_lpr",
+                      "cake_lsr",
                       "builtin-lrat"
                     ]
                   }
