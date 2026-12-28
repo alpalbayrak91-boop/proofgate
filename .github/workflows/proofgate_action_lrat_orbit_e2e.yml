@@ -1,0 +1,226 @@
+name: ProofGate Action E2E (check-lrat & check-orbit)
+
+on:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  action-e2e-check-lrat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run ProofGate Composite Action (check-lrat + SARIF v2.1.0)
+        uses: ./
+        with:
+          mode: check-lrat
+          target: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          require_pure_rup: "true"
+          expected_add_steps: "9"
+          sarif_out: proofgate-lrat-e2e.sarif
+      - name: Assert check-lrat verdict and zero-chr36 SARIF v2.1.0 output
+        shell: python3 {0}
+        run: |
+          import json, os, pathlib
+          verdict = os.environ.get("PROOFGATE_VERDICT", "")
+          assert verdict == "ACCEPT", f"Expected PROOFGATE_VERDICT=ACCEPT, got {verdict!r}"
+          sarif_path = pathlib.Path("proofgate-lrat-e2e.sarif")
+          assert sarif_path.is_file(), "Expected SARIF file was not created"
+          raw = sarif_path.read_text(encoding="utf-8")
+          assert chr(36) not in raw, "SARIF output contains forbidden ASCII-36 byte"
+          doc = json.loads(raw)
+          assert doc.get("version") == "2.1.0", f"Unexpected SARIF version: {doc.get('version')!r}"
+          print("ACTION_E2E_CHECK_LRAT_PASS", verdict, len(raw))
+
+  action-e2e-check-orbit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run ProofGate Composite Action (check-orbit verify)
+        uses: ./
+        with:
+          mode: check-orbit
+          orbit_mode: verify
+          target: examples/builtin_lrat_quickstart/c4_orbit_builtin_lrat_receipt.json
+          adapter_path: examples/builtin_lrat_quickstart/c4_orbit_adapter.py
+          cnf_path: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          require_pure_rup: "true"
+          expected_add_steps: "9"
+          upstream_artifact: examples/builtin_lrat_quickstart/c4_upstream_anchor.json
+      - name: Assert check-orbit verdict
+        shell: python3 {0}
+        run: |
+          import os
+          verdict = os.environ.get("PROOFGATE_VERDICT", "")
+          assert verdict == "ACCEPT", f"Expected PROOFGATE_VERDICT=ACCEPT, got {verdict!r}"
+          print("ACTION_E2E_CHECK_ORBIT_PASS", verdict)
+
+  action-e2e-lrat-negative-fail-closed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run ProofGate Composite Action with mismatched CNF SHA-256 pin (must fail closed)
+        continue-on-error: true
+        uses: ./
+        with:
+          mode: check-lrat
+          target: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          cnf_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      - name: Assert negative fail-closed REJECT verdict
+        shell: python3 {0}
+        run: |
+          import os
+          verdict = os.environ.get("PROOFGATE_VERDICT", "")
+          code = os.environ.get("PROOFGATE_PRIMARY_CODE", "")
+          assert verdict == "REJECT", f"Expected PROOFGATE_VERDICT=REJECT, got {verdict!r}"
+          assert code == "ACTION_REJECT", f"Expected PROOFGATE_PRIMARY_CODE=ACTION_REJECT, got {code!r}"
+          print("ACTION_E2E_NEGATIVE_FAIL_CLOSED_PASS", verdict, code)
+
+  action-e2e-same-job-sequential:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Step 1 - check-lrat (writes SARIF)
+        uses: ./
+        with:
+          mode: check-lrat
+          target: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          require_pure_rup: "true"
+          expected_add_steps: "9"
+          sarif_out: same-job-lrat.sarif
+      - name: Assert Step 1 ACCEPT + SARIF + ordinal=1
+        shell: python3 {0}
+        run: |
+          import os, pathlib
+          assert os.environ.get("PROOFGATE_VERDICT") == "ACCEPT"
+          assert os.environ.get("PROOFGATE_COMPOSITE_STEP_INDEX") == "1"
+          assert pathlib.Path("same-job-lrat.sarif").is_file()
+          print("SAME_JOB_STEP1_LRAT_PASS")
+      - name: Step 2 - check-orbit (same job)
+        uses: ./
+        with:
+          mode: check-orbit
+          orbit_mode: verify
+          target: examples/builtin_lrat_quickstart/c4_orbit_builtin_lrat_receipt.json
+          adapter_path: examples/builtin_lrat_quickstart/c4_orbit_adapter.py
+          cnf_path: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          require_pure_rup: "true"
+          expected_add_steps: "9"
+          upstream_artifact: examples/builtin_lrat_quickstart/c4_upstream_anchor.json
+      - name: Assert Step 2 ACCEPT + ordinal=2
+        shell: python3 {0}
+        run: |
+          import os
+          assert os.environ.get("PROOFGATE_VERDICT") == "ACCEPT"
+          assert os.environ.get("PROOFGATE_COMPOSITE_STEP_INDEX") == "2"
+          print("SAME_JOB_STEP2_ORBIT_PASS")
+      - name: Step 3 - negative check-lrat mismatched pin (must REJECT, proving Step 1 is not replayed)
+        continue-on-error: true
+        uses: ./
+        with:
+          mode: check-lrat
+          target: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          cnf_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      - name: Assert Step 3 REJECT + ordinal=3
+        shell: python3 {0}
+        run: |
+          import os
+          assert os.environ.get("PROOFGATE_VERDICT") == "REJECT", f"Got {os.environ.get('PROOFGATE_VERDICT')!r}"
+          assert os.environ.get("PROOFGATE_PRIMARY_CODE") == "ACTION_REJECT"
+          assert os.environ.get("PROOFGATE_COMPOSITE_STEP_INDEX") == "3"
+          print("SAME_JOB_STEP3_NEGATIVE_REJECT_PASS")
+
+  action-e2e-conditional-skip-fail-closed:
+    name: action-e2e-conditional-skip-fail-closed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Step 1 - conditionally skipped ProofGate step (if false)
+        if: false
+        uses: ./
+        with:
+          mode: check-lrat
+          target: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          require_pure_rup: "true"
+          expected_add_steps: "9"
+      - name: Step 2 - unguarded ProofGate step after skipped step (must fail-closed REJECT)
+        continue-on-error: true
+        uses: ./
+        with:
+          mode: check-orbit
+          orbit_mode: verify
+          target: examples/builtin_lrat_quickstart/c4_orbit_builtin_lrat_receipt.json
+          adapter_path: examples/builtin_lrat_quickstart/c4_orbit_adapter.py
+      - name: Assert Step 2 fail-closed REJECT_CONDITIONAL_MULTISTEP_AMBIGUITY
+        shell: python3 {0}
+        run: |
+          import os
+          assert os.environ.get("PROOFGATE_VERDICT") == "REJECT", f"Got {os.environ.get('PROOFGATE_VERDICT')!r}"
+          assert os.environ.get("PROOFGATE_PRIMARY_CODE") == "REJECT_CONDITIONAL_MULTISTEP_AMBIGUITY", f"Got {os.environ.get('PROOFGATE_PRIMARY_CODE')!r}"
+          print("CONDITIONAL_SKIP_FAIL_CLOSED_PASS")
+      - name: Step 3 - explicit env INPUT_* bypasses ordinal hydration and passes ACCEPT
+        uses: ./
+        env:
+          INPUT_MODE: check-lrat
+          INPUT_TARGET: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          INPUT_PROOF_PATH: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          INPUT_REQUIRE_PURE_RUP: "true"
+          INPUT_EXPECTED_ADD_STEPS: "9"
+      - name: Assert Step 3 explicit env ACCEPT
+        shell: python3 {0}
+        run: |
+          import os
+          assert os.environ.get("PROOFGATE_VERDICT") == "ACCEPT", f"Got {os.environ.get('PROOFGATE_VERDICT')!r}"
+          print("CONDITIONAL_SKIP_EXPLICIT_ENV_ACCEPT_PASS")
+
+  action-e2e-mixed-env-then-with:
+    name: action-e2e-mixed-env-then-with
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Step 1 - explicit env INPUT_* (with valid with block too)
+        uses: ./
+        env:
+          INPUT_MODE: check-lrat
+          INPUT_TARGET: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          INPUT_PROOF_PATH: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          INPUT_REQUIRE_PURE_RUP: "true"
+          INPUT_EXPECTED_ADD_STEPS: "9"
+        with:
+          mode: check-lrat
+          target: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+      - name: Assert Step 1 ACCEPT and ordinal advanced to 1
+        shell: python3 {0}
+        run: |
+          import os
+          assert os.environ.get("PROOFGATE_VERDICT") == "ACCEPT"
+          assert os.environ.get("PROOFGATE_COMPOSITE_STEP_INDEX") == "1", f"Got {os.environ.get('PROOFGATE_COMPOSITE_STEP_INDEX')!r}"
+          print("MIXED_STEP1_ENV_PASS")
+      - name: Step 2 - hydrated with block with mismatched pin (must REJECT, proving Step 1 with block is not replayed)
+        continue-on-error: true
+        uses: ./
+        with:
+          mode: check-lrat
+          target: examples/builtin_lrat_quickstart/c4_missing_orbit.cnf
+          proof_path: examples/builtin_lrat_quickstart/c4_missing_orbit.lrat
+          cnf_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      - name: Assert Step 2 REJECT and ordinal advanced to 2
+        shell: python3 {0}
+        run: |
+          import os
+          assert os.environ.get("PROOFGATE_VERDICT") == "REJECT", f"Got {os.environ.get('PROOFGATE_VERDICT')!r}"
+          assert os.environ.get("PROOFGATE_PRIMARY_CODE") == "ACTION_REJECT", f"Got {os.environ.get('PROOFGATE_PRIMARY_CODE')!r}"
+          assert os.environ.get("PROOFGATE_COMPOSITE_STEP_INDEX") == "2", f"Got {os.environ.get('PROOFGATE_COMPOSITE_STEP_INDEX')!r}"
+          print("MIXED_STEP2_WITH_REJECT_PASS")

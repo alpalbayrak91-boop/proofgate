@@ -5,7 +5,7 @@ branding:
   color: "green"
 inputs:
   mode:
-    description: "Verification mode: check-repo-ci, repo-ci, portfolio-ci, check-preexec-specguard, check-specguard-v13, check-lean, check-ast, check-ast-v3, check-reporeuse, check-g77, check-sfdr-v210, diff-lean, spec-diff, check-spec-diff-v3, spec-diff-v3, check-spec-diff-v4, spec-diff-v4, check-kernel, check-pg34-ci-v2, check-v270-bartleby, tvg-audit, heat-vendi-audit, check-substance, check-trajectory, eval-agents, check-lean-v3, check-clique-unroll, check-harness-rpc-durable, check-g46-guardaware, check-decl-axiom-parity, check-g72, check-ast-ffsm, merkle-root, slsa-attest, check-lsvas, check-compass-g31, check-rover-tw4, check-loader-vacuous-skip, check-meta-v2, check-lean-deadend, check-g67, check-packhallu, check-agent-eval-v3, check-expr-dag-meta"
+    description: "Verification mode: check-repo-ci, repo-ci, portfolio-ci, check-preexec-specguard, check-specguard-v13, check-lean, check-ast, check-ast-v3, check-reporeuse, check-g77, check-sfdr-v210, diff-lean, spec-diff, check-spec-diff-v3, spec-diff-v3, check-spec-diff-v4, spec-diff-v4, check-kernel, check-pg34-ci-v2, check-v270-bartleby, tvg-audit, heat-vendi-audit, check-substance, check-trajectory, eval-agents, check-lean-v3, check-clique-unroll, check-harness-rpc-durable, check-g46-guardaware, check-decl-axiom-parity, check-g72, check-ast-ffsm, merkle-root, slsa-attest, check-lsvas, check-compass-g31, check-rover-tw4, check-loader-vacuous-skip, check-meta-v2, check-lean-deadend, check-g67, check-packhallu, check-agent-eval-v3, check-expr-dag-meta, check-olean-policy, check-lrat, lrat, check-orbit, orbit"
     required: false
     default: "check-lean"
   target:
@@ -76,6 +76,54 @@ inputs:
     description: "Skip kernel #print axioms invocation in check-lean mode for Lean-free CI runners (true/false)"
     required: false
     default: "false"
+  proof_path:
+    description: "Path to LRAT/DRAT proof certificate file for check-lrat (--proof) or check-orbit verify (--proof)"
+    required: false
+    default: ""
+  cnf_path:
+    description: "Optional pre-generated DIMACS CNF file for check-orbit verify (--cnf)"
+    required: false
+    default: ""
+  adapter_path:
+    description: "Python domain adapter file exporting build_domain_adapter() for check-orbit verify (--adapter)"
+    required: false
+    default: ""
+  orbit_mode:
+    description: "Sub-mode for check-orbit: validate-schema (default when adapter_path is omitted) or verify"
+    required: false
+    default: ""
+  replay_from_adapter:
+    description: "Run adapter independent bounded replay as completeness proof in check-orbit verify (true/false)"
+    required: false
+    default: "false"
+  require_pure_rup:
+    description: "Reject any negative/RAT hint or BVA extension variable in check-lrat or check-orbit verify (true/false)"
+    required: false
+    default: "false"
+  expected_add_steps:
+    description: "Require exact LRAT addition-step count (>= 1) in check-lrat or check-orbit verify"
+    required: false
+    default: ""
+  cnf_sha256:
+    description: "Optional 64-lowercase-hex SHA-256 pin that target DIMACS CNF must match in check-lrat"
+    required: false
+    default: ""
+  proof_sha256:
+    description: "Optional 64-lowercase-hex SHA-256 pin that proof_path LRAT must match in check-lrat"
+    required: false
+    default: ""
+  max_bytes:
+    description: "Maximum allowed file size in bytes for check-lrat --cnf and --proof (default 67108864)"
+    required: false
+    default: ""
+  upstream_pin:
+    description: "Optional trusted 64-lowercase-hex SHA-256 pin for check-orbit verify (--upstream-pin)"
+    required: false
+    default: ""
+  upstream_artifact:
+    description: "Optional trusted upstream artifact file path for check-orbit verify (--upstream-artifact)"
+    required: false
+    default: ""
   sarif_out:
     description: "Optional relative file path to write zero-chr36 SARIF v2.1.0 report"
     required: false
