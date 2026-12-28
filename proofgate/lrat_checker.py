@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import stat
 import sys
@@ -23,6 +24,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 DEFAULT_MAX_LRAT_FILE_BYTES: int = 64 * 1024 * 1024
+MAX_LRAT_CLAUSE_ID: int = 268_435_455
+MAX_EXTENSION_VAR: int = 10_000_000
 LRAT_TRUST_BOUNDARY_NOTE: str = (
     "LRAT verification proves ONLY that the bound DIMACS CNF (cnf_sha256) is "
     "unsatisfiable; it does NOT prove faithful semantic encoding of any external "
@@ -64,16 +67,23 @@ def _split_ascii_tokens(line: str, prefix: str, line_no: int) -> Tuple[Optional[
 
 
 def _parse_ascii_int(tok: str) -> Optional[int]:
-    """Parse pure-ASCII integer token ([+-]?[0-9]+), rejecting Unicode digits."""
+    """Parse strict canonical ASCII integer token (-?[0-9]+), rejecting '+', '-0', and Unicode digits."""
     if not tok:
         return None
-    start = 1 if tok[0] in ("+", "-") else 0
+    if tok[0] == "+":
+        return None
+    start = 1 if tok[0] == "-" else 0
     if start == len(tok):
         return None
+    all_zero = True
     for ch in tok[start:]:
         if not ("0" <= ch <= "9"):
             return None
-    return int(tok)
+        if ch != "0":
+            all_zero = False
+    if start == 1 and all_zero:
+        return None
+    return int(tok, 10)
 
 
 def parse_dimacs_cnf(cnf_text: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
@@ -108,6 +118,8 @@ def parse_dimacs_cnf(cnf_text: str) -> Tuple[Optional[Dict[str, Any]], Optional[
             num_clauses = nc_parsed
             if num_vars < 0 or num_clauses < 0:
                 return None, "CNF_NEGATIVE_HEADER"
+            if num_vars > MAX_LRAT_CLAUSE_ID or num_clauses > MAX_LRAT_CLAUSE_ID:
+                return None, f"CNF_HEADER_LIMIT_EXCEEDED:nv={num_vars},nc={num_clauses}"
             continue
         if num_vars is None:
             return None, "CNF_CLAUSE_BEFORE_HEADER"
@@ -374,40 +386,50 @@ def verify_lrat_text(
                 "rat_steps": rat_steps,
                 "pure_rup_verified": False,
             }
-        if len(toks) < 3:
-            return {
-                "verified": False,
-                "reason": f"LRAT_TRUNCATED_STEP:line={line_no}",
-                "add_steps": add_steps,
-                "delete_steps": delete_steps,
-                "rat_steps": rat_steps,
-                "pure_rup_verified": False,
-            }
-        step_id_opt = _parse_ascii_int(toks[0])
-        if step_id_opt is None:
-            return {
-                "verified": False,
-                "reason": f"LRAT_NON_INT_STEP_ID:line={line_no}",
-                "add_steps": add_steps,
-                "delete_steps": delete_steps,
-                "rat_steps": rat_steps,
-                "pure_rup_verified": False,
-            }
-
-        step_id = step_id_opt
-
-        # Deletion step: <id> d <cid1> <cid2> ... 0
-        if toks[1] == "d":
-            if step_id < 1:
+        if toks[0] == "d":
+            del_tokens = toks[1:-1]
+            is_del_line = True
+            step_id = max_id
+        else:
+            if len(toks) < 3:
                 return {
                     "verified": False,
-                    "reason": f"LRAT_INVALID_DELETE_STEP_ID:line={line_no},step={step_id}",
+                    "reason": f"LRAT_TRUNCATED_STEP:line={line_no}",
                     "add_steps": add_steps,
                     "delete_steps": delete_steps,
                     "rat_steps": rat_steps,
                     "pure_rup_verified": False,
                 }
-            for tok in toks[2:-1]:
+            step_id_opt = _parse_ascii_int(toks[0])
+            if step_id_opt is None:
+                return {
+                    "verified": False,
+                    "reason": f"LRAT_NON_INT_STEP_ID:line={line_no}",
+                    "add_steps": add_steps,
+                    "delete_steps": delete_steps,
+                    "rat_steps": rat_steps,
+                    "pure_rup_verified": False,
+                }
+            step_id = step_id_opt
+            is_del_line = toks[1] == "d"
+            del_tokens = toks[2:-1]
+
+        # Deletion step: [id] d <cid1> <cid2> ... 0
+        if is_del_line:
+            if toks[0] != "d" and (step_id < 1 or step_id > MAX_LRAT_CLAUSE_ID):
+                return {
+                    "verified": False,
+                    "reason": (
+                        f"LRAT_INVALID_DELETE_STEP_ID:line={line_no},step={step_id}"
+                        if step_id < 1
+                        else f"LRAT_STEP_ID_OVERFLOW:line={line_no},step={step_id}"
+                    ),
+                    "add_steps": add_steps,
+                    "delete_steps": delete_steps,
+                    "rat_steps": rat_steps,
+                    "pure_rup_verified": False,
+                }
+            for tok in del_tokens:
                 del_cid_opt = _parse_ascii_int(tok)
                 if del_cid_opt is None:
                     return {
@@ -444,6 +466,26 @@ def verify_lrat_text(
             continue
 
         # Addition step: <id> <lit1> ... <litk> 0 <hint1> ... <hintm> 0
+        if derived_empty_clause:
+            return {
+                "verified": False,
+                "reason": f"LRAT_TRAILING_STEP_AFTER_EMPTY_CLAUSE:line={line_no},step={step_id}",
+                "add_steps": add_steps,
+                "delete_steps": delete_steps,
+                "rat_steps": rat_steps,
+                "extension_vars_used": used_extension_var,
+                "pure_rup_verified": False,
+            }
+        if step_id > MAX_LRAT_CLAUSE_ID:
+            return {
+                "verified": False,
+                "reason": f"LRAT_STEP_ID_OVERFLOW:line={line_no},step={step_id}",
+                "add_steps": add_steps,
+                "delete_steps": delete_steps,
+                "rat_steps": rat_steps,
+                "extension_vars_used": used_extension_var,
+                "pure_rup_verified": False,
+            }
         if step_id <= max_id:
             return {
                 "verified": False,
@@ -488,7 +530,7 @@ def verify_lrat_text(
                     "pure_rup_verified": False,
                 }
             lit = lit_opt
-            max_allowed_var = num_vars if require_pure_rup else max(num_vars, 10_000_000)
+            max_allowed_var = num_vars if require_pure_rup else max(num_vars, MAX_EXTENSION_VAR)
             if not (1 <= abs(lit) <= max_allowed_var):
                 return {
                     "verified": False,
@@ -523,6 +565,16 @@ def verify_lrat_text(
                     "add_steps": add_steps,
                     "delete_steps": delete_steps,
                     "rat_steps": rat_steps,
+                    "pure_rup_verified": False,
+                }
+            if abs(h) > MAX_LRAT_CLAUSE_ID:
+                return {
+                    "verified": False,
+                    "reason": f"LRAT_USE_AFTER_DELETE_OR_UNKNOWN_CLAUSE:step={step_id},hint={h}",
+                    "add_steps": add_steps,
+                    "delete_steps": delete_steps,
+                    "rat_steps": rat_steps,
+                    "extension_vars_used": used_extension_var,
                     "pure_rup_verified": False,
                 }
             hints.append(h)
@@ -899,50 +951,139 @@ def verify_lrat_files(
     }
 
 
+def _classify_lrat_failure_target(reason: str) -> str:
+    """Classify an LRAT rejection reason as 'cnf', 'backend', or 'proof'."""
+    text = str(reason or "").strip()
+    if text.startswith(("CNF_", "INVALID_CNF_")):
+        return "cnf"
+    if text.startswith((
+        "CAKE_BINARY_",
+        "CAKE_SHA256_PIN_",
+        "INVALID_CAKE_",
+        "INVALID_BACKEND",
+        "INVALID_TIMEOUT",
+        "AUTO_BACKEND_CAKE_UNAVAILABLE",
+        "BACKEND_BINARY_NOT_FOUND",
+        "BACKEND_SPAWN_FAILED",
+        "BACKEND_TIMEOUT",
+    )):
+        return "backend"
+    return "proof"
+
+
 def to_lrat_sarif_210(
     result: Mapping[str, Any],
     *,
     cnf_uri: str,
     proof_uri: str,
 ) -> Dict[str, Any]:
-    """Build KURAL-3 zero-chr(36) OASIS SARIF v2.1.0 report for `check-lrat`."""
+    """Build OASIS SARIF v2.1.0 report for `check-lrat`."""
     from .sarif_v2_hardened_exporter import normalize_sarif_artifact_uri_v2
 
     safe_cnf = _sanitize_kural3(cnf_uri)
     safe_proof = _sanitize_kural3(proof_uri)
+
+    selected_backend = result.get("selected_backend")
+    requested_backend = result.get("requested_backend")
+    verifier = result.get("verifier")
+    if selected_backend == "cake_lsr":
+        driver_name = "ProofGate cakeml-cake_lsr"
+    elif selected_backend == "cake_lpr":
+        driver_name = "ProofGate cakeml-cake_lpr"
+    elif selected_backend == "python" or (
+        selected_backend is None and verifier == "proofgate.builtin-lrat"
+    ):
+        driver_name = "ProofGate builtin-lrat"
+    elif requested_backend in ("cake_lsr", "cake_lpr"):
+        driver_name = f"ProofGate cakeml-{requested_backend}"
+    else:
+        driver_name = "ProofGate dual-track-lrat"
+
     results: List[Dict[str, Any]] = []
+    failure_target: Optional[str] = None
     if not result.get("verified"):
         reason = _sanitize_kural3(str(result.get("reason") or "LRAT_REJECTED"))
+        failure_target = _classify_lrat_failure_target(reason)
+        if failure_target == "cnf":
+            primary_raw = safe_cnf
+            related_raw = safe_proof
+            related_msg = "Candidate LRAT proof input"
+            msg_text = f"DIMACS CNF input validation rejected ({reason})."
+        elif failure_target == "backend":
+            primary_raw = safe_cnf
+            related_raw = safe_proof
+            related_msg = "Candidate LRAT proof input"
+            msg_text = f"LRAT backend policy/execution rejected ({reason})."
+        else:
+            primary_raw = safe_proof
+            related_raw = safe_cnf
+            related_msg = "Bound DIMACS CNF input"
+            msg_text = f"LRAT proof verification rejected ({reason})."
         results.append({
             "ruleId": "PG-LRAT-001",
             "level": "error",
             "message": {
-                "text": f"LRAT proof verification rejected ({reason}).",
+                "text": msg_text,
             },
             "locations": [
                 {
                     "physicalLocation": {
-                        "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(safe_proof)},
+                        "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(primary_raw)},
                     }
                 }
             ],
             "relatedLocations": [
                 {
                     "id": 1,
-                    "message": {"text": "Bound DIMACS CNF input"},
+                    "message": {"text": related_msg},
                     "physicalLocation": {
-                        "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(safe_cnf)},
+                        "artifactLocation": {"uri": normalize_sarif_artifact_uri_v2(related_raw)},
                     },
                 }
             ],
         })
+
+    artifacts: List[Dict[str, Any]] = []
+    for raw_uri, role, raw_sha in (
+        (safe_cnf, "cnf", result.get("cnf_sha256")),
+        (safe_proof, "proof", result.get("proof_sha256")),
+    ):
+        artifact_entry: Dict[str, Any] = {
+            "location": {"uri": normalize_sarif_artifact_uri_v2(raw_uri)},
+            "properties": {"role": role},
+        }
+        if _is_lower_hex64(raw_sha):
+            artifact_entry["hashes"] = {"sha-256": str(raw_sha)}
+        artifacts.append(artifact_entry)
+
+    props: Dict[str, Any] = {
+        "verdict": str(result.get("verdict", "REJECTED")),
+        "reason": _sanitize_kural3(str(result.get("reason", ""))),
+        "cnf_sha256": result.get("cnf_sha256"),
+        "proof_sha256": result.get("proof_sha256"),
+        "pure_rup_verified": bool(result.get("pure_rup_verified", False)),
+        "qed_accept_allowed": False,
+    }
+    if failure_target is not None:
+        props["failure_target"] = failure_target
+    for opt_key in (
+        "requested_backend",
+        "selected_backend",
+        "proof_format",
+        "cnf_content_sha256",
+        "proof_content_sha256",
+        "backend_sha256",
+    ):
+        if opt_key in result and result.get(opt_key) is not None:
+            val = result.get(opt_key)
+            props[opt_key] = _sanitize_kural3(val) if isinstance(val, str) else val
     return {
         "version": "2.1.0",
         "runs": [
             {
                 "tool": {
                     "driver": {
-                        "name": "ProofGate builtin-lrat",
+                        "name": driver_name,
                         "informationUri": "https://github.com/alpalbayrak91-boop/proofgate",
                         "rules": [
                             {
@@ -955,15 +1096,9 @@ def to_lrat_sarif_210(
                         ],
                     }
                 },
+                "artifacts": artifacts,
                 "results": results,
-                "properties": {
-                    "verdict": str(result.get("verdict", "REJECTED")),
-                    "reason": _sanitize_kural3(str(result.get("reason", ""))),
-                    "cnf_sha256": result.get("cnf_sha256"),
-                    "proof_sha256": result.get("proof_sha256"),
-                    "pure_rup_verified": bool(result.get("pure_rup_verified", False)),
-                    "qed_accept_allowed": False,
-                },
+                "properties": props,
             }
         ],
     }
@@ -974,6 +1109,12 @@ def format_lrat_text_summary(result: Mapping[str, Any]) -> str:
         f"verdict: {result.get('verdict')}",
         f"reason: {_sanitize_kural3(str(result.get('reason')))}",
         f"verifier: {result.get('verifier')}",
+    ]
+    if result.get("selected_backend") is not None or result.get("proof_format") is not None:
+        lines.append(
+            f"track: backend={result.get('selected_backend')} format={result.get('proof_format')}"
+        )
+    lines.extend([
         f"cnf_sha256: {result.get('cnf_sha256')}",
         f"proof_sha256: {result.get('proof_sha256')}",
         f"formula: vars={result.get('num_vars')} clauses={result.get('num_clauses')}",
@@ -983,12 +1124,20 @@ def format_lrat_text_summary(result: Mapping[str, Any]) -> str:
         ),
         "qed_accept_allowed: false",
         f"trust_boundary: {LRAT_TRUST_BOUNDARY_NOTE}",
-    ]
+    ])
     return "\n".join(lines)
 
 
 def run_lrat_self_test() -> Dict[str, Any]:
-    """Zero-setup built-in self-test covering Pure-RUP, RAT/BVA, and tamper rejections."""
+    """Zero-setup built-in self-test covering Pure-RUP, RAT/BVA, Binary-LRAT, and tamper rejections."""
+    import io as _io
+    from .lrat_dual_track import (
+        ascii_lrat_to_binary,
+        ascii_to_blrat_stream,
+        decode_binary_lrat_to_ascii,
+        pregate_blrat_stream,
+    )
+
     cnf_unsat = (
         "p cnf 2 4\n"
         "1 2 0\n"
@@ -1043,6 +1192,20 @@ def run_lrat_self_test() -> Dict[str, Any]:
     r_gap_del = verify_lrat_text(cnf_unsat, "100 1 0 1 2 0\n100 d 50 0\n101 -1 0 3 4 0\n102 0 100 101 0\n")
     r_idem_del = verify_lrat_text(cnf_unsat, "5 1 0 1 2 0\n5 d 1 1 0\n6 -1 0 3 4 0\n7 0 5 6 0\n")
 
+    # Binary-LRAT LEB128 roundtrip + M03 truncated final 0x00 rejection + strict-deletion bitset
+    blrat_rup = ascii_lrat_to_binary(lrat_rup)
+    dec_txt, dec_err = decode_binary_lrat_to_ascii(blrat_rup, initial_last_id=4, require_pure_rup=True)
+    _, m03_err = decode_binary_lrat_to_ascii(blrat_rup[:-1], initial_last_id=4, require_pure_rup=False)
+    pre_ok = pregate_blrat_stream(_io.BytesIO(blrat_rup), None, 2, 4, require_pure_rup=True, strict_deletions=True)
+    pre_m03 = pregate_blrat_stream(_io.BytesIO(blrat_rup[:-1]), None, 2, 4)
+    pre_dbl_del = ascii_to_blrat_stream(
+        _io.BytesIO(b"5 1 0 1 2 0\n5 d 1 1 0\n6 -1 0 3 4 0\n7 0 5 6 0\n"),
+        None,
+        2,
+        4,
+        strict_deletions=True,
+    )
+
     checks = {
         "pure_rup_verified": bool(r_rup["verified"] and r_rup["pure_rup_verified"] and r_rup["add_steps"] == 3),
         "rat_bva_accepted_by_default_and_blocked_by_pure_rup": bool(
@@ -1072,6 +1235,17 @@ def run_lrat_self_test() -> Dict[str, Any]:
             and "LRAT_DELETE_UNDEFINED_CLAUSE_ID" in str(r_gap_del["reason"])
             and r_idem_del["verified"]
         ),
+        "binary_lrat_roundtrip_and_m03_eof_rejected": bool(
+            dec_err is None
+            and dec_txt is not None
+            and m03_err is not None
+            and pre_ok.get("ok") is True
+            and pre_m03.get("ok") is False
+        ),
+        "streaming_strict_deletions_double_delete_rejected": bool(
+            pre_dbl_del.get("ok") is False
+            and "DANGLING_OR_DOUBLE_DELETION" in str(pre_dbl_del.get("reason"))
+        ),
     }
     all_pass = all(checks.values())
     return {
@@ -1086,26 +1260,64 @@ def run_lrat_self_test() -> Dict[str, Any]:
 
 def register_check_lrat_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
+        "cnf_pos",
+        nargs="?",
+        type=Path,
+        default=None,
+        metavar="CNF",
+        help="Optional positional DIMACS CNF(.gz/.xz) path (alternative to --cnf)",
+    )
+    parser.add_argument(
+        "proof_pos",
+        nargs="?",
+        type=Path,
+        default=None,
+        metavar="PROOF",
+        help="Optional positional LRAT/BLRAT(.gz/.xz) path (alternative to --proof)",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
-        help="Run built-in zero-setup Pure-RUP, RAT/BVA, and tamper-rejection self-test",
+        help="Run built-in zero-setup Pure-RUP, RAT/BVA, Binary-LRAT, and tamper-rejection self-test",
     )
     parser.add_argument(
         "--cnf",
         type=Path,
         default=None,
-        help="Path to DIMACS CNF file (O_NOFOLLOW, regular file, strict UTF-8)",
+        help="Path to DIMACS CNF(.gz/.xz) file (O_NOFOLLOW, regular file, strict DIMACS hygiene)",
     )
     parser.add_argument(
         "--proof",
         type=Path,
         default=None,
-        help="Path to LRAT proof certificate file (O_NOFOLLOW, regular file, strict UTF-8)",
+        help="Path to ASCII LRAT or Binary-LRAT (.lrat/.blrat, optional .gz/.xz) file (O_NOFOLLOW, regular file)",
+    )
+    parser.add_argument(
+        "--backend",
+        choices=("auto", "python", "cake_lpr", "cake_lsr"),
+        default="auto",
+        help="Verification backend: auto (default), python (zero-binary stdlib), cake_lpr, or cake_lsr (O(1)-RAM stream)",
+    )
+    parser.add_argument(
+        "--proof-format",
+        choices=("auto", "ascii", "binary", "blrat"),
+        default="auto",
+        help="LRAT proof wire format: auto (default, with format-confusion defense), ascii, or binary/blrat",
     )
     parser.add_argument(
         "--require-pure-rup",
         action="store_true",
         help="Trusted policy: reject any negative/RAT hint or BVA extension variable outside 1..num_vars",
+    )
+    parser.add_argument(
+        "--forbid-extension-vars",
+        action="store_true",
+        help="Trusted policy: reject any literal outside 1..num_vars while allowing non-extension RAT steps",
+    )
+    parser.add_argument(
+        "--strict-deletions",
+        action="store_true",
+        help="Trusted policy: reject double deletion of already-deleted clause IDs in addition to undefined IDs",
     )
     parser.add_argument(
         "--expected-add-steps",
@@ -1117,19 +1329,49 @@ def register_check_lrat_arguments(parser: argparse.ArgumentParser) -> None:
         "--cnf-sha256",
         type=str,
         default=None,
-        help="Optional 64-lowercase-hex SHA-256 pin that --cnf must match before verification",
+        help="Optional 64-lowercase-hex SHA-256 pin that on-disk CNF must match before verification",
     )
     parser.add_argument(
         "--proof-sha256",
         type=str,
         default=None,
-        help="Optional 64-lowercase-hex SHA-256 pin that --proof must match before verification",
+        help="Optional 64-lowercase-hex SHA-256 pin that on-disk proof must match before verification",
+    )
+    parser.add_argument(
+        "--cake-sha256",
+        type=str,
+        default=None,
+        help="Optional 64-lowercase-hex SHA-256 pin that the CakeML backend binary must match before spawn",
     )
     parser.add_argument(
         "--max-bytes",
         type=int,
-        default=DEFAULT_MAX_LRAT_FILE_BYTES,
-        help="Maximum allowed file size in bytes for --cnf and --proof (default: 67108864)",
+        default=None,
+        help="Optional hard maximum on-disk byte size for CNF and proof (default: 64 MiB Python, 16 GiB CakeML stream)",
+    )
+    parser.add_argument(
+        "--python-max-bytes",
+        type=int,
+        default=524288,
+        help="Decompressed proof byte threshold above which --backend auto prefers streaming CakeML (default: 524288)",
+    )
+    parser.add_argument(
+        "--cml-heap-mib",
+        type=int,
+        default=4096,
+        help="CakeML runtime heap size in MiB via CML_HEAP_SIZE (default: 4096)",
+    )
+    parser.add_argument(
+        "--timeout-sec",
+        type=float,
+        default=300.0,
+        help="Timeout in seconds for external CakeML backend execution (default: 300.0)",
+    )
+    parser.add_argument(
+        "--convert-blrat-out",
+        type=Path,
+        default=None,
+        help="O(1)-RAM streaming converter: transcode ASCII LRAT(.gz/.xz) to canonical Binary-LRAT(.gz/.xz) at this path",
     )
     parser.add_argument(
         "--format",
@@ -1141,47 +1383,87 @@ def register_check_lrat_arguments(parser: argparse.ArgumentParser) -> None:
         "--sarif-out",
         type=Path,
         default=None,
-        help="Optional file path to write KURAL-3 zero-chr(36) SARIF v2.1.0 output",
+        help="Optional file path to write OASIS SARIF v2.1.0 output",
     )
 
 
-def dispatch_check_lrat_args(args: argparse.Namespace) -> int:
-    has_files = args.cnf is not None or args.proof is not None
-    if bool(args.self_test) and has_files:
+def _emit_cli_arg_error(message: str, *, fmt: str = "json") -> int:
+    payload_res: Dict[str, Any] = {
+        "verdict": "REJECTED",
+        "verified": False,
+        "reason": _sanitize_kural3(message),
+        "error": _sanitize_kural3(message),
+        "qed_accept_allowed": False,
+        "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
+    }
+    if fmt == "sarif":
         print(
             json.dumps(
-                {
-                    "verdict": "REJECTED",
-                    "verified": False,
-                    "error": "--self-test cannot be combined with --cnf or --proof",
-                    "qed_accept_allowed": False,
-                    "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
-                },
+                to_lrat_sarif_210(payload_res, cnf_uri="cli/cnf", proof_uri="cli/proof"),
                 indent=2,
                 ensure_ascii=True,
             )
         )
-        return 2
+    elif fmt == "text":
+        print("verdict: REJECTED" + chr(10) + "reason: " + _sanitize_kural3(message))
+    else:
+        print(json.dumps(payload_res, indent=2, ensure_ascii=True))
+    return 2
+
+
+def dispatch_check_lrat_args(args: argparse.Namespace) -> int:
+    from .lrat_dual_track import convert_ascii_to_blrat_file, verify_lrat_stream_files
+
+    cnf_pos = getattr(args, "cnf_pos", None)
+    proof_pos = getattr(args, "proof_pos", None)
+    has_pos = cnf_pos is not None or proof_pos is not None
+    has_flag_files = args.cnf is not None or args.proof is not None
+
+    if has_pos and has_flag_files:
+        return _emit_cli_arg_error("Specify CNF and proof either positionally or via --cnf/--proof, not both", fmt=str(getattr(args, "format", "json") or "json"))
+
+    cnf_path = cnf_pos if has_pos else args.cnf
+    proof_path = proof_pos if has_pos else args.proof
+    has_files = cnf_path is not None or proof_path is not None
+
+    if bool(args.self_test) and has_files:
+        return _emit_cli_arg_error("--self-test cannot be combined with --cnf or --proof", fmt=str(getattr(args, "format", "json") or "json"))
+
+    backend = str(getattr(args, "backend", "auto") or "auto")
+    proof_format = str(getattr(args, "proof_format", "auto") or "auto")
+    forbid_ext = bool(getattr(args, "forbid_extension_vars", False))
+    strict_del = bool(getattr(args, "strict_deletions", False))
+    cake_sha256 = getattr(args, "cake_sha256", None)
+    convert_out = getattr(args, "convert_blrat_out", None)
+    python_max_bytes = int(getattr(args, "python_max_bytes", 524288))
+    cml_heap_mib = int(getattr(args, "cml_heap_mib", 4096))
+    timeout_sec = float(getattr(args, "timeout_sec", 300.0))
+    if not math.isfinite(timeout_sec) or timeout_sec <= 0.0:
+        return _emit_cli_arg_error(
+            "INVALID_TIMEOUT_SECONDS: --timeout-sec must be finite and > 0",
+            fmt=str(getattr(args, "format", "json") or "json"),
+        )
 
     if bool(args.self_test):
-        if any(
-            x is not None
-            for x in (args.expected_add_steps, args.cnf_sha256, args.proof_sha256, args.sarif_out)
-        ) or bool(args.require_pure_rup):
-            print(
-                json.dumps(
-                    {
-                        "verdict": "REJECTED",
-                        "verified": False,
-                        "error": "--self-test cannot be combined with policy pins or --sarif-out",
-                        "qed_accept_allowed": False,
-                        "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
-                    },
-                    indent=2,
-                    ensure_ascii=True,
+        if (
+            any(
+                x is not None
+                for x in (
+                    args.expected_add_steps,
+                    args.cnf_sha256,
+                    args.proof_sha256,
+                    cake_sha256,
+                    convert_out,
+                    args.sarif_out,
                 )
             )
-            return 2
+            or bool(args.require_pure_rup)
+            or forbid_ext
+            or strict_del
+            or backend != "auto"
+            or proof_format != "auto"
+        ):
+            return _emit_cli_arg_error("--self-test cannot be combined with policy pins, backend flags, or --sarif-out", fmt=str(getattr(args, "format", "json") or "json"))
         st = run_lrat_self_test()
         if args.format == "text":
             print(f"verdict: {st['verdict']}\nall_pass: {st['all_pass']}")
@@ -1189,38 +1471,54 @@ def dispatch_check_lrat_args(args: argparse.Namespace) -> int:
             print(json.dumps(st, indent=2, ensure_ascii=True))
         return 0 if st["all_pass"] else 2
 
-    if args.cnf is None or args.proof is None:
-        print(
-            json.dumps(
-                {
-                    "verdict": "REJECTED",
-                    "verified": False,
-                    "error": "Specify either --self-test or both --cnf <path> and --proof <path>",
-                    "qed_accept_allowed": False,
-                    "trust_boundary": LRAT_TRUST_BOUNDARY_NOTE,
-                },
-                indent=2,
-                ensure_ascii=True,
-            )
-        )
-        return 2
+    if cnf_path is None or proof_path is None:
+        return _emit_cli_arg_error("Specify either --self-test or both CNF and proof paths (--cnf/--proof or positional)", fmt=str(getattr(args, "format", "json") or "json"))
 
-    result = verify_lrat_files(
-        args.cnf,
-        args.proof,
+    if convert_out is not None:
+        if backend != "auto" or cake_sha256 is not None or args.sarif_out is not None or args.format == "sarif":
+            return _emit_cli_arg_error("--convert-blrat-out cannot be combined with --backend, --cake-sha256, or SARIF")
+        conv_res = convert_ascii_to_blrat_file(
+            cnf_path,
+            proof_path,
+            convert_out,
+            require_pure_rup=bool(args.require_pure_rup),
+            forbid_extension_vars=forbid_ext,
+            strict_deletions=strict_del,
+            max_disk_bytes=args.max_bytes,
+            expected_add_steps=args.expected_add_steps,
+            cnf_sha256_pin=args.cnf_sha256,
+            proof_sha256_pin=args.proof_sha256,
+        )
+        if args.format == "text":
+            print(f"verdict: {conv_res.get('verdict')}\nreason: {conv_res.get('reason')}")
+        else:
+            print(json.dumps(conv_res, indent=2, ensure_ascii=True))
+        return int(conv_res.get("exit_code", 0 if conv_res.get("ok") else 2))
+
+    result = verify_lrat_stream_files(
+        cnf_path,
+        proof_path,
+        backend=backend,
+        proof_format=proof_format,
         require_pure_rup=bool(args.require_pure_rup),
+        forbid_extension_vars=forbid_ext,
+        strict_deletions=strict_del,
         expected_add_steps=args.expected_add_steps,
         cnf_sha256_pin=args.cnf_sha256,
         proof_sha256_pin=args.proof_sha256,
-        max_bytes=int(args.max_bytes),
+        cake_sha256_pin=cake_sha256,
+        max_disk_bytes=args.max_bytes,
+        python_max_bytes=python_max_bytes,
+        cml_heap_mib=cml_heap_mib,
+        timeout_s=timeout_sec,
     )
 
     sarif_doc: Optional[Dict[str, Any]] = None
     if args.format == "sarif" or args.sarif_out is not None:
         sarif_doc = to_lrat_sarif_210(
             result,
-            cnf_uri=str(args.cnf),
-            proof_uri=str(args.proof),
+            cnf_uri=str(cnf_path),
+            proof_uri=str(proof_path),
         )
 
     if args.sarif_out is not None and sarif_doc is not None:
@@ -1252,8 +1550,8 @@ def build_lrat_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python3 -m proofgate.lrat_checker",
         description=(
-            "Zero-dependency stdlib LRAT (RUP/RAT/DEL) UNSAT certificate verifier "
-            "with fail-closed file & policy guards."
+            "Dual-track stdlib + CakeML streaming LRAT/BLRAT(.gz/.xz) UNSAT certificate verifier "
+            "with fail-closed file, format-confusion, and policy guards."
         ),
     )
     register_check_lrat_arguments(parser)
