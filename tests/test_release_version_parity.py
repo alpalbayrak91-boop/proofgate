@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "verify_release_version_parity.py"
@@ -112,6 +113,11 @@ class TestReleaseVersionParityGate(unittest.TestCase):
                     )
 
     def test_06_cli_check_wheel_pip_show_and_version_parity(self) -> None:
+        if importlib.util.find_spec("ensurepip") is None:
+            self.skipTest(
+                "ensurepip module is unavailable in this Python environment; "
+                "cannot create isolated venv with pip for --check-wheel"
+            )
         proc = subprocess.run(
             [
                 sys.executable,
@@ -138,6 +144,43 @@ class TestReleaseVersionParityGate(unittest.TestCase):
         self.assertEqual(wp["pip_show_version"], "2.14.5")
         self.assertEqual(wp["cli_version_output"], "proofgate 2.14.5")
         self.assertTrue(str(wp["wheel_name"]).startswith("proofgate-2.14.5-"))
+
+    def test_07_negative_regression_missing_ensurepip_records_explicit_skip_without_hiding_failures(
+        self,
+    ) -> None:
+        real_find_spec = importlib.util.find_spec
+
+        def _fake_find_spec(name: str, *args, **kwargs):
+            if name == "ensurepip":
+                return None
+            return real_find_spec(name, *args, **kwargs)
+
+        with mock.patch.object(importlib.util, "find_spec", side_effect=_fake_find_spec):
+            suite_06 = unittest.TestSuite(
+                [TestReleaseVersionParityGate("test_06_cli_check_wheel_pip_show_and_version_parity")]
+            )
+            res_06 = unittest.TestResult()
+            suite_06.run(res_06)
+            self.assertEqual(res_06.testsRun, 1)
+            self.assertEqual(len(res_06.failures), 0)
+            self.assertEqual(len(res_06.errors), 0)
+            self.assertEqual(len(res_06.skipped), 1, "Missing ensurepip must record an explicit skip, never silent pass")
+            self.assertIn("ensurepip", res_06.skipped[0][1])
+
+            suite_meta = unittest.TestSuite(
+                [
+                    TestReleaseVersionParityGate("test_01_repo_metadata_parity_passes"),
+                    TestReleaseVersionParityGate("test_02_matching_tag_passes"),
+                    TestReleaseVersionParityGate("test_03_mismatched_tag_fails_closed"),
+                    TestReleaseVersionParityGate("test_04_github_env_tag_mismatch_fails_closed"),
+                    TestReleaseVersionParityGate("test_05_stale_metadata_file_fails_closed"),
+                ]
+            )
+            res_meta = unittest.TestResult()
+            suite_meta.run(res_meta)
+            self.assertEqual(res_meta.testsRun, 5)
+            self.assertEqual(len(res_meta.skipped), 0, "Metadata parity tests must never be skipped when ensurepip is absent")
+            self.assertTrue(res_meta.wasSuccessful())
 
 
 if __name__ == "__main__":
